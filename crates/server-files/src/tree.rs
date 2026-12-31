@@ -122,43 +122,59 @@ mod tests {
         assert!(root.join("again/package").symlink_metadata().is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_copy_keeps_links_and_modes_and_leaves_skipped_entries_behind() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn a_copy_leaves_skipped_entries_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         std::fs::create_dir_all(from.join("src")).unwrap();
         std::fs::write(from.join("src/main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(from.join("run.sh"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(from.join("run.sh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::os::unix::fs::symlink("src/main.rs", from.join("main")).unwrap();
         std::fs::write(from.join(".git"), "gitdir: /elsewhere\n").unwrap();
         // Only an entry directly in `from` is skipped.
         std::fs::write(from.join("src/.git"), "gitdir: /nested\n").unwrap();
 
-        let to = dir.path().join("to");
         copy(&from, &to, &[".git"]).unwrap();
-
         assert_eq!(
             std::fs::read_to_string(to.join("src/main.rs")).unwrap(),
             "fn main() {}\n"
         );
-        assert_eq!(
-            std::fs::read_link(to.join("main")).unwrap(),
-            Path::new("src/main.rs")
-        );
-        let mode = std::fs::metadata(to.join("run.sh"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
         assert!(!to.join(".git").exists());
         assert!(to.join("src/.git").exists());
         // The destination must be new.
         assert!(copy(&from, &to, &[]).is_err());
+    }
+
+    #[test]
+    fn a_copy_keeps_a_relative_link_as_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::create_dir_all(from.join("src")).unwrap();
+        std::fs::write(from.join("src/main.rs"), "fn main() {}\n").unwrap();
+        for target in ["src", "src/main.rs"] {
+            let target = std::path::PathBuf::from_iter(target.split('/'));
+            tern_server_paths::testing::link(&target, &from.join("link")).unwrap();
+            copy(&from, &to, &[]).unwrap();
+            assert_eq!(std::fs::read_link(to.join("link")).unwrap(), target);
+            tern_server_paths::links::remove(&from.join("link")).unwrap();
+            std::fs::remove_dir_all(&to).unwrap();
+        }
+    }
+
+    // Not on Windows: a file has no mode there.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_keeps_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("run.sh"), "#!/bin/sh\n").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for (path, mode) in [(from.join("run.sh"), 0o755), (from.clone(), 0o750)] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        copy(&from, &to, &[]).unwrap();
+        assert_eq!((mode(&to), mode(&to.join("run.sh"))), (0o750, 0o755));
     }
 
     #[test]

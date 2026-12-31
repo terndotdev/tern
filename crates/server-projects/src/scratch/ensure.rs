@@ -351,14 +351,13 @@ mod tests {
         assert_eq!(live(&projects).len(), 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_linked_scratch_folder_keeps_the_project_made_at_its_target() {
         let (dir, projects) = projects();
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         let elsewhere = tern_server_files::canonicalize(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, dir.path().join("scratch")).unwrap();
+        tern_server_paths::testing::link(&elsewhere, &dir.path().join("scratch")).unwrap();
         create(&projects, "mine", &elsewhere).await;
         assert_eq!(projects.ensure_scratch().await.unwrap(), "mine");
         assert_eq!(live(&projects).len(), 1);

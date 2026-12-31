@@ -89,13 +89,12 @@ mod tests {
         assert_eq!(moves.to(&at("old/sub")), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_left_at_the_old_place_leads_to_the_new_one() {
         let scratch = tempfile::tempdir().unwrap();
         let at = |path: &str| scratch.path().join(path);
         std::fs::create_dir_all(at("new/sub")).unwrap();
-        std::os::unix::fs::symlink(at("new"), at("old")).unwrap();
+        tern_server_paths::testing::link(&at("new"), &at("old")).unwrap();
         let mut moves = Moves::default();
         moves.add(&at("old"), &at("new"));
         assert_eq!(moves.to(&at("old/sub")), Some(at("new/sub")));
