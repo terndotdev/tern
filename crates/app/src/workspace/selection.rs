@@ -70,7 +70,7 @@ impl Workspace {
     /// Has the main view show the selected thread, and the server send it.
     fn open_conversation(&mut self, cx: &mut Context<Self>) {
         let (thread, folder) = (self.state.selected().cloned(), self.thread_folder());
-        self.thread_view.update(cx, |view, cx| {
+        self.stage.conversations.main.update(cx, |view, cx| {
             view.open(thread.clone(), cx);
             view.set_folder(folder, cx);
         });

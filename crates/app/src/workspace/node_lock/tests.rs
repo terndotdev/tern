@@ -179,7 +179,7 @@ fn edit_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// What the composer holds, as the user would copy it.
 fn composer_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|window, cx| {
-        let view = workspace.read(cx).thread_view.clone();
+        let view = workspace.read(cx).stage.conversations.main.clone();
         view.update(cx, |view, cx| view.focus_composer(window, cx));
     });
     draw(cx);
@@ -209,7 +209,7 @@ fn returns_in_scratch(cx: &mut TestAppContext) {
     }
     edit_file(&workspace, cx);
     cx.update(|window, cx| {
-        let view = workspace.read(cx).thread_view.clone();
+        let view = workspace.read(cx).stage.conversations.main.clone();
         view.update(cx, |view, cx| view.focus_composer(window, cx));
     });
     draw(cx);

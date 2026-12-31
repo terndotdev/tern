@@ -132,7 +132,10 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
         assert!(asked().contains(&side));
         answer(this, "a", &answers(2), cx);
         answer(this, "child", &answers(3), cx);
-        let (main, beside) = (this.thread_view.clone(), this.side_view.clone());
+        let (main, beside) = (
+            this.stage.conversations.main.clone(),
+            this.side_view.clone(),
+        );
         assert_eq!((rows(&main, cx), rows(&beside, cx)), (2, 3));
 
         reconnect(this, cx);
@@ -160,7 +163,10 @@ fn pieces_in_scratch(cx: &mut TestAppContext) {
         this.change_shell(|shell| shell.threads.push(thread("child")), cx);
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
-        let (main, beside) = (this.thread_view.clone(), this.side_view.clone());
+        let (main, beside) = (
+            this.stage.conversations.main.clone(),
+            this.side_view.clone(),
+        );
         let shown = |cx: &App| (rows(&main, cx), rows(&beside, cx));
 
         answer(this, "a", &answers(2), cx);
@@ -199,7 +205,10 @@ fn files(this: &Workspace, of: &str) -> Vec<String> {
 
 fn click_attachment(this: &Workspace, attachment: &str, cx: &mut Context<Workspace>) {
     let open = ThreadViewEvent::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
-    this.thread_view.update(cx, |_, cx| cx.emit(open));
+    this.stage
+        .conversations
+        .main
+        .update(cx, |_, cx| cx.emit(open));
 }
 
 #[test]

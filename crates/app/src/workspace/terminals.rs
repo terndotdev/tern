@@ -212,7 +212,9 @@ impl Workspace {
             Refocus::Panel => match self.panel.tabs.active().cloned() {
                 Some(PanelTab::Terminal(id)) => self.show_panel_terminal(&id, window, cx),
                 _ => self
-                    .thread_view
+                    .stage
+                    .conversations
+                    .main
                     .update(cx, |view, cx| view.focus_composer(window, cx)),
             },
         }

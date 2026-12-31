@@ -34,7 +34,6 @@ Workspace.starting_subagents
 Workspace.mode_picker_focus
 Workspace.open_picker
 Workspace.focus_before_picker
-Workspace.thread_view
 Workspace.sidebar_hidden
 Workspace.thread_panel_open
 Workspace.thread_panel_hover
@@ -85,14 +84,11 @@ Workspace.claude_install
 Workspace.claude_sdk_waits
 Workspace.claude_sdk_asking
 Workspace.node_lock
-Workspace._thread_view_events
 Workspace.side_view
 Workspace._side_view_events
 Workspace.side_chats
 Workspace._side_chat_wait
 Workspace.side_chat_asked
-Workspace._thread_view_changes
-Workspace._thread_view_follows
 Workspace._unseen_changes
 
 Server.limited_runs

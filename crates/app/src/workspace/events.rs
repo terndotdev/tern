@@ -186,7 +186,7 @@ impl Workspace {
                 let connected = status == ConnectionStatus::Connected;
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
-                    self.thread_view.update(cx, ThreadView::reset);
+                    self.stage.conversations.main.update(cx, ThreadView::reset);
                     self.side_view.update(cx, ThreadView::reset);
                 }
                 if !connected {
@@ -285,7 +285,9 @@ impl Workspace {
                             view.receive_files(query.clone(), result.clone(), cx)
                         });
                     }
-                    self.thread_view
+                    self.stage
+                        .conversations
+                        .main
                         .update(cx, |view, cx| view.receive_files(query, result, cx));
                 }
                 return;
@@ -332,7 +334,9 @@ impl Workspace {
             }
             Event::ResetCreditUsed(result) => self.reset_credit_used(result, cx),
             Event::PromptSuggestion(thread, suggestion) => {
-                self.thread_view
+                self.stage
+                    .conversations
+                    .main
                     .update(cx, |view, cx| view.set_suggestion(&thread, suggestion, cx));
             }
             Event::ContentsFound { ticket, result } => {

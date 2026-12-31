@@ -147,7 +147,7 @@ impl Workspace {
             .or_else(|| self.state.draft_root().map(str::to_owned));
         let name = self.files_root_name(folder.as_deref());
         let here = self.on_this_mac();
-        let change = self.thread_view.read(cx).folder_change_key();
+        let change = self.stage.conversations.main.read(cx).folder_change_key();
         let mut left = Vec::new();
         for tab in &mut self.panel.files_tabs {
             let previewing = tab.panel.update(cx, |panel, cx| {
@@ -300,7 +300,7 @@ impl Workspace {
 
     /// Reads the trees again once the agent may have changed the files.
     pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
-        let change = self.thread_view.read(cx).folder_change_key();
+        let change = self.stage.conversations.main.read(cx).folder_change_key();
         for tab in &self.panel.files_tabs {
             tab.panel
                 .update(cx, |panel, cx| panel.set_mutation(change.clone(), cx));
@@ -403,7 +403,9 @@ impl Workspace {
                 self.open_file_in_browser_tab(&path, Some(&folder), window, cx);
             }
             FilesEvent::AddToChat(path) => self
-                .thread_view
+                .stage
+                .conversations
+                .main
                 .update(cx, |view, cx| view.add_file_mention(path, window, cx)),
         }
     }

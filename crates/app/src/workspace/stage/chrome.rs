@@ -18,4 +18,7 @@ pub(in crate::workspace) struct Chrome {
     /// The preferences, of which the language is one.
     pub(in crate::workspace) _language_changes: Subscription,
     pub(in crate::workspace) _focus_lost: Subscription,
+    /// Runs where an update of the window ends: the views hear of what is new, and what
+    /// the user sees now needs no alert.
+    pub(in crate::workspace) _update_ends: Subscription,
 }

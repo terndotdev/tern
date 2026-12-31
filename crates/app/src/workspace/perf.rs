@@ -131,7 +131,10 @@ impl Workspace {
             }
             Request::Close => self.select(None, cx),
             Request::Unfold => {
-                self.thread_view.update(cx, |view, cx| view.unfold(cx));
+                self.stage
+                    .conversations
+                    .main
+                    .update(cx, |view, cx| view.unfold(cx));
                 UnderWay::start(Going::Filling { in_view: false }, cx);
             }
             Request::Scroll { by, frames } => {
@@ -139,13 +142,13 @@ impl Workspace {
                     by,
                     left: frames,
                     turned: None,
-                    rows: self.thread_view.read(cx).rows_in_view(cx),
+                    rows: self.stage.conversations.main.read(cx).rows_in_view(cx),
                 };
                 UnderWay::start(Going::Scrolling(scroll), cx);
                 window.on_next_frame(turn_wheel);
             }
             Request::Look => {
-                let shown = self.thread_view.read(cx).shown(window, cx);
+                let shown = self.stage.conversations.main.read(cx).shown(window, cx);
                 crate::perf::answer("view", &shown);
             }
         }
@@ -183,7 +186,7 @@ fn turn_wheel(window: &mut Window, cx: &mut App) {
     let Some(Going::Scrolling(mut scroll)) = UnderWay::take(cx) else {
         return;
     };
-    let view = workspace.read(cx).thread_view.read(cx);
+    let view = workspace.read(cx).stage.conversations.main.read(cx);
     let mut turns = true;
     if scroll.left.is_none() && view.is_at_top(cx) {
         match view.older() {
@@ -231,7 +234,7 @@ pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
         // The system may have said again where the real one is.
         take_pointer_away(window, cx);
     }
-    let view = workspace.read(cx).thread_view.read(cx);
+    let view = workspace.read(cx).stage.conversations.main.read(cx);
     let going = match going {
         Going::Filling { mut in_view } => {
             if !in_view && view.fills_view(cx) {

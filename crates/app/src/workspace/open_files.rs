@@ -108,7 +108,9 @@ impl Workspace {
         match opening {
             Opening::ViewerHere => {
                 let items: Items = Rc::from([ViewerItem::file(PathBuf::from(&file.path))]);
-                self.thread_view
+                self.stage
+                    .conversations
+                    .main
                     .update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
             }
             Opening::ViewerFromServer => {
@@ -118,7 +120,7 @@ impl Workspace {
                     return;
                 };
                 backend.load_media(thread, file.path.clone());
-                self.thread_view.update(cx, |view, cx| {
+                self.stage.conversations.main.update(cx, |view, cx| {
                     view.open_server_image(&file.path, window, cx)
                 });
             }
@@ -280,7 +282,9 @@ impl Workspace {
                 view.attachment_bytes(id.clone(), bytes.clone(), cx)
             });
         }
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.attachment_bytes(id, bytes, cx));
     }
 
@@ -315,7 +319,9 @@ impl Workspace {
         if let Err(error) = &result {
             self.show_file_notice(path.clone(), error.clone(), cx);
         }
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.server_image_bytes(&path, result, cx));
     }
 

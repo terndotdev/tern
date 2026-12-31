@@ -80,7 +80,7 @@ impl sidebar_menus::Host for Workspace {
 
     fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu {
         let session = (self.state.selected() == Some(&thread.id))
-            .then(|| self.thread_view.read(cx).provider_session_id())
+            .then(|| self.stage.conversations.main.read(cx).provider_session_id())
             .flatten();
         ThreadMenu {
             id: thread.id.clone(),
@@ -252,7 +252,7 @@ impl Workspace {
                 && self.on_this_mac()
                 && std::path::Path::new(panel.path.as_ref()).is_file(),
             minimap: prefs::minimap(cx),
-            open_viewer: Some(images::opener(self.thread_view.downgrade())),
+            open_viewer: Some(images::opener(self.stage.conversations.main.downgrade())),
         }
     }
 

@@ -661,7 +661,15 @@ fn pinned_card_in_scratch(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(cx);
-    let card_room = |cx: &App| workspace.read(cx).thread_view.read(cx).card_room;
+    let card_room = |cx: &App| {
+        workspace
+            .read(cx)
+            .stage
+            .conversations
+            .main
+            .read(cx)
+            .card_room
+    };
     let with_card = cx.update(|_, cx| card_room(cx));
     assert!(with_card > px(0.));
     for (tab, room) in [(&browser, px(0.)), (&file, with_card)] {
@@ -733,7 +741,7 @@ fn place_in_scratch(cx: &mut TestAppContext) {
     let scroller = workspace.update(cx, |this, cx| {
         let paragraph = "A paragraph that wraps in a narrow column. ".repeat(6) + "\n\n";
         answer(this, "a", &vec![paragraph.repeat(30); 5], cx);
-        this.thread_view.read(cx).scroller().clone()
+        this.stage.conversations.main.read(cx).scroller().clone()
     });
     draw(cx);
     let column = |cx: &mut VisualTestContext| scroller.read_with(cx, |state, _| state.row_width());

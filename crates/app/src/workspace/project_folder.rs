@@ -126,7 +126,7 @@ impl Workspace {
         for ProjectMoved { old, new, .. } in moved {
             prefs::move_project_folder(from.origin(), &old, &new, cx);
             if self.servers().is_active(from) {
-                for view in [&self.thread_view, &self.side_view] {
+                for view in [&self.stage.conversations.main, &self.side_view] {
                     view.update(cx, |view, cx| view.follow_folder(&old, &new, cx));
                 }
                 self.close_files_in(&old, cx);

@@ -154,7 +154,7 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
 
 /// The folder that the composer says is not there, and the project the footer says it of.
 fn said(this: &Workspace, cx: &App) -> (Option<String>, Option<String>) {
-    let view = this.thread_view.read(cx);
+    let view = this.stage.conversations.main.read(cx);
     let footer = this.state.failure();
     let footer = footer.and_then(|failure| failure.without_folder.clone());
     (
@@ -199,12 +199,12 @@ fn missing_in_scratch(cx: &mut TestAppContext) {
 
             // Still on the new thread, they read it above the composer.
             update(this, 3, "/old/place", cx);
-            this.thread_view.update(cx, |view, cx| {
+            this.stage.conversations.main.update(cx, |view, cx| {
                 view.say_missing_folder("/old/place".into(), cx)
             });
             assert_eq!(said(this, cx), (old.clone(), None));
             // Another failure there takes its place, and the other way round.
-            this.thread_view.update(cx, |view, cx| {
+            this.stage.conversations.main.update(cx, |view, cx| {
                 view.say_failure(Attempt::Action, "no".into(), cx);
                 assert!(view.missing_folder().is_none());
                 view.say_missing_folder("/old/place".into(), cx);

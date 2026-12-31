@@ -84,7 +84,7 @@ fn a_scroll_over_the_viewer_in_scratch(cx: &mut TestAppContext) {
     let under = "A paragraph under the diagram.\n\n".repeat(8);
     let (workspace, cx) = open_thread(format!("{above}{DIAGRAM}{under}"), cx);
     cx.update(|window, cx| {
-        let view = workspace.read(cx).thread_view.clone();
+        let view = workspace.read(cx).stage.conversations.main.clone();
         view.update(cx, |view, cx| view.focus_composer(window, cx));
     });
 

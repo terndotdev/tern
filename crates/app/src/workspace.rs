@@ -174,7 +174,7 @@ use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use run::{Run, Runs};
-use stage::{Chrome, Pickers, Stage};
+use stage::{Chrome, Conversations, Pickers, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -336,7 +336,6 @@ pub struct Workspace {
     /// Where focus was before a shortcut opened a picker, to go back to
     /// once it closes.
     focus_before_picker: Option<FocusHandle>,
-    thread_view: Entity<ThreadView>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
     /// Whether the thread panel is open, pinned beside the conversation or
@@ -435,7 +434,6 @@ pub struct Workspace {
     claude_sdk_asking: std::rc::Weak<()>,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
-    _thread_view_events: Subscription,
     /// The conversation of the side chat open beside the thread, in the
     /// panel.
     side_view: Entity<ThreadView>,
@@ -447,12 +445,6 @@ pub struct Workspace {
     _side_chat_wait: Option<Task<()>>,
     /// The agent that waits for the side chat on its way, if one asked for it.
     side_chat_asked: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
-    /// Keeps the Changes tab on the thread's turns as they end.
-    _thread_view_changes: Subscription,
-    /// Draws the conversation again whenever the workspace changes, since
-    /// the conversation is cached and draws the workspace's composer
-    /// controls.
-    _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
 }
@@ -561,15 +553,18 @@ impl Workspace {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
         });
-        // The conversation is drawn from its cache unless it changed, so a
-        // device's frames, a terminal's output or any other view drawing
-        // again does not lay its rows out again. It draws the workspace's
-        // composer controls, so it draws again whenever the workspace does.
         let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
         let mut previous_route = Vec::new();
-        let thread_view_follows = cx.observe_self(move |this, cx| {
+        let update_ends = cx.observe_self(move |this, cx| {
             this.show(cx);
-            this.thread_view.update(cx, |_, cx| cx.notify());
+            // The conversation is drawn from its cache unless it changed, so a
+            // device's frames, a terminal's output or any other view drawing
+            // again does not lay its rows out again. It draws the workspace's
+            // composer controls, so it draws again whenever the workspace does.
+            this.stage
+                .conversations
+                .main
+                .update(cx, |_, cx| cx.notify());
             let route = this.shown_alerts();
             if route != previous_route {
                 if this.state.window_active() {
@@ -642,6 +637,12 @@ impl Workspace {
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
+                    _update_ends: update_ends,
+                },
+                conversations: Conversations {
+                    main: thread_view,
+                    _main_events: thread_view_events,
+                    _main_changes: thread_view_changes,
                 },
                 pickers: Pickers { branches },
                 terminals: stage::Terminals::new(),
@@ -681,7 +682,6 @@ impl Workspace {
             usage: None,
             focus_before_usage: None,
             usage_reset: None,
-            thread_view,
             sidebar_hidden: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: Hover::new(cx),
@@ -730,7 +730,6 @@ impl Workspace {
             _google_sign_in: limits::watch_google_sign_in(cx),
             claude: Default::default(),
             claude_install: None,
-            _thread_view_events: thread_view_events,
             claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
             side_view,
@@ -738,8 +737,6 @@ impl Workspace {
             side_chats: Default::default(),
             _side_chat_wait: None,
             side_chat_asked: None,
-            _thread_view_changes: thread_view_changes,
-            _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
         };
         for endpoint in saved.endpoints {
@@ -983,7 +980,7 @@ impl Workspace {
         }
         // The one beside the thread shows its side chat, a subagent of it or
         // the new subagent it starts.
-        for view in [&self.thread_view, &self.side_view] {
+        for view in [&self.stage.conversations.main, &self.side_view] {
             view.update(cx, |view, cx| view.relocalize(locale, window, cx));
         }
         cx.notify();
@@ -1082,7 +1079,10 @@ impl Workspace {
                     for incoming in batch.drain(..) {
                         this.take_in(id, incoming, cx);
                     }
-                    this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.stage
+                        .conversations
+                        .main
+                        .update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.show(cx);
                 });
@@ -1141,7 +1141,7 @@ impl Workspace {
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
-        self.thread_view.update(cx, ThreadView::reset);
+        self.stage.conversations.main.update(cx, ThreadView::reset);
         self.side_view.update(cx, ThreadView::reset);
     }
 
@@ -1186,7 +1186,7 @@ impl Workspace {
         // server can.
         let side_chats = self.side_chat_support();
         let no_project = self.offers_no_project();
-        self.thread_view.update(cx, |view, cx| {
+        self.stage.conversations.main.update(cx, |view, cx| {
             view.set_side_chat_support(side_chats);
             view.set_offers_no_project(no_project, cx);
         });
@@ -1365,7 +1365,9 @@ impl Workspace {
     /// rewind.
     fn sync_rewind(&mut self, cx: &mut Context<Self>) {
         let supported = self.state.can_rewind();
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.set_rewind_supported(supported, cx));
     }
 
@@ -1409,7 +1411,9 @@ impl Workspace {
     /// Tells the thread view about the selected thread as the shell has it.
     fn sync_shell_thread(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected_thread().cloned();
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.set_shell_thread(thread, cx));
     }
 
@@ -1536,7 +1540,9 @@ impl Workspace {
     /// and drawing every row's Markdown again for each made the whole window
     /// slow while a device showed.
     fn cached_thread_view(&self) -> impl IntoElement + use<> {
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .clone()
             .cached(StyleRefinement::default().size_full())
     }
@@ -1571,7 +1577,9 @@ impl Workspace {
                 Some(_) => look::TOP_BAR_HEIGHT + step_bar::HEIGHT,
                 None => look::TOP_BAR_HEIGHT,
             };
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, _| view.above = px(above));
             return main
                 .children(step_bar)
@@ -1639,7 +1647,7 @@ impl Render for Workspace {
         // What the panel opened in the image viewer shows over it, also where
         // the panel has the conversation's place and so nothing draws it.
         let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {
-            let thread_view = self.thread_view.read(cx);
+            let thread_view = self.stage.conversations.main.read(cx);
             (thread_view.render_viewer(), thread_view.render_menu())
         });
         // A separate window opens on the main window's display.
@@ -1652,7 +1660,9 @@ impl Render for Workspace {
             // goes on under the card, for its scrollbar at the edge.
             let card = self.render_pinned_thread_card(window, cx);
             let card_room = self.pinned_card_room(cx);
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, _| view.card_room = card_room);
             let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
             let conversation = div()

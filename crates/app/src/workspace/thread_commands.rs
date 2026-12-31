@@ -43,7 +43,10 @@ static COMMANDS: &[ThreadCommand] = &[
         this.ask_of_shown(Ask::RegenerateTitle, cx)
     }),
     command!(SteerQueued, |this, _, cx| {
-        this.thread_view.update(cx, |view, cx| view.steer_next(cx))
+        this.stage
+            .conversations
+            .main
+            .update(cx, |view, cx| view.steer_next(cx))
     }),
     command!(StashChanges, |this, window, cx| this.ask_stash(window, cx)),
     command!(CopyPullRequestNumber, |this, _, cx| {

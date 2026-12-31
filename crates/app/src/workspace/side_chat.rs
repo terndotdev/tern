@@ -32,7 +32,7 @@ impl Workspace {
             Some(_) => None,
         };
         if let Some(reason) = refused {
-            self.thread_view.update(cx, |view, cx| {
+            self.stage.conversations.main.update(cx, |view, cx| {
                 view.side_chat_failed(draft, reason.to_owned(), cx)
             });
             return;
@@ -93,7 +93,7 @@ impl Workspace {
         if self.side_view.read(cx).open_thread() == Some(thread) {
             self.side_view.clone()
         } else {
-            self.thread_view.clone()
+            self.stage.conversations.main.clone()
         }
     }
 
@@ -112,7 +112,9 @@ impl Workspace {
         let Some(draft) = self.side_chats.cancel_start() else {
             return false;
         };
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.take_side_chat_back(draft, cx));
         true
     }

@@ -329,7 +329,7 @@ impl Workspace {
         let Some((panel, _)) = &self.panel.changes else {
             return;
         };
-        let turns = self.thread_view.read(cx).turn_changes();
+        let turns = self.stage.conversations.main.read(cx).turn_changes();
         let thread = self.state.selected().cloned();
         panel.update(cx, |panel, cx| panel.set_turns(thread, turns, cx));
     }

@@ -18,7 +18,7 @@ fn projection(instance: &str) -> ThreadProjection {
 }
 
 fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
-    this.thread_view.update(cx, |view, cx| {
+    this.stage.conversations.main.update(cx, |view, cx| {
         let id = ThreadId("a".into());
         view.apply(
             &id,
