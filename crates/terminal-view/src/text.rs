@@ -51,7 +51,7 @@ static EN: Text = Text {
     folder_missing: |folder| {
         format!("The project's folder is not at {folder}. If you moved it, change its folder.")
     },
-    change_folder: "Change Folder…",
+    change_folder: "Change Folder",
     find_in_terminal: "Find in terminal",
     move_to_panel: "Move to Right Panel",
     move_to_drawer: "Move to Bottom",
@@ -74,7 +74,7 @@ static KO: Text = Text {
     folder_missing: |folder| {
         format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
     },
-    change_folder: "폴더 변경…",
+    change_folder: "폴더 변경",
     find_in_terminal: "터미널에서 찾기",
     move_to_panel: "오른쪽 패널로 옮기기",
     move_to_drawer: "아래로 옮기기",

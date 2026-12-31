@@ -34,7 +34,7 @@ fn advice(thread: &Map<String, Value>, cwd: &str) -> NotStarted {
     let text = |key: &str| thread.get(key).and_then(Value::as_str);
     if text("worktreePath").is_none() {
         let message = format!(
-            "The project's folder does not exist: {cwd}. If you moved it, choose Change Folder… in the project's menu and pick where it is now, then send the message again."
+            "The project's folder does not exist: {cwd}. If you moved it, choose Change Folder in the project's menu and pick where it is now, then send the message again."
         );
         return NotStarted {
             failure: Some(json!({

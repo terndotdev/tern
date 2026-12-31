@@ -126,7 +126,7 @@ fn a_runs_menu_has_what_it_takes_as_it_stands(cx: &mut TestAppContext) {
         let items = [
             &["Open", course][..],
             &kept,
-            &["Rename…", "-", "Cancel Run…"],
+            &["Rename", "-", "Cancel Run…"],
         ];
         items.concat()
     };
@@ -136,7 +136,7 @@ fn a_runs_menu_has_what_it_takes_as_it_stands(cx: &mut TestAppContext) {
     assert_eq!(shown.menu("workflow-run-run-2"), goes_on);
     let paused = going_on("Resume");
     assert_eq!(shown.menu("workflow-run-run-3"), paused);
-    let ended = ["Open", "Pin", "-", "Copy", "-", "Rename…", "-", "Delete…"];
+    let ended = ["Open", "Pin", "-", "Copy", "-", "Rename", "-", "Delete…"];
     assert_eq!(shown.menu("workflow-run-run-4"), ended);
     assert_eq!(shown.open_run(), None, "the right button opens no run");
 
@@ -150,7 +150,7 @@ fn a_runs_menu_has_what_it_takes_as_it_stands(cx: &mut TestAppContext) {
     });
     assert_eq!(shown.menu("workflow-run-run-3"), paused);
     assert!(shown.refuses("Resume") && shown.refuses("Cancel Run…"));
-    assert!(shown.refuses("Pin") && shown.refuses("Rename…"));
+    assert!(shown.refuses("Pin") && shown.refuses("Rename"));
     shown.pick("Open");
     assert_eq!(shown.open_run().as_deref(), Some("run-3"));
 }
@@ -218,7 +218,7 @@ fn a_menu_that_is_still_open_does_nothing_on_the_next_server(cx: &mut TestAppCon
         "Pause",
         "Pin",
         "Mute Notifications",
-        "Rename…",
+        "Rename",
         "Cancel Run…",
     ];
     shown.does_nothing_elsewhere("workflow-run-run-2", &goes_on);

@@ -32,7 +32,7 @@ impl Error {
             ),
             "ThreadLaunchFolderMissingError" => format!(
                 "The folder of the project \"{}\" does not exist: {}. If you moved it, choose \
-                 Change Folder… in the project's menu and pick where it is now.",
+                 Change Folder in the project's menu and pick where it is now.",
                 project.title, project.workspace_root
             ),
             "ThreadLaunchBaseRefError" => format!(

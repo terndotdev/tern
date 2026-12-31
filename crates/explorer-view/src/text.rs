@@ -74,7 +74,7 @@ static EN: Text = Text {
     folder_missing: |folder| {
         format!("The project's folder is not at {folder}. If you moved it, change its folder.")
     },
-    change_folder: "Change Folder…",
+    change_folder: "Change Folder",
     dismiss: "Dismiss",
     folder_empty: "This folder is empty.",
     loading: "Loading…",
@@ -117,7 +117,7 @@ static KO: Text = Text {
     folder_missing: |folder| {
         format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
     },
-    change_folder: "폴더 변경…",
+    change_folder: "폴더 변경",
     dismiss: "닫기",
     folder_empty: "이 폴더는 비어 있어요.",
     loading: "불러오는 중…",

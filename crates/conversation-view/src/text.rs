@@ -567,7 +567,7 @@ pub static EN: Text = Text {
     sent_by_server: "Sent by the server",
 
     limit_reached: "Usage limit reached",
-    change_folder: "Change Folder…",
+    change_folder: "Change Folder",
     limit_resumes: |time| format!("Resumes {time}"),
     limit_reset: |time| format!("Reset {time}"),
     limit_resets: |time| format!("Resets {time}"),
@@ -843,7 +843,7 @@ pub static KO: Text = Text {
     sent_by_server: "서버가 보냄",
 
     limit_reached: "한도 도달",
-    change_folder: "폴더 변경…",
+    change_folder: "폴더 변경",
     limit_resumes: |time| format!("{time}에 재개"),
     limit_reset: |time| format!("{time}에 초기화됨"),
     limit_resets: |time| format!("{time}에 초기화"),
