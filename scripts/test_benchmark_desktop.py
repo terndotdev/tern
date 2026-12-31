@@ -154,13 +154,21 @@ class StandIns(unittest.TestCase):
             return False
         return True
 
+    def assert_server_ends(self):
+        """One that was killed answers until the system has ended it, which takes a moment on a
+        busy computer. The limit only stops a hang: a server left running outlives it."""
+        end = time.monotonic() + 30
+        while self.server_runs():
+            self.assertLess(time.monotonic(), end, "the server goes on")
+            time.sleep(0.02)
+
     def refused(self, side, reason, name="startup"):
         report = self.run_one(side, name)
         self.assertEqual(report["benchmarks"], [])
         [failed] = report["invalid"]
         self.assertEqual(failed["benchmark"], f"tern/{name}")
         self.assertIn(reason, failed["reason"])
-        self.assertFalse(self.server_runs())
+        self.assert_server_ends()
 
 
 class Startup(StandIns):
@@ -187,7 +195,7 @@ class Startup(StandIns):
                 self.assertEqual(list(taken), sorted(taken))
             self.assertEqual(works[f"{start}/thread-list"]["counts"]["threads"], THREADS)
             self.assertEqual(works[f"{start}/conversation"]["counts"]["rows"], 24)
-        self.assertFalse(self.server_runs())
+        self.assert_server_ends()
 
     def test_the_build_both_benchmarks_share_counts_once(self):
         self.side.facts = {"build_seconds": 60.4}
@@ -252,6 +260,34 @@ class Startup(StandIns):
             tern.started_too = {pid: "another program" for pid in tern.started_too}
         self.assertTrue(self.server_runs())
         os.kill(int(Path(self.children).read_text()), signal.SIGKILL)
+
+
+class Killed(unittest.TestCase):
+    """The end of a launch by itself, with no process, so it runs on Windows too."""
+
+    def kill(self, goes_after):
+        """Kills a launch whose server is gone after so many looks, and says what it printed
+        and how many were left."""
+        tern = app.App.__new__(app.App)
+        tern.child, tern.reader = mock.Mock(pid=1), mock.Mock()
+        tern.child.poll.return_value = 0
+        tern.started_too = {2: "tern-server"}
+        left = iter([[{2: (5, "tern-server")}]] * goes_after)
+        tern.processes = mock.Mock(read=lambda pid: next(left, []))
+        with mock.patch.object(app.os, "kill") as killed, mock.patch.object(app.time, "sleep"):
+            with contextlib.redirect_stderr(io.StringIO()) as printed:
+                tern.kill()
+        killed.assert_called_once()
+        return printed.getvalue(), len(list(left))
+
+    def test_a_launch_is_over_only_once_the_server_it_killed_is_gone(self):
+        # The next one empties the home, which the server still had open.
+        self.assertEqual(self.kill(5), ("", 0))
+
+    def test_a_server_that_outlives_the_kill_is_told(self):
+        with mock.patch.object(app, "STOP_SECONDS", 0):
+            printed, _ = self.kill(5)
+        self.assertEqual(printed, "tern-server (2) still runs though it was killed\n")
 
 
 class Memory(StandIns):
@@ -319,7 +355,7 @@ class Memory(StandIns):
             {lost["workload"].partition("/")[0] for lost in report["invalid"]}, {"scrolled"}
         )
         self.assertIn("in view after 0.2 seconds: page (it is late)", report["invalid"][0]["reason"])
-        self.assertFalse(self.server_runs())
+        self.assert_server_ends()
 
 
 class Scrolling(StandIns):
@@ -801,7 +837,7 @@ class TwoCheckouts(StandIns):
         self.assertEqual(len(rows), 8)
         for row in rows:
             self.assertTrue(row.endswith("| **slower** |"), row)
-        self.assertFalse(self.server_runs())
+        self.assert_server_ends()
 
 
 class Profiles(StandIns):

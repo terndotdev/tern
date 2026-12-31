@@ -344,26 +344,36 @@ class App:
         except subprocess.TimeoutExpired:
             raise self.failed(f"it did not end in {STOP_SECONDS} seconds") from None
         for pid, name in list(self.started_too.items()):
-            while self.runs(pid, name):
-                if time.monotonic() >= deadline:
-                    raise self.failed(f"its {name} still ran {STOP_SECONDS} seconds after it ended")
-                time.sleep(0.05)
+            if not self.ends(pid, name, deadline):
+                raise self.failed(f"its {name} still ran {STOP_SECONDS} seconds after it ended")
             del self.started_too[pid]
 
     def kill(self):
-        """Ends what still runs. After `stop` nothing does."""
+        """Ends what still runs, and waits until it is gone: the next launch empties the home
+        it has open. After `stop` nothing runs."""
         if self.child.poll() is None:
             with contextlib.suppress(benchmark.Invalid):
                 self.look()
         self.child.kill()
         self.child.wait()
+        deadline = time.monotonic() + STOP_SECONDS
         for pid, name in self.started_too.items():
             with contextlib.suppress(benchmark.Invalid, OSError):  # It ended by itself.
                 if self.runs(pid, name):
                     os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+                    if not self.ends(pid, name, deadline):
+                        print(f"{name} ({pid}) still runs though it was killed", file=sys.stderr)
         with contextlib.suppress(OSError):
             self.child.stdin.close()
         self.reader.join(STOP_SECONDS)
+
+    def ends(self, pid, name, deadline):
+        """Waits for the process it started to be gone, and says whether it was by `deadline`."""
+        while self.runs(pid, name):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
 
     def runs(self, pid, name):
         """Whether the process it started still runs. The system may have given its id to
