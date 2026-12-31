@@ -1,9 +1,10 @@
 //! What the window keeps of a project by its folder goes along when the project moves.
 
-use gpui_kit::{App, Context, TestAppContext};
+use gpui_kit::{App, Context, TestAppContext, Window};
 use serde_json::json;
 use tern_backend::Event;
 use tern_connections::servers::{ServerKey, ServerProject};
+use tern_conversation::file_save::SaveTarget;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_core::command::{Attempt, NotSent};
 use tern_core::panel::PanelTab;
@@ -72,6 +73,73 @@ fn moved_in_scratch(cx: &mut TestAppContext) {
             let prefs = prefs::get(cx);
             assert_eq!(prefs.sidebar.grouping_overrides.len(), 1);
             assert_eq!(prefs.collapsed_groups.len(), 1);
+        });
+    });
+}
+
+/// Opens the file at `path` in a Files tab of its own, and returns what types in it.
+fn open_in_files_tab(
+    this: &mut Workspace,
+    path: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> impl FnOnce(&str, &mut App) + use<> {
+    this.open_files_tab(window, cx);
+    let (folder, name) = path.rsplit_once('/').unwrap();
+    let bare = this.panel.files_tabs.iter_mut();
+    let mut bare = bare.filter(|tab| tab.preview.is_none());
+    bare.next().unwrap().pending = Some((path.to_owned(), name.to_owned()));
+
+    let target = SaveTarget::of_read(SERVER, folder, name, false, false).unwrap();
+    let saver = this.file_saver(cx);
+    let file = FilePanel::new(path.to_owned(), None, String::new(), false);
+    let file = file.editable(target.clone(), saver.clone());
+    this.open_file(path.to_owned(), file, cx);
+    move |text, cx| saver(&target, text.to_owned(), cx)
+}
+
+#[test]
+fn an_edited_file_of_a_files_tab_gets_a_tab_of_its_own_as_the_project_moves() {
+    test_support::run_in_scratch(concat!(module_path!(), "::edited_in_scratch"));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn edited_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let away = "/old/place/away.rs";
+    let shown = "/old/place/shown.rs";
+    let alone = |path: &str| PanelTab::File(path.to_owned());
+    cx.update(|window, cx| {
+        prefs::set_auto_save(false, cx);
+        let (type_away, type_shown) = workspace.update(cx, |this, cx| {
+            update(this, 1, "/old/place", cx);
+            this.select(Some(ThreadId("a".into())), cx);
+            let type_away = open_in_files_tab(this, away, window, cx);
+            this.new_thread(ProjectId("moved".into()), cx);
+            let type_shown = open_in_files_tab(this, shown, window, cx);
+            let _ = open_in_files_tab(this, "/old/place/untouched.rs", window, cx);
+            (type_away, type_shown)
+        });
+        type_away("typed", cx);
+        type_shown("typed", cx);
+
+        workspace.update(cx, |this, cx| {
+            update(this, 2, "/new/place", cx);
+            // The tab of the file that was not edited is left with its tree.
+            let tabs = this.panel.tabs.tabs();
+            assert!(matches!(tabs, [first, PanelTab::Files(_)] if *first == alone(shown)));
+            assert!(this.panel.files.contains_key(shown));
+            let [tree] = this.panel.files_tabs.as_slice() else {
+                panic!("one Files tab is left");
+            };
+            assert!(tree.preview.is_none());
+
+            // A thread that is not on screen keeps its edited file as well.
+            this.select(Some(ThreadId("a".into())), cx);
+            assert_eq!(this.panel.tabs.tabs(), [alone(away)]);
+            assert!(this.panel.files.contains_key(away));
+            assert_eq!(this.unsaved_shown(cx).len(), 2);
         });
     });
 }

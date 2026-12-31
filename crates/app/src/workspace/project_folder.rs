@@ -11,6 +11,7 @@ use tern_connections_view::folder_change::Project;
 use tern_core::panel::PanelTab;
 use tern_core::paths;
 
+use super::files::FilesTab;
 use super::*;
 
 impl Workspace {
@@ -144,22 +145,37 @@ impl Workspace {
     }
 
     /// Closes the files open from `folder`, in every thread's panel, since they are not there any
-    /// more. One with edits that are not saved stays, so they are not lost.
+    /// more. One with edits that are not saved stays, so they are not lost. A Files tab that shows
+    /// such a file becomes a tab of the file alone, as the tab lets go of its file once its tree is
+    /// of another folder.
     fn close_files_in(&mut self, folder: &str, cx: &mut Context<Self>) {
-        let pending: Vec<String> = self
+        let edited: Vec<String> = self
             .all_open_files()
             .filter(|file| self.file_pending(file.save_target()))
             .map(|file| file.path().to_string())
+            .filter(|path| paths::is_inside(path, folder))
             .collect();
         for panel in std::iter::once(&mut self.panel).chain(self.panels.away_mut()) {
-            let gone = |path: &str| {
-                paths::is_inside(path, folder) && !pending.iter().any(|kept| kept == path)
-            };
+            let is_edited = |path: &str| edited.iter().any(|edited| edited == path);
+            let gone = |path: &str| paths::is_inside(path, folder) && !is_edited(path);
             panel.tabs.close_where(|tab| match tab {
                 PanelTab::File(path) => gone(path),
                 _ => false,
             });
             panel.files.retain(|path, _| !gone(path));
+
+            let shows_edited = |tab: &mut FilesTab| {
+                let file = tab.preview.as_ref();
+                file.is_some_and(|file| is_edited(&file.path()))
+            };
+            for tab in panel.files_tabs.extract_if(.., shows_edited) {
+                let Some(file) = tab.preview else { continue };
+                let path = file.path().to_string();
+                let alone = PanelTab::File(path.clone());
+                panel.tabs.replace(&PanelTab::Files(tab.id), alone);
+                // One text whichever tab it is typed in, so the one already there will do.
+                panel.files.entry(path).or_insert(file);
+            }
         }
         cx.notify();
     }
