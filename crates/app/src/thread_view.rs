@@ -565,6 +565,7 @@ impl ThreadView {
 
     /// The thread whose new subagent the empty conversation on screen
     /// starts, if it starts one.
+    #[cfg(test)]
     pub fn subagent_draft_parent(&self) -> Option<&ThreadId> {
         match (&self.open, &self.draft) {
             (None, Some(NewThread::Subagent { parent, .. })) => Some(parent),

@@ -18,17 +18,7 @@ impl Workspace {
     /// in a project, or the new subagent of a thread, which starts as a new
     /// thread in the thread's project would.
     pub(super) fn current_settings(&self, target: &Target) -> Option<Settings> {
-        match target {
-            Target::Thread(id) => self.state.settings_of(id),
-            Target::Draft(project) => self.state.settings_of_new(project, self.state.chosen()?),
-            Target::NewSubagent(parent) => {
-                let mut threads = self.shell().threads.iter();
-                let project = &threads.find(|thread| &thread.id == parent)?.project_id;
-                let chosen = self.subagent_overrides.get(parent).cloned();
-                self.state
-                    .settings_of_new(project, &chosen.unwrap_or_default())
-            }
-        }
+        self.state.settings_for(target)
     }
 
     /// Has `target` go on with `setting`, as the user picked it.
@@ -45,12 +35,8 @@ impl Workspace {
                 self.take(Input::At(self.state.place(), Ask::StartOn(setting)), cx);
             }
             Target::NewSubagent(parent) => {
-                self.forget_failure(cx);
-                self.subagent_overrides
-                    .entry(parent)
-                    .or_default()
-                    .set(setting);
-                cx.notify();
+                let set = SubagentChange::Set { parent, setting };
+                self.take(Input::Subagents(set), cx);
             }
             Target::Thread(thread) => self.take(Input::Set { thread, setting }, cx),
         }
@@ -72,7 +58,7 @@ impl Workspace {
                 (None, Some(thread)) => Some(Target::Thread(thread)),
                 (None, None) => None,
             },
-            Pane::Beside => self.beside_target.clone(),
+            Pane::Beside => self.state.beside_target(),
         }
     }
 
@@ -84,7 +70,7 @@ impl Workspace {
                 Some((self.settings_target()?, controls))
             }
             Pane::Beside => {
-                let (_, target, controls) = self.stage.pickers.beside.as_ref()?;
+                let (_, target, controls) = self.shown.beside_controls.as_ref()?;
                 Some((target.clone(), controls))
             }
         }

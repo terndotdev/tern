@@ -81,27 +81,18 @@ impl Workspace {
         picker.update(cx, |picker, cx| picker.show(shown, cx));
     }
 
-    /// Does so for the composer beside it, if they show something else by now.
-    pub(super) fn show_beside_controls(&mut self, cx: &mut Context<Self>) {
-        let shown = self.beside_target.clone().map(|target| {
-            let settings = self.current_settings(&target);
-            let is_new = match target {
-                Target::Draft(_) | Target::NewSubagent(_) => true,
-                Target::Thread(_) => false,
-            };
-            let controls = self.state.controls_of(settings.as_ref(), is_new);
-            (self.state.place(), target, controls)
-        });
-        if shown == self.stage.pickers.beside {
-            return;
-        }
-        let given = shown.as_ref().map(|(_, target, controls)| {
+    /// Does so for the composer beside it, whose controls change `target`.
+    pub(super) fn show_beside_controls(
+        &self,
+        shown: Option<(&Target, &Controls)>,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = shown.map(|(target, controls)| {
             let asks = self.model_asks(target.clone(), false, cx);
             (controls.model.clone(), asks)
         });
         let picker = &self.stage.pickers.beside_model;
-        picker.update(cx, |picker, cx| picker.show(given, cx));
-        self.stage.pickers.beside = shown;
+        picker.update(cx, |picker, cx| picker.show(shown, cx));
     }
 
     /// Opens or closes the model picker.

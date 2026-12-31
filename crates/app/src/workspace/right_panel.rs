@@ -161,8 +161,7 @@ impl Workspace {
                 return;
             }
             // The conversation beside moves to the tab that shows next.
-            PanelTab::Subagent(_) => {}
-            PanelTab::NewSubagent => self.close_new_subagent_tab(),
+            PanelTab::Subagent(_) | PanelTab::NewSubagent => {}
             // The state writes its last edits as it closes.
             PanelTab::File(_) | PanelTab::Files(_) => {}
             // Dropping the tab takes its page off the window and frees it.
@@ -199,7 +198,6 @@ impl Workspace {
         }
         self.change_tabs(slot, TabChange::Close(tab.clone()), cx);
         self.let_go_of_unused(cx);
-        self.sync_beside_view(cx);
         cx.notify();
     }
 
@@ -627,7 +625,6 @@ impl Workspace {
 
     fn turn_to_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
         self.change_tabs(self.panel().slot(), TabChange::Turned(tab), cx);
-        self.sync_beside_view(cx);
         cx.notify();
     }
 

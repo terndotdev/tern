@@ -62,6 +62,8 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::PanelCame(_)
         | Effect::PanelTaken { .. }
         | Effect::TreesMoved
+        | Effect::BesideMoved
+        | Effect::SubagentNotStarted { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue
@@ -91,6 +93,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::FollowBeside { .. }
         | Request::Limits { .. }
         | Request::Accounts(_)
         | Request::ClaudeSetup { .. }
@@ -128,6 +131,7 @@ impl Window {
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
+                | Request::FollowBeside { .. }
                 | Request::Limits { .. }
                 | Request::Accounts(_)
                 | Request::ClaudeSetup { .. }

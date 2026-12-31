@@ -143,6 +143,8 @@ struct Followed {
     setup: Vec<String>,
     /// The thread of the main conversation, whose items it streams.
     conversation: Option<ThreadId>,
+    /// The thread of the one beside it.
+    beside: Option<ThreadId>,
 }
 
 impl Server {
@@ -172,6 +174,7 @@ impl Server {
             followed: Followed {
                 setup: Vec::new(),
                 conversation: None,
+                beside: None,
             },
             connected: None,
         }
@@ -491,12 +494,17 @@ impl Server {
 
     /// Has it send from now on what the window calls for while it is on screen, where
     /// that differs from what it was asked last: the setup of its provider instances, and
-    /// the items of `thread`, that of the main conversation.
+    /// the items of `thread`, that of the main conversation, and of the one `beside` it.
     ///
-    /// A connection that comes back calls for neither. The backend has them sent anew
-    /// before it says that it is connected, and asking for the thread once more would cut
+    /// A connection that comes back calls for none of it. The backend has it sent anew
+    /// before it says that it is connected, and asking for a thread once more would cut
     /// its stream off and start another.
-    pub(super) fn follow(&mut self, thread: Option<&ThreadId>, out: &mut Out) {
+    pub(super) fn follow(
+        &mut self,
+        thread: Option<&ThreadId>,
+        beside: Option<&ThreadId>,
+        out: &mut Out,
+    ) {
         let server = self.id;
         let instances = self.config().map_or_else(Vec::new, |config| {
             setup::set_up_by_server(&config.providers, &config.settings.provider_instances)
@@ -504,6 +512,7 @@ impl Server {
         let Followed {
             setup,
             conversation,
+            beside: aside,
         } = &mut self.followed;
         if *setup != instances {
             setup.clone_from(&instances);
@@ -515,6 +524,11 @@ impl Server {
             let thread = conversation.clone();
             out.requests
                 .push(Request::FollowConversation { server, thread });
+        }
+        if aside.as_ref() != beside {
+            *aside = beside.cloned();
+            let thread = aside.clone();
+            out.requests.push(Request::FollowBeside { server, thread });
         }
     }
 

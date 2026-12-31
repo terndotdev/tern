@@ -81,7 +81,8 @@ impl Workspace {
                 text,
             } => {
                 // One that cannot start goes on, to say why.
-                let Ok(start) = self.subagent_start(parent, command.clone(), text, cx) else {
+                let start = self.state.subagent_start(parent, command.clone(), text);
+                let Ok(start) = start else {
                     return false;
                 };
                 let Command::SubagentStart {
@@ -118,7 +119,11 @@ impl Workspace {
             parent, command, ..
         } = event
         {
-            self.note_starting_subagent(parent, command);
+            let held = SubagentChange::Held {
+                parent: parent.clone(),
+                command: command.clone(),
+            };
+            self.take(Input::Subagents(held), cx);
         }
         let hold = ClaudeSetupChange::Hold {
             server: server.clone(),

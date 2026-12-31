@@ -59,7 +59,7 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, Ask, Failure, Input, Launch, Link, OpeningFile, PanelChange, Picker, PlaceId,
-    ProjectMoved, SaveChange, ServerId, State,
+    ProjectMoved, SaveChange, ServerId, State, SubagentChange, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -278,14 +278,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// What the controls of the conversation beside the thread change: the
-    /// subagent it shows, or the new one it starts.
-    beside_target: Option<Target>,
-    /// The model and modes picked for the new subagent each thread's panel
-    /// starts, by the thread.
-    subagent_overrides: std::collections::HashMap<ThreadId, new_thread::Overrides>,
-    /// The subagents the user started that the shell does not list yet.
-    starting_subagents: Vec<new_subagent::Starting>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
     /// The settings, while they show in place of the sidebar and the thread.
@@ -559,7 +551,6 @@ impl Workspace {
                     branches,
                     model,
                     beside_model,
-                    beside: None,
                     step_agent,
                     step: None,
                     mode_focus: cx.focus_handle(),
@@ -583,9 +574,6 @@ impl Workspace {
                 limits::watch_google_sign_in(cx),
             ]),
             picked: Selection::default(),
-            beside_target: None,
-            subagent_overrides: std::collections::HashMap::new(),
-            starting_subagents: Vec::new(),
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
             search,
@@ -774,7 +762,14 @@ impl Workspace {
                 parent,
                 command,
                 text,
-            } => this.start_new_subagent(parent, command, text, cx),
+            } => {
+                let start = SubagentChange::Start {
+                    parent: parent.clone(),
+                    command: command.clone(),
+                    text: text.clone(),
+                };
+                this.take(Input::Subagents(start), cx);
+            }
             ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
             ThreadViewEvent::Answer(command, attached) => {
                 if let Some(backend) = this.backend() {
@@ -1464,7 +1459,6 @@ impl Render for Workspace {
         self.leave_hidden_sidebar(window, cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
-        self.follow_beside_tab(cx);
         self.follow_performance(cx);
         if show_workspace {
             self.restore_terminal_drawer(cx);
@@ -1925,16 +1919,6 @@ fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
 enum Pane {
     Main,
     Beside,
-}
-
-/// What a composer's pickers change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    Thread(ThreadId),
-    /// The new thread about to start in this project.
-    Draft(ProjectId),
-    /// The new subagent about to start from this thread.
-    NewSubagent(ThreadId),
 }
 
 /// `content` in the column the composer is in, as far in from the
