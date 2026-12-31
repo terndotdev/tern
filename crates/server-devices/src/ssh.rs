@@ -649,5 +649,5 @@ fn result_line<T: serde::de::DeserializeOwned>(output: &str) -> Option<T> {
     .ok()
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

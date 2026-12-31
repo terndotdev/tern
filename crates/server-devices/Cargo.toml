@@ -46,6 +46,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+tern-server-paths = { workspace = true, features = ["testing"] }
+tern-server-stand-ins.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

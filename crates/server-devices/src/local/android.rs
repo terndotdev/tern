@@ -76,7 +76,7 @@ impl AndroidSdk {
             for dir in std::env::split_paths(search).filter(|dir| !dir.as_os_str().is_empty()) {
                 let adb = processes.cwd.join(dir).join(adb_name());
                 if executable(&adb) {
-                    let real = adb.canonicalize().unwrap_or(adb);
+                    let real = tern_server_paths::canonicalize(&adb).unwrap_or(adb);
                     if let Some(root) = real.parent().and_then(Path::parent) {
                         let sdk = Self::at(root.to_owned());
                         if sdk.adb || sdk.emulator {
@@ -636,5 +636,5 @@ fn unsupported(operation: &str) -> Value {
     json!({ "_tag": "DeviceActionUnavailableError", "operation": operation, "platform": "android", "reason": "unsupported" })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

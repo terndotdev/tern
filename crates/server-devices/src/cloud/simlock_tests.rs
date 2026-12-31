@@ -1,5 +1,6 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
+
+use tern_server_paths::access;
 
 use super::*;
 use crate::cloud::fake::{Fake, json_response};
@@ -11,9 +12,9 @@ fn fake_cli(base: &Path) -> std::io::Result<(Processes, Cli)> {
     std::fs::create_dir_all(install.join("node_modules/agent-device/bin"))?;
     std::fs::write(install.join(".install-complete"), AGENT_VERSION)?;
     std::fs::write(entry, "")?;
-    let node = base.join("fake-node");
-    std::fs::write(
-        &node,
+    let node = tern_server_stand_ins::write(
+        base,
+        "fake-node",
         r#"#!/bin/sh
 shift
 command="$1"
@@ -34,7 +35,7 @@ done
 [ -f "$config" ] || exit 5
 case "$command" in
     open)
-        dir="${config%/*}/remote-connections"
+        dir="$(dirname "$config")/remote-connections"
         mkdir -p "$dir"
         echo '{"leaseId":"active-lease"}' > "$dir/$session.json"
         ;;
@@ -42,7 +43,6 @@ case "$command" in
 esac
 "#,
     )?;
-    std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700))?;
     let mut processes = Processes::new(base);
     processes
         .env
@@ -118,8 +118,8 @@ async fn simlock_opens_a_shared_lease_through_the_cli_and_routes_only_live_lease
     let log = std::fs::read_to_string(temp.path().join("cli.log")).unwrap();
     assert!(log.contains("open --platform android --device My Pixel --physical --os 15"));
     assert!(!log.contains("test-gateway-token"));
-    let stat = std::fs::metadata(&lease.config_path).unwrap();
-    assert_eq!(stat.permissions().mode() & 0o777, 0o600);
+    let config = access::open(&lease.config_path).unwrap();
+    assert!(access::is_private(&config).unwrap());
     assert_eq!(host.screenshot(&lease.device).await.unwrap(), "fake image");
     assert!(host.agent_binding(&id).await.unwrap().is_some());
     let stream = host

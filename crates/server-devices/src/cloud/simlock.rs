@@ -211,7 +211,7 @@ impl SimlockHost {
             .write(&config_path, Some(dir.path()))
             .map_err(|_| error())?;
         let install_dir = workspace
-            .and_then(|path| Path::new(path).canonicalize().ok())
+            .and_then(|path| tern_server_paths::canonicalize(path).ok())
             .filter(|path| path.is_dir())
             .unwrap_or_else(|| dir.path().to_owned());
         let mut lease = Lease {
@@ -718,6 +718,6 @@ fn catalog_device(platform: DevicePlatform, model: &str, runtime: &str, physical
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "simlock_tests.rs"]
 mod tests;

@@ -55,6 +55,15 @@ fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
+/// Whether process `pid` has ended. One that may not be asked counts as running.
+pub(crate) fn gone(pid: u32) -> bool {
+    match open(pid, PROCESS_SYNCHRONIZE) {
+        // SAFETY: this zero-time wait only checks the open process.
+        Ok(process) => unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 },
+        Err(error) => error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
+    }
+}
+
 pub(super) async fn reap(record: &Record) {
     let (Some(owner), Some(created)) = (record.owner, record.started) else {
         return;
@@ -62,16 +71,9 @@ pub(super) async fn reap(record: &Record) {
     if owner == 0 || record.pid == 0 || record.pid == std::process::id() || record.port == 0 {
         return;
     }
-    // A running or inaccessible owner might still be using its hub.
-    match open(owner, PROCESS_SYNCHRONIZE) {
-        Ok(owner) => {
-            // SAFETY: this zero-time wait only checks the open process.
-            if unsafe { WaitForSingleObject(owner.as_raw_handle(), 0) } != WAIT_OBJECT_0 {
-                return;
-            }
-        }
-        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {}
-        Err(_) => return,
+    // The owner might still be using its hub.
+    if !gone(owner) {
+        return;
     }
     let Ok(process) = open(record.pid, PROCESS_TERMINATE) else {
         return;

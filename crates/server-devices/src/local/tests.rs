@@ -1,9 +1,8 @@
 use std::ffi::OsStr;
-use std::fs::{self, File, FileTimes};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty};
@@ -14,6 +13,7 @@ use tern_server_store::settings::Settings;
 use tern_server_wire::Answer;
 
 use super::{AndroidSdk, LocalHost, Processes};
+use crate::process::stand_in;
 use crate::{DeviceHost, DeviceService, DeviceTool, PATIENCE, Request};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
@@ -55,12 +55,15 @@ const FAKE_HUB: &str = r#"
 import http.server
 import json
 import os
+import socketserver
 import sys
 import threading
 
 args = sys.argv[1:]
-assert "--require-token" in args and "--platform" in args
-assert args[args.index("--platform") + 1] == "android"
+assert "--require-token" in args
+# Only a Mac has the hub look for Apple's simulators too.
+platform = args[args.index("--platform") + 1] if "--platform" in args else None
+assert platform == (None if sys.platform == "darwin" else "android")
 assert args[args.index("--host") + 1] == "127.0.0.1"
 assert os.environ["EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS"] == "-camera-front emulated -camera-back emulated"
 assert os.path.isdir(os.environ["EXPO_DEVICE_HUB_STATE_DIR"])
@@ -112,7 +115,11 @@ class Hub(http.server.BaseHTTPRequestHandler):
         else:
             self.reply(b"missing", 404)
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Hub)
+class Server(http.server.ThreadingHTTPServer):
+    # The usual one looks up the name of this address first, which can take a Mac many seconds.
+    server_bind = socketserver.TCPServer.server_bind
+
+server = Server(("127.0.0.1", port), Hub)
 print("http://127.0.0.1:%d/?token=%s" % (port, token), flush=True)
 server.serve_forever()
 "#;
@@ -134,24 +141,30 @@ impl Fixture {
         let log = base.join("commands");
         let mock = base.join("hub-fixture");
         fs::write(&mock, FAKE_HUB)?;
-        script(&sdk.join("platform-tools/adb"), ADB)?;
-        script(&sdk.join("emulator/emulator"), EMULATOR)?;
-        script(&bin.join("npm"), NPM)?;
-        script(
-            &bin.join("node"),
-            "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n",
-        )?;
-        script(
+        stand_in(&sdk.join("platform-tools/adb"), ADB)?;
+        stand_in(&sdk.join("emulator/emulator"), EMULATOR)?;
+        stand_in(&bin.join("npm"), NPM)?;
+        stand_in(
             &bin.join("ffmpeg"),
             "#!/bin/sh\nprintf ' V..... libx264 fake encoder\\n'\n",
         )?;
-        script(
+        stand_in(
             &bin.join("ps"),
             "#!/bin/sh\nprintf '%s\\n' \"${FAKE_PS:-fake process}\"\n",
         )?;
-        let mut processes = Processes::new(base);
-        processes.env.clear();
+        let mut processes = Processes::alone(base);
+        // The hub's program ends as Node does. On Windows a stand-in would outlive it, so Python
+        // itself is Node there. Elsewhere it is not: Node's folder goes before the others on
+        // `PATH`, and Python's holds the real `ps` and more.
+        let python = tern_server_stand_ins::python()?;
+        let node = if cfg!(windows) {
+            python
+        } else {
+            let script = format!("#!/bin/sh\nexec '{}' \"$@\"\n", python.display());
+            stand_in(&bin.join("node"), &script)?
+        };
         for (key, value) in [
+            ("TERN_NODE", node.as_os_str()),
             ("HOME", base.as_os_str()),
             ("ANDROID_HOME", sdk.as_os_str()),
             ("PATH", bin.as_os_str()),
@@ -159,6 +172,14 @@ impl Fixture {
             ("FAKE_LOG", log.as_os_str()),
         ] {
             processes.env.insert(key.into(), value.to_owned());
+        }
+        let (_, tools) = processes.node_and_tools_path();
+        for name in ["npm", "ps", "ffmpeg"] {
+            let found = tools.find(OsStr::new(name));
+            if found.as_deref().and_then(Path::parent) != Some(&*bin) {
+                let what = format!("The test would run a {name} that is no stand-in: {found:?}");
+                return Err(std::io::Error::other(what));
+            }
         }
         Ok(Self {
             scratch,
@@ -188,15 +209,6 @@ impl Fixture {
     }
 }
 
-fn script(path: &Path, text: &str) -> std::io::Result<()> {
-    fs::create_dir_all(
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
-    )?;
-    fs::write(path, text)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-}
-
 async fn rpc(service: &Arc<DeviceService>, method: &str, payload: Value) -> Result<Value, Answer> {
     let request = Request::decode(method, Some(payload))?;
     match service.call(request, None).await {
@@ -206,7 +218,7 @@ async fn rpc(service: &Arc<DeviceService>, method: &str, payload: Value) -> Resu
 }
 
 #[test]
-fn sdk_prefers_a_working_explicit_root_and_resolves_adb_symlinks_on_path() {
+fn sdk_prefers_an_explicit_root_and_needs_only_its_adb() {
     let mut fixture = Fixture::new().unwrap();
     fixture.processes.env.insert(
         "ANDROID_HOME".into(),
@@ -215,25 +227,42 @@ fn sdk_prefers_a_working_explicit_root_and_resolves_adb_symlinks_on_path() {
     let sdk = AndroidSdk::discover(&fixture.processes);
     assert_eq!(sdk.root.as_deref(), Some(fixture.sdk.as_path()));
     assert!(sdk.adb && sdk.emulator);
+    let emulator = format!("emulator/emulator{}", std::env::consts::EXE_SUFFIX);
+    fs::remove_file(fixture.sdk.join(emulator)).unwrap();
+    let sdk = AndroidSdk::discover(&fixture.processes);
+    assert!(sdk.adb);
+    assert!(!sdk.emulator);
+    assert!(sdk.availability().available);
+}
+
+/// On Windows the SDK's tools got its folder as `\\?\C:\…`, which few programs take.
+#[test]
+fn sdk_is_found_by_its_adb_on_path() {
+    let mut fixture = Fixture::new().unwrap();
+    fixture.processes.env.remove(OsStr::new("ANDROID_HOME"));
+    let tools = fixture.sdk.join("platform-tools");
+    fixture.processes.env.insert("PATH".into(), tools.into());
+    assert_eq!(
+        AndroidSdk::discover(&fixture.processes).root,
+        Some(tern_server_paths::canonicalize(&fixture.sdk).unwrap())
+    );
+}
+
+#[test]
+fn sdk_is_found_behind_a_link_to_its_adb_on_path() {
+    let mut fixture = Fixture::new().unwrap();
     let missing = fixture.base().join("missing");
     fixture
         .processes
         .env
         .insert("ANDROID_HOME".into(), missing.into_os_string());
-    symlink(
-        fixture.sdk.join("platform-tools/adb"),
-        fixture.bin.join("adb"),
-    )
-    .unwrap();
+    let adb = format!("adb{}", std::env::consts::EXE_SUFFIX);
+    let target = fixture.sdk.join("platform-tools").join(&adb);
+    tern_server_paths::testing::link(&target, &fixture.bin.join(adb)).unwrap();
     assert_eq!(
-        AndroidSdk::discover(&fixture.processes).root.as_ref(),
-        Some(&fixture.sdk)
+        AndroidSdk::discover(&fixture.processes).root,
+        Some(tern_server_paths::canonicalize(&fixture.sdk).unwrap())
     );
-    fs::remove_file(fixture.sdk.join("emulator/emulator")).unwrap();
-    let sdk = AndroidSdk::discover(&fixture.processes);
-    assert!(sdk.adb);
-    assert!(!sdk.emulator);
-    assert!(sdk.availability().available);
 }
 
 #[tokio::test]
@@ -335,7 +364,47 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
 }
 
 #[tokio::test]
-async fn maintenance_keeps_active_and_previous_tools_and_redacts_package_manager_output() {
+async fn an_update_installs_a_tool_once_and_shows_nothing_the_package_manager_wrote() {
+    let fixture = Fixture::new().unwrap();
+    let host = fixture.host();
+    let (first, second) = tokio::join!(
+        host.update_tool(DeviceTool::Agent),
+        host.update_tool(DeviceTool::Agent),
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(
+        fs::read_to_string(&fixture.log).unwrap(),
+        "agent-device@0.21.41\n"
+    );
+
+    stand_in(
+        &fixture.bin.join("npm"),
+        "#!/bin/sh\nprintf fake-registry-secret >&2\nexit 19\n",
+    )
+    .unwrap();
+    let error = host.update_tool(DeviceTool::Hub).await.unwrap_err();
+    assert_eq!(error["exitCode"], 19);
+    assert!(!error.to_string().contains("fake-registry-secret"));
+    assert!(host.summary().agent_device_installed);
+    assert!(!host.summary().hub_installed);
+    let hub_dir = fixture.base().join("tools/expo-device-hub");
+    assert_eq!(hub_dir.read_dir().unwrap().count(), 0);
+    assert!(
+        fixture
+            .processes
+            .get("PATH")
+            .is_some_and(|path| path == OsStr::new(&fixture.bin))
+    );
+}
+
+// Not on Windows: it has no `ps` to say which versions are in use, so all of them stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_keeps_the_versions_in_use_and_the_previous_one() {
+    use std::fs::{File, FileTimes};
+    use std::time::SystemTime;
+
     let mut fixture = Fixture::new().unwrap();
     let root = fixture.base().join("tools/agent-device");
     for (version, age) in [("0.20.0", 1), ("0.20.1", 2), ("0.20.2", 3)] {
@@ -361,38 +430,32 @@ async fn maintenance_keeps_active_and_previous_tools_and_redacts_package_manager
         .into(),
     );
     let host = fixture.host();
-    let (first, second) = tokio::join!(
-        host.update_tool(DeviceTool::Agent),
-        host.update_tool(DeviceTool::Agent),
-    );
-    first.unwrap();
-    second.unwrap();
-    assert_eq!(
-        fs::read_to_string(&fixture.log).unwrap(),
-        "agent-device@0.21.41\n"
-    );
+    host.update_tool(DeviceTool::Agent).await.unwrap();
     let versions = host.summary().tools.unwrap().agent;
     assert_eq!(versions.installed_versions, ["0.20.0", "0.20.2", "0.21.41"]);
     assert!(!root.join("0.20.1").exists());
+}
 
-    script(
-        &fixture.bin.join("npm"),
-        "#!/bin/sh\nprintf fake-registry-secret >&2\nexit 19\n",
+/// Every later install waited for the lock and failed.
+#[tokio::test]
+async fn the_lock_of_a_server_that_is_gone_stops_no_update() {
+    let fixture = Fixture::new().unwrap();
+    let mut gone = std::process::Command::new(tern_server_stand_ins::python().unwrap())
+        .args(["-c", ""])
+        .spawn()
+        .unwrap();
+    gone.wait().unwrap();
+    let lock = fixture.base().join("tools/.maintenance-lock");
+    fs::create_dir_all(&lock).unwrap();
+    fs::write(
+        lock.join("left.json"),
+        json!({ "pid": gone.id() }).to_string(),
     )
     .unwrap();
-    let error = host.update_tool(DeviceTool::Hub).await.unwrap_err();
-    assert_eq!(error["exitCode"], 19);
-    assert!(!error.to_string().contains("fake-registry-secret"));
+    let host = fixture.host();
+    host.update_tool(DeviceTool::Agent).await.unwrap();
     assert!(host.summary().agent_device_installed);
-    assert!(!host.summary().hub_installed);
-    let hub_dir = fixture.base().join("tools/expo-device-hub");
-    assert_eq!(hub_dir.read_dir().unwrap().count(), 0);
-    assert!(
-        fixture
-            .processes
-            .get("PATH")
-            .is_some_and(|path| path == OsStr::new(&fixture.bin))
-    );
+    assert!(!lock.exists());
 }
 
 #[tokio::test]
@@ -400,12 +463,12 @@ async fn process_runner_caps_output_and_wait_time() {
     use crate::hub::{HubCommands, ProcessLimits};
 
     let fixture = Fixture::new().unwrap();
-    script(
+    stand_in(
         &fixture.bin.join("output"),
         "#!/bin/sh\nprintf too-much-output\n",
     )
     .unwrap();
-    script(&fixture.bin.join("slow"), "#!/bin/sh\n/bin/sleep 30\n").unwrap();
+    stand_in(&fixture.bin.join("slow"), "#!/bin/sh\n/bin/sleep 30\n").unwrap();
     let output = fixture
         .processes
         .run(
@@ -491,8 +554,11 @@ sys.exit(1)
     .unwrap();
     let worker = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0; 12];
-        socket.read_exact(&mut request).await.unwrap();
+        // All of it: Windows drops an answer whose connection closes with some left to read.
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
         assert!(request.starts_with(b"GET /health "));
         socket
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")

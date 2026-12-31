@@ -34,6 +34,17 @@ impl Processes {
         }
     }
 
+    /// Programs that get nothing of the environment the tests run in, apart from what Windows
+    /// needs to start one.
+    #[cfg(test)]
+    pub fn alone(cwd: &Path) -> Self {
+        let mut processes = Self::new(cwd);
+        processes
+            .env
+            .retain(|name, _| name.eq_ignore_ascii_case("SystemRoot"));
+        processes
+    }
+
     pub fn get(&self, name: &str) -> Option<&OsStr> {
         self.env.get(OsStr::new(name)).map(OsString::as_os_str)
     }
@@ -226,6 +237,18 @@ async fn read(source: impl AsyncRead + Unpin, limit: usize) -> io::Result<String
         return Err(io::Error::other("device command output exceeded its limit"));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Writes a stand-in for the program at `path`, whose file has `.exe` after it on Windows, and
+/// returns the file.
+#[cfg(test)]
+pub(super) fn stand_in(path: &Path, script: &str) -> io::Result<PathBuf> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
+    else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    std::fs::create_dir_all(folder)?;
+    tern_server_stand_ins::write(folder, name, script)
 }
 
 #[cfg(unix)]

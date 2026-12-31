@@ -137,10 +137,8 @@ impl HubCommands for Simctl {
 
 /// The two ways a Mac's commands run, on this machine and through SSH, each with an `xcrun` that
 /// prints [`simctl_list`]. The fake `ssh` runs the remote command line here.
-#[cfg(unix)]
 fn macs(home: &std::path::Path) -> [(&'static str, Arc<dyn HubCommands>); 2] {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use crate::process::Processes;
     use crate::ssh::command::{Config, Ssh};
@@ -161,24 +159,13 @@ fn macs(home: &std::path::Path) -> [(&'static str, Arc<dyn HubCommands>); 2] {
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec /bin/sh -c \"$*\"\n",
         ),
     ] {
-        // Copied by a process of its own: a process that another test starts while this one has
-        // the script open for writing would keep it open, and running it would fail.
-        let source = home.join(name);
-        let path = bin.join(name);
-        fs::write(&source, script).unwrap();
-        let copied = std::process::Command::new("/bin/cp")
-            .args([&source, &path])
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        tern_server_stand_ins::write(&bin, name, script).unwrap();
     }
-    let mut processes = Processes::new(home);
-    processes.env.clear();
+    let mut processes = Processes::alone(home);
     processes.env.insert("HOME".into(), home.into());
     processes.env.insert(
         "PATH".into(),
-        format!("{}:/usr/bin:/bin", bin.display()).into(),
+        std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap(),
     );
     let config = Config {
         id: "remote".into(),
@@ -198,7 +185,6 @@ fn macs(home: &std::path::Path) -> [(&'static str, Arc<dyn HubCommands>); 2] {
 
 /// After Xcode installed a new iOS runtime, its simulators were missing from the device list
 /// until each had been started once outside tern: the hub lists only those that were used.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_simulator_that_was_never_used_is_listed_and_starts_on_this_mac_and_over_ssh() {
     let home = tempfile::tempdir().unwrap();

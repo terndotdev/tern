@@ -470,10 +470,10 @@ fn write_launcher(dir: &Path, node: &Path, entry: &Path, args: &[OsString]) -> i
         include_str!("agent/launcher.mjs")
     );
     private_write(&launcher, source.as_bytes())?;
-    let launcher = utf8(&launcher)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let launcher = utf8(&launcher)?;
         let path = dir.join("agent-device");
         let quote = |value: &str| format!("'{}'", value.replace('\'', "'\"'\"'"));
         let script = format!(
@@ -488,96 +488,149 @@ fn write_launcher(dir: &Path, node: &Path, entry: &Path, args: &[OsString]) -> i
     #[cfg(windows)]
     {
         let path = dir.join("agent-device.cmd");
-        let node = node.replace('%', "%%");
-        let launcher = launcher.replace('%', "%%");
-        let script = format!(
-            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\"{node}\" \"{launcher}\" %*\r\n"
-        );
+        let node = node_for_command_file(dir, &node)?;
+        // Only inside a call is `%~dp0` the file's folder when `cmd` found the file on `PATH`.
+        let script = [
+            "@echo off",
+            "setlocal DisableDelayedExpansion",
+            r#"set "ELECTRON_RUN_AS_NODE=1""#,
+            "call :folder",
+            &format!(r#""{node}" "%TERN_LAUNCHER_FOLDER%agent-device-launcher.mjs" %*"#),
+            "exit /b %errorlevel%",
+            ":folder",
+            r#"set "TERN_LAUNCHER_FOLDER=%~dp0""#,
+            "exit /b",
+            "",
+        ]
+        .join("\r\n");
         private_write(&path, script.as_bytes())?;
         Ok(path)
     }
 }
 
-#[cfg(all(test, unix))]
+/// What the command file at `dir` starts Node by.
+///
+/// `cmd` reads a command file in the code page of its console, which is seldom UTF-8, and would
+/// misread a path with letters outside ASCII, such as in a user's name. So such a Node is reached
+/// through a link beside the file. The console's code page stays as it is: other programs in the
+/// console, such as a second launcher, use it at the same time.
+#[cfg(windows)]
+fn node_for_command_file(dir: &Path, node: &str) -> io::Result<String> {
+    use tern_server_paths::links;
+
+    if node.is_ascii() {
+        return Ok(node.replace('%', "%%"));
+    }
+    let node = Path::new(node);
+    let (Some(folder), Some(name)) = (node.parent(), node.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let link = dir.join("node");
+    if !links::leads_to(&link, folder)? {
+        match links::remove(&link) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => links::make_folder(folder, &link)?,
+        }
+    }
+    Ok(format!(
+        r"%TERN_LAUNCHER_FOLDER%node\{}",
+        name.to_string_lossy().replace('%', "%%")
+    ))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    #[tokio::test]
-    async fn bound_launcher_has_private_credentials_and_a_stable_thread_session() {
-        let temp = tempfile::Builder::new()
-            .prefix("agent's fixture")
-            .tempdir()
-            .unwrap();
-        let claim = Session {
+    fn claim(platform: crate::DevicePlatform, id: &str) -> Session {
+        Session {
             thread_id: "thread".into(),
             host_id: "local".into(),
-            device_id: "emulator-5554".into(),
-            platform: crate::DevicePlatform::Android,
+            device_id: id.into(),
+            platform,
             opened_at: String::new(),
-        };
+        }
+    }
+
+    fn write(state_dir: &Path, node: &Path, claim: &Session) -> AgentTarget {
         let endpoint = Endpoint::new("http://127.0.0.1:5000", "fake-private-token", false).unwrap();
-        let target = TargetFiles::new(temp.path(), &claim)
+        TargetFiles::new(state_dir, claim)
             .write(
-                Path::new("/bin/sh"),
+                node,
                 Path::new("/fake/agent-device.mjs"),
                 Binding::host(endpoint, claim.device_id.clone()),
             )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_bound_launcher_holds_no_token_and_passes_its_arguments_on() {
+        // What a shell could take for its own, and letters outside ASCII, as in a user's name.
+        let temp = tempfile::Builder::new()
+            .prefix("agent's 50% 기기 ")
+            .tempdir()
             .unwrap();
+        let claim = claim(crate::DevicePlatform::Android, "emulator-5554");
+        let python = tern_server_stand_ins::python().unwrap();
+        let bin = temp.path().join("노드 50%");
+        tern_server_paths::testing::link(python.parent().unwrap(), &bin).unwrap();
+        let node = bin.join(python.file_name().unwrap());
+        let target = write(temp.path(), &node, &claim);
         assert_eq!(target.session, session_key(&claim));
-        let config = Path::new(&target.args[1]);
-        let credentials = std::fs::read_to_string(config).unwrap();
+        let credentials = std::fs::read_to_string(&target.args[1]).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&credentials).unwrap()["daemonAuthToken"],
             "fake-private-token"
         );
-        assert_eq!(
-            std::fs::metadata(config).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
         let script = target.launcher.with_file_name("agent-device-launcher.mjs");
         let source = std::fs::read_to_string(&script).unwrap();
-        assert!(
-            bound_args(&source)
-                .unwrap()
-                .ends_with(r#""--platform","android","--serial","emulator-5554"]"#)
-        );
         assert!(!source.contains("fake-private-token"));
-        assert_eq!(
-            std::fs::metadata(&target.launcher)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
-        // Exercise the shell wrapper without running a newly written executable fixture.
+
+        // The launcher starts what is in the script's place with the Python in Node's.
         std::fs::write(
             &script,
-            r#"#!/bin/sh
-printf '%s\n' "$0" "$@"
-"#,
+            "import sys\nsys.stdout.reconfigure(encoding='utf-8')\nprint(*sys.argv, sep='\\n')\n",
         )
         .unwrap();
+        let limits = ProcessLimits {
+            timeout: crate::PATIENCE,
+            max_output_bytes: 64 * 1024,
+        };
         let result = Processes::new(temp.path())
             .capture(
-                OsStr::new("/bin/sh"),
-                &[
-                    target.launcher.as_os_str(),
-                    OsStr::new("argument with spaces"),
-                ],
-                ProcessLimits {
-                    timeout: crate::PATIENCE,
-                    max_output_bytes: 64 * 1024,
-                },
+                target.launcher.as_os_str(),
+                &[OsStr::new("argument with spaces")],
+                limits,
             )
             .await
             .unwrap();
         assert_eq!(result.code, 0, "{}", result.stderr);
+        // As paths: Windows takes both separators.
         assert_eq!(
-            result.stdout.lines().collect::<Vec<_>>(),
-            [script.to_str().unwrap(), "argument with spaces"]
+            result.stdout.lines().map(Path::new).collect::<Vec<_>>(),
+            [&*script, Path::new("argument with spaces")]
         );
+
+        // What a launcher links to stays when it goes.
+        write(temp.path(), &python, &claim);
+        write(temp.path(), &node, &claim);
+        prune_launchers(temp.path());
+        assert!(!target.launcher.exists());
+        assert!(node.is_file());
+    }
+
+    // Not on Windows: a file has no mode there.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_and_its_credentials_are_the_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let claim = claim(crate::DevicePlatform::Android, "emulator-5554");
+        let target = write(temp.path(), Path::new("/bin/sh"), &claim);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(Path::new(&target.args[1])), 0o600);
+        assert_eq!(mode(&target.launcher), 0o700);
     }
 
     /// The launcher's own `const bound = [...]` line, apart from the flags the script refuses.
@@ -605,22 +658,7 @@ printf '%s\n' "$0" "$@"
                 r#""--platform","ios","--udid","SIM-1"]"#,
             ),
         ] {
-            let claim = Session {
-                thread_id: "thread".into(),
-                host_id: "local".into(),
-                device_id: id.into(),
-                platform,
-                opened_at: String::new(),
-            };
-            let endpoint =
-                Endpoint::new("http://127.0.0.1:5000", "fake-private-token", false).unwrap();
-            let target = TargetFiles::new(temp.path(), &claim)
-                .write(
-                    Path::new("/bin/sh"),
-                    Path::new("/fake/agent-device.mjs"),
-                    Binding::host(endpoint, id.into()),
-                )
-                .unwrap();
+            let target = write(temp.path(), Path::new("/bin/sh"), &claim(platform, id));
             let script = target.launcher.with_file_name("agent-device-launcher.mjs");
             let source = std::fs::read_to_string(script).unwrap();
             assert!(bound_args(&source).unwrap().ends_with(expected), "{source}");

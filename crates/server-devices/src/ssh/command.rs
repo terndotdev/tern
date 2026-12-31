@@ -389,6 +389,7 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
     None
 }
 
+// Not on Windows: the shell of a Mac or a Linux computer runs this script, never this computer's.
 #[cfg(all(test, unix))]
 mod tests {
     use std::ffi::OsStr;
