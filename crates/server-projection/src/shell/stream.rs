@@ -296,11 +296,13 @@ impl Follow {
         }
     }
 
-    /// The items of the next page of events, and whether a full page leaves more to read.
+    /// The items of the next page of events, read at `now`, and whether a full page leaves more
+    /// to read. A thread is left out while it is as it was sent a moment before `now` ([`Skip`]).
     pub fn next(
         &mut self,
         snapshot: &Snapshot<'_>,
         enrichment: &Enrichment,
+        now: Instant,
     ) -> rusqlite::Result<Read<(Vec<Value>, bool)>> {
         let page = events::read(snapshot, self.cursor, i64::MAX)?;
         let Some(last) = page.last() else {
@@ -317,7 +319,6 @@ impl Follow {
             Err(why) => return Ok(Err(why)),
         };
         self.cursor = cursor;
-        let now = Instant::now();
         let items = items
             .into_iter()
             .filter(|item| self.skip.keep(item, now))
@@ -439,7 +440,8 @@ pub async fn run<F: Feed>(
             };
             let (store, enrichment) = (store.clone(), enrichment.clone());
             let result = tokio::task::spawn_blocking(move || {
-                let read = store.view(|snapshot| current.next(snapshot, &enrichment));
+                let read =
+                    store.view(|snapshot| current.next(snapshot, &enrichment, Instant::now()));
                 (current, read)
             })
             .await;

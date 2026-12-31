@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::fixture_db::{self, Fixture, Live, Reader};
 use rusqlite::Connection;
@@ -674,13 +674,14 @@ fn each_committed_event_updates_its_aggregate() -> Fixture<()> {
         panic!("Rust answers the snapshot");
     };
     let mut follow = stream::Follow::new(cursor, subagents);
-    let mut next = || {
+    let mut next = |now| {
         store
-            .view(|snapshot| follow.next(snapshot, &enrichment))
+            .view(|snapshot| follow.next(snapshot, &enrichment, now))
             .unwrap()
             .unwrap()
             .0
     };
+    let sent = Instant::now();
 
     let renamed = upstream.rename("t-active", "Renamed").unwrap();
     let archived = upstream
@@ -723,7 +724,7 @@ fn each_committed_event_updates_its_aggregate() -> Fixture<()> {
             serde_json::json!({ "lineage": { "relationshipToParent": "subagent" } }),
         )
         .unwrap();
-    let items = next();
+    let items = next(sent);
     let summary: Vec<(String, i64, String)> = items
         .iter()
         .map(|item| {
@@ -773,7 +774,7 @@ fn each_committed_event_updates_its_aggregate() -> Fixture<()> {
             serde_json::json!({}),
         )
         .unwrap();
-    assert_eq!(next(), Vec::<Value>::new());
+    assert_eq!(next(sent), Vec::<Value>::new());
     let card = upstream
         .event(
             "thread",
@@ -782,20 +783,22 @@ fn each_committed_event_updates_its_aggregate() -> Fixture<()> {
             serde_json::json!({ "type": "secret_request" }),
         )
         .unwrap();
-    assert_eq!(next()[0]["sequence"], card);
+    assert_eq!(next(sent)[0]["sequence"], card);
 
     // An event that changes nothing the shell shows is not sent again within five seconds.
-    upstream
-        .event(
-            "thread",
-            "t-active",
-            "thread.visit-recorded",
-            serde_json::json!({}),
-        )
-        .unwrap();
-    assert_eq!(next(), Vec::<Value>::new());
+    let visit = || {
+        let nothing = serde_json::json!({});
+        upstream.event("thread", "t-active", "thread.visit-recorded", nothing)
+    };
+    let sent_again = sent + Duration::from_secs(5);
+    visit().unwrap();
+    let just_before = sent_again - Duration::from_nanos(1);
+    assert_eq!(next(just_before), Vec::<Value>::new());
+    let unchanged = visit().unwrap();
+    assert_eq!(next(sent_again)[0]["sequence"], unchanged);
+    // A change is sent at once.
     let changed = upstream.rename("t-active", "Again").unwrap();
-    assert_eq!(next()[0]["sequence"], changed);
+    assert_eq!(next(sent_again)[0]["sequence"], changed);
     Ok(())
 }
 
@@ -942,8 +945,11 @@ impl stream::Link for Link {
     }
 }
 
+/// How long something the stream must send gets, which only stops a test that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 async fn sent(received: &mut tokio::sync::mpsc::UnboundedReceiver<Sent>) -> Fixture<Sent> {
-    tokio::time::timeout(Duration::from_secs(5), received.recv())
+    tokio::time::timeout(PATIENCE, received.recv())
         .await?
         .ok_or_else(|| "stream closed before sending".into())
 }
