@@ -272,22 +272,15 @@ mod tests {
         assert!(pick_primary_remote(&control, "").is_err());
     }
 
-    // The stand-in ssh is a shell script.
-    #[cfg(unix)]
     fn ssh_tools(dir: &std::path::Path, script: &str) -> Tools {
-        use std::os::unix::fs::PermissionsExt;
-        let ssh = dir.join("ssh");
-        std::fs::write(&ssh, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = format!("#!/bin/sh\n{script}\n");
         Tools {
             git: PathBuf::from("git"),
-            ssh,
+            ssh: tern_server_stand_ins::write(dir, "ssh", &script).unwrap(),
             env: vec![("HOME".into(), Some(dir.as_os_str().to_owned()))],
         }
     }
 
-    // The stand-in ssh is a shell script.
-    #[cfg(unix)]
     #[test]
     fn ssh_aliases_resolve_to_public_forges_only() {
         let dir = tempfile::tempdir().unwrap();

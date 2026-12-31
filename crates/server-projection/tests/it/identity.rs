@@ -8,18 +8,20 @@
 //! `ssh -G` output, so nothing reads the developer's configuration.
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
 use serde_json::Value;
+use tern_server_paths::testing::link;
 use tern_server_projection::identity::{self, Identity, Tools};
 
 const RECORDED: &str = include_str!("../fixtures/repository-identities.json");
 
 /// Why a case is Unsure in Rust even before any refine: its remotes are not ASCII.
 const NON_ASCII: &str = "Rust reads only ASCII remotes";
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,9 +69,7 @@ impl Scratch {
         }
         let gitconfig = base.join("gitconfig");
         std::fs::write(&gitconfig, "")?;
-        let ssh = base.join("ssh-fake");
-        std::fs::write(&ssh, FAKE_SSH)?;
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+        let ssh = tern_server_stand_ins::write(&base, "ssh-fake", FAKE_SSH)?;
         let set =
             |key: &str, value: &Path| (OsString::from(key), Some(value.as_os_str().to_owned()));
         let mut env = vec![
@@ -102,7 +102,7 @@ impl Scratch {
         })
     }
 
-    fn build(&self, case: &Case) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fn build(&self, case: &Case) -> Result<PathBuf, Error> {
         let dir = self.cases.join(&case.name);
         std::fs::create_dir_all(&dir)?;
         let ssh_dir = self.cases.parent().ok_or("missing parent")?.join("ssh");
@@ -137,17 +137,18 @@ impl Scratch {
                 }
                 Step::Mkdir(path) => std::fs::create_dir_all(dir.join(path))?,
                 Step::Symlink(target, path) => {
-                    std::os::unix::fs::symlink(target, dir.join(path))?;
+                    link(&dir.join(target), &dir.join(path))?;
                 }
             }
         }
         Ok(dir.join(case.cwd.as_deref().unwrap_or("repo")))
     }
 
-    /// The recorded JSON with this scratch folder in place of `<root>`.
-    fn expected(&self, recorded: &Value) -> Result<String, Box<dyn std::error::Error>> {
+    /// The recorded JSON with this scratch folder in place of `<root>`, as Git writes it.
+    fn expected(&self, recorded: &Value) -> Result<String, Error> {
         let root = self.cases.to_str().ok_or("non-UTF-8 scratch path")?;
-        Ok(serde_json::to_string(recorded)?.replace("<root>", root))
+        let root = root.replace(std::path::MAIN_SEPARATOR, "/");
+        Ok(serde_json::to_string(recorded)?.replace("<root>", &root))
     }
 }
 
@@ -164,12 +165,30 @@ fn identities_match_upstreams_byte_for_byte() {
     let cases: Vec<Case> = serde_json::from_str(RECORDED).unwrap();
     assert!(cases.len() >= 30, "only {} cases", cases.len());
 
-    let scratch = Scratch::new().unwrap();
+    // Each case waits on several programs in turn, so a few go side by side.
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let parts: Vec<_> = cases
+            .chunks(cases.len().div_ceil(8))
+            .map(|part| scope.spawn(|| differences(part)))
+            .collect();
+        let each = parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap().unwrap());
+        each.collect()
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Where Rust's identities of `cases` are not what upstream's were.
+fn differences(cases: &[Case]) -> Result<Vec<String>, Error> {
+    let scratch = Scratch::new()?;
     let mut failures = Vec::new();
-    let (mut found, mut unsure, mut null) = (0, 0, 0);
-    for case in &cases {
-        let cwd = scratch.build(case).unwrap();
-        let root = identity::root(&scratch.tools, cwd.to_str().unwrap());
+    for case in cases {
+        let cwd = scratch.build(case)?;
+        let root = identity::root(
+            &scratch.tools,
+            cwd.to_str().ok_or("non-UTF-8 scratch path")?,
+        );
         let (unrefined, refined) = match &root {
             Some(root) => (
                 identity::unrefined(&scratch.tools, root),
@@ -184,36 +203,27 @@ fn identities_match_upstreams_byte_for_byte() {
         let expected_unrefined = if non_ascii {
             "Unsure".to_owned()
         } else {
-            scratch.expected(&case.identity).unwrap()
+            scratch.expected(&case.identity)?
         };
         let expected_refined = if case.unsure.is_some() {
             "Unsure".to_owned()
         } else {
-            scratch.expected(&case.refined).unwrap()
+            scratch.expected(&case.refined)?
         };
-        if written(&unrefined).unwrap() != expected_unrefined {
+        if written(&unrefined)? != expected_unrefined {
             failures.push(format!(
                 "{} (resolved):\n  upstream {expected_unrefined}\n  rust     {}",
                 case.name,
-                written(&unrefined).unwrap()
+                written(&unrefined)?
             ));
         }
-        if written(&refined).unwrap() != expected_refined {
+        if written(&refined)? != expected_refined {
             failures.push(format!(
                 "{} (refined):\n  upstream {expected_refined}\n  rust     {}",
                 case.name,
-                written(&refined).unwrap()
+                written(&refined)?
             ));
         }
-        match refined {
-            Identity::Found(_) => found += 1,
-            Identity::Unsure => unsure += 1,
-            Identity::None => null += 1,
-        }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    eprintln!(
-        "{} cases: {found} found, {null} null, {unsure} unsure",
-        cases.len()
-    );
+    Ok(failures)
 }
