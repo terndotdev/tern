@@ -197,10 +197,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 /// What of a server has not moved to [`state::Server`] yet. It lasts as long as
 /// the server's [`Run`].
 struct Server {
-    /// The server's devices and which thread has which open.
-    device_state: DeviceServiceState,
-    /// Whether the server sent its devices yet.
-    device_state_loaded: bool,
     /// The server's scheduled tasks.
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
@@ -214,8 +210,6 @@ impl Server {
     /// What a server holds that sent nothing yet.
     fn new() -> Self {
         Self {
-            device_state: DeviceServiceState::default(),
-            device_state_loaded: false,
             scheduled: ScheduledState::Loading,
             workflows: Default::default(),
             coordination: Default::default(),
@@ -306,9 +300,6 @@ pub struct Workspace {
         ServerId,
         WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
     )>,
-    /// The devices the user opened, by thread, the latest last. Closing one
-    /// closes it on the server.
-    user_devices: tern_devices::user_devices::UserDevices,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
     /// The mirror of another Mac app's window, while its tab is open.
@@ -599,7 +590,6 @@ impl Workspace {
             text_panes: Default::default(),
             device: Vec::new(),
             device_setup: None,
-            user_devices: Default::default(),
             floating: Default::default(),
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
@@ -675,9 +665,10 @@ impl Workspace {
         active.is_some_and(state::Server::is_connected)
     }
 
-    /// The active server's devices and which thread has which open.
+    /// The active server's devices and which thread has which open, none while it said
+    /// nothing of them.
     fn device_state(&self) -> &DeviceServiceState {
-        active_devices(&self.runs, &self.state)
+        self.state.devices().unwrap_or(&NOTHING_YET.1)
     }
 
     /// The id of the active server's machine, which a thread reference names.
@@ -1919,12 +1910,6 @@ fn in_column(content: AnyElement, cx: &App) -> Div {
 fn active_shell(state: &State) -> &Shell {
     let active = state.servers().active();
     active.map_or(&NOTHING_YET.0, state::Server::shell)
-}
-
-/// The devices of the active server, apart from the rest of the workspace.
-fn active_devices<'a>(runs: &'a Runs, state: &State) -> &'a DeviceServiceState {
-    let run = state.servers().active().and_then(|server| runs.of(server));
-    run.map_or(&NOTHING_YET.1, |run| &run.old.device_state)
 }
 
 /// How `server`'s connection is, in words.

@@ -177,10 +177,9 @@ impl Panel {
                 self.tabs.replace(&old, new);
             }
             TabChange::Toggle => self.tabs.toggle_collapsed(),
-            TabChange::Device(change) => self.change_device(change, hidden),
-            // The state does these, as the edits of files go with one, and the window is told
-            // which tab the other opened.
-            TabChange::Files(_) | TabChange::Browser(_) => {}
+            // The state does these, as they take or give more than the tabs: which devices the
+            // user opened, the edits of files, and which browser tab opened.
+            TabChange::Device(_) | TabChange::Files(_) | TabChange::Browser(_) => {}
         }
         if !self.tabs.contains(&PanelTab::NewSubagent) {
             self.new_subagent = None;
@@ -189,12 +188,19 @@ impl Panel {
         }
     }
 
-    fn change_device(&mut self, change: DeviceChange, hidden: &ToolLayout) {
+    /// `from_list` are those of its devices that the user opened, and `said` what the server
+    /// says of all, with the panel's thread.
+    pub(super) fn change_device(
+        &mut self,
+        change: DeviceChange,
+        from_list: &[DeviceKey],
+        said: Option<(&ThreadId, &DeviceServiceState)>,
+        hidden: &ToolLayout,
+    ) {
         let (tabs, devices) = (&mut self.tabs, &mut self.device_tabs);
         match change {
             DeviceChange::Follow {
                 open,
-                from_list,
                 may_show_panel,
             } => {
                 let opening = Opening {
@@ -204,7 +210,11 @@ impl Panel {
                 devices.follow(tabs, &open, opening, |device| from_list.contains(device));
             }
             DeviceChange::Want { device, for_list } => devices.want(device, for_list),
-            DeviceChange::KnowAgain { thread, now } => devices.know_again(&thread, &now),
+            DeviceChange::KnowAgain => {
+                if let Some((thread, now)) = said {
+                    devices.know_again(thread, now);
+                }
+            }
             DeviceChange::Keep(device) => devices.keep(device),
             DeviceChange::StopKeeping => devices.stop_keeping(),
             DeviceChange::Forget(device) => devices.forget(&device),
@@ -272,8 +282,6 @@ pub enum DeviceChange {
     /// The devices that get a tab of their own. The others lose theirs.
     Follow {
         open: Vec<DeviceKey>,
-        /// Those with a tab that the user opened from the list, which comes back for them.
-        from_list: Vec<DeviceKey>,
         /// Whether a panel that is put away may open for one.
         may_show_panel: bool,
     },
@@ -282,11 +290,8 @@ pub enum DeviceChange {
         device: Known,
         for_list: bool,
     },
-    /// The thread opened a device, which can be one that is back with another id.
-    KnowAgain {
-        thread: ThreadId,
-        now: Box<DeviceServiceState>,
-    },
+    /// The panel's thread opened a device, which can be one that is back with another id.
+    KnowAgain,
     /// The tab of this one stays while it floats.
     Keep(DeviceKey),
     StopKeeping,
@@ -398,6 +403,9 @@ impl State {
             }
             PanelChange::In(slot, TabChange::Files(change)) => {
                 return self.change_open_files(slot, change, now);
+            }
+            PanelChange::In(slot, TabChange::Device(change)) => {
+                self.change_device_tabs(slot, change, &hidden);
             }
             PanelChange::In(slot, TabChange::Browser(change)) => {
                 let panel = self.panel_mut(slot);

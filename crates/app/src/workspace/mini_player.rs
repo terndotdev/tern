@@ -247,8 +247,8 @@ impl Workspace {
     /// agent-opened previews do, where nothing of the thread is on a card or
     /// in the window.
     pub(super) fn device_sessions_changed(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
-        let run = self.servers().get(server).and_then(|at| self.runs.of(at));
-        let Some(devices) = run.map(|run| run.old.device_state.clone()) else {
+        let said = self.servers().get(server);
+        let Some(devices) = said.and_then(state::Server::devices).cloned() else {
             return;
         };
         let now: std::collections::HashSet<(ThreadId, DeviceKey)> = devices
@@ -258,7 +258,6 @@ impl Workspace {
             .collect();
         let opened = mini_player::opened(self.floating.sessions.get(server), &now);
         let on_screen = self.thread_key().filter(|thread| &thread.server == server);
-        self.user_devices.follow(&devices);
         let floating = &mut self.floating;
         let mut waits = floating.players.follow(&devices, |thread: &ServerThread| {
             (&thread.server == server).then_some(&thread.id)
@@ -270,15 +269,11 @@ impl Workspace {
         for (thread, device) in opened {
             // One the user opened or brought back to the panel shows there,
             // where they asked.
-            let mut in_panel = self.user_devices.opened(&thread, &device);
+            let mut in_panel = self.state.user_opened_device(&thread, &device);
             let owner = Owner::Thread(thread.clone());
             let panel = self.state.panel_of(&owner).filter(|_| active);
             if let Some(slot) = panel.map(state::Panel::slot) {
-                let again = DeviceChange::KnowAgain {
-                    thread: thread.clone(),
-                    now: Box::new(devices.clone()),
-                };
-                self.change_devices(slot, again, cx);
+                self.change_devices(slot, DeviceChange::KnowAgain, cx);
                 let panel = self.state.panel_at(slot);
                 in_panel |= panel.is_some_and(|panel| panel.device_tabs().is_wanted(&device));
             }

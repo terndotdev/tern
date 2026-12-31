@@ -18,6 +18,7 @@ use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
 use crate::prefs;
+use crate::state::{DevicesChange, Input};
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
     self, SERVER, device, devices, open_window, tell_devices, thread,
@@ -28,9 +29,12 @@ mod server;
 
 impl Workspace {
     /// The user opened `device` on `thread` from the list.
-    fn user_opens(&mut self, thread: &str, name: &str, _: &mut gpui_kit::Context<Self>) {
-        self.user_devices
-            .open(&ThreadId(thread.into()), &device(name));
+    fn user_opens(&mut self, thread: &str, name: &str, cx: &mut gpui_kit::Context<Self>) {
+        let opened = DevicesChange::Opened {
+            thread: ThreadId(thread.into()),
+            device: device(name),
+        };
+        self.take(Input::Devices(opened), cx);
     }
 }
 

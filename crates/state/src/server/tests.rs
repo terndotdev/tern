@@ -22,6 +22,7 @@ mod browsers;
 mod claude_setup;
 mod controls;
 mod conversation;
+mod devices;
 mod draft;
 mod file_saves;
 mod files;
