@@ -9,11 +9,13 @@ use tern_backend::{Backend, ConnectionStatus, Event, RecordedCall, RecordedGit};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_git::git_actions::{Reason, Summary};
+use tern_git::status_reads::Reread;
 use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_protocol::vcs::{VCS_REFRESH_STATUS, VcsStatus};
 
+use crate::state::{GitChange, Input};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, snapshot, thread};
 
@@ -219,7 +221,7 @@ impl Desk<'_> {
     fn shown(&mut self) -> (Option<String>, Option<Reason>) {
         self.read(|this| {
             let shown = this.git_status().map(|status| status.ref_name.clone());
-            (shown.flatten(), this.git_status_unsettled(FOLDER))
+            (shown.flatten(), this.state.git_unsettled(FOLDER))
         })
     }
 
@@ -349,6 +351,9 @@ fn on_purpose_in_scratch(cx: &mut TestAppContext) {
         desk.update(|this, _, cx| this.toggle_thread_panel(cx));
         desk.reads_nothing();
     }
+    // What is asked goes out also where nothing is drawn for it.
+    desk.update(|this, _, cx| this.take_quietly(Input::Git(GitChange::Reread), cx));
+    desk.read_once(FOLDER);
 }
 
 #[test]
@@ -361,9 +366,7 @@ fn a_branch_that_is_not_the_statuss_has_that_read_again() {
 fn disagrees_in_scratch(cx: &mut TestAppContext) {
     let mut desk = settled_desk(cx);
     desk.branch_reads.clear();
-    desk.update(|this, _, _| {
-        this.read_sidebar_branches(tern_git::status_reads::Reread::Always);
-    });
+    desk.update(|this, _, cx| this.read_sidebar_branches(Reread::Always, cx));
     desk.reads_nothing();
     let read = desk.branch_reads.remove(0);
     assert_eq!((&*read.folder, desk.branch_reads.len()), (FOLDER, 0));

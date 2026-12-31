@@ -41,7 +41,7 @@ impl Workspace {
             status: self.git_status(),
             unsettled: self
                 .git_target()
-                .and_then(|(_, _, cwd)| self.git_status_unsettled(&cwd)),
+                .and_then(|(_, _, cwd)| self.state.git_unsettled(&cwd)),
             busy: self.stashes.shown.running().is_some(),
         }
     }
@@ -201,7 +201,7 @@ impl Workspace {
             });
         }
         if followup.refresh_status {
-            self.refresh_git();
+            self.refresh_git(cx);
         }
         self.stashes.shown.set_report(folder, op, result);
         // The line saying how it went shows in the Source Control tab, even
@@ -322,7 +322,7 @@ impl stash_list::Host for Workspace {
     fn reload_stashes(&mut self, cx: &mut Context<Self>) {
         self.stashes.shown.clear_report();
         self.load_stashes(cx);
-        self.refresh_git();
+        self.refresh_git(cx);
         cx.notify();
     }
 

@@ -526,7 +526,7 @@ impl Workspace {
             side_chat: thread.lineage.side_chat == Some(true),
             folder: folder.is_some(),
             git_repo: folder
-                .and_then(|folder| self.folder_git_status(folder))
+                .and_then(|folder| self.state.git_status_of(folder))
                 .map(|status| status.is_repo),
             pull_request: self.pull_request_of(thread).is_some(),
             ..self.launcher_place()

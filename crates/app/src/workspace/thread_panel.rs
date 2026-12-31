@@ -72,7 +72,7 @@ impl Workspace {
         self.thread_panel_hover.cancel();
         if open && !self.thread_panel_open {
             self.limits_shown(cx);
-            self.refresh_git();
+            self.refresh_git(cx);
         }
         self.thread_panel_open = open;
         cx.notify();

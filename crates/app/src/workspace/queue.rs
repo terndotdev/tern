@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::state::{self, Counts, Effect, Open, Out, Request, Shown};
+use crate::state::{self, Counts, Effect, GitEffect, GitRequest, Open, Out, Request, Shown};
 
 #[cfg(test)]
 mod tests;
@@ -166,6 +166,17 @@ impl Workspace {
                     tern_terminal::server::close(backend, thread, terminal);
                 }
             }
+            Request::Git { server, request } => match request {
+                GitRequest::ReadStatus {
+                    request,
+                    folder,
+                    branch_alone,
+                } => {
+                    if let Some(backend) = self.runs.backend(server) {
+                        backend.git_status(request, folder, branch_alone);
+                    }
+                }
+            },
         }
     }
 
@@ -192,6 +203,7 @@ impl Workspace {
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
+            Effect::Git(GitEffect::BranchMoved) => self.branch_moved(cx),
         }
     }
 
