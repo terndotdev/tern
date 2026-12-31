@@ -222,7 +222,12 @@ impl Workspace {
         let project = projects
             .filter(|project| project.archived_at.is_none())
             .min_by_key(|project| self.is_no_project_here(project))?;
-        let models: Vec<_> = self.models.iter().map(ModelChoice::selection).collect();
+        let models: Vec<_> = self
+            .state
+            .models()
+            .iter()
+            .map(ModelChoice::selection)
+            .collect();
         (!models.is_empty()).then(|| Sample {
             project: project.id.clone(),
             models,

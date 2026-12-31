@@ -94,7 +94,11 @@ impl Workspace {
     fn picked(&self, pane: Pane) -> Option<(Target, ModelSelection, Option<usize>)> {
         let target = self.settings_target_in(pane)?;
         let (selection, _, _) = self.current_settings(&target)?;
-        let index = self.models.iter().position(|choice| choice.is(&selection));
+        let index = self
+            .state
+            .models()
+            .iter()
+            .position(|choice| choice.is(&selection));
         Some((target, selection, index))
     }
 
@@ -107,7 +111,7 @@ impl Workspace {
             .map(|(selection, _, _)| selection);
         ModelPickerState {
             enabled: target.is_some(),
-            models: self.models.clone(),
+            models: self.state.models().to_vec(),
             providers: self.providers().to_vec(),
             favorites: self.favorites().to_vec(),
             selection,

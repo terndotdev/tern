@@ -114,7 +114,8 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
             // The main view's still change the thread.
             assert_eq!(this.settings_target(), Some(Target::Thread(id("a"))));
             let other = this
-                .models
+                .state
+                .models()
                 .iter()
                 .find(|choice| choice.slug == "other-model")
                 .cloned();

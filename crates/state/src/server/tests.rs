@@ -14,6 +14,7 @@ use super::{Link, ProjectMoved, Server, ServerId};
 mod actions;
 mod draft;
 mod git;
+mod models;
 mod news;
 mod openings;
 mod providers;
