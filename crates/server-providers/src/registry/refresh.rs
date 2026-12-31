@@ -98,9 +98,7 @@ impl Registry {
     /// `refreshOneSource`: a full check of `instance`, listed unless it was replaced meanwhile.
     async fn refresh_one(self: &Arc<Self>, id: String, instance: Arc<dyn Instance>) {
         instance.snapshot().refresh().await;
-        if let Some(row) = self.row_of(&id, &instance) {
-            self.sync_row(row);
-        }
+        self.sync_row(|| self.row_of(&id, &instance));
     }
 
     /// Checks every instance, or joins the pass that does; answers the list after it.
@@ -164,9 +162,7 @@ impl Registry {
                     .snapshot()
                     .refresh_usage_unless_reported(unless_reported_since)
                     .await;
-                if let Some(row) = registry.row_of(&id, &instance) {
-                    registry.sync_row(row);
-                }
+                registry.sync_row(|| registry.row_of(&id, &instance));
             };
             match id {
                 Some(id) => {

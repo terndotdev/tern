@@ -415,3 +415,106 @@ async fn local_acp_edits_keep_replace_and_remove_a_secret_without_returning_it()
         json!([])
     );
 }
+
+/// tern showed an installed agent as not installed for minutes after it started: the agent's
+/// check had ended before the list followed it.
+#[tokio::test(start_paused = true)]
+async fn a_check_that_ends_before_the_list_follows_the_instance_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = FakeDriver::new("fake", |id, _| ready("fake", id, "checked"));
+    let registry = Registry::new(
+        host(dir.path(), &json!({})).unwrap(),
+        vec![Arc::new(driver)],
+    );
+    // Nothing here waits, so on this test's one thread no task `build` spawned has run yet.
+    let Built::Live(live) = registry.build("fake", &json!({ "driver": "fake" })).await else {
+        panic!("the fake driver runs");
+    };
+    live.instance.snapshot().refresh().await;
+    // Nor will its own checks, which would hide that this one was missed.
+    live.instance.snapshot().close();
+    let list = until(&registry, |list| row(list, "fake").is_some()).await;
+    assert_eq!(row(&list, "fake").unwrap()["checkedAt"], "checked");
+    close(&live);
+    registry.close();
+}
+
+/// The same agent, when its check ended while the list was made: the list then put what it had
+/// read before the check over what the check found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_ends_while_the_list_is_made_stays_listed_and_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let caches = dir.path().join("caches");
+    let mut cached = ready("fake", "fake", "before");
+    cached["models"] = json!([{ "slug": "fast" }]);
+    cache::write(&caches, &cached);
+    let (check, ended) = std::sync::mpsc::channel::<()>();
+    let ended = Mutex::new(ended);
+    let driver = FakeDriver::new("fake", move |id, _| {
+        lock(&ended).recv().unwrap();
+        let mut row = ready("fake", id, "checked");
+        row["status"] = json!("error");
+        row
+    });
+    let registry = Registry::new(
+        host(dir.path(), &json!({})).unwrap(),
+        vec![Arc::new(driver)],
+    );
+    // Holding the version of the instances stops the start after it has made the instances live
+    // and before it publishes their rows. It runs on a thread of its own, so the workers stay free.
+    let versions = registry.instance_changes();
+    let paused = versions.borrow();
+    let starting = tokio::task::spawn_blocking({
+        let registry = registry.clone();
+        move || tokio::runtime::Handle::current().block_on(registry.start())
+    });
+    while registry.instance("fake").is_none() {
+        tokio::task::yield_now().await;
+    }
+    check.send(()).unwrap();
+    until(&registry, |list| {
+        row(list, "fake").is_some_and(|row| row["checkedAt"] == "checked")
+    })
+    .await;
+    drop(paused);
+    starting.await.unwrap();
+    let list = registry.current();
+    let listed = row(&list, "fake").unwrap();
+    assert_eq!(listed["checkedAt"], "checked");
+    // A check that failed keeps the models known from before, whenever it ends.
+    assert_eq!(listed["models"], cached["models"]);
+    let saved = async {
+        while cache::read(&caches, "fake").is_none_or(|saved| saved != *listed) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), saved)
+        .await
+        .expect("the row was saved as it is listed");
+    registry.close();
+}
+
+#[tokio::test]
+async fn an_instance_that_was_closed_lists_nothing_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = FakeDriver::new("fake", |id, _| ready("fake", id, "checked"));
+    let registry = Registry::new(
+        host(dir.path(), &json!({})).unwrap(),
+        vec![Arc::new(driver)],
+    );
+    let Built::Live(live) = registry.build("fake", &json!({ "driver": "fake" })).await else {
+        panic!("the fake driver runs");
+    };
+    // Stands in for the instance's own task, already past the point where it can be aborted.
+    let late = follow_instance(
+        Arc::downgrade(&registry),
+        live.instance.snapshot().subscribe(),
+        live.instance.clone(),
+        live.presentation.clone(),
+    );
+    close(&live);
+    live.instance.snapshot().refresh().await;
+    assert!(futures_util::FutureExt::now_or_never(late).is_none());
+    assert_eq!(registry.current(), json!([]));
+    registry.close();
+}

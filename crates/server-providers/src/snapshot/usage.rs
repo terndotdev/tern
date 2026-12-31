@@ -21,19 +21,16 @@ impl ManagedSnapshot {
         if probe.limits.is_none() {
             return;
         }
-        let next = {
-            let mut state = lock(&self.state);
-            if state.reported_usage_since(since) {
-                return;
-            }
-            let Some((snapshot, label)) = after_usage_probe(&state, &before, &probe) else {
-                return;
-            };
-            state.snapshot = snapshot.clone();
-            state.usage_label = label;
-            snapshot
+        let mut state = lock(&self.state);
+        if state.reported_usage_since(since) {
+            return;
+        }
+        let Some((snapshot, label)) = after_usage_probe(&state, &before, &probe) else {
+            return;
         };
-        self.publish(next);
+        state.snapshot = snapshot;
+        state.usage_label = label;
+        self.publish(&state);
     }
 }
 

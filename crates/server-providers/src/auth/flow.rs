@@ -316,8 +316,8 @@ impl FlowContext {
         };
         active.respond = respond;
         active.complete = complete;
-        drop(inner);
-        flow.publish_flow(
+        flow.publish_locked(
+            &inner,
             &self.flow_id,
             json!({
                 "phase": "waiting",
@@ -527,15 +527,17 @@ impl AuthFlow {
 
     /// Merges `patch` into the state, while flow `id` is the active one.
     fn publish_flow(&self, id: &str, patch: Value) {
-        let owner = {
-            let inner = lock(&self.inner);
-            match inner.active.as_ref().filter(|active| active.id == id) {
-                Some(active) => active.owner.clone(),
-                None => return,
-            }
+        self.publish_locked(&lock(&self.inner), id, patch);
+    }
+
+    /// [`Self::publish_flow`] with the flow still locked, so what a flow shows late cannot
+    /// replace how it ended.
+    fn publish_locked(&self, inner: &MutexGuard<'_, Inner>, id: &str, patch: Value) {
+        let Some(active) = inner.active.as_ref().filter(|active| active.id == id) else {
+            return;
         };
         self.state.send_modify(|(shown_owner, state)| {
-            *shown_owner = Some(owner);
+            *shown_owner = Some(active.owner.clone());
             for (key, value) in patch.as_object().into_iter().flatten() {
                 state[key] = value.clone();
             }
@@ -745,7 +747,9 @@ impl AuthFlow {
             let flow = {
                 let _locked = self.lock.lock().await;
                 self.require_flow(owner, flow_id, "respond")?;
-                self.publish_flow(
+                let mut inner = lock(&self.inner);
+                self.publish_locked(
+                    &inner,
                     flow_id,
                     json!({
                         "phase": "cancelled",
@@ -755,7 +759,6 @@ impl AuthFlow {
                         "message": self.authenticator.texts().cancelled,
                     }),
                 );
-                let mut inner = lock(&self.inner);
                 inner.operation = Operation::Stopping;
                 inner.active.take()
             };
@@ -922,7 +925,9 @@ impl AuthFlow {
             Ok(()) => self.authenticator.texts().succeeded.to_owned(),
             Err(error) => error.detail.clone(),
         };
-        self.publish_flow(
+        let mut inner = lock(&self.inner);
+        self.publish_locked(
+            &inner,
             id,
             json!({
                 "phase": if result.is_ok() { "succeeded" } else { "failed" },
@@ -932,7 +937,6 @@ impl AuthFlow {
                 "message": message,
             }),
         );
-        let mut inner = lock(&self.inner);
         inner.active = None;
         inner.operation = Operation::Idle;
     }

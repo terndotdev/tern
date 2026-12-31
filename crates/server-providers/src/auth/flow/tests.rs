@@ -290,3 +290,39 @@ async fn a_pasted_redirect_finishes_only_a_browser_sign_in_that_takes_one() {
         "This sign-in does not accept a redirect URL."
     );
 }
+
+/// Notes, each time a state is published, whether the flow could show something meanwhile.
+struct Published {
+    flow: Arc<AuthFlow>,
+    open: Mutex<Vec<bool>>,
+}
+
+impl std::task::Wake for Published {
+    fn wake(self: Arc<Self>) {
+        let open = self.flow.inner.try_lock().is_ok();
+        lock(&self.open).push(open);
+    }
+}
+
+/// A page the flow showed as it was cancelled could replace the cancellation, and the sign-in
+/// looked as if it still waited. The receivers are woken inside the publishing.
+#[tokio::test]
+async fn a_flow_shows_nothing_while_its_end_is_published() {
+    let (flow, _, waiting) = flow(DEFAULT_TIMEOUT);
+    let started = flow.start("alice", no_sessions(), None).await.unwrap();
+    waiting.await.unwrap();
+    let published = Arc::new(Published {
+        flow: flow.clone(),
+        open: Mutex::default(),
+    });
+    let waker = std::task::Waker::from(published.clone());
+    let mut receiver = flow.state.subscribe();
+    let mut woken = Box::pin(receiver.changed());
+    let polled = woken
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker));
+    assert!(polled.is_pending());
+    let flow_id = started["flowId"].as_str().unwrap();
+    flow.cancel("alice", flow_id).await.unwrap();
+    assert_eq!(*lock(&published.open), [false]);
+}

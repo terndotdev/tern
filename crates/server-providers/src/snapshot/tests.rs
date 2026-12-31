@@ -302,3 +302,77 @@ async fn a_late_check_cannot_publish_the_previous_account() {
     assert_eq!(snapshot.get()["auth"]["profileId"], "new");
     assert_eq!(changes.borrow()["auth"]["profileId"], "new");
 }
+
+/// Notes, each time a snapshot is published, whether another change could be made meanwhile.
+struct Published {
+    snapshot: Arc<ManagedSnapshot>,
+    open: Mutex<Vec<bool>>,
+}
+
+impl std::task::Wake for Published {
+    fn wake(self: Arc<Self>) {
+        let open = self.snapshot.state.try_lock().is_ok();
+        lock(&self.open).push(open);
+    }
+}
+
+/// Of two changes made at once, the older could be published last, and stayed until the next
+/// check. The receivers are woken inside the publishing, so a change that waits for it to end
+/// cannot get ahead of it.
+#[tokio::test]
+async fn no_change_is_made_while_another_is_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver =
+        FakeDriver::new("fake", |id, _| ready("fake", id, "t1")).with_usage(|_, _| UsageProbe {
+            limits: Some(
+                json!({ "checkedAt": "2026-12-10T00:02:00.000Z", "windows": [
+                { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 50 }] }),
+            ),
+            ..UsageProbe::default()
+        });
+    let instance = instance(&driver, dir.path()).await;
+    let snapshot = instance.snapshot();
+    let report = Report {
+        windows: vec![
+            json!({ "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 40 }),
+        ],
+        checked_at: "2026-12-10T00:01:00.000Z".into(),
+        auth_label: None,
+        complete: false,
+    };
+    let changes: [(&str, BoxFuture<'_, ()>); 4] = [
+        (
+            "a check",
+            Box::pin(async { drop(snapshot.refresh().await) }),
+        ),
+        (
+            "a session's report",
+            Box::pin(async { snapshot.apply_usage_limits(&report) }),
+        ),
+        ("a usage read", snapshot.refresh_usage()),
+        (
+            "a change of the driver",
+            Box::pin(async {
+                snapshot.modify(|row| {
+                    row["version"] = json!("2.0.0");
+                    true
+                });
+            }),
+        ),
+    ];
+    for (name, change) in changes {
+        let published = Arc::new(Published {
+            snapshot: snapshot.clone(),
+            open: Mutex::default(),
+        });
+        let waker = std::task::Waker::from(published.clone());
+        let mut receiver = snapshot.subscribe();
+        let mut woken = Box::pin(receiver.changed());
+        let polled = woken
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker));
+        assert!(polled.is_pending());
+        change.await;
+        assert_eq!(*lock(&published.open), [false], "{name}");
+    }
+}
