@@ -79,8 +79,8 @@ pub(super) struct UnderWay {
 enum Then {
     /// The sign-in of the account that is added begins in the folder.
     SignIn,
-    /// The account that was added is kept.
-    Keep,
+    /// The account that was added in this folder is kept.
+    Keep(String),
     /// The account of a stopped sign-in may be kept.
     Settle,
     /// Claude runs with `to`, and `resume` goes on there.
@@ -129,7 +129,8 @@ impl State {
         }
         let (step, then) = match claude.waiting.pop_front() {
             Some(Waiting::Keep { folder, binary }) => {
-                (AccountStep::Keep { folder, binary }, Then::Keep)
+                let then = Then::Keep(folder.clone());
+                (AccountStep::Keep { folder, binary }, then)
             }
             Some(Waiting::Settle { folder, binary }) => {
                 (AccountStep::Settle { folder, binary }, Then::Settle)
@@ -172,9 +173,12 @@ impl State {
     fn follow_step(&mut self, then: Then, stepped: Stepped, time: Timestamp, out: &mut Out) {
         match (then, stepped) {
             (Then::SignIn, Stepped::Made(folder)) => self.folder_made(folder, time, out),
-            (Then::Keep, Stepped::Kept(account)) => {
+            (Then::Keep(folder), Stepped::Kept(account)) => {
                 let claude = self.window.claude_mut();
-                if let Some(adding) = &mut claude.adding {
+                // The user may be adding another one by now.
+                if let Some(adding) = &mut claude.adding
+                    && adding.is_in(&folder)
+                {
                     adding.kept();
                 }
                 log(format!("added {}", claude.name(&account)), out);
@@ -197,7 +201,7 @@ impl State {
             // The window answers each step with its own result.
             (
                 Then::SignIn
-                | Then::Keep
+                | Then::Keep(_)
                 | Then::Settle
                 | Then::Switch { .. }
                 | Then::Move
@@ -215,9 +219,9 @@ impl State {
                 log(format!("making an account folder failed: {error:?}"), out);
                 claude.adding = None;
             }
-            Then::Keep => {
+            Then::Keep(folder) => {
                 log(format!("keeping an added account failed: {error:?}"), out);
-                claude.adding = None;
+                claude.adding.take_if(|adding| adding.is_in(folder));
                 tell(AccountEffect::LimitsMayCount, out);
             }
             Then::Settle => {}

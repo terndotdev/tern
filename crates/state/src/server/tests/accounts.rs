@@ -401,6 +401,32 @@ fn an_added_account_is_kept_a_moment_after_its_folder_names_it() {
 }
 
 #[test]
+fn an_account_that_is_kept_or_not_says_nothing_of_the_one_added_after_it() {
+    let failed = Err(AccountError::AlreadyKept);
+    for result in [Ok(Stepped::Kept("new".into())), failed] {
+        let (mut window, _) = window();
+        let ticket = sign_in(&mut window);
+        window.accounts(named(ticket, "new"));
+        window.asks_accounts(AccountAsk::CancelAdding);
+        // Keeping the first one waits until the folder for another is made.
+        let next = window.asks_accounts(AccountAsk::Add).step();
+        assert!(window.wakes_within(SECOND * 2).is_nothing());
+        let mut went = window.end_step(next, |_| {}, Ok(Stepped::Made(folder("other"))));
+        let is_step = |request: &AccountRequest| matches!(request, AccountRequest::Step { .. });
+        went.requests.retain(is_step);
+        let keep = went.step();
+        assert!(
+            matches!(&keep.step, AccountStep::Keep { folder: kept, .. } if *kept == folder("new"))
+        );
+        let error = result.as_ref().err().cloned();
+        assert!(window.end_step(keep, |_| {}, result).closed.is_empty());
+        assert_eq!(window.error(), error);
+        assert_eq!(phase(&window), Some(Phase::SigningIn));
+        assert_eq!(window.state.open().setup_terminals.len(), 1);
+    }
+}
+
+#[test]
 fn an_added_account_is_switched_to_only_as_the_user_says() {
     for (choice, switches) in [(Choice::Switch, true), (Choice::Stay, false)] {
         let (mut window, _) = window();
