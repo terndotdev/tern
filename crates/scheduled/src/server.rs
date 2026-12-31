@@ -1,15 +1,26 @@
-//! What the scheduled tasks feature asks of the server, on the backend's
-//! call: a change to a task.
+//! The scheduled tasks as their server has them, and what the feature asks of it, on the
+//! backend's call: a change to a task.
 
 use std::pin::Pin;
 
 use tern_backend::Backend;
 use tern_core::RpcError;
 use tern_protocol::scheduled_task::{
-    DELETE_SCHEDULED_TASK, RUN_SCHEDULED_TASK_NOW, SET_SCHEDULED_TASK_ENABLED, ScheduledTaskRef,
-    ScheduledTaskResult, SetScheduledTaskEnabled, UPSERT_SCHEDULED_TASK, UpsertScheduledTask,
+    DELETE_SCHEDULED_TASK, RUN_SCHEDULED_TASK_NOW, SET_SCHEDULED_TASK_ENABLED, ScheduledTaskList,
+    ScheduledTaskRef, ScheduledTaskResult, SetScheduledTaskEnabled, UPSERT_SCHEDULED_TASK,
+    UpsertScheduledTask,
 };
 use tokio::sync::oneshot;
+
+/// Where a server's scheduled tasks are.
+#[derive(Debug, Clone, Default)]
+pub enum ScheduledState {
+    #[default]
+    Loading,
+    /// The server has none to offer, as an older one.
+    Unavailable,
+    Loaded(ScheduledTaskList),
+}
 
 /// A change to a scheduled task. The list after it arrives as
 /// [`tern_backend::Event::ScheduledTasks`].

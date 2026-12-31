@@ -120,6 +120,7 @@ use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
+use tern_scheduled::server::ScheduledState;
 use tern_scheduled::workflows::state::CommandId as WorkflowCommandId;
 use tern_sidebar::archive::ShownArchive;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
@@ -297,6 +298,11 @@ pub enum Input {
     /// or none.
     GoogleSeen(Option<String>),
     Workflows(WorkflowsChange),
+    /// The server says how its scheduled tasks are.
+    ScheduledTasks {
+        server: ServerId,
+        tasks: ScheduledState,
+    },
     /// These are the threads and the runs that the user muted by now.
     Muted(Mutes),
     /// How far the setup of a provider instance of the server is.
@@ -711,6 +717,8 @@ pub struct Shown {
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
     pub workflows: Option<WorkflowsAsOf>,
+    /// As of when the scheduled tasks of the server on screen are.
+    pub scheduled: Option<(ServerId, Unique)>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -1074,6 +1082,11 @@ impl State {
                 return self.setup_terminal_says(terminal, says, now);
             }
             Input::GoogleSeen(account) => return self.google_seen(account),
+            Input::ScheduledTasks { server, tasks } => {
+                if let Some(server) = self.server_mut(server) {
+                    server.schedule(tasks);
+                }
+            }
             Input::Workflows(change) => return self.change_workflows(change),
             Input::Muted(muted) => {
                 let mut out = Out::nothing();
@@ -1533,6 +1546,7 @@ impl State {
             docker: self.shown_docker(),
             archive: self.shown_archive(),
             workflows: self.workflows_as_of(),
+            scheduled: self.servers.active().map(Server::scheduled_as_of),
         }
     }
 

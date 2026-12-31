@@ -83,11 +83,12 @@ STATE_USES = ("tern-core", "tern-l10n", "tern-protocol")
 # The structs that hold window state still to move there, and the file of each.
 OLD_STRUCTS = {
     "Workspace": "crates/app/src/workspace.rs",
-    "Server": "crates/app/src/workspace.rs",
     "ThreadView": "crates/app/src/thread_view.rs",
     "SettingsPage": "crates/app/src/settings_page.rs",
 }
-# Their fields that stay in the app: what Workspace is made of once it is Desk,
+# Those whose last field moved, which the base branch's list can still name.
+MOVED_STRUCTS = ("Server",)
+# The fields of OLD_STRUCTS that stay in the app: what Workspace is made of once it is Desk,
 # and what the settings page needs GPUI for.
 APP_FIELDS = {
     "Workspace": {
@@ -319,16 +320,20 @@ def parse_sizes_allowed(text, source):
     return allowed
 
 
-def parse_old_state(text, source):
-    """Returns the fields the list names, as `Workspace.selected`."""
+def parse_old_state(text, source, structs=None):
+    """Returns the fields the list names, as `Workspace.selected`.
+
+    Each is of one of `structs`, by default those that still have some to move.
+    """
+    structs = OLD_STRUCTS if structs is None else structs
     listed = set()
     for number, line in enumerate(text.splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
-        if not re.fullmatch(rf"(?:{'|'.join(OLD_STRUCTS)})\.\w+", line):
+        if not re.fullmatch(rf"(?:{'|'.join(structs)})\.\w+", line):
             sys.exit(
-                f"{source}:{number}: expected `Struct.field`, of {', '.join(sorted(OLD_STRUCTS))}"
+                f"{source}:{number}: expected `Struct.field`, of {', '.join(sorted(structs))}"
             )
         listed.add(line)
     return listed
@@ -357,7 +362,13 @@ def base_sizes_allowed():
 
 def base_old_state():
     """The base branch's old-state.txt, or None when there is none to compare with."""
-    return on_base(OLD_STATE, "gained no field", parse_old_state)
+    # It can still name fields of a struct whose last one the branch moves.
+    structs = {*OLD_STRUCTS, *MOVED_STRUCTS}
+    return on_base(
+        OLD_STATE,
+        "gained no field",
+        lambda text, source: parse_old_state(text, source, structs),
+    )
 
 
 def count_dependents(packages):

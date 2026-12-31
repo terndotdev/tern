@@ -16,6 +16,7 @@ use tern_providers::claude_homes;
 use tern_providers::model_picker;
 use tern_providers::models::Models;
 use tern_providers::setup::{self, Progress, SetupState};
+use tern_scheduled::server::ScheduledState;
 use tern_sidebar::no_project;
 use tern_terminal::Sessions;
 
@@ -117,6 +118,7 @@ pub struct Server {
     /// Its Claude runs that a usage limit stopped, as its threads last said.
     limited_runs: LimitedRuns,
     workflows: OfWorkflows,
+    scheduled: Kept<ScheduledState>,
     /// What was last asked of it for as long as it is followed. The backend asks
     /// again by itself on the next connection.
     followed: Followed,
@@ -182,6 +184,7 @@ impl Server {
             devices: None,
             limited_runs: LimitedRuns::default(),
             workflows: OfWorkflows::new(),
+            scheduled: Kept::default(),
             followed: Followed {
                 setup: Vec::new(),
                 conversation: None,
@@ -310,6 +313,19 @@ impl Server {
             moved,
             ..Out::nothing()
         }
+    }
+
+    pub fn scheduled(&self) -> &ScheduledState {
+        self.scheduled.get()
+    }
+
+    /// Another one each time the server says how its scheduled tasks are.
+    pub(super) fn scheduled_as_of(&self) -> (ServerId, Unique) {
+        (self.id, self.scheduled.revision())
+    }
+
+    pub(super) fn schedule(&mut self, scheduled: ScheduledState) {
+        *self.scheduled.change() = scheduled;
     }
 
     pub(super) fn of_workflows(&self) -> &OfWorkflows {

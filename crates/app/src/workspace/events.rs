@@ -158,9 +158,6 @@ impl Workspace {
             // A server removed meanwhile.
             return;
         };
-        let Some(Run { old, .. }) = self.runs.of_mut(server) else {
-            return;
-        };
         let event = match event {
             Event::Status(ConnectionStatus::Unauthorized) => {
                 // The token will not work again: the server has to be paired anew.
@@ -248,20 +245,6 @@ impl Workspace {
                 // A provider's usage access is a setting, on any server the
                 // Usage page sums.
                 self.refresh_usage(from, cx);
-                return;
-            }
-            Event::ScheduledTasks(list) => {
-                old.scheduled = ScheduledState::Loaded(list);
-                if active {
-                    self.show_scheduled(cx);
-                }
-                return;
-            }
-            Event::ScheduledTasksUnavailable => {
-                old.scheduled = ScheduledState::Unavailable;
-                if active {
-                    self.show_scheduled(cx);
-                }
                 return;
             }
             // The file picker asked the server it opened for.
@@ -397,13 +380,13 @@ impl Workspace {
             | Event::GitActionEnded { .. }
             | Event::CheckedOut(_)
             | Event::LimitsRefreshed(_)
+            | Event::ScheduledTasks(_)
+            | Event::ScheduledTasksUnavailable
             | Event::Workflows(_)
             | Event::Coordination(_) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::Settings(_)
-            | Event::ScheduledTasks(_)
-            | Event::ScheduledTasksUnavailable
             | Event::Entries { .. }
             | Event::SendFailed(..)
             | Event::CommandFailed(..) => {

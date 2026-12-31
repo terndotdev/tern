@@ -178,6 +178,14 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = command.and_then(|command| answered(command, None));
             (input, whole(event))
         }
+        Event::ScheduledTasks(list) => {
+            let tasks = ScheduledState::Loaded(list);
+            (Some(Input::ScheduledTasks { server, tasks }), Left::Nothing)
+        }
+        Event::ScheduledTasksUnavailable => {
+            let tasks = ScheduledState::Unavailable;
+            (Some(Input::ScheduledTasks { server, tasks }), Left::Nothing)
+        }
         // Any server's runs and workers can notify, as the page shows one's.
         Event::Workflows(event) => {
             let came = WorkflowsChange::Came { server, event };
@@ -253,9 +261,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Entries { .. }
         | Event::TurnDiff { .. }
         | Event::MediaBytes(..)
-        | Event::MediaUrl(..)
-        | Event::ScheduledTasks(_)
-        | Event::ScheduledTasksUnavailable => (None, whole(event)),
+        | Event::MediaUrl(..) => (None, whole(event)),
     }
 }
 
