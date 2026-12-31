@@ -125,7 +125,7 @@ impl Workspace {
             backend,
         });
         let workspace = cx.weak_entity();
-        let handle = self.window;
+        let handle = self.door.window();
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
                 // The picker popover otherwise paints over the alert. Its host

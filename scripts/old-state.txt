@@ -85,7 +85,6 @@ Workspace.refocus_after_terminal
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported
-Workspace.window
 Workspace.content_search
 Workspace.content_searches
 Workspace.next_files

@@ -101,7 +101,7 @@ impl Workspace {
     /// Closes the dialogs as tern locks, and puts the focus on what shows now,
     /// since what had it is not drawn any more.
     fn settle_focus(&self, cx: &mut Context<Self>) {
-        let (window, workspace) = (self.window, cx.weak_entity());
+        let (window, workspace) = (self.door.window(), cx.weak_entity());
         // The window can be borrowed by what led here.
         cx.defer(move |cx| {
             // The window may have closed meanwhile.

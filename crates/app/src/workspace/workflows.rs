@@ -408,7 +408,7 @@ impl Workspace {
         }
         // The window goes with the workspace.
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let _ = self.window.update(cx, |_, window, cx| {
+        let _ = self.door.window().update(cx, |_, window, cx| {
             window.push_notification(note, cx);
         });
     }

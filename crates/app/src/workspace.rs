@@ -107,6 +107,7 @@ mod devices;
 mod dialogs;
 mod docker;
 mod docks;
+mod door;
 mod events;
 mod failures;
 mod file_refresh;
@@ -162,6 +163,7 @@ mod usage;
 mod workflows;
 
 use dialogs::*;
+use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use stage::{Chrome, Stage};
@@ -252,6 +254,8 @@ pub struct Workspace {
     state: State,
     /// What the window needs GPUI for, which takes over the views below.
     stage: Stage,
+    /// How a task reaches the window.
+    door: Door,
     /// Every server tern follows. The active one is the one the window works
     /// on: the thread on screen, the pickers and the shortcuts are its.
     servers: Servers<Server>,
@@ -428,8 +432,6 @@ pub struct Workspace {
     /// The number the last browser tab took.
     next_preview: u64,
     previews_reported: preview_agents::Reported,
-    /// The window this is in.
-    window: AnyWindowHandle,
     /// The text search the server runs now, and the number the last one took.
     content_search: Option<project_search::Sent>,
     content_searches: u64,
@@ -682,6 +684,7 @@ impl Workspace {
                     _focus_lost: focus_lost,
                 },
             },
+            door: Door::new(window, cx),
             connect_form,
             node_lock: None,
             servers: Servers::default(),
@@ -769,7 +772,6 @@ impl Workspace {
             docker: None,
             next_preview: 0,
             previews_reported: Default::default(),
-            window: window.window_handle(),
             content_search: None,
             content_searches: 0,
             next_files: 0,
@@ -1148,7 +1150,7 @@ impl Workspace {
         tern_terminal::server::follow(&backend, Sink::new(&to, Incoming::Terminal));
         tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
         tern_preview::automation::follow(&backend, Sink::new(&to, Incoming::PreviewRequest));
-        let from = key.clone();
+        let (from, door) = (key.clone(), self.door.clone());
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
             // the conversation rebuilds its rows once after them instead of
@@ -1157,14 +1159,14 @@ impl Workspace {
             const BATCH: usize = 256;
             let mut batch = Vec::with_capacity(BATCH);
             while events.recv_many(&mut batch, BATCH).await > 0 {
-                let updated = this.update(cx, |this, cx| {
+                let taken = door.enter(&this, cx, |this, cx| {
                     for incoming in batch.drain(..) {
                         this.take_in(&from, incoming, cx);
                     }
                     this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));
                 });
-                if updated.is_err() {
+                if taken.await.is_none() {
                     // The window is gone. Dropping `events` stops the backend.
                     break;
                 }

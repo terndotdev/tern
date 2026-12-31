@@ -85,10 +85,15 @@ impl Workspace {
         let note = Notification::error(tern_devices_view::text::t(cx).rail.paste_failed)
             .id::<PasteFailed>()
             .delivery(NotificationDelivery::InApp);
-        // The window goes with the workspace.
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let _ = self.window.update(cx, |_, window, cx| {
-            window.push_notification(note, cx);
+        let window = self.door.window();
+        // The event came in while the window is under update.
+        cx.defer(move |cx| {
+            // The window may have closed meanwhile.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "deferred until the window's own update is over"
+            )]
+            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
         });
     }
 
