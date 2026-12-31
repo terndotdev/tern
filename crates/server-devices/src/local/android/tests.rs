@@ -1,10 +1,8 @@
 use std::ffi::OsStr;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::AndroidSdk;
-use crate::process::Processes;
+use crate::process::{Processes, stand_in};
 
 /// A scratch home and `PATH`, with no variable naming an SDK.
 struct Fixture {
@@ -15,8 +13,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> std::io::Result<Self> {
         let scratch = tempfile::tempdir()?;
-        let mut processes = Processes::new(scratch.path());
-        processes.env.clear();
+        let mut processes = Processes::alone(scratch.path());
         processes
             .env
             .insert("HOME".into(), scratch.path().as_os_str().to_owned());
@@ -33,8 +30,8 @@ impl Fixture {
     /// An SDK with Platform-Tools and the emulator at `relative`.
     fn sdk(&self, relative: &str) -> std::io::Result<PathBuf> {
         let root = self.base().join(relative);
-        tool(&root.join("platform-tools/adb"))?;
-        tool(&root.join("emulator/emulator"))?;
+        stand_in(&root.join("platform-tools/adb"), TOOL)?;
+        stand_in(&root.join("emulator/emulator"), TOOL)?;
         Ok(root)
     }
 
@@ -45,14 +42,7 @@ impl Fixture {
     }
 }
 
-fn tool(path: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
-    )?;
-    fs::write(path, "#!/bin/sh\n")?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
+const TOOL: &str = "#!/bin/sh\n";
 
 /// Homebrew's `android-commandlinetools` keeps its SDK under its prefix's `share`, where neither
 /// Android Studio's folders nor `PATH` lead.
@@ -64,7 +54,7 @@ fn a_homebrew_sdk_is_found_after_the_configured_and_android_studio_ones() {
         .unwrap();
     // What the cask holds before `sdkmanager` installs anything.
     let bare = fixture.base().join("bare/share/android-commandlinetools");
-    tool(&bare.join("cmdline-tools/latest/bin/sdkmanager")).unwrap();
+    stand_in(&bare.join("cmdline-tools/latest/bin/sdkmanager"), TOOL).unwrap();
 
     assert_eq!(
         AndroidSdk::discover_among(&fixture.processes, []).root,
@@ -109,11 +99,11 @@ fn the_found_sdk_reaches_the_tools_environment() {
     );
     assert_eq!(
         env.find(OsStr::new("adb")),
-        Some(homebrew.join("platform-tools/adb"))
+        Some(homebrew.join("platform-tools").join(super::adb_name()))
     );
     assert_eq!(
         env.find(OsStr::new("emulator")),
-        Some(homebrew.join("emulator/emulator"))
+        Some(homebrew.join("emulator").join(super::emulator_name()))
     );
 
     let stale = fixture.base().join("old sdk");

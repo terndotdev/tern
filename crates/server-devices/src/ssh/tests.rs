@@ -11,15 +11,16 @@ use super::command::{Config, Mode, Ssh, quote};
 use super::{SshHost, local_target};
 use crate::host::DeviceHost;
 use crate::hub::{HubCommands, ProcessLimits};
-use crate::process::Processes;
+use crate::process::{Processes, stand_in};
 use crate::registry::Registry;
 use crate::{DeviceService, PATIENCE, Request};
 
-const SSH: &str = r#"#!/usr/bin/python3
+const SSH: &str = r#"#!/usr/bin/env python3
 import http.server
 import json
 import os
 import re
+import socketserver
 import sys
 import threading
 
@@ -76,7 +77,11 @@ if '-L' in args:
             if self.path == '/test/disconnect':
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
 
-    server = http.server.ThreadingHTTPServer((listen, int(port)), Hub)
+    class Server(http.server.ThreadingHTTPServer):
+        # The usual one looks up the name of this address first, which can take a Mac many seconds.
+        server_bind = socketserver.TCPServer.server_bind
+
+    server = Server((listen, int(port)), Hub)
     def watch_stdin():
         sys.stdin.read()
         server.shutdown()
@@ -130,17 +135,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir()?;
         let base = scratch.path();
         let log = base.join("ssh.log");
-        let executable = base.join("bin/ssh");
-        fs::create_dir_all(base.join("bin"))?;
-        fs::write(&executable, SSH)?;
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        stand_in(&base.join("bin/ssh"), SSH)?;
         fs::write(base.join("known_hosts"), "")?;
-        let mut processes = Processes::new(base);
-        processes.env.clear();
+        let mut processes = Processes::alone(base);
         for (name, path) in [
             ("HOME", base.to_owned()),
             ("PATH", base.join("bin")),

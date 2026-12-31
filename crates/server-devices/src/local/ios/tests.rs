@@ -1,11 +1,10 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{Helpers, Simulator, number, reason, text_size};
-use crate::process::Processes;
+use crate::process::{Processes, stand_in};
 
 const XCRUN: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
@@ -38,8 +37,7 @@ impl Fixture {
         let scratch = tempfile::tempdir()?;
         let bin = scratch.path().join("bin");
         fs::create_dir_all(&bin)?;
-        let mut processes = Processes::new(scratch.path());
-        processes.env.clear();
+        let mut processes = Processes::alone(scratch.path());
         processes
             .env
             .insert("PATH".into(), bin.clone().into_os_string());
@@ -55,9 +53,7 @@ impl Fixture {
     }
 
     fn tool(&self, name: &str, script: &str) -> std::io::Result<PathBuf> {
-        let path = self.base().join("bin").join(name);
-        write_executable(&path, script)?;
-        Ok(path)
+        stand_in(&self.base().join("bin").join(name), script)
     }
 
     fn log(&self) -> Vec<String> {
@@ -69,15 +65,6 @@ impl Fixture {
     }
 }
 
-fn write_executable(path: &Path, script: &str) -> std::io::Result<()> {
-    fs::create_dir_all(
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("missing tool directory"))?,
-    )?;
-    fs::write(path, script)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-}
-
 fn helpers() -> Helpers {
     Helpers {
         serve_sim_ax_settings: Some("/hub/simax/serve-sim-ax-settings".into()),
@@ -85,6 +72,7 @@ fn helpers() -> Helpers {
     }
 }
 
+// Not on Linux, Windows: `only_a_mac_runs_ios_simulators` covers it.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
@@ -104,7 +92,7 @@ fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
 
     // DEVELOPER_DIR wins over the selection, and may name the app bundle.
     let app = fixture.base().join("Xcode-beta.app");
-    write_executable(
+    stand_in(
         &app.join("Contents/Developer/usr/bin/simctl"),
         "#!/bin/sh\n",
     )
@@ -124,6 +112,7 @@ fn a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode() {
     assert_eq!(reason(&fixture.processes, &selected), None);
 }
 
+// Not on macOS: `a_mac_needs_xcrun_and_the_simulator_of_the_selected_xcode` covers it.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn only_a_mac_runs_ios_simulators() {
@@ -142,9 +131,11 @@ fn helpers_are_found_beside_the_installed_hub() {
     let entry = package.join("dist/server/cli.mjs");
     assert_eq!(Helpers::beside(&entry), Helpers::default());
     let cli = package.join("vendor/serve-sim/dist/serve-sim.js");
-    write_executable(&cli, "").unwrap();
+    fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    fs::write(&cli, "").unwrap();
     let found = Helpers::beside(&entry);
-    assert_eq!(found.serve_sim_cli.as_deref(), cli.to_str());
+    // As paths: Windows takes both separators.
+    assert_eq!(found.serve_sim_cli.as_deref().map(Path::new), Some(&*cli));
     assert_eq!(found.serve_sim_ax_settings, None);
 }
 

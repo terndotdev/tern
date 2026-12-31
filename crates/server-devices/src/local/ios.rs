@@ -464,5 +464,5 @@ fn unavailable(operation: &str, reason: &str) -> Value {
     json!({ "_tag": "DeviceActionUnavailableError", "operation": operation, "platform": "ios", "reason": reason })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

@@ -70,4 +70,17 @@ mod tests {
         }
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    #[test]
+    fn a_stand_in_finds_its_python_whatever_its_path_is() {
+        let folder = std::env::temp_dir().join(format!("tern-no-path-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = write(&folder, "snake", "#!/usr/bin/env python3\nprint('runs')\n").unwrap();
+        let output = Command::new(&program)
+            .env("PATH", &folder)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "runs");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

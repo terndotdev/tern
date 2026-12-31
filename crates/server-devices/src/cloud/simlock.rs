@@ -718,6 +718,6 @@ fn catalog_device(platform: DevicePlatform, model: &str, runtime: &str, physical
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "simlock_tests.rs"]
 mod tests;

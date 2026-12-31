@@ -636,5 +636,5 @@ fn unsupported(operation: &str) -> Value {
     json!({ "_tag": "DeviceActionUnavailableError", "operation": operation, "platform": "android", "reason": "unsupported" })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
