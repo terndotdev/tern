@@ -308,3 +308,30 @@ fn one_that_is_gone_as_the_user_confirms_its_deletion_closes_and_takes_no_other_
     window.take(delete("two"));
     assert!(window.shown_tabs().is_empty());
 }
+
+#[test]
+fn a_side_chat_whose_thread_a_whole_list_lacks_does_not_open() {
+    let (mut window, home) = window();
+    window.fork("a", "side");
+    assert_eq!(ends(&window.list_threads(home, &["b"])), []);
+    let out = window.list_threads(home, &["b", "side"]);
+    assert_eq!(ends(&out), end("side", SideChatEnd::ParentGone));
+    assert_eq!(thrown_away(&out), ["side"]);
+    assert_eq!(window.state.starting_side_chat(), None);
+    assert_eq!(window.state.side_chat_of(&id("a")), None);
+
+    // Listed before its thread goes, it was open.
+    window.fork("b", "next");
+    let out = window.list_threads(home, &["b", "next"]);
+    assert_eq!(ends(&out), end("next", SideChatEnd::Listed));
+    let out = window.list_threads(home, &["next"]);
+    assert_eq!((ends(&out), thrown_away(&out)), (vec![], vec![]));
+
+    // A list that is not whole may still name the thread.
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    window.take(Input::ServerShown(key(HOME)));
+    window.fork("a", "side");
+    let out = window.list_threads(home, &["side"]);
+    assert_eq!(ends(&out), end("side", SideChatEnd::Listed));
+}

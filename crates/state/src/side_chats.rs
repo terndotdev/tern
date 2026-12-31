@@ -75,6 +75,8 @@ pub enum SideChatEnd {
     Refused(String),
     /// It was not listed in time.
     TooLate,
+    /// Its thread was gone by the time it was listed.
+    ParentGone,
     /// The window left its server.
     Left,
 }
@@ -193,8 +195,22 @@ impl State {
         let Some(server) = self.servers.active() else {
             return;
         };
+        let shell = server.shell();
+        let lists = |thread: &ThreadId| shell.threads.iter().any(|row| row.id == *thread);
+        let starting = self.on_screen.side_chats().chats.starting();
+        // Nobody would see one whose thread is gone. The list lacks a thread in the archive
+        // too, whose composer has the question once it is back.
+        if let Some(Fork { parent, side }) = starting
+            && shell.synchronized
+            && lists(side)
+            && !lists(parent)
+        {
+            self.throw_away(Some(side.clone()), out);
+            self.end_side_chat(SideChatEnd::ParentGone, out);
+            return;
+        }
         let beside = self.on_screen.side_chats_mut();
-        let Some((fork, replaced)) = beside.chats.take_started(&server.shell().threads) else {
+        let Some((fork, replaced)) = beside.chats.take_started(&shell.threads) else {
             return;
         };
         beside.until = None;

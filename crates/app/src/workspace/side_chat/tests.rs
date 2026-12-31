@@ -368,6 +368,20 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
         unlist(this, &id("b"), cx);
     });
     assert_eq!(heard(&gone), Err(CLOSED.into()));
+    assert_eq!(desk.deleted(), []);
+
+    // So does that of a question, which has gone to the side chat by then.
+    let side = desk.ask_aside("Is it so?");
+    desk.update(|this, cx| {
+        list(this, &side, cx);
+        unlist(this, &id("a"), cx);
+    });
+    assert_eq!(desk.said(), [(side, "Is it so?".into())]);
+    desk.update(|this, cx| {
+        list(this, &id("a"), cx);
+        this.select(Some(id("a")), cx);
+    });
+    assert_eq!(desk.typed(), "");
 }
 
 #[test]
@@ -467,6 +481,7 @@ fn nobody_in_scratch(cx: &mut TestAppContext) {
             SideChatEnd::Listed,
             SideChatEnd::Refused("no room".into()),
             SideChatEnd::TooLate,
+            SideChatEnd::ParentGone,
             SideChatEnd::Left,
         ] {
             this.side_chat_ended(Fork::of(id("a")), end, cx);
@@ -527,4 +542,34 @@ fn left_question_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(desk.said(), [], "{name}");
         }
     }
+}
+
+#[test]
+fn a_side_chat_whose_thread_is_gone_sends_nothing() {
+    run("parent_gone_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn parent_gone_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let side = desk.ask_aside("Is it so?");
+    desk.update(|this, cx| unlist(this, &id("a"), cx));
+    desk.update(|this, cx| list(this, &side, cx));
+    assert_eq!(desk.deleted(), std::slice::from_ref(&side));
+    // It is back with the thread, as one that is taken out of the archive is.
+    desk.update(|this, cx| {
+        list(this, &id("a"), cx);
+        this.select(Some(id("a")), cx);
+    });
+    assert_eq!(desk.typed(), "/side Is it so?");
+    assert!(!desk.update(|this, _| shows(this, "a", &side)));
+
+    let (answers, side) = desk.fork("b");
+    desk.update(|this, cx| {
+        unlist(this, &id("b"), cx);
+        list(this, &side, cx);
+    });
+    assert!(heard(&answers).unwrap_err().starts_with(NOT_STARTED));
+    assert_eq!(desk.deleted(), [side]);
 }

@@ -91,7 +91,9 @@ impl Workspace {
                 self.side_chat_not_started(asker, reason, cx);
                 return;
             }
-            SideChatEnd::TooLate => conversation_t(cx).side_chat_not_started,
+            SideChatEnd::TooLate | SideChatEnd::ParentGone => {
+                conversation_t(cx).side_chat_not_started
+            }
         };
         let is_users = matches!(asker, Asker::User(_));
         self.side_chat_not_started(asker, reason.to_owned(), cx);
