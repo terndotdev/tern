@@ -11,6 +11,7 @@ use tern_protocol::command::{
     CreatedBy, CreationSource, started_subagent_message, started_subagent_thread,
 };
 use tern_protocol::ids::{CommandId, MessageId};
+use tern_thread_panel_view::subagent_tab::{self, NewSubagentTab};
 
 use super::*;
 use crate::state::TabChange;
@@ -158,18 +159,19 @@ impl Workspace {
 
     /// The new subagent's tab: a header that says what it starts from,
     /// over the conversation whose first message starts it.
-    pub(super) fn render_new_subagent_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        // The provider of the model it starts on, as its tab in the strip.
-        let driver = self.tab_driver(&PanelTab::NewSubagent, cx);
+    pub(super) fn render_new_subagent_tab(&self, cx: &Context<Self>) -> AnyElement {
         let parent = self
             .selected_thread()
             .map(|thread| workflows::shown_title(thread, cx));
-        tern_thread_panel_view::subagent_tab::new_tab(
-            tern_panel_view::text::t(cx).surface_subagent,
-            driver.as_deref(),
+        let tab = NewSubagentTab {
+            title: tern_panel_view::text::t(cx).surface_subagent,
+            // As its tab in the strip.
+            driver: self.tab_driver(&PanelTab::NewSubagent, cx),
             parent,
-            self.side_view.clone(),
-            cx,
-        )
+            mark: tern_providers_view::usage::provider_icon,
+            conversation: self.side_view.clone().into_any_element(),
+            close: self.closes_subagent(cx),
+        };
+        subagent_tab::new_tab(tab, cx)
     }
 }

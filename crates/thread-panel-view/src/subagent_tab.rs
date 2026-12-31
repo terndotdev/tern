@@ -4,54 +4,92 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
+use tern_ui::Sends;
 use tern_ui::look::Lucide;
 
-use crate::agents::{self, Summary};
+use crate::agents::{self, ProviderMark, StopSubagent, Summary};
 use crate::text::t;
 
-/// What the tabs ask of the app.
-pub trait Host: Sized + 'static {
-    /// The logo of the provider `driver` names, or a neutral mark, `size`
-    /// pixels wide.
-    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement;
+/// The user opens this subagent in the main view, in the thread's place.
+pub struct ShowInMainView(pub ThreadId);
 
-    /// Sends `command`, which stops a subagent.
-    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>);
+/// The user closes the tab of this subagent, or the one that starts a new one when
+/// there is none.
+pub struct CloseSubagent(pub Option<ThreadId>);
 
-    /// Opens the subagent `child` in the main view, in the thread's place.
-    fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Closes the tab of the subagent `child`, or the one that starts a new
-    /// subagent when `None`.
-    fn close_subagent(&mut self, child: Option<&ThreadId>, cx: &mut Context<Self>);
+/// What a subagent's tab asks.
+pub struct Asks {
+    stop: Sends<StopSubagent>,
+    show: Sends<ShowInMainView>,
+    close: Sends<CloseSubagent>,
 }
 
-/// The tab of the subagent `child`: a header with its title, its status and
-/// what can be done with it, over its `conversation`.
-pub fn tab<H: Host>(
-    child: &ThreadId,
-    summary: Summary,
-    conversation: impl IntoElement,
-    cx: &Context<H>,
-) -> AnyElement {
+impl Asks {
+    pub fn new(
+        stop: Sends<StopSubagent>,
+        show: Sends<ShowInMainView>,
+        close: Sends<CloseSubagent>,
+    ) -> Self {
+        Self { stop, show, close }
+    }
+}
+
+/// What the tab of a subagent shows.
+pub struct SubagentTab {
+    pub child: ThreadId,
+    pub summary: Summary,
+    pub mark: ProviderMark,
+    pub conversation: AnyElement,
+    pub asks: Asks,
+}
+
+/// What the tab that starts a new subagent shows.
+pub struct NewSubagentTab {
+    pub title: &'static str,
+    /// The provider of the model it starts on.
+    pub driver: Option<String>,
+    /// The title of the thread it starts from.
+    pub parent: Option<SharedString>,
+    pub mark: ProviderMark,
+    /// The one whose first message starts it.
+    pub conversation: AnyElement,
+    pub close: Sends<CloseSubagent>,
+}
+
+/// The tab of a subagent: a header with its title, its status and what can be
+/// done with it, over its conversation.
+pub fn tab(shown: SubagentTab, cx: &App) -> AnyElement {
+    let SubagentTab {
+        child,
+        summary,
+        mark,
+        conversation,
+        asks: Asks { stop, show, close },
+    } = shown;
+    let Summary {
+        title,
+        status,
+        failed,
+        driver,
+        stop: stops,
+    } = summary;
     let t = t(cx);
     let theme = cx.theme();
-    let status = summary.status.map(|status| {
+    let status = status.map(|status| {
         div()
             .flex_none()
             .text_xs()
-            .text_color(if summary.failed {
+            .text_color(if failed {
                 theme.danger
             } else {
                 theme.muted_foreground
             })
             .child(status)
     });
-    let stop = summary.stop.map(|command| {
+    let stop = stops.map(|command| {
         agents::stop_button("stop-subagent-tab", cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.stop_subagent(command.clone(), cx)))
+            .on_click(move |_, _, cx| stop.send(StopSubagent(command.clone()), cx))
     });
     let main_view = {
         let child = child.clone();
@@ -60,16 +98,10 @@ pub fn tab<H: Host>(
             .xsmall()
             .icon(Icon::new(Lucide::SquareArrowOutUpRight).size_3p5())
             .tooltip(t.open_subagent_in_main_view)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.show_in_main_view(child.clone(), window, cx);
-            }))
+            .on_click(move |_, _, cx| show.send(ShowInMainView(child.clone()), cx))
     };
-    let close = {
-        let child = child.clone();
-        close_button("close-subagent-tab", cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.close_subagent(Some(&child), cx)))
-    };
-    let header = header::<H>(summary.driver.as_deref(), cx)
+    let close = close_button("close-subagent-tab", Some(child), close, cx);
+    let header = header(driver.as_deref(), mark, cx)
         .child(
             div()
                 .flex_1()
@@ -77,7 +109,7 @@ pub fn tab<H: Host>(
                 .truncate()
                 .text_xs()
                 .font_medium()
-                .child(summary.title),
+                .child(title),
         )
         .children(status)
         .child(
@@ -90,19 +122,19 @@ pub fn tab<H: Host>(
     over(header, conversation)
 }
 
-/// The tab that starts a new subagent: a header that says `title` and the
-/// thread it starts from, `parent`, over the `conversation` whose first
-/// message starts it. `driver` is the provider of the model it starts on.
-pub fn new_tab<H: Host>(
-    title: &'static str,
-    driver: Option<&str>,
-    parent: Option<SharedString>,
-    conversation: impl IntoElement,
-    cx: &Context<H>,
-) -> AnyElement {
-    let close = close_button("close-new-subagent-tab", cx)
-        .on_click(cx.listener(|this, _, _, cx| this.close_subagent(None, cx)));
-    let header = header::<H>(driver, cx)
+/// The tab that starts a new subagent: a header that says so and which thread it
+/// starts from, over the conversation whose first message starts it.
+pub fn new_tab(shown: NewSubagentTab, cx: &App) -> AnyElement {
+    let NewSubagentTab {
+        title,
+        driver,
+        parent,
+        mark,
+        conversation,
+        close,
+    } = shown;
+    let close = close_button("close-new-subagent-tab", None, close, cx);
+    let header = header(driver.as_deref(), mark, cx)
         .child(div().flex_none().text_xs().font_medium().child(title))
         .child(
             div()
@@ -118,7 +150,7 @@ pub fn new_tab<H: Host>(
 }
 
 /// A tab's header, led by the logo of the provider `driver` names.
-fn header<H: Host>(driver: Option<&str>, cx: &App) -> Div {
+fn header(driver: Option<&str>, mark: ProviderMark, cx: &App) -> Div {
     h_flex()
         .h(px(36.))
         .flex_none()
@@ -128,18 +160,25 @@ fn header<H: Host>(driver: Option<&str>, cx: &App) -> Div {
         .pr_1()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().flex_none().child(H::provider_mark(driver, 14., cx)))
+        .child(div().flex_none().child(mark(driver, 14., cx)))
 }
 
-fn close_button(id: &'static str, cx: &App) -> Button {
+/// The button that closes the tab of `child`, or the one that starts a new subagent.
+fn close_button(
+    id: &'static str,
+    child: Option<ThreadId>,
+    close: Sends<CloseSubagent>,
+    cx: &App,
+) -> Button {
     Button::new(id)
         .ghost()
         .xsmall()
         .icon(Icon::new(IconName::Close).size_3p5())
         .tooltip(t(cx).close_subagent)
+        .on_click(move |_, _, cx| close.send(CloseSubagent(child.clone()), cx))
 }
 
-fn over(header: Div, conversation: impl IntoElement) -> AnyElement {
+fn over(header: Div, conversation: AnyElement) -> AnyElement {
     v_flex()
         .size_full()
         .child(header)

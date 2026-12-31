@@ -6,18 +6,36 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
+use tern_ui::Sends;
 use tern_ui::look::Lucide;
 
 use crate::text::t;
 
-/// The view whose panel holds the tab.
-pub trait Host: Sized + 'static {
-    /// The side chat's title, for its header and the question.
-    fn side_chat_title(&self, side: &ThreadId, cx: &App) -> SharedString;
-    /// Closes the side chat's tab.
-    fn close_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>);
-    /// Deletes the side chat for good, as the user confirmed.
-    fn delete_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>);
+/// The user closes the tab of this side chat.
+pub struct CloseSideChat(pub ThreadId);
+
+/// The user has this side chat deleted for good, which they confirmed.
+pub struct DeleteSideChat(pub ThreadId);
+
+/// What the tab asks.
+pub struct Asks {
+    close: Sends<CloseSideChat>,
+    delete: Sends<DeleteSideChat>,
+}
+
+impl Asks {
+    pub fn new(close: Sends<CloseSideChat>, delete: Sends<DeleteSideChat>) -> Self {
+        Self { close, delete }
+    }
+}
+
+/// What the tab of a side chat shows.
+pub struct SideChatTab {
+    pub side: ThreadId,
+    /// Its title, for the header and the question before it is deleted.
+    pub title: SharedString,
+    pub body: Body,
+    pub asks: Asks,
 }
 
 /// What the tab shows under its header.
@@ -29,32 +47,35 @@ pub enum Body {
     Deleted,
 }
 
-/// The tab of the side chat `side`.
-pub fn render<H: Host>(host: &H, side: &ThreadId, body: Body, cx: &mut Context<H>) -> AnyElement {
+/// The tab of a side chat.
+pub fn render(tab: SideChatTab, cx: &App) -> AnyElement {
+    let SideChatTab {
+        side,
+        title,
+        body,
+        asks: Asks { close, delete },
+    } = tab;
     let t = t(cx);
     let theme = cx.theme();
     let listed = matches!(body, Body::Conversation { listed: true, .. });
     let delete = {
-        let side = side.clone();
+        let (side, title) = (side.clone(), title.clone());
         Button::new("delete-side-chat")
             .ghost()
             .xsmall()
             .icon(Icon::new(Lucide::Trash).size_3p5())
             .tooltip(t.delete_side_chat)
             .disabled(!listed)
-            .on_click(
-                cx.listener(move |this, _, window, cx| ask_delete(this, side.clone(), window, cx)),
-            )
+            .on_click(move |_, window, cx| {
+                ask_delete(side.clone(), title.clone(), delete.clone(), window, cx)
+            })
     };
-    let close = {
-        let side = side.clone();
-        Button::new("close-side-chat")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Close).size_3p5())
-            .tooltip(t.close_side_chat)
-            .on_click(cx.listener(move |this, _, _, cx| this.close_side_chat(&side, cx)))
-    };
+    let close = Button::new("close-side-chat")
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(IconName::Close).size_3p5())
+        .tooltip(t.close_side_chat)
+        .on_click(move |_, _, cx| close.send(CloseSideChat(side.clone()), cx));
     let header = h_flex()
         .h(px(36.))
         .flex_none()
@@ -71,7 +92,7 @@ pub fn render<H: Host>(host: &H, side: &ThreadId, body: Body, cx: &mut Context<H
                 .truncate()
                 .text_xs()
                 .font_medium()
-                .child(host.side_chat_title(side, cx)),
+                .child(title),
         )
         .child(delete)
         .child(close);
@@ -91,11 +112,15 @@ pub fn render<H: Host>(host: &H, side: &ThreadId, body: Body, cx: &mut Context<H
 }
 
 /// Asks before deleting the side chat `side` for good.
-fn ask_delete<H: Host>(host: &H, side: ThreadId, window: &mut Window, cx: &mut Context<H>) {
-    let title = host.side_chat_title(&side, cx);
-    let host = cx.weak_entity();
+fn ask_delete(
+    side: ThreadId,
+    title: SharedString,
+    delete: Sends<DeleteSideChat>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (side, host, t) = (side.clone(), host.clone(), t(cx));
+        let (side, delete, t) = (side.clone(), delete.clone(), t(cx));
         tern_ui::surfaces::alert(alert, cx)
             .title(t.delete_side_chat_title)
             .description((t.delete_side_chat_body)(&title))
@@ -104,8 +129,7 @@ fn ask_delete<H: Host>(host: &H, side: ThreadId, window: &mut Window, cx: &mut C
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                // The host outlives its dialogs.
-                let _ = host.update(cx, |host, cx| host.delete_side_chat(&side, cx));
+                delete.send(DeleteSideChat(side.clone()), cx);
                 true
             })
     });

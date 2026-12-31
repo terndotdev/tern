@@ -4,7 +4,9 @@
 //! is `tern_conversation_view::side_chat`'s.
 
 use tern_conversation::side_chat::{self, Closed};
-use tern_conversation_view::side_chat::{self as side_chat_view, Body};
+use tern_conversation_view::side_chat::{
+    self as side_chat_view, Asks, Body, CloseSideChat, DeleteSideChat, SideChatTab,
+};
 use tern_conversation_view::text::t as conversation_t;
 use tern_core::panel::PanelTab;
 use tokio::sync::oneshot;
@@ -175,7 +177,7 @@ impl Workspace {
     }
 
     /// The side chat's tab.
-    pub(super) fn render_side_chat(&self, side: &ThreadId, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_side_chat(&self, side: &ThreadId, cx: &Context<Self>) -> AnyElement {
         let listed = self.shell().threads.iter().any(|row| &row.id == side);
         let body = if self.side_chat_gone(side) {
             Body::Deleted
@@ -185,13 +187,28 @@ impl Workspace {
                 listed,
             }
         };
-        side_chat_view::render(self, side, body, cx)
+        let tab = SideChatTab {
+            side: side.clone(),
+            title: self.side_chat_title(side, cx),
+            body,
+            asks: Asks::new(
+                self.on_click(
+                    |this, CloseSideChat(side), _, cx| this.close_side_chat(&side, cx),
+                    cx,
+                ),
+                // What the user confirmed is done wherever the window is by then.
+                self.sending(
+                    |DeleteSideChat(side)| side,
+                    |this, side, _, cx| this.delete_side_chat(&side, cx),
+                    cx,
+                ),
+            ),
+        };
+        side_chat_view::render(tab, cx)
     }
-}
 
-impl side_chat_view::Host for Workspace {
     /// The side chat's title, for its tab and its header.
-    fn side_chat_title(&self, side: &ThreadId, cx: &App) -> SharedString {
+    pub(super) fn side_chat_title(&self, side: &ThreadId, cx: &App) -> SharedString {
         self.shell()
             .threads
             .iter()
@@ -204,7 +221,7 @@ impl side_chat_view::Host for Workspace {
 
     /// Closes the side chat `side`'s tab, and throws it away if it never
     /// ran, as upstream's.
-    fn close_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn close_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
         let Some(parent) = self.side_chats.parent_of(side).cloned() else {
             return;
         };
@@ -222,7 +239,7 @@ impl side_chat_view::Host for Workspace {
 
     /// Deletes the side chat `side`. Its tab closes once the server deleted it
     /// ([`Effect::ThreadDeleted`](crate::state::Effect)), and stays when it did not.
-    fn delete_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn delete_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
         self.send(
             command::delete_thread(side.clone()),
             Origin::Conversation,

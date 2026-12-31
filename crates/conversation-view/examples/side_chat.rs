@@ -9,9 +9,9 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_conversation_view::side_chat::{self, Body, Host};
+use tern_conversation_view::side_chat::{self, Asks, Body, SideChatTab};
 use tern_protocol::ids::ThreadId;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// Where the example's side chat is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,22 +35,18 @@ impl Example {
     }
 }
 
-impl Host for Example {
-    fn side_chat_title(&self, _: &ThreadId, _: &App) -> SharedString {
-        "Why does the archive sort by date?".into()
-    }
-
-    fn close_side_chat(&mut self, _: &ThreadId, cx: &mut Context<Self>) {
-        self.set(State::Closed, cx);
-    }
-
-    fn delete_side_chat(&mut self, _: &ThreadId, cx: &mut Context<Self>) {
-        self.set(State::Deleted, cx);
-    }
+/// What a button of the tab asks for, which moves the example on to `state`.
+fn moves_to<T: 'static>(state: State, window: &Window, cx: &Context<Example>) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |_| state,
+        |this, state, _, cx| this.set(state, cx),
+    )
 }
 
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let conversation = |listed| Body::Conversation {
             view: div()
                 .p_3()
@@ -65,8 +61,18 @@ impl Render for Example {
             State::Deleted => Some(Body::Deleted),
             State::Closed => None,
         };
-        let side = self.side.clone();
-        let tab = body.map(|body| side_chat::render(self, &side, body, cx));
+        let tab = body.map(|body| {
+            let tab = SideChatTab {
+                side: self.side.clone(),
+                title: "Why does the archive sort by date?".into(),
+                body,
+                asks: Asks::new(
+                    moves_to(State::Closed, window, cx),
+                    moves_to(State::Deleted, window, cx),
+                ),
+            };
+            side_chat::render(tab, cx)
+        });
         let button = |id: &'static str, label: &'static str, to: State, from: State| {
             Button::new(id)
                 .label(label)
