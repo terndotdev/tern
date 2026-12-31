@@ -93,9 +93,10 @@ class Repository(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     @contextlib.contextmanager
-    def inside(self):
+    def inside(self, folder=None):
+        """Runs in the repository, or in `folder`, such as a clone of it."""
         cwd = os.getcwd()
-        os.chdir(self.repo.name)
+        os.chdir(folder or self.repo.name)
         try:
             yield
         finally:
@@ -442,6 +443,7 @@ class PullRequest(unittest.TestCase):
             ".github/workflows/ci.yml",
             ".github/workflows/ci-macos.yml",
             "scripts/ci-changes.py",
+            "scripts/ci_tested.py",
             "scripts/ci-rust.sh",
             "scripts/macos_code.py",
             "scripts/workspace_crates.py",
