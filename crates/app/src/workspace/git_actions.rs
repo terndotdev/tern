@@ -96,8 +96,8 @@ impl Workspace {
         });
     }
 
-    pub(super) fn say_git_reason(&mut self, reason: Reason, cx: &App) {
-        self.notice = Some(reason_text(reason, cx).into());
+    pub(super) fn say_git_reason(&mut self, reason: Reason, cx: &mut Context<Self>) {
+        self.say(reason_text(reason, cx), cx);
     }
 
     pub(super) fn git_action_failed(&mut self, failed: Failed, cx: &mut Context<Self>) {

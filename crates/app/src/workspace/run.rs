@@ -4,10 +4,10 @@
 
 use std::collections::HashMap;
 
-use tern_backend::Backend;
+use tern_backend::{Backend, Session};
 
 use super::*;
-use crate::state::{self, ServerId, WatchId};
+use crate::state::{self, AccessId, ServerId, WatchId};
 
 pub(super) struct Run {
     pub(super) backend: Backend,
@@ -15,6 +15,9 @@ pub(super) struct Run {
     _follow: Task<()>,
     /// The streams it is asked for while something shows them.
     watches: HashMap<WatchId, Task<()>>,
+    /// The connection the user was last asked for whether the server may read a
+    /// provider's usage, and the question.
+    asked: Option<(AccessId, Session)>,
 }
 
 impl Run {
@@ -26,6 +29,7 @@ impl Run {
             old: Server::new(),
             _follow: follow,
             watches: HashMap::new(),
+            asked: None,
         }
     }
 }
@@ -55,6 +59,21 @@ impl Runs {
         if let Some(run) = self.0.get_mut(&server) {
             run.watches.insert(id, task);
         }
+    }
+
+    /// Notes that the user is asked `question` for `session`, the connection to `server`.
+    pub(super) fn ask_on(&mut self, server: ServerId, question: AccessId, session: Session) {
+        if let Some(run) = self.0.get_mut(&server) {
+            run.asked = Some((question, session));
+        }
+    }
+
+    /// The connection that `question` was asked for, while it is the one to `server`.
+    pub(super) fn asked_on(&self, server: ServerId, question: AccessId) -> Option<Session> {
+        let run = self.0.get(&server)?;
+        let (asked, session) = run.asked.as_ref()?;
+        let current = run.backend.session()?;
+        (*asked == question && current.same_connection(session)).then_some(current)
     }
 
     /// Drops the connections and the streams nothing needs any more.

@@ -18,6 +18,7 @@ use tern_providers::claude_auto_switch::{
 };
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_profiles as profiles;
+use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch as switching;
 use tern_providers::claude_switch_log as switch_log;
@@ -28,6 +29,7 @@ use tern_providers::usage_comparison::{self, Source};
 use super::claude_install::home_or_root;
 use super::*;
 use crate::claude_accounts::{self as store, AccountError};
+use crate::state::Notice;
 use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
@@ -155,10 +157,8 @@ impl Workspace {
         let id = self.claude.signed_in.as_deref()?;
         let list = self.claude.list.as_ref()?;
         let provider = homes_here(Some(list)).signed_in_provider(list, id, server.config()?)?;
-        self.runs
-            .of(server)?
-            .old
-            .usage_reports
+        server
+            .usage_reports()
             .get(&provider.instance_id)
             .is_none_or(|limits| self.claude.switching.fresh(&limits.checked_at))
             .then_some(provider)
@@ -187,8 +187,7 @@ impl Workspace {
         usage_comparison::sources(
             config.map_or(&[], |config| &config.providers),
             config.map_or(&empty_saved, |config| &config.settings.provider_instances),
-            self.active_run()
-                .map_or(&empty_reports, |run| &run.old.usage_reports),
+            active.map_or(&empty_reports, state::Server::usage_reports),
             self.is_connected(),
             usage_comparison::Claude {
                 accounts,
@@ -249,23 +248,23 @@ impl Workspace {
         };
         let adding = claude.adding.as_ref().map(|adding| {
             let phase = adding.flow.phase().clone();
+            let terminal = adding.terminal.as_ref();
             AddShown {
-                added: match &phase {
-                    Phase::Keeping { added } | Phase::Finished { added } => name(added),
-                    Phase::Preparing | Phase::SigningIn => None,
+                terminal: terminal.map(|terminal| terminal.view.clone().into()),
+                adding: ShownAdding {
+                    added: match &phase {
+                        Phase::Keeping { added } | Phase::Finished { added } => name(added),
+                        Phase::Preparing | Phase::SigningIn => None,
+                    },
+                    again: adding.flow.again().and_then(name),
+                    active: claude.signed_in.as_deref().and_then(name),
+                    can_switch: adding.flow.can_switch(claude.signed_in.as_deref()),
+                    phase,
                 },
-                again: adding.flow.again().and_then(name),
-                active: claude.signed_in.as_deref().and_then(name),
-                can_switch: adding.flow.can_switch(claude.signed_in.as_deref()),
-                terminal: adding
-                    .terminal
-                    .as_ref()
-                    .map(|terminal| terminal.view.clone().into()),
-                phase,
             }
         });
         cx.set_global(ClaudeAddShown(adding));
-        cx.set_global(AccountsShown {
+        cx.set_global(AccountsShown(ShownAccounts {
             loading: local && claude.list.is_none(),
             accounts: claude
                 .list
@@ -284,7 +283,7 @@ impl Workspace {
             all_limited: claude.switching.all_limited(),
             running_notice: claude.running_notice.clone(),
             checks: claude.checks.clone(),
-        });
+        }));
         cx.notify();
     }
 
@@ -385,14 +384,15 @@ impl Workspace {
         }
         // The default account is known now, so those left need signing in to.
         let told = list.tell_sign_in_again;
-        if list.take_sign_in_again() {
-            let at = &tern_providers_view::text::t(cx).accounts;
-            self.notice = Some(at.sign_in_again_notice.into());
-            self.notice_email = None;
-            cx.notify();
+        let tells = list.take_sign_in_again();
+        let changed = (changed || told).then(|| list.clone());
+        if tells {
+            let says = tern_providers_view::text::t(cx)
+                .accounts
+                .sign_in_again_notice;
+            self.say(says, cx);
         }
-        if changed || told {
-            let list = list.clone();
+        if let Some(list) = changed {
             cx.background_spawn(async move {
                 if let Err(error) = store::save(&list) {
                     switch_log::write(&format!("saving the accounts failed: {error:?}"));
@@ -881,9 +881,7 @@ impl Workspace {
                     }
                 };
                 if let Some(notice) = notice {
-                    this.notice = Some(notice.into());
-                    // Masked in the notice until the cursor is over it.
-                    this.notice_email = name.email().map(|email| email.to_owned().into());
+                    this.say(notice_of(notice, &name), cx);
                 }
                 this.claude_sign_in_changed(cx);
                 this.resume_after_switch(resume, manual, cx);
@@ -1263,7 +1261,7 @@ impl Workspace {
         let now = Timestamp::now();
         let comparison = self.servers().get(from).and_then(|server| {
             let provider = self.shared_claude_for_comparison(from, server, cx)?;
-            let reports = &self.runs.of(server)?.old.usage_reports;
+            let reports = server.usage_reports();
             reports.get(&provider.instance_id).cloned()
         });
         let fresh: Vec<UsageLimits> = claude_homes::with_limits(config)
@@ -1377,15 +1375,13 @@ impl Workspace {
             }
             Step::Resume(resume) => {
                 let at = &tern_providers_view::text::t(cx).accounts;
-                self.notice = Some((at.limit_reset)(!resume.is_empty()).into());
+                self.say((at.limit_reset)(!resume.is_empty()), cx);
                 self.resume_claude_runs(resume, false);
-                cx.notify();
             }
             Step::TellAllLimited(wake) => {
                 let when = wake.map(|at| tern_core::timestamps::ahead_now(at, text::locale(cx)));
                 let at = &tern_providers_view::text::t(cx).accounts;
-                self.notice = Some((at.all_limited)(when.as_deref()).into());
-                cx.notify();
+                self.say((at.all_limited)(when.as_deref()), cx);
             }
         }
         self.tell_going_back(cx);
@@ -1401,12 +1397,8 @@ impl Workspace {
     /// wait ends, unless another notice took its place.
     fn tell_going_back(&mut self, cx: &mut Context<Self>) {
         let Some(Held { to, until }) = self.claude.switching.held().cloned() else {
-            if let Some(told) = self.claude.going_back_notice.take()
-                && self.notice.as_ref() == Some(&told)
-            {
-                self.notice = None;
-                self.notice_email = None;
-                cx.notify();
+            if let Some(told) = self.claude.going_back_notice.take() {
+                self.unsay(&told, cx);
             }
             return;
         };
@@ -1417,11 +1409,8 @@ impl Workspace {
         if self.claude.going_back_notice.as_ref() == Some(&notice) {
             return;
         }
-        self.notice = Some(notice.clone());
-        // Masked in the notice until the cursor is over it.
-        self.notice_email = name.email().map(|email| email.to_owned().into());
+        self.say(notice_of(notice.to_string(), &name), cx);
         self.claude.going_back_notice = Some(notice);
-        cx.notify();
     }
 
     /// With every account at its limit, looks again when the soonest one
@@ -1461,6 +1450,12 @@ impl Workspace {
             page.update(cx, |page, cx| page.show_claude_accounts(window, cx));
         }
     }
+}
+
+/// A notice that names the account `name`.
+fn notice_of(says: String, name: &ShownName) -> Notice {
+    let email = name.email().map(str::to_owned);
+    Notice { says, email }
 }
 
 /// `run` of `thread` on `server`, as `tern_providers` names it.

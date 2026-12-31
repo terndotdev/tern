@@ -2,11 +2,17 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 
+use super::server::Access;
+
 /// What lasts until the connection to a server drops.
 pub(super) struct Connected {
     /// Whether the server said on it what it can run.
     configured: bool,
     held: Option<Held>,
+    /// When it reads the limits of its providers again by itself.
+    next_read: Option<Instant>,
+    /// The question to the user whether it may read a provider's usage.
+    access: Option<Access>,
 }
 
 /// The first completion of a thread that waits to be told of.
@@ -21,6 +27,8 @@ impl Connected {
         Self {
             configured: false,
             held: None,
+            next_read: None,
+            access: None,
         }
     }
 
@@ -40,6 +48,22 @@ impl Connected {
             due,
             at: now + due.duration_since(time).unsigned_abs(),
         });
+    }
+
+    pub(super) fn plan_read(&mut self, at: Option<Instant>) {
+        self.next_read = at;
+    }
+
+    pub(super) fn next_read(&self) -> Option<Instant> {
+        self.next_read
+    }
+
+    pub(super) fn access(&self) -> Option<&Access> {
+        self.access.as_ref()
+    }
+
+    pub(super) fn access_mut(&mut self) -> &mut Option<Access> {
+        &mut self.access
     }
 
     pub(super) fn wakes(&self) -> Option<Instant> {

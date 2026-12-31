@@ -7,6 +7,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
+use tern_providers::claude_shown::ShownAccounts;
 use tern_providers::claude_switch as switching;
 use tern_providers::testing;
 use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState, SetupState};
@@ -93,12 +94,12 @@ fn main() {
                     limits.checked_at.clone_from(&earlier);
                 }
             }
-            cx.set_global(AccountsShown {
+            cx.set_global(AccountsShown(ShownAccounts {
                 accounts,
                 signed_in: Some(testing::SIGNED_IN.into()),
                 local: true,
-                ..AccountsShown::default()
-            });
+                ..ShownAccounts::default()
+            }));
             cx.set_global(Host {
                 save_provider_instance: |_, _, _| {},
                 account_request: |_, _, _| None,
@@ -111,7 +112,7 @@ fn main() {
                 finish_adding_claude: |_, _| {},
                 move_claude_account: |id, slot, cx| {
                     cx.update_global::<AccountsShown, _>(|shown, _| {
-                        switching::move_account(&mut shown.accounts, &id, slot);
+                        switching::move_account(&mut shown.0.accounts, &id, slot);
                     });
                 },
                 rename_claude_account: |_, _, _| {},

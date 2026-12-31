@@ -201,10 +201,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 struct Server {
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
-    /// The open usage confirmation, invalidated when its instance changes.
-    usage_prompt: Option<std::rc::Weak<limits::AccessAsk>>,
-    /// Provider readings before the thread summary clears expired windows.
-    usage_reports: tern_providers::usage_comparison::Reports,
     /// The server's devices and which thread has which open.
     device_state: DeviceServiceState,
     /// Whether the server sent its devices yet.
@@ -216,13 +212,6 @@ struct Server {
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
-    /// Refreshes of the server's usage limits.
-    limits_refresh: usage_limits::LimitsRefresh,
-    limits_timer: Option<Task<()>>,
-    /// When a window of its limits next resets, and the timer that reads
-    /// them again then.
-    reset_at: Option<Timestamp>,
-    _reset_timer: Option<Task<()>>,
 }
 
 impl Server {
@@ -230,17 +219,11 @@ impl Server {
     fn new() -> Self {
         Self {
             limited_runs: Default::default(),
-            usage_prompt: None,
-            usage_reports: Default::default(),
             device_state: DeviceServiceState::default(),
             device_state_loaded: false,
             scheduled: ScheduledState::Loading,
             workflows: Default::default(),
             coordination: Default::default(),
-            limits_refresh: Default::default(),
-            limits_timer: None,
-            reset_at: None,
-            _reset_timer: None,
         }
     }
 }
@@ -309,11 +292,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// News of a change that went through, such as a title kept.
-    notice: Option<SharedString>,
-    /// An account's email in [`Self::notice`], which shows masked until the
-    /// cursor is over it.
-    notice_email: Option<SharedString>,
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
     /// What the controls of the conversation beside the thread change: the
@@ -648,8 +626,6 @@ impl Workspace {
             node_lock: None,
             runs: Runs::default(),
             picked: Selection::default(),
-            notice: None,
-            notice_email: None,
             file_notice: None,
             beside_target: None,
             subagent_overrides: std::collections::HashMap::new(),
@@ -731,7 +707,7 @@ impl Workspace {
             && let Some(error) = this.state.connect_form().error().map(str::to_owned)
         {
             this.take(Input::ConnectForm(Step::Say(None)), cx);
-            this.notice = Some(error.into());
+            this.say(error, cx);
         }
         let active = saved
             .active
@@ -1000,7 +976,7 @@ impl Workspace {
         let on_form = self.servers().is_empty();
         let previous = match on_form {
             true => self.state.connect_form().error(),
-            false => self.notice.as_deref(),
+            false => self.state.notice().map(|notice| notice.says.as_str()),
         };
         let error = match previous {
             Some(previous) if previous != error => format!("{previous} {error}"),
@@ -1009,7 +985,7 @@ impl Workspace {
         if on_form {
             self.take(Input::ConnectForm(Step::Say(Some(error))), cx);
         } else {
-            self.notice = Some(error.into());
+            self.say(error, cx);
         }
     }
 

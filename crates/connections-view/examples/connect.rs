@@ -44,11 +44,11 @@ impl Host for Example {
         false
     }
 
-    fn show_notice(&mut self, notice: SharedString) {
+    fn show_notice(&mut self, notice: SharedString, _: &mut Context<Self>) {
         self.form.take(Step::Say(Some(notice.into())));
     }
 
-    fn withdraw_notice(&mut self, _: &SharedString) {}
+    fn withdraw_notice(&mut self, _: &SharedString, _: &mut Context<Self>) {}
 
     fn sync_node_lock(&mut self, _: &mut Context<Self>) -> bool {
         false

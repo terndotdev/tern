@@ -20,6 +20,7 @@ mod conversation;
 mod failure;
 mod for_window;
 mod git;
+mod notice;
 mod on_link;
 mod on_screen;
 mod openings;
@@ -41,11 +42,14 @@ pub use git::{
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
 };
 use jiff::Timestamp;
+pub use notice::Notice;
 use on_screen::OnScreen;
 pub use openings::Made;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
-pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
+pub use server::{
+    AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, Server, ServerId, is_of_projects,
+};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -220,11 +224,7 @@ pub enum Input {
         server: ServerId,
         settings: Box<ServerSettings>,
     },
-    /// Usage windows of the server may have reset by then.
-    ResetsPassed {
-        server: ServerId,
-        by: Timestamp,
-    },
+    Limits(LimitsChange),
     /// The workflow runs of the server that need the user, or `None` while it has
     /// not said. The window reads it from the runs for as long as they are not in
     /// the state, as it does the next two.
@@ -283,6 +283,8 @@ pub enum Input {
     Failed(Failure),
     /// The user put what failed away, or goes on with something else.
     FailureGone,
+    /// The footer has this to say from now on, or nothing.
+    Notice(Option<Notice>),
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// What a server streams said this.
@@ -411,6 +413,10 @@ pub enum Request {
         id: WatchId,
         watch: Watch,
     },
+    Limits {
+        server: ServerId,
+        request: LimitsRequest,
+    },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -448,8 +454,6 @@ pub enum Effect {
     NoProjectRefused(Refusal),
     /// A visit that was held back is due, if the user still sees the thread.
     VisitDue,
-    /// The server is asked for a title, so the notice about an earlier one goes.
-    TitleAsked,
     /// The server kept a title it was asked to change: it fits already.
     TitleKept,
     /// The server made no title, with the reason if it said one.
@@ -462,6 +466,9 @@ pub enum Effect {
     /// The user, or an agent, closed the terminal drawer on screen, or its last
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
+    /// A usage window of the server reset. What is left of the old code looks at the
+    /// Claude accounts, then says by [`LimitsChange::Came`] that they may be shown so.
+    LimitsReset(ServerId),
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -493,6 +500,8 @@ pub struct Wakes {
     undo: Option<Instant>,
     /// As what the last Git action did no longer shows.
     git_report: Option<Instant>,
+    /// As a server reads the limits of its providers again.
+    limits: Option<Instant>,
 }
 
 impl Wakes {
@@ -503,9 +512,10 @@ impl Wakes {
             visit,
             undo,
             git_report,
+            limits,
         } = self;
-        let others = news.into_iter().chain(visit).chain(undo).chain(git_report);
-        others.fold(clock, Instant::min)
+        let others = [news, visit, undo, git_report, limits];
+        others.into_iter().flatten().fold(clock, Instant::min)
     }
 }
 
@@ -597,10 +607,13 @@ impl State {
             Input::PickerOpened(picker) => self.window.picker_opened(picker),
             Input::PickerClosed(picker) => self.window.picker_closed(picker),
             Input::ThreadPanel { open } => {
+                let mut out = Out::nothing();
                 if open && !self.window.thread_panel_open() {
+                    self.show_limits(now, &mut out);
                     self.reread_git();
                 }
                 self.window.open_thread_panel(open);
+                return out;
             }
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
@@ -706,11 +719,7 @@ impl State {
                     server.take_settings(*settings);
                 }
             }
-            Input::ResetsPassed { server, by } => {
-                if let Some(server) = self.server_mut(server) {
-                    server.pass_resets(by);
-                }
-            }
+            Input::Limits(change) => return self.change_limits(change, now),
             Input::RunsWait { server, waiting } => {
                 return self.tell(server, |server| server.news_of_runs(waiting));
             }
@@ -805,6 +814,7 @@ impl State {
             Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
+            Input::Notice(notice) => self.window.say(notice),
             Input::Activated(active) => {
                 self.window.activate(active);
                 if active {
@@ -827,11 +837,12 @@ impl State {
                 self.on_screen.git_mut().end_report(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
-                    if let Some((key, server)) = self.keyed_mut(server)
-                        && let Some(news) = server.news_held(now, time)
+                    if let Some((key, followed)) = self.keyed_mut(server)
+                        && let Some(news) = followed.news_held(now, time)
                     {
                         out.tell(&key, news);
                     }
+                    self.wake_limits(server, now, &mut out);
                 }
                 let on = self.on_screen.place_mut().thread_mut();
                 if on.is_some_and(|on| on.end_wait(now)) {
@@ -966,7 +977,8 @@ impl State {
                 self.on_screen.fail(None);
                 let (server, command) = (server.id(), Box::new(command));
                 out.requests.push(Request::Dispatch { server, command });
-                out.effects.push(Effect::TitleAsked);
+                // What it says may be of an earlier title.
+                self.window.say(None);
             }
         }
         out
@@ -1140,6 +1152,11 @@ impl State {
                 .and_then(OnThread::visit_due),
             undo: self.on_screen.actions().undo_ends(),
             git_report: self.on_screen.git().report_ends(),
+            limits: self
+                .servers
+                .iter()
+                .filter_map(|(_, server)| server.limits_wake())
+                .min(),
         }
     }
 
@@ -1212,6 +1229,11 @@ impl State {
     /// What failed last, until the user goes on or to another server.
     pub fn failure(&self) -> Option<&Failure> {
         self.on_screen.failure()
+    }
+
+    /// What the footer says besides.
+    pub fn notice(&self) -> Option<&Notice> {
+        self.window.notice()
     }
 
     /// Whether this live tab supplies the profile for its thread's new agent tabs.

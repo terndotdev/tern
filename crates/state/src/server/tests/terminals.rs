@@ -115,6 +115,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Limits { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::LoadAttachment { .. }
@@ -366,9 +367,9 @@ impl Window {
                 | Effect::VisitDue
                 | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)
-                | Effect::TitleAsked
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
+                | Effect::LimitsReset(_)
                 | Effect::Git(_)) => panic!("{other:?}"),
             })
     }

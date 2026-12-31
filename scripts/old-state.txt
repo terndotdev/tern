@@ -22,8 +22,6 @@ Workspace.panel_focus
 Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
-Workspace.notice
-Workspace.notice_email
 Workspace.file_notice
 Workspace.beside_target
 Workspace.subagent_overrides
@@ -80,17 +78,11 @@ Workspace.side_chat_asked
 Workspace._unseen_changes
 
 Server.limited_runs
-Server.usage_prompt
-Server.usage_reports
 Server.device_state
 Server.device_state_loaded
 Server.scheduled
 Server.workflows
 Server.coordination
-Server.limits_refresh
-Server.limits_timer
-Server.reset_at
-Server._reset_timer
 
 ThreadView.open
 ThreadView.side_pane

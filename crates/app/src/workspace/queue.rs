@@ -202,6 +202,7 @@ impl Workspace {
                 }
             }
             Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
+            Request::Limits { server, request } => self.ask_limits(server, request, cx),
             Request::CloseTerminal {
                 server,
                 thread,
@@ -307,8 +308,7 @@ impl Workspace {
             Effect::OpenDraft { project, carries } => self.open_draft(project, carries, cx),
             Effect::LeaveGone => self.select(None, cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
-            Effect::TitleAsked => self.notice = None,
-            Effect::TitleKept => self.notice = Some(sidebar_text(cx).title_kept.into()),
+            Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
@@ -317,6 +317,7 @@ impl Workspace {
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
+            Effect::LimitsReset(server) => self.limits_reset(server, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),

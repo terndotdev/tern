@@ -263,7 +263,7 @@ impl Workspace {
 
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
-    fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
+    pub(super) fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
         let lone = self.servers().len() < 2;
         let color = self
             .servers()
@@ -294,8 +294,8 @@ impl Workspace {
             },
             undo_shortcut: undo.and_then(|_| crate::keymap::symbols_for("thread.undo", cx)),
             undo,
-            notice: self.notice.as_ref().map(|notice| {
-                tern_providers_view::email::text_with(notice, self.notice_email.as_deref())
+            notice: self.state.notice().map(|notice| {
+                tern_providers_view::email::text_with(&notice.says, notice.email.as_deref())
             }),
             error: self.state.failure().map(|failure| footer::Failure {
                 says: failure_text(failure, cx),
@@ -345,8 +345,7 @@ impl footer::Host for Workspace {
     }
 
     fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
-        cx.notify();
+        self.take(Input::Notice(None), cx);
     }
 
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {

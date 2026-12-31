@@ -65,6 +65,7 @@ impl Window {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::Limits { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
@@ -170,13 +171,13 @@ impl Window {
                     | Effect::OpenDraft { .. }
                     | Effect::LeaveGone
                     | Effect::NoProjectRefused(_)
-                    | Effect::TitleAsked
                     | Effect::TitleKept
                     | Effect::TitleFailed(_)
                     | Effect::Moved
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
+                    | Effect::LimitsReset(_)
                     | Effect::Refocus(_)
                     | Effect::Git(_)) => {
                         panic!("{other:?}")

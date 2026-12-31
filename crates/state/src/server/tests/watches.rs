@@ -71,6 +71,7 @@ impl Window {
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
+            | Request::Limits { .. }
             | Request::Stash(_) => panic!("only streams follow from it"),
         });
         let asked = asked.collect();

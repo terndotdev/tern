@@ -59,13 +59,13 @@ fn opens(out: Out) -> Vec<String> {
         Effect::NoProjectRefused(Refusal::TooOld) => "too old".into(),
         Effect::NoProjectRefused(Refusal::Failed(reason)) => reason,
         other @ (Effect::Moved
-        | Effect::TitleAsked
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue
         | Effect::ThreadDeleted(_)
         | Effect::OpenAfter(_)
         | Effect::DrawerClosed
+        | Effect::LimitsReset(_)
         | Effect::Refocus(_)
         | Effect::Git(_)) => panic!("{other:?}"),
     });
@@ -86,6 +86,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Limits { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
@@ -116,6 +117,7 @@ impl Window {
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
+                | Request::Limits { .. }
                 | Request::Watch { .. }
                 | Request::Stash(_)
                 | Request::CloseTerminal { .. }

@@ -159,7 +159,7 @@ impl Workspace {
                     let rejected = Step::Say(Some(t.session_rejected.into()));
                     self.take(Input::ConnectForm(rejected), cx);
                 } else {
-                    self.notice = Some((t.server_session_rejected)(&name).into());
+                    self.say((t.server_session_rejected)(&name), cx);
                 }
                 if let Some(token) = token {
                     let from = from.clone();
@@ -191,8 +191,6 @@ impl Workspace {
                 }
                 if !connected {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
-                    old.usage_prompt = None;
-                    old.limits_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
@@ -225,7 +223,6 @@ impl Workspace {
                 return;
             }
             Event::Settings(settings) => {
-                old.check_usage_prompt(&settings);
                 if active {
                     // Hidden models and the user's order are settings.
                     self.apply_providers(cx);
@@ -290,11 +287,6 @@ impl Workspace {
                         .main
                         .update(cx, |view, cx| view.receive_files(query, result, cx));
                 }
-                return;
-            }
-            // A refresh ends on the server it ran on, whichever is on screen.
-            Event::LimitsRefreshed(result) => {
-                self.limits_refreshed(from, result, active, cx);
                 return;
             }
             // What a server refused shows whichever is on screen.
@@ -417,10 +409,10 @@ impl Workspace {
             | Event::GitStatus { .. }
             | Event::GitProgress(_)
             | Event::GitActionEnded { .. }
-            | Event::CheckedOut(_) => return,
+            | Event::CheckedOut(_)
+            | Event::LimitsRefreshed(_) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
-            | Event::LimitsRefreshed(_)
             | Event::Settings(_)
             | Event::ScheduledTasks(_)
             | Event::ScheduledTasksUnavailable
@@ -517,9 +509,6 @@ impl Workspace {
         else {
             return;
         };
-        old.remember_usage(&config.providers);
-        old.check_usage_prompt(&config.settings);
-        old.check_limits_prompt(&config.providers);
         old.workflows.config(config);
         old.coordination.config(config);
         self.tell_of_workflows(from, cx);
@@ -536,16 +525,11 @@ impl Workspace {
 
     /// What follows once the state has a server's providers.
     fn providers_came(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.state.servers().get(from) else {
-            return;
-        };
-        let (Some(config), Some(Run { old, .. })) = (server.config(), self.runs.of_mut(server))
-        else {
+        let server = self.servers().get(from);
+        if server.and_then(state::Server::config).is_none() {
             // Its config says them again.
             return;
-        };
-        old.remember_usage(&config.providers);
-        old.check_limits_prompt(&config.providers);
+        }
         self.limits_arrived(from, cx);
         self.sidebar_epoch += 1;
         if self.servers().is_active(from) {
@@ -574,7 +558,7 @@ impl Workspace {
         } else {
             // Keep any error a newer pairing put on the connect form.
             let rejected = (t.server_session_rejected)(name);
-            self.notice = Some(format!("{rejected} {failure}").into());
+            self.say(format!("{rejected} {failure}"), cx);
         }
         cx.notify();
     }

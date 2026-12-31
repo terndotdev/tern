@@ -7,6 +7,7 @@ use tern_l10n::Locale;
 use tern_providers::model_options::RememberedOptions;
 
 use super::clock::{Clock, Counts};
+use super::notice::Notice;
 use super::watches::PanelAround;
 
 /// How the window is as it opens.
@@ -59,6 +60,7 @@ pub(super) struct ForWindow {
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
     open_picker: Option<Picker>,
+    notice: Option<Notice>,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -99,6 +101,7 @@ impl ForWindow {
             model_options,
             opening_files: HashMap::new(),
             open_picker: None,
+            notice: None,
         }
     }
 
@@ -187,6 +190,14 @@ impl ForWindow {
 
     pub(super) fn open_picker(&self) -> Option<Picker> {
         self.open_picker
+    }
+
+    pub(super) fn say(&mut self, notice: Option<Notice>) {
+        self.notice = notice;
+    }
+
+    pub(super) fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
     }
 
     pub(super) fn clock(&self) -> &Clock {
