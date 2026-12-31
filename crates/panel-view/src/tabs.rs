@@ -367,10 +367,14 @@ mod tests {
         }
     }
 
+    fn browser_tab() -> PanelTab {
+        PanelTab::Preview(tern_core::Unique::fresh())
+    }
+
     #[gpui_kit::test]
     fn the_strip_scrolls_to_a_tab_only_as_it_comes_to_show(cx: &mut TestAppContext) {
         let (strip, cx) = cx.add_window_view(|_, _| Strip {
-            tabs: (0..2).map(PanelTab::Preview).collect(),
+            tabs: vec![browser_tab(), browser_tab()],
             tab_width: px(80.),
             active: 0,
             scroll: TabScroll::default(),
@@ -382,7 +386,7 @@ mod tests {
         assert_eq!(offset(cx), px(0.));
         // Two tabs open at the end and the last one shows.
         strip.update(cx, |strip, cx| {
-            strip.tabs.extend((2..4).map(PanelTab::Preview));
+            strip.tabs.extend([browser_tab(), browser_tab()]);
             strip.active = 3;
             cx.notify();
         });

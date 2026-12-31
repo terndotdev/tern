@@ -297,8 +297,6 @@ pub struct Workspace {
     app_menu: Option<app_menu::Open>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
-    /// The number the last browser tab took.
-    next_preview: u64,
     previews_reported: preview_agents::Reported,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
@@ -596,7 +594,6 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
-            next_preview: 0,
             previews_reported: Default::default(),
             text_panes: Default::default(),
             device: Vec::new(),

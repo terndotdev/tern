@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use tern_core::Unique;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::Target;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
@@ -78,10 +79,9 @@ fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext
             cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx));
         panel.update(cx, |panel, cx| panel.open(web(url), window, cx));
         workspace.update(cx, |this, cx| {
-            this.next_preview += 1;
-            let tab = PanelTab::Preview(this.next_preview);
+            let id = Unique::fresh();
+            let tab = PanelTab::Preview(id);
             let events = cx.subscribe_in(&panel, window, Workspace::preview_event);
-            let id = this.next_preview;
             this.views_mut().previews.push((id, panel.clone(), events));
             this.show_preview(tab.clone(), window, cx);
             tab
@@ -321,7 +321,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let opener = this.preview(this.panel().slot(), &second.tab).unwrap();
             this.open_beside(&opener, None, false, Some(Profile::Incognito), window, cx);
-            this.next_preview
+            this.panel().tabs().tabs().last().cloned().unwrap()
         })
     });
     let latest = |cx: &mut VisualTestContext| {
@@ -354,9 +354,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         latest(cx)
     };
     assert_eq!(new_agent_tab(cx), Profile::Incognito);
-    workspace.update(cx, |this, cx| {
-        this.close_panel_tab(&PanelTab::Preview(selected), cx)
-    });
+    workspace.update(cx, |this, cx| this.close_panel_tab(&selected, cx));
     assert_eq!(new_agent_tab(cx), Profile::Original);
 }
 

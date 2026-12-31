@@ -80,9 +80,9 @@ pub enum PanelTab {
     },
     /// A window of another Mac app, mirrored and driven from the panel.
     MacApp,
-    /// A browser tab, by the number the window gave it as it opened. The
-    /// panel keeps as many as the user opens, as upstream's does.
-    Preview(u64),
+    /// A browser tab, by the number it got as it opened. The panel keeps as
+    /// many as the user opens, as upstream's does.
+    Preview(Unique),
     /// A terminal of the thread on screen, by its id, as upstream's terminal
     /// surface. A thread's terminals leave the panel while another thread
     /// shows and come back with it ([`Tabs::show_terminals`]).
