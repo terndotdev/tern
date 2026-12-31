@@ -26,6 +26,9 @@ use super::*;
 use tern_terminal_view::surfaces::{self, Host, Side};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
+#[cfg(test)]
+mod tests;
+
 /// A server's terminals: which each thread has, and the views of those
 /// shown so far.
 #[derive(Default)]

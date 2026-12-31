@@ -159,16 +159,24 @@ pub(super) fn thread(id: &str) -> ThreadShell {
 /// A window on a server with a project and the threads `a` and `b`.
 #[track_caller]
 pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    open_window_with(cx, |_| {})
+}
+
+/// [`open_window`] with the preferences as `kept` leaves them.
+#[track_caller]
+pub(super) fn open_window_with(
+    cx: &mut TestAppContext,
+    kept: impl FnOnce(&mut prefs::Prefs),
+) -> (Entity<Workspace>, &mut VisualTestContext) {
     here();
     cx.update(|cx| {
         gpui_kit::init(cx);
-        prefs::install(
-            prefs::Prefs {
-                dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
-                ..Default::default()
-            },
-            cx,
-        );
+        let mut saved = prefs::Prefs {
+            dismissed_local: [local_server::home_origin(local_server::DEFAULT_PORT)].into(),
+            ..Default::default()
+        };
+        kept(&mut saved);
+        prefs::install(saved, cx);
     });
     let mut made = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
