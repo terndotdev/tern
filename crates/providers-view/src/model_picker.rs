@@ -9,19 +9,20 @@
 //! order is `tern_providers::model_picker`.
 
 mod render;
-
-use std::rc::Rc;
+#[cfg(test)]
+mod tests;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Context, Entity, KeyBinding, ScrollHandle,
-    SharedString, Subscription, Window, actions,
+    Subscription, Window, actions,
 };
 use tern_l10n::Locale;
-use tern_protocol::server::{ModelFavorite, OptionDescriptor, OptionKind, ServerProvider};
+use tern_protocol::server::{OptionDescriptor, OptionKind};
 use tern_protocol::shell::ModelSelection;
-use tern_providers::model_picker::{self, Row, Tab};
+use tern_providers::model_picker::{self, ModelPickerState, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
+use tern_ui::Sends;
 use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 use crate::text::{self, t};
@@ -80,75 +81,32 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// Snapshot of the host's model picker state.
-#[derive(Debug, Clone, Default)]
-pub struct ModelPickerState {
-    /// Whether there is an active target (thread or new thread) that can pick a model.
-    pub enabled: bool,
-    /// The models the user can pick.
-    pub models: Vec<ModelChoice>,
-    /// All providers reported by the active server, including ones that cannot run,
-    /// so a thread on a disabled or missing model still displays its name and icon.
-    pub providers: Vec<ServerProvider>,
-    /// The models starred on the active server.
-    pub favorites: Vec<ModelFavorite>,
-    /// The current model selection for the active target, if any.
-    pub selection: Option<ModelSelection>,
+/// To go on with this model.
+pub struct Pick(pub ModelChoice);
+/// To star this model, or no longer.
+pub struct Star {
+    pub choice: ModelChoice,
+    pub starred: bool,
 }
-
-impl ModelPickerState {
-    /// The current selection and its index in `models`, if found.
-    pub(crate) fn picked(&self) -> Option<(&ModelSelection, Option<usize>)> {
-        if !self.enabled {
-            return None;
-        }
-        let selection = self.selection.as_ref()?;
-        let index = self.models.iter().position(|choice| choice.is(selection));
-        Some((selection, index))
-    }
-
-    /// The current selection and its `ModelChoice`, if it is in `models`.
-    pub(crate) fn picked_choice(&self) -> Option<(&ModelSelection, &ModelChoice)> {
-        let (selection, index) = self.picked()?;
-        Some((selection, self.models.get(index?)?))
-    }
+/// To have this option of the model that is picked at another value.
+pub struct SetOption {
+    pub id: String,
+    pub value: OptionValue,
 }
+/// To run in the runtime mode with this id.
+pub struct SetMode(pub &'static str);
+/// The user opened the picker, or closed it.
+pub struct Opened(pub bool);
 
-/// What the model picker reads from its host (the app's workspace or an
-/// example) and asks of it. Object-safe so view code is compiled once in
-/// `tern-providers-view`.
-pub trait ModelPickerHost: 'static {
-    /// Reads the current model picker state.
-    fn state(&self, cx: &App) -> ModelPickerState;
-
-    /// Called when the picker opens or closes from user interaction inside the picker.
-    fn on_open_change(&self, open: bool, window: &mut Window, cx: &mut App);
-
-    /// Moves the active target to `choice`.
-    fn pick_model(&self, choice: &ModelChoice, cx: &mut App);
-
-    /// Stars or unstars `choice`.
-    fn toggle_favorite(&self, choice: &ModelChoice, favorite: bool, cx: &mut App);
-
-    /// Sets option `id` of the current model to `value`.
-    fn set_option(&self, id: &str, value: OptionValue, cx: &mut App);
-
-    /// Optional trailing control in the picker footer (e.g. the permission mode button).
-    fn render_footer_trailing(&self, _cx: &App) -> Option<AnyElement> {
-        None
-    }
-
-    /// What the control says while no model is selected, in place of the
-    /// request to choose one.
-    fn unselected_label(&self, _cx: &App) -> Option<SharedString> {
-        None
-    }
-
-    /// The corner of the open picker that stays at the control: the bottom ones
-    /// have it open above, as over the composer.
-    fn anchor(&self) -> Anchor {
-        Anchor::BottomRight
-    }
+/// What the picker can ask for.
+#[derive(Clone)]
+pub struct Asks {
+    pub pick: Sends<Pick>,
+    pub star: Sends<Star>,
+    pub set_option: Sends<SetOption>,
+    pub set_mode: Sends<SetMode>,
+    /// For whoever wants to hear of it.
+    pub opened: Option<Sends<Opened>>,
 }
 
 /// Where the arrow keys work. Focus stays in the search, as typing always
@@ -172,9 +130,14 @@ pub(crate) enum OptionRow {
     Menu { option: String },
 }
 
-/// State and controller for the composer's model picker.
+/// The model control and its picker. What they show is given to them, and what the user
+/// picks goes by [`Asks`].
 pub struct ModelPicker {
-    host: Rc<dyn ModelPickerHost>,
+    /// `None` while there is nothing to pick a model for.
+    shown: Option<(ModelPickerState, Asks)>,
+    /// The corner of the open picker that stays at the control: the bottom ones have it
+    /// open above, as over the composer.
+    anchor: Anchor,
     open: bool,
     query: Entity<InputState>,
     tab: Tab,
@@ -191,15 +154,7 @@ pub struct ModelPicker {
 }
 
 impl ModelPicker {
-    pub fn new(host: impl ModelPickerHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::from_host(Rc::new(host), window, cx)
-    }
-
-    pub fn from_host(
-        host: Rc<dyn ModelPickerHost>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = t(cx).model_picker.search_models;
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let query_events = cx.subscribe_in(&query, window, |this, _, event, _, cx| {
@@ -212,7 +167,8 @@ impl ModelPicker {
             }
         });
         Self {
-            host,
+            shown: None,
+            anchor,
             open: false,
             query,
             tab: Tab::Favorites,
@@ -223,6 +179,26 @@ impl ModelPicker {
             scroll: ScrollHandle::new(),
             _query_events: query_events,
         }
+    }
+
+    /// Shows this from now on, or nothing. The picker stays open over it.
+    pub fn show(&mut self, shown: Option<(ModelPickerState, Asks)>, cx: &mut Context<Self>) {
+        self.shown = shown;
+        cx.notify();
+    }
+
+    /// What it was given to show.
+    pub fn shows(&self) -> Option<&ModelPickerState> {
+        self.shown.as_ref().map(|(state, _)| state)
+    }
+
+    /// What it shows, with nothing to pick while that is nothing.
+    pub(crate) fn state(&self) -> ModelPickerState {
+        self.shows().cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn asks(&self) -> Option<&Asks> {
+        self.shown.as_ref().map(|(_, asks)| asks)
     }
 
     pub fn is_open(&self) -> bool {
@@ -240,19 +216,13 @@ impl ModelPicker {
         self.query.read(cx).value().to_string()
     }
 
-    /// Opens or closes the picker using a caller-supplied state snapshot,
-    /// without invoking [`ModelPickerHost::on_open_change`]. Returns `true`
-    /// if the open state changed.
-    pub fn set_open_with_state(
-        &mut self,
-        open: bool,
-        state: &ModelPickerState,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    /// Opens or closes the picker for whoever holds it, who hears no [`Opened`] of it.
+    /// Returns whether that changed: with no models to pick from it does not open.
+    pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if open == self.open {
             return false;
         }
+        let state = &self.state();
         if open && state.models.is_empty() {
             return false;
         }
@@ -285,24 +255,19 @@ impl ModelPicker {
         true
     }
 
-    /// Opens or closes the picker from UI interaction, notifying the host.
-    pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
-        if self.set_open_with_state(open, &state, window, cx) {
-            let host = Rc::clone(&self.host);
-            host.on_open_change(open, window, cx);
+    /// Opens or closes the picker as the user does in it.
+    pub(crate) fn user_opens(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.set_open(open, window, cx)
+            && let Some(opened) = self.asks().and_then(|asks| asks.opened.as_ref())
+        {
+            opened.send(Opened(open), cx);
         }
     }
 
-    /// Resolves a Cmd-1..Cmd-9 jump against `state`, updating highlight and
-    /// focus column without calling into the host. Returns the chosen model
-    /// so a caller that holds a mutable borrow of its own state can apply it.
-    pub fn jump_with_state(
-        &mut self,
-        n: usize,
-        state: &ModelPickerState,
-        cx: &mut Context<Self>,
-    ) -> Option<ModelChoice> {
+    /// Goes to the `n`th model that the list shows, and gives it to whoever holds the
+    /// picker, to go on with it.
+    pub fn jump(&mut self, n: usize, cx: &mut Context<Self>) -> Option<ModelChoice> {
+        let state = &self.state();
         let rows = self.picker_rows(state, cx);
         let index = model_picker::jump_target(&rows, n)?;
         let choice = state.models.get(index)?.clone();
@@ -316,14 +281,11 @@ impl ModelPicker {
         Some(choice)
     }
 
-    /// Renders the composer trigger button and its popover for `state`.
-    pub fn render_control(
-        &self,
-        entity: Entity<Self>,
-        state: &ModelPickerState,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        render::render_control(self, entity, state, cx)
+    /// The button that says what is picked, with the popover it opens. `None` while there
+    /// is nothing to pick a model for.
+    pub fn render_control(&self, entity: Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let (state, _) = self.shown.as_ref()?;
+        Some(render::render_control(self, entity, state, cx))
     }
 
     /// The rows the list shows now.
@@ -340,12 +302,13 @@ impl ModelPicker {
     /// Moves the active target to the model at `index` of `state.models`, and
     /// the keyboard to its options, as upstream's docked picker does.
     pub(crate) fn pick_model(&mut self, index: usize, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         let Some(choice) = state.models.get(index).cloned() else {
             return;
         };
-        let host = Rc::clone(&self.host);
-        host.pick_model(&choice, cx);
+        if let Some(asks) = self.asks() {
+            asks.pick.send(Pick(choice), cx);
+        }
         self.column = Column::Options;
         self.option_row = None;
         cx.notify();
@@ -353,20 +316,21 @@ impl ModelPicker {
 
     /// Stars or unstars the model at `index`.
     pub(crate) fn toggle_favorite(&mut self, index: usize, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         let Some(choice) = state.models.get(index).cloned() else {
             return;
         };
-        let favorite = !model_picker::is_favorite(&state.favorites, &choice);
-        let host = Rc::clone(&self.host);
-        host.toggle_favorite(&choice, favorite, cx);
+        let starred = !model_picker::is_favorite(&state.favorites, &choice);
+        if let Some(asks) = self.asks() {
+            asks.star.send(Star { choice, starred }, cx);
+        }
         cx.notify();
     }
 
     /// Shows or hides the tab's older models. The row that does it trails
     /// the list, so it keeps the highlight where it moved to.
     pub(crate) fn toggle_legacy(&mut self, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         self.legacy_expanded = !self.legacy_expanded;
         if let Some(at) = self
             .picker_rows(&state, cx)
@@ -453,14 +417,16 @@ impl ModelPicker {
     }
 
     pub(crate) fn set_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
-        let host = Rc::clone(&self.host);
-        host.set_option(id, value, cx);
+        if let Some(asks) = self.asks() {
+            let id = id.to_owned();
+            asks.set_option.send(SetOption { id, value }, cx);
+        }
         cx.notify();
     }
 
     /// Does what Enter does on the option row at `index`.
     pub(crate) fn take_option_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         let Some((selection, choice)) = state.picked_choice() else {
             return;
         };
@@ -496,8 +462,7 @@ impl ModelPicker {
             }),
         };
         if let Some((option, value)) = update {
-            let host = Rc::clone(&self.host);
-            host.set_option(&option, value, cx);
+            self.set_option(&option, value, cx);
         }
         self.option_row = Some(index);
         cx.notify();
@@ -506,7 +471,7 @@ impl ModelPicker {
     // The keys of the open picker.
 
     pub(crate) fn picker_move(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         let step = |at: usize, len: usize| {
             if len == 0 {
                 0
@@ -536,7 +501,7 @@ impl ModelPicker {
     }
 
     pub(crate) fn picker_enter(&mut self, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
+        let state = self.state();
         match self.column {
             Column::Rail => self.column = Column::List,
             Column::List => match self.picker_rows(&state, cx).get(self.highlight) {
@@ -571,7 +536,7 @@ impl ModelPicker {
     /// highlighted model first as upstream does; on the rail it goes to the
     /// list.
     pub(crate) fn picker_right(&mut self, cx: &mut Context<Self>) -> bool {
-        let state = self.host.state(cx);
+        let state = self.state();
         let at_end = self.query.read(cx).cursor() >= self.query(cx).len();
         let handled = match self.column {
             Column::Rail => {
@@ -614,10 +579,10 @@ impl ModelPicker {
     }
 
     pub(crate) fn picker_jump(&mut self, n: usize, cx: &mut Context<Self>) {
-        let state = self.host.state(cx);
-        if let Some(choice) = self.jump_with_state(n, &state, cx) {
-            let host = Rc::clone(&self.host);
-            host.pick_model(&choice, cx);
+        if let Some(choice) = self.jump(n, cx)
+            && let Some(asks) = self.asks()
+        {
+            asks.pick.send(Pick(choice), cx);
         }
     }
 
@@ -627,7 +592,7 @@ impl ModelPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = self.host.state(cx);
+        let state = self.state();
         let tab = model_picker::adjacent_tab(&state.models, &self.tab, forward);
         self.select_tab(tab, window, cx);
     }

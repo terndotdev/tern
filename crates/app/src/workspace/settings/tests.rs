@@ -10,7 +10,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use crate::ToggleAppMenu;
 use crate::keymap::primary_key;
 use crate::workspace::test_support::{self, SERVER, open_window};
-use crate::workspace::{Pane, Picker, Target, Workspace};
+use crate::workspace::{Picker, Target, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -94,7 +94,7 @@ impl Desk<'_> {
 
     fn open_picker(&mut self) -> Option<Picker> {
         self.workspace
-            .read_with(self.cx, |this, _| this.open_picker)
+            .read_with(self.cx, |this, _| this.state.open_picker())
     }
 
     fn focus_composer(&mut self) {
@@ -249,11 +249,44 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     // The picker of the conversation beside the thread is not the window's.
     desk.update(|this, window, cx| {
         this.open_new_subagent_tab(window, cx);
-        let state = this.model_picker_state(Pane::Beside);
-        let picker = this.side_model_picker.clone();
-        picker.update(cx, |picker, cx| {
-            picker.set_open_with_state(true, &state, window, cx);
-        });
+    });
+    desk.update(|this, window, cx| {
+        let picker = this.stage.pickers.beside_model.clone();
+        assert!(picker.update(cx, |picker, cx| picker.set_open(true, window, cx)));
     });
     assert_eq!(desk.open_picker(), None);
+}
+
+#[test]
+fn the_picker_beside_the_thread_picks_for_the_thread_of_its_tab() {
+    run("beside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn beside_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.update(|this, _, cx| {
+        let child = test_support::thread("child");
+        this.change_shell(|shell| shell.threads.push(child), cx);
+        this.open_subagent_tab(id("child"), cx);
+    });
+    let pick = |desk: &mut Desk, name: &str| {
+        desk.update(|this, window, cx| {
+            let picker = this.stage.pickers.beside_model.clone();
+            assert!(picker.update(cx, |picker, cx| picker.set_open(true, window, cx)));
+        });
+        desk.cx.simulate_input(name);
+        desk.draw();
+        desk.press("enter escape");
+    };
+    pick(&mut desk, "two");
+    assert_eq!(desk.sent(), ["child on \"two\""]);
+
+    // What a new subagent starts on is kept until it does.
+    desk.update(|this, window, cx| this.open_new_subagent_tab(window, cx));
+    pick(&mut desk, "two");
+    assert_eq!(desk.sent(), [] as [String; 0]);
+    let on = desk.update(|this, _, _| this.current_settings(&Target::NewSubagent(id("a"))));
+    assert_eq!(on.unwrap().0.0["model"], "two");
 }

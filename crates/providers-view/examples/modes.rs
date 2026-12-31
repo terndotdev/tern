@@ -10,8 +10,9 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_providers::controls::Runtime;
 use tern_providers_interface::modes::{self, PLAN_INTERACTION_MODE};
-use tern_providers_view::modes::{Runtime, composer_control, picker_control, plan_toggle};
+use tern_providers_view::modes::{composer_control, picker_control, plan_toggle};
 use tern_ui::text;
 
 /// Which modes the example's provider supports.

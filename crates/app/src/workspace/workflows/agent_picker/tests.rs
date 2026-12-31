@@ -1,19 +1,19 @@
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
-use tern_protocol::ids::WorkflowRunId;
+use tern_core::Shell;
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowStep, WorkflowStepStatus};
 use tern_providers::models::OptionValue;
-use tern_providers_view::model_picker::ModelPickerHost as _;
 use tern_scheduled::testing::{change_workflow_run, workflow_run_detail};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
 use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::Shown;
 
-use super::StepAgentHost;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, receive_workflows};
 use crate::workspace::workflows::WorkspaceHost;
@@ -21,7 +21,7 @@ use crate::workspace::workflows::WorkspaceHost;
 const RUN: &str = "run-11";
 
 /// A window on a run whose step `fix-2` is picked and has not started, of a
-/// server with two models.
+/// server with two models. The page is over the thread `a`.
 fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     let key = ServerKey(SERVER.into());
@@ -57,6 +57,7 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
             receive_workflows(this, &key, cx);
             let config = serde_json::from_value(config).unwrap();
             this.receive(&key, Event::Config(config), cx);
+            this.select(Some(ThreadId("a".into())), cx);
             this.open_workflow_run(WorkflowRunId(RUN.into()), window, cx);
             let run = workflow_run_detail(&WorkflowRunId(RUN.into()), Timestamp::now());
             let run = WorkflowEvent::Run(Box::new(run.unwrap()));
@@ -77,7 +78,9 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |this, cx| this.step_agent_picker.read(cx).is_open())
+    workspace.read_with(cx, |this, cx| {
+        this.stage.pickers.step_agent.read(cx).is_open()
+    })
 }
 
 #[test]
@@ -89,13 +92,16 @@ fn the_picker_gives_the_picked_step_an_agent() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn picked_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let (page, picker) = (
-        WorkspaceHost(workspace.downgrade()),
-        StepAgentHost(workspace.downgrade()),
-    );
-    let state = cx.update(|_, cx| picker.state(cx));
+    let page = WorkspaceHost(workspace.downgrade());
+    let shows = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            let shown = this.stage.pickers.step_agent.read(cx).shows();
+            shown.expect("the page shows").clone()
+        })
+    };
+    let state = shows(cx);
     // The step holds to its run's access mode, so no option goes around it.
-    for choice in &state.models {
+    for choice in state.models.iter() {
         let options = choice.options.iter().map(|option| option.id.as_str());
         assert_eq!(options.collect::<Vec<_>>(), ["effort"]);
     }
@@ -106,8 +112,10 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     // The keys that go to a thread pick a model while it is open.
     cx.simulate_keystrokes(crate::keymap::primary_key!("2"));
     draw(cx);
-    cx.update(|_, cx| picker.set_option("effort", OptionValue::Choice("low".into()), cx));
-    let picked = cx.update(|_, cx| picker.state(cx)).selection.unwrap();
+    workspace.update(cx, |this, cx| {
+        this.set_step_agent_option("effort", OptionValue::Choice("low".into()), cx);
+    });
+    let picked = shows(cx).selection.unwrap();
     assert_eq!(
         picked.0,
         json!({
@@ -120,9 +128,9 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         page.open_agent_picker(false, window, cx);
         page.change_agents(cx);
-        // Nothing else is picked while it is on its way.
-        assert!(picker.state(cx).models.is_empty());
     });
+    // Nothing else is picked while it is on its way.
+    assert!(shows(cx).models.is_empty());
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
         let workflows = &this.active_run().unwrap().old.workflows;
@@ -174,4 +182,77 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert!(!is_open(&workspace, cx));
+}
+
+/// Has the thread that the page is over go. The page stays.
+fn end_thread_below(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update(cx, |this, cx| {
+        let place = this.state.place();
+        let end = |shell: &mut Shell| shell.threads.retain(|thread| thread.id.0 != "a");
+        this.change_shell(end, cx);
+        assert_ne!(this.state.place(), place);
+        assert_eq!(this.shown(), Shown::Workflows);
+    });
+    draw(cx);
+}
+
+#[test]
+fn the_picker_picks_for_its_step_wherever_the_window_is() {
+    test_support::run_in_scratch(concat!(module_path!(), "::wherever_in_scratch"));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn wherever_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let page = WorkspaceHost(workspace.downgrade());
+    end_thread_below(&workspace, cx);
+
+    // What is picked is for the step that is picked by then, though the picker shows the
+    // same for both.
+    for step in ["fix-2", "fix-3"] {
+        cx.update(|_, cx| {
+            page.edit_agent(AgentEditing::Leave, cx);
+            page.pick_step(Some(step.into()), cx);
+        });
+        draw(cx);
+        cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+        draw(cx);
+        cx.simulate_input("mini");
+        draw(cx);
+        cx.simulate_keystrokes("enter escape");
+        draw(cx);
+        workspace.read_with(cx, |this, _| {
+            let workflows = &this.active_run().unwrap().old.workflows;
+            assert_eq!(workflows.open_run().unwrap().step(), Some(step));
+            let picked = workflows
+                .picked_agent()
+                .expect("the step has what was picked");
+            assert_eq!(picked.0["model"], "gpt-5-mini", "{step}");
+        });
+    }
+}
+
+#[test]
+fn the_picker_of_a_step_stars_a_model_wherever_the_window_is() {
+    test_support::run_in_scratch(concat!(module_path!(), "::starred_in_scratch"));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn starred_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let page = WorkspaceHost(workspace.downgrade());
+    end_thread_below(&workspace, cx);
+    cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+    draw(cx);
+    // The star shows at the row of the step's model, and takes it off the favorites.
+    cx.update(|window, cx| window.click(("star", 0usize), cx));
+    draw(cx);
+    workspace.read_with(cx, |this, cx| {
+        let shown = this.stage.pickers.step_agent.read(cx).shows().unwrap();
+        let favorites = shown.favorites.iter();
+        let starred: Vec<_> = favorites.map(|favorite| favorite.model.as_str()).collect();
+        assert_eq!(starred, ["gpt-5-mini"]);
+    });
 }

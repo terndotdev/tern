@@ -1,9 +1,9 @@
 //! The composer's model picker over the agent of a workflow's step, which the
 //! Workflows page has beside that step. It offers what a thread can run on, and
 //! what is picked stays on the page until the user applies it.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
-use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPickerState};
+use tern_providers::model_picker::ModelPickerState;
+use tern_providers_view::model_picker::{Asks, Opened, Pick as PickModel, SetMode, SetOption};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled_view::workflows::planned_agent;
 use tern_sidebar_view::footer::Shown;
@@ -13,87 +13,97 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::workspace) fn new(
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Entity<ModelPicker> {
-    let host = StepAgentHost(cx.weak_entity());
-    cx.new(|cx| ModelPicker::new(host, window, cx))
-}
-
-struct StepAgentHost(WeakEntity<Workspace>);
-
-impl StepAgentHost {
-    fn update(&self, cx: &mut App, change: impl FnOnce(&mut Workspace, &mut Context<Workspace>)) {
-        let _ = self.0.update(cx, change);
-    }
-}
-
-impl ModelPickerHost for StepAgentHost {
-    fn state(&self, cx: &App) -> ModelPickerState {
-        let workspace = self.0.upgrade();
-        workspace.map_or_else(ModelPickerState::default, |workspace| {
-            workspace.read(cx).step_agent_state()
-        })
-    }
-
-    fn on_open_change(&self, open: bool, _: &mut Window, cx: &mut App) {
-        self.update(cx, |workspace, cx| workspace.look_for_step_agent(open, cx));
-    }
-
-    fn pick_model(&self, choice: &ModelChoice, cx: &mut App) {
-        self.update(cx, |workspace, cx| workspace.pick_step_agent(choice, cx));
-    }
-
-    fn toggle_favorite(&self, choice: &ModelChoice, favorite: bool, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.set_favorite_choice(choice, favorite, cx);
-            workspace.draw_workflows(cx);
-        });
-    }
-
-    fn set_option(&self, id: &str, value: OptionValue, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            let picked = workspace.step_agent().cloned();
-            if let Some(picked) = picked {
-                let next = models::with_option(&picked, id, value);
-                workspace.edit_step_agent(AgentEditing::Pick(Pick::Agent(next)), cx);
-            }
-        });
-    }
-
-    fn unselected_label(&self, cx: &App) -> Option<SharedString> {
-        let workspace = self.0.upgrade()?.read(cx);
-        let open = workspace.active_run()?.old.workflows.open_run()?;
-        let planned = open.agent_edit()?.pick() == Some(&Pick::Planned);
-        planned.then(|| planned_agent(cx).into())
-    }
-
-    fn anchor(&self) -> Anchor {
-        // Below its button in the panel, so what is said above it of the step
-        // stays in view.
-        Anchor::TopLeft
-    }
+/// The step that is picked on the page, if one is, which the picker is over. The thread on
+/// screen is none of its business: the page can be over any.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::workspace) struct PickedStep {
+    server: ServerId,
+    step: Option<(WorkflowRunId, String)>,
 }
 
 impl Workspace {
+    fn picked_step(&self) -> Option<PickedStep> {
+        let run = self.active_run()?.old.workflows.open_run();
+        Some(PickedStep {
+            server: self.servers().active()?.id(),
+            step: run.and_then(|run| Some((run.id().clone(), run.step()?.to_owned()))),
+        })
+    }
+
     /// The agent of the picked step, or the one the user picked for it.
     fn step_agent(&self) -> Option<&ModelSelection> {
         self.active_run()?.old.workflows.picked_agent()
     }
 
     /// What the picker offers for the picked step: nothing while it takes no
-    /// other agent, when its button only names the one it has.
-    fn step_agent_state(&self) -> ModelPickerState {
-        let run = self.active_run();
-        let takes = run.is_some_and(|run| run.old.workflows.can_pick_agent());
-        let models = self.state.models().iter().filter(|_| takes);
-        ModelPickerState {
-            enabled: run.is_some(),
+    /// other agent, when its button only names the one it has. `None` while the page is
+    /// not open.
+    fn step_agent_state(&self, cx: &App) -> Option<ModelPickerState> {
+        self.workflows_page()?;
+        let workflows = &self.active_run()?.old.workflows;
+        let editing = workflows.open_run().and_then(|open| open.agent_edit());
+        let is_planned = editing.is_some_and(|editing| editing.pick() == Some(&Pick::Planned));
+        let offered = self.state.models().iter();
+        let models = offered.filter(|_| workflows.can_pick_agent());
+        Some(ModelPickerState {
             models: models.map(models::within_run_mode).collect(),
-            providers: self.providers().to_vec(),
-            favorites: self.favorites().to_vec(),
-            selection: self.step_agent().cloned(),
+            unselected: is_planned.then(|| planned_agent(cx).to_string()),
+            ..self.state.model_picker(self.step_agent().cloned())
+        })
+    }
+
+    /// What the picker asks for `step`, which does nothing once another one is picked.
+    fn step_agent_asks(&self, step: &PickedStep, cx: &Context<Self>) -> Asks {
+        let (of_pick, of_option) = (step.clone(), step.clone());
+        Asks {
+            pick: self.sending(
+                move |PickModel(choice)| (of_pick.clone(), choice),
+                |this, (step, choice), _, cx| {
+                    if this.picked_step() == Some(step) {
+                        this.pick_step_agent(&choice, cx);
+                    }
+                },
+                cx,
+            ),
+            star: self.stars(cx),
+            set_option: self.sending(
+                move |option| (of_option.clone(), option),
+                |this, (step, SetOption { id, value }), _, cx| {
+                    if this.picked_step() == Some(step) {
+                        this.set_step_agent_option(&id, value, cx);
+                    }
+                },
+                cx,
+            ),
+            // A step runs in the mode of its run, so there is none to pick.
+            set_mode: self.sending(|SetMode(_)| (), |_, (), _, _| {}, cx),
+            opened: Some(self.sending(
+                |opened| opened,
+                |this, Opened(open), _, cx| this.look_for_step_agent(open, cx),
+                cx,
+            )),
+        }
+    }
+
+    /// Gives the picker what it shows, if that or the step it is for is another by now. What
+    /// it goes by is not in the state yet.
+    pub(in crate::workspace) fn show_step_agent(&mut self, cx: &mut Context<Self>) {
+        let state = self.step_agent_state(cx);
+        let step = self.picked_step();
+        let picker = &self.stage.pickers.step_agent;
+        if picker.read(cx).shows() == state.as_ref() && step == self.stage.pickers.step {
+            return;
+        }
+        let shown = state.zip(step.as_ref());
+        let shown = shown.map(|(state, step)| (state, self.step_agent_asks(step, cx)));
+        picker.update(cx, |picker, cx| picker.show(shown, cx));
+        self.stage.pickers.step = step;
+    }
+
+    fn set_step_agent_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
+        if let Some(picked) = self.step_agent() {
+            let next = models::with_option(picked, id, value);
+            self.edit_step_agent(AgentEditing::Pick(Pick::Agent(next)), cx);
         }
     }
 
@@ -128,10 +138,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = self.step_agent_state();
-        let changed = self.step_agent_picker.update(cx, |picker, cx| {
-            picker.set_open_with_state(open, &state, window, cx)
-        });
+        self.show_step_agent(cx);
+        let picker = &self.stage.pickers.step_agent;
+        let changed = picker.update(cx, |picker, cx| picker.set_open(open, window, cx));
         if changed {
             self.look_for_step_agent(open, cx);
         }
@@ -145,13 +154,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let shows = self.shown() == Shown::Workflows;
-        if !shows || !self.step_agent_picker.read(cx).is_open() {
+        let picker = &self.stage.pickers.step_agent;
+        if !shows || !picker.read(cx).is_open() {
             return false;
         }
-        let state = self.step_agent_state();
-        let choice = self
-            .step_agent_picker
-            .update(cx, |picker, cx| picker.jump_with_state(n, &state, cx));
+        let choice = picker.update(cx, |picker, cx| picker.jump(n, cx));
         if let Some(choice) = choice {
             self.pick_step_agent(&choice, cx);
         }
@@ -159,9 +166,7 @@ impl Workspace {
     }
 
     pub(super) fn render_step_agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        let picker = &self.step_agent_picker;
-        picker
-            .read(cx)
-            .render_control(picker.clone(), &self.step_agent_state(), cx)
+        let picker = &self.stage.pickers.step_agent;
+        picker.read(cx).render_control(picker.clone(), cx)
     }
 }
