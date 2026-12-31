@@ -1,6 +1,6 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
-use tern_backend::{Backend, Event};
+use tern_backend::{Backend, Event, RecordedConversation};
 use tern_core::panel::PanelTab;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
@@ -226,4 +226,64 @@ fn tab_logo_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(this.tab_driver(&PanelTab::SideChat(id("one")), cx), None);
         });
     });
+}
+
+#[test]
+fn what_shows_beside_a_thread_is_followed_each_time_it_changes() {
+    run("followed_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn followed_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (backend, mut asked) = Backend::record_conversations();
+    workspace.update(cx, |this, cx| {
+        this.answer_by(backend);
+        this.select(Some(id("a")), cx);
+    });
+    let mut besides = || {
+        let asked = asked().into_iter();
+        let besides = asked.filter_map(|asked| match asked {
+            RecordedConversation::OpenSide(thread) => Some(thread.map(|thread| thread.0)),
+            _ => None,
+        });
+        besides.collect::<Vec<_>>()
+    };
+    let some = |id: &str| Some(id.to_owned());
+    assert_eq!(besides(), []);
+    // Each that shows is followed, also one that the same update passes through.
+    workspace.update(cx, |this, cx| {
+        this.open_subagent_tab(id("one"), cx);
+        this.open_subagent_tab(id("two"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(besides(), [some("one"), some("two")]);
+
+    // Behind another tab it goes on, and going back to it asks for nothing.
+    workspace.update(cx, |this, cx| this.open_changes(None, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |this, cx| {
+        assert_eq!(beside(this, cx), Some(id("two")));
+        this.change_tabs_here(TabChange::Turned(subagent("two")), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(besides(), []);
+
+    // It is another stream once the window comes back to the thread in one update.
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("b")), cx);
+        this.select(Some(id("a")), cx);
+        assert_eq!(beside(this, cx), Some(id("two")));
+    });
+    cx.run_until_parked();
+    assert_eq!(besides(), [None, some("two")]);
+
+    // A tab that closes gives way to the next one, and the last to none.
+    workspace.update(cx, |this, cx| {
+        this.close_panel_tab(&subagent("two"), cx);
+        this.close_panel_tab(&subagent("one"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(besides(), [some("one"), None]);
 }

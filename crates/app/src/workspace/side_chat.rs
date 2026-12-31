@@ -230,3 +230,6 @@ impl side_chat_view::Host for Workspace {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;
