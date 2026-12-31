@@ -7,27 +7,33 @@ const LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/launcher.exe")
 pub(super) fn contents(script: &str) -> io::Result<Vec<u8>> {
     let first = script.lines().next().unwrap_or_default();
     let interpreter = if first.contains("python") {
-        on_path("python.exe")
+        python()?
     } else {
         // `git.exe` is in `cmd` or `mingw64\bin` of its folder, and the shell in `bin`.
-        on_path("git.exe").and_then(|git| {
+        let shell = on_path("git.exe").and_then(|git| {
             git.ancestors()
                 .map(|folder| folder.join(r"bin\sh.exe"))
                 .find(|shell| shell.is_file())
-        })
+        });
+        shell.ok_or_else(|| missing("Git for Windows"))?
     };
-    let interpreter = interpreter.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Install what runs {first:?}: Git for Windows, or Python, and put it on PATH."),
-        )
-    })?;
     let mut program = LAUNCHER.to_vec();
     for part in [&*interpreter.to_string_lossy(), script] {
         program.extend(part.as_bytes());
         program.extend((part.len() as u64).to_le_bytes());
     }
     Ok(program)
+}
+
+pub(super) fn python() -> io::Result<PathBuf> {
+    on_path("python.exe").ok_or_else(|| missing("Python"))
+}
+
+fn missing(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("The test runs a script. Install {what} and put it on PATH."),
+    )
 }
 
 /// The first `program` on `PATH` that is a file with something in it, which the Microsoft Store's

@@ -19,5 +19,8 @@ tern-server-process.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt-multi-thread"] }
 tracing.workspace = true
 
+[dev-dependencies]
+tern-server-stand-ins.workspace = true
+
 [lints]
 workspace = true

@@ -485,21 +485,23 @@ async fn stop(running: &mut Running) {
     let _ = running.exited.wait_for(Option::is_some).await;
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::peer::NoRequests;
 
     #[tokio::test]
     async fn process_that_loses_its_transport_is_reaped() {
-        let mut command = Command::new("/bin/sh").arg("-c").arg(
-            r#"read -r line
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-read -r line
-exec 1>&-
-read -r line"#,
-        );
-        command.clear_env = true;
+        let command = Command::new(tern_server_stand_ins::python().unwrap())
+            .arg("-c")
+            .arg(
+                r#"import os, sys
+sys.stdin.readline()
+print('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}', flush=True)
+sys.stdin.readline()
+os.close(1)
+sys.stdin.readline()"#,
+            );
         let (bridge, mut events) = Bridge::new(Options::new(command, Arc::new(NoRequests), 1));
         tokio::time::timeout(crate::PATIENCE, async {
             let client = bridge.client().await.unwrap();
