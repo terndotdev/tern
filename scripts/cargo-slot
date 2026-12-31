@@ -28,6 +28,8 @@ import cargo_slot  # noqa: E402
 
 def reached_by_terminal():
     """Whether a Ctrl-C in the terminal reaches the command without this process."""
+    if sys.platform == "win32":  # A console tells every process on it.
+        return True
     try:
         terminal = os.open("/dev/tty", os.O_RDONLY)
     except OSError:
@@ -38,6 +40,11 @@ def reached_by_terminal():
         return False
     finally:
         os.close(terminal)
+
+
+def send(child, number):
+    """Passes a signal on, or ends the command on Windows, which has no signals."""
+    child.send_signal(signal.SIGTERM if sys.platform == "win32" else number)
 
 
 def run(command, env):
@@ -53,7 +60,7 @@ def run(command, env):
             early.append(number)
         elif number != signal.SIGINT or not reached_by_terminal():
             # A second Ctrl-C would make nextest kill its tests instead of stopping them.
-            child.send_signal(number)
+            send(child, number)
 
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         number = getattr(signal, name, None)
@@ -66,7 +73,7 @@ def run(command, env):
         print(f"Could not run {command[0]}: {error.strerror}", file=sys.stderr)
         return 127 if isinstance(error, FileNotFoundError) else 126
     for number in early:
-        child.send_signal(number)
+        send(child, number)
     code = child.wait()
     return code if code >= 0 else 128 - code
 
