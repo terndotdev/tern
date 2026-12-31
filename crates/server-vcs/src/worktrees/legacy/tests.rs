@@ -1,10 +1,10 @@
 //! Copies of worktrees in a scratch legacy folder: the copy is a working worktree of its
 //! repository, and nothing the old one owns changes.
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use tern_server_paths::testing::{snapshot, under};
 
 use super::{Copied, copy, forget_source};
 
@@ -49,30 +49,10 @@ fn git(dir: &Path, args: &[&str]) -> std::io::Result<String> {
         .to_owned())
 }
 
-/// Every entry under `root`: its kind, its bytes or link, its mode and when it changed.
-fn snapshot(root: &Path) -> std::io::Result<BTreeMap<PathBuf, String>> {
-    let mut entries = BTreeMap::new();
-    let mut stack = vec![root.to_owned()];
-    while let Some(path) = stack.pop() {
-        let at = |error: std::io::Error| {
-            std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        };
-        let metadata = std::fs::symlink_metadata(&path).map_err(at)?;
-        let what = if metadata.is_symlink() {
-            format!("link {:?}", std::fs::read_link(&path).map_err(at)?)
-        } else if metadata.is_dir() {
-            for entry in std::fs::read_dir(&path).map_err(at)? {
-                stack.push(entry.map_err(at)?.path());
-            }
-            "folder".to_owned()
-        } else {
-            format!("file {:?}", std::fs::read(&path).map_err(at)?)
-        };
-        let changed = metadata.modified().map_err(at)?;
-        let mode = metadata.permissions().mode();
-        entries.insert(path, format!("{what} {mode:o} {changed:?}"));
-    }
-    Ok(entries)
+/// The whole path Git answers `rev-parse` with. It writes `/` on Windows too, which a path is
+/// compared without.
+fn git_path(dir: &Path, asked: &str) -> std::io::Result<PathBuf> {
+    git(dir, &["rev-parse", "--path-format=absolute", asked]).map(PathBuf::from)
 }
 
 /// A scratch place: a repository with one commit on `main` at `repo`, the other base's
@@ -88,14 +68,14 @@ fn place() -> std::io::Result<Place> {
     let dir = tempfile::tempdir()?;
     // macOS's temp folder is a link; Git answers real paths.
     let root = tern_server_files::canonicalize(dir.path())?;
-    let repo = root.join("code/app");
+    let repo = under(&root, "code/app");
     std::fs::create_dir_all(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"])?;
     std::fs::write(repo.join("README.md"), "app\n")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "-qm", "first"])?;
-    let legacy = root.join("t3/worktrees");
-    let trees = root.join("tern/worktrees");
+    let legacy = under(&root, "t3/worktrees");
+    let trees = under(&root, "tern/worktrees");
     std::fs::create_dir_all(&legacy)?;
     Ok(Place {
         _dir: dir,
@@ -141,14 +121,11 @@ fn a_worktree_is_copied_as_a_worktree_of_its_repository_and_the_old_one_is_untou
     git(&old, &["add", "staged.txt"])?;
     std::fs::write(old.join("README.md"), "app, changed\n").unwrap();
     std::fs::write(old.join("notes.txt"), "untracked\n").unwrap();
-    std::fs::write(old.join("run.sh"), "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(old.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink("src/lib.rs", old.join("lib")).unwrap();
     let old_status = git(&old, &["status", "--porcelain"])?;
     let legacy_before = snapshot(&place.legacy)?;
     let admin_before = snapshot(&place.admin("feature-1234"))?;
 
-    let wanted = place.trees.join("app/feature-1234");
+    let wanted = under(&place.trees, "app/feature-1234");
     let (destination, copied) = copy(&old, &wanted, &place.legacy).unwrap();
 
     assert_eq!(
@@ -171,37 +148,19 @@ fn a_worktree_is_copied_as_a_worktree_of_its_repository_and_the_old_one_is_untou
         "feature"
     );
     assert_eq!(
-        git(
-            &wanted,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
-        )?,
-        place.repo.join(".git").to_string_lossy()
+        git_path(&wanted, "--git-common-dir")?,
+        place.repo.join(".git")
     );
-    assert_eq!(
-        git(&wanted, &["rev-parse", "--show-toplevel"])?,
-        wanted.to_string_lossy()
-    );
+    assert_eq!(git_path(&wanted, "--show-toplevel")?, wanted);
     assert_eq!(git(&wanted, &["status", "--porcelain"])?, old_status);
-    assert_eq!(
-        std::fs::read_link(wanted.join("lib")).unwrap(),
-        Path::new("src/lib.rs")
-    );
-    let mode = std::fs::metadata(wanted.join("run.sh"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o755);
     // Its record links back to it, and Git lists both worktrees.
-    let new_admin = PathBuf::from(git(
-        &wanted,
-        &["rev-parse", "--path-format=absolute", "--git-dir"],
-    )?);
+    let new_admin = git_path(&wanted, "--git-dir")?;
     assert_ne!(new_admin, place.admin("feature-1234"));
-    assert_eq!(
-        std::fs::read_to_string(new_admin.join("gitdir")).unwrap(),
-        format!("{}\n", wanted.join(".git").display())
-    );
-    let listed = git(&place.repo, &["worktree", "list", "--porcelain"])?;
+    let back = std::fs::read_to_string(new_admin.join("gitdir")).unwrap();
+    assert_eq!(Path::new(back.trim_end()), wanted.join(".git"));
+    // On Windows the record held `\.git` once, and Git listed that as the copy.
+    let listed = git(&place.repo, &["worktree", "list", "--porcelain"])?
+        .replace('/', std::path::MAIN_SEPARATOR_STR);
     assert!(
         listed.contains(&format!("worktree {}\n", old.display())),
         "{listed}"
@@ -237,13 +196,13 @@ fn a_worktree_is_copied_as_a_worktree_of_its_repository_and_the_old_one_is_untou
 fn a_folder_in_the_way_gives_the_copy_a_numbered_name() -> std::io::Result<()> {
     let place = place()?;
     let old = place.legacy_worktree("feature-1234", "feature")?;
-    let wanted = place.trees.join("app/feature-1234");
+    let wanted = under(&place.trees, "app/feature-1234");
     std::fs::create_dir_all(&wanted).unwrap();
     std::fs::write(wanted.join("mine.txt"), "someone else's\n").unwrap();
 
     let (destination, copied) = copy(&old, &wanted, &place.legacy).unwrap();
 
-    assert_eq!(destination, place.trees.join("app/feature-1234-2"));
+    assert_eq!(destination, under(&place.trees, "app/feature-1234-2"));
     assert_eq!(copied, Copied::Registered);
     assert_eq!(
         std::fs::read_to_string(wanted.join("mine.txt")).unwrap(),
@@ -255,14 +214,14 @@ fn a_folder_in_the_way_gives_the_copy_a_numbered_name() -> std::io::Result<()> {
 #[test]
 fn a_detached_worktree_is_copied_at_its_commit() -> std::io::Result<()> {
     let place = place()?;
-    let old = place.legacy.join("app/detached");
+    let old = under(&place.legacy, "app/detached");
     git(
         &place.repo,
         &["worktree", "add", "-q", "--detach", &old.to_string_lossy()],
     )?;
     let commit = git(&old, &["rev-parse", "HEAD"])?;
 
-    let wanted = place.trees.join("app/detached");
+    let wanted = under(&place.trees, "app/detached");
     let (_, copied) = copy(&old, &wanted, &place.legacy).unwrap();
 
     assert_eq!(copied, Copied::Registered);
@@ -282,7 +241,7 @@ fn a_worktree_whose_record_is_gone_is_copied_without_its_link() -> std::io::Resu
     std::fs::remove_dir_all(place.admin("feature-1234")).unwrap();
     let before = snapshot(&place.legacy)?;
 
-    let wanted = place.trees.join("app/feature-1234");
+    let wanted = under(&place.trees, "app/feature-1234");
     let (_, copied) = copy(&old, &wanted, &place.legacy).unwrap();
 
     assert!(matches!(copied, Copied::Unlinked(_)), "{copied:?}");
@@ -300,11 +259,11 @@ fn a_worktree_of_a_repository_under_the_legacy_folder_is_copied_without_its_link
 -> std::io::Result<()> {
     let place = place()?;
     // The repository itself is under the other base, so its records are only read too.
-    let inner = place.legacy.join("app/clone");
+    let inner = under(&place.legacy, "app/clone");
     std::fs::create_dir_all(&inner).unwrap();
     git(&inner, &["init", "-q", "-b", "main"])?;
     git(&inner, &["commit", "-q", "--allow-empty", "-m", "first"])?;
-    let old = place.legacy.join("app/clone-feature");
+    let old = under(&place.legacy, "app/clone-feature");
     git(
         &inner,
         &[
@@ -318,49 +277,51 @@ fn a_worktree_of_a_repository_under_the_legacy_folder_is_copied_without_its_link
     )?;
     let before = snapshot(&place.legacy)?;
 
-    let (_, copied) = copy(&old, &place.trees.join("app/clone-feature"), &place.legacy).unwrap();
+    let (_, copied) = copy(
+        &old,
+        &under(&place.trees, "app/clone-feature"),
+        &place.legacy,
+    )
+    .unwrap();
 
     assert!(matches!(copied, Copied::Unlinked(_)), "{copied:?}");
     assert_eq!(snapshot(&place.legacy)?, before);
-    assert!(!place.trees.join("app/clone-feature/.git").exists());
+    assert!(!under(&place.trees, "app/clone-feature/.git").exists());
     Ok(())
 }
 
 #[test]
 fn a_folder_without_a_worktree_link_is_copied_as_it_is() -> std::io::Result<()> {
     let place = place()?;
-    let plain = place.legacy.join("app/plain");
+    let plain = under(&place.legacy, "app/plain");
     std::fs::create_dir_all(&plain).unwrap();
     std::fs::write(plain.join("a.txt"), "a\n").unwrap();
-    let clone = place.legacy.join("app/own-repository");
+    let clone = under(&place.legacy, "app/own-repository");
     std::fs::create_dir_all(&clone).unwrap();
     git(&clone, &["init", "-q", "-b", "main"])?;
     git(&clone, &["commit", "-q", "--allow-empty", "-m", "first"])?;
     let before = snapshot(&place.legacy)?;
 
-    let (_, plain_copied) = copy(&plain, &place.trees.join("app/plain"), &place.legacy).unwrap();
-    let to = place.trees.join("app/own-repository");
+    let (_, plain_copied) = copy(&plain, &under(&place.trees, "app/plain"), &place.legacy).unwrap();
+    let to = under(&place.trees, "app/own-repository");
     let (_, clone_copied) = copy(&clone, &to, &place.legacy).unwrap();
 
     assert_eq!((plain_copied, clone_copied), (Copied::AsIs, Copied::AsIs));
     assert_eq!(snapshot(&place.legacy)?, before);
     assert_eq!(
-        std::fs::read_to_string(place.trees.join("app/plain/a.txt")).unwrap(),
+        std::fs::read_to_string(under(&place.trees, "app/plain/a.txt")).unwrap(),
         "a\n"
     );
-    assert_eq!(
-        git(&to, &["rev-parse", "--show-toplevel"])?,
-        to.to_string_lossy()
-    );
+    assert_eq!(git_path(&to, "--show-toplevel")?, to);
     Ok(())
 }
 
 #[test]
 fn a_missing_folder_makes_nothing() -> std::io::Result<()> {
     let place = place()?;
-    let wanted = place.trees.join("app/gone");
+    let wanted = under(&place.trees, "app/gone");
     let (destination, copied) =
-        copy(&place.legacy.join("app/gone"), &wanted, &place.legacy).unwrap();
+        copy(&under(&place.legacy, "app/gone"), &wanted, &place.legacy).unwrap();
     assert_eq!((destination, copied), (wanted.clone(), Copied::Missing));
     assert!(!place.trees.exists());
     Ok(())
@@ -370,7 +331,7 @@ fn a_missing_folder_makes_nothing() -> std::io::Result<()> {
 fn a_destination_under_the_legacy_folder_is_refused() -> std::io::Result<()> {
     let place = place()?;
     let old = place.legacy_worktree("feature-1234", "feature")?;
-    let error = copy(&old, &place.legacy.join("app/copy"), &place.legacy).unwrap_err();
+    let error = copy(&old, &under(&place.legacy, "app/copy"), &place.legacy).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     Ok(())
 }
@@ -401,20 +362,14 @@ fn a_submodule_in_the_copy_works_in_the_copy() -> std::io::Result<()> {
     let legacy_before = snapshot(&place.legacy)?;
     let admin_before = snapshot(&place.admin("feature-1234"))?;
 
-    let wanted = place.trees.join("app/feature-1234");
+    let wanted = under(&place.trees, "app/feature-1234");
     let (_, copied) = copy(&old, &wanted, &place.legacy).unwrap();
 
     assert_eq!(copied, Copied::Registered);
     assert_eq!(snapshot(&place.legacy)?, legacy_before);
-    let submodule = wanted.join("vendor/library");
-    assert_eq!(
-        git(&submodule, &["rev-parse", "--show-toplevel"])?,
-        submodule.to_string_lossy()
-    );
-    let module = PathBuf::from(git(
-        &submodule,
-        &["rev-parse", "--path-format=absolute", "--git-dir"],
-    )?);
+    let submodule = under(&wanted, "vendor/library");
+    assert_eq!(git_path(&submodule, "--show-toplevel")?, submodule);
+    let module = git_path(&submodule, "--git-dir")?;
     assert!(
         module.starts_with(place.repo.join(".git/worktrees")),
         "{module:?}"

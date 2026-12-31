@@ -132,5 +132,5 @@ impl Threads {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

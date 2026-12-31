@@ -289,12 +289,12 @@ fn register(
     // Git writes both links for the folder it made; the copy is renamed to `destination`.
     tree::write_whole(
         &staging.join(".git"),
-        &format!("gitdir: {}\n", new_admin.display()),
+        &format!("gitdir: {}\n", as_git_writes(&new_admin)),
     )
     .map_err(failed)?;
     tree::write_whole(
         &new_admin.join("gitdir"),
-        &format!("{}\n", destination.join(".git").display()),
+        &format!("{}\n", as_git_writes(&destination.join(".git"))),
     )
     .map_err(failed)?;
     Ok(())
@@ -335,7 +335,7 @@ fn relink_nested(
                         let module = new_admin.join(inside);
                         tree::write_whole(
                             &entry.path(),
-                            &format!("gitdir: {}\n", module.display()),
+                            &format!("gitdir: {}\n", as_git_writes(&module)),
                         )?;
                         set_module_worktree(&module, &destination.join(folder))?;
                     }
@@ -436,6 +436,18 @@ fn note_names(destination: &Path, source: &Path) -> bool {
     std::fs::read_to_string(note(destination)).is_ok_and(|text| Path::new(&text) == source)
 }
 
+/// `path` as Git writes one in its own files: with `/` between the names on Windows too. Git finds
+/// a worktree by taking `/.git` off its record, and with `\.git` there it lists, moves and removes
+/// a folder that is none.
+fn as_git_writes(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
 /// The folder a `.git` file's `gitdir:` line names, resolved against `folder`.
 fn gitdir(text: &str, folder: &Path) -> Option<PathBuf> {
     let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
@@ -468,5 +480,5 @@ fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

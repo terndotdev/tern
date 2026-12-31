@@ -1,12 +1,11 @@
 //! Threads copied with a database from another base dir, in a scratch legacy folder: the live
 //! ones move to copies of their worktrees, and the legacy folder stays as it was.
 
-use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use tern_server_paths::testing::{snapshot, under};
 
 use super::*;
 
@@ -38,29 +37,6 @@ fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-}
-
-/// Every entry under `root`: its kind, its bytes or link, its mode and when it changed.
-fn snapshot(root: &Path) -> TestResult<BTreeMap<PathBuf, String>> {
-    let mut entries = BTreeMap::new();
-    let mut stack = vec![root.to_owned()];
-    while let Some(path) = stack.pop() {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        let what = if metadata.is_symlink() {
-            format!("link {:?}", std::fs::read_link(&path)?)
-        } else if metadata.is_dir() {
-            for entry in std::fs::read_dir(&path)? {
-                stack.push(entry?.path());
-            }
-            "folder".to_owned()
-        } else {
-            format!("file {:?}", std::fs::read(&path)?)
-        };
-        let changed = metadata.modified()?;
-        let mode = metadata.permissions().mode();
-        entries.insert(path, format!("{what} {mode:o} {changed:?}"));
-    }
-    Ok(entries)
 }
 
 /// This base at `<dir>/base`, whose worktrees folder is `<dir>/base/worktrees`.
@@ -127,7 +103,7 @@ fn thread(threads: &Threads, id: &str) -> TestResult<Value> {
 /// A repository at `<dir>/code/app` with one commit, and a worktree of it on `branch` at
 /// `<legacy>/app/<name>`.
 fn legacy_worktree(dir: &Path, legacy: &Path, name: &str, branch: &str) -> TestResult<PathBuf> {
-    let repo = dir.join("code/app");
+    let repo = under(dir, "code/app");
     if !repo.exists() {
         std::fs::create_dir_all(&repo)?;
         git(&repo, &["init", "-q", "-b", "main"])?;
@@ -155,16 +131,16 @@ async fn live_threads_move_to_copies_of_their_legacy_worktrees() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
     // macOS's temp folder is a link; Git answers real paths.
     let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
-    let legacy = dir.join("home/.t3/worktrees");
+    let legacy = under(&dir, "home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     std::fs::write(feature.join("work.txt"), "work\n").unwrap();
     let removed = legacy_worktree(&dir, &legacy, "removed-5678", "removed")?;
     let threads = threads(&dir)?;
     insert_thread(&threads, "t-feature", &feature, false)?;
     insert_thread(&threads, "t-feature-fork", &feature, false)?;
-    insert_thread(&threads, "t-gone", &legacy.join("app/gone-9abc"), false)?;
+    insert_thread(&threads, "t-gone", &under(&legacy, "app/gone-9abc"), false)?;
     insert_thread(&threads, "t-deleted", &removed, true)?;
-    insert_thread(&threads, "t-root", &dir.join("code/app"), false)?;
+    insert_thread(&threads, "t-root", &under(&dir, "code/app"), false)?;
     let before = snapshot(&dir.join("home"))?;
 
     let moved = threads.copy_legacy_worktrees(&legacy, "");
@@ -174,7 +150,7 @@ async fn live_threads_move_to_copies_of_their_legacy_worktrees() -> TestResult {
         before,
         "the legacy folder is only read"
     );
-    let trees = dir.join("base/worktrees/app");
+    let trees = under(&dir, "base/worktrees/app");
     let copy = trees.join("feature-1234");
     let summary: Vec<_> = moved
         .iter()
@@ -212,7 +188,7 @@ async fn live_threads_move_to_copies_of_their_legacy_worktrees() -> TestResult {
     );
     assert_eq!(
         thread(&threads, "t-root")?["worktreePath"],
-        json!(dir.join("code/app"))
+        json!(under(&dir, "code/app"))
     );
     // The copy is a worktree of the repository on the thread's branch, with its files.
     assert_eq!(
@@ -249,7 +225,7 @@ async fn a_worktrees_setting_inside_the_legacy_folder_gives_way_to_this_servers_
 {
     let scratch = tempfile::tempdir().unwrap();
     let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
-    let legacy = dir.join("home/.t3/worktrees");
+    let legacy = under(&dir, "home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     let threads = threads(&dir)?;
     insert_thread(&threads, "t-feature", &feature, false)?;
@@ -258,7 +234,7 @@ async fn a_worktrees_setting_inside_the_legacy_folder_gives_way_to_this_servers_
     let moved = threads.copy_legacy_worktrees(&legacy, &legacy.to_string_lossy());
 
     assert_eq!(snapshot(&dir.join("home"))?, before);
-    let copy = dir.join("base/worktrees/app/feature-1234");
+    let copy = under(&dir, "base/worktrees/app/feature-1234");
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].to, copy.to_string_lossy());
     assert_eq!(thread(&threads, "t-feature")?["worktreePath"], json!(copy));
@@ -269,14 +245,14 @@ async fn a_worktrees_setting_inside_the_legacy_folder_gives_way_to_this_servers_
 async fn a_worktrees_setting_elsewhere_takes_the_copies() -> TestResult {
     let scratch = tempfile::tempdir().unwrap();
     let dir = tern_server_paths::canonicalize(scratch.path()).unwrap();
-    let legacy = dir.join("home/.t3/worktrees");
+    let legacy = under(&dir, "home/.t3/worktrees");
     let feature = legacy_worktree(&dir, &legacy, "feature-1234", "feature")?;
     let threads = threads(&dir)?;
     insert_thread(&threads, "t-feature", &feature, false)?;
 
     let moved = threads.copy_legacy_worktrees(&legacy, "~/trees");
 
-    let copy = dir.join("trees/app/feature-1234");
+    let copy = under(&dir, "trees/app/feature-1234");
     assert_eq!(moved.len(), 1);
     assert_eq!(thread(&threads, "t-feature")?["worktreePath"], json!(copy));
     assert_eq!(
