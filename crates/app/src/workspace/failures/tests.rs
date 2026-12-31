@@ -156,18 +156,6 @@ fn waits(view: &Entity<ThreadView>, cx: &App) -> bool {
     stopping
 }
 
-/// Notes that `b` moves to another project, and gives the first message of
-/// the new thread it starts there.
-fn begin_move(this: &mut Workspace) -> MessageId {
-    let first = MessageId("the move's".into());
-    this.moving_from = Some((id("b"), first.clone()));
-    first
-}
-
-fn is_moving(this: &Workspace) -> bool {
-    this.moving_from.is_some()
-}
-
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
@@ -525,10 +513,8 @@ fn message_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             this.select(Some(id("a")), cx);
-            let message = begin_move(this);
-            refuse_message(this, message, "b, moved", cx);
+            refuse_message(this, MessageId("the move's".into()), "b, moved", cx);
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
-            assert!(!is_moving(this));
             this.dismiss_error(cx);
         });
     });
@@ -590,7 +576,6 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             this.open_subagent_tab(id("a"), cx);
             begin(&this.thread_view.clone(), cx);
             begin(&this.side_view.clone(), cx);
-            begin_move(this);
             let name = this.server_name(&server(SERVER)).unwrap();
             let of_home = |attempt, cx: &App| Said {
                 footer: Some(format!("{name}: {}", words(attempt, cx))),
@@ -604,7 +589,6 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 // Nothing under way on the server on screen ends with it.
                 assert!(waits(&this.thread_view, cx));
                 assert!(waits(&this.side_view, cx));
-                assert!(is_moving(this));
                 this.dismiss_error(cx);
             }
 
@@ -617,7 +601,6 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 ..of_home(Attempt::Message, cx)
             };
             assert_eq!(said(this, cx), expected);
-            assert!(is_moving(this));
             assert_eq!(this.thread_view.read(cx).typed(cx), "");
 
             // The message waits in the composer it was written in.

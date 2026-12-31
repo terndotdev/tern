@@ -17,6 +17,7 @@ impl Window {
         let mut asked = requests.requests.into_iter().map(|request| match request {
             Request::CheckProvider { server, ticket, .. } => (server, ticket),
             Request::Dispatch { .. }
+            | Request::MakeNoProject { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. } => {
                 panic!("a card's refresh asks for its own check alone")
@@ -45,6 +46,7 @@ impl Window {
         let followed = requests.map(|request| match request {
             Request::FollowSetup { server, instances } => (server, instances),
             Request::Dispatch { .. }
+            | Request::MakeNoProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. } => {
                 panic!("nobody asked for a check")

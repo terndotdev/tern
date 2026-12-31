@@ -165,6 +165,12 @@ impl Server {
         no_project::is_no_project(project, self.no_project_folder())
     }
 
+    /// Its No project, once it has one and listed it.
+    pub fn no_project(&self) -> Option<&ProjectShell> {
+        let mut projects = self.shell.projects.iter();
+        projects.find(|project| self.is_no_project(project))
+    }
+
     pub(super) fn is_working(&self) -> bool {
         let mut threads = self.shell().threads.iter();
         threads.any(|thread| thread.status.is_live())

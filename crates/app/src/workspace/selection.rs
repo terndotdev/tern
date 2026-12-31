@@ -4,6 +4,11 @@
 use super::*;
 
 impl Workspace {
+    /// The thread and the project of the new thread on screen.
+    pub(super) fn whereabouts(&self) -> (Option<ThreadId>, Option<ProjectId>) {
+        (self.state.selected().cloned(), self.state.draft().cloned())
+    }
+
     /// Opens a thread of any server, making its server the active one.
     pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
         let ServerThread { server, id } = thread;

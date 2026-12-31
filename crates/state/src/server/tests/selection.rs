@@ -58,7 +58,8 @@ impl Window {
                 };
                 Some((opened, search_query))
             }
-            Request::CheckProvider { .. }
+            Request::MakeNoProject { .. }
+            | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. } => panic!("a visit is a command"),
         }
@@ -160,7 +161,13 @@ impl Window {
             for effect in self.take(Input::Woke(Timestamp::UNIX_EPOCH)).effects {
                 match effect {
                     Effect::VisitDue => due.push(second),
-                    other @ (Effect::Moved | Effect::ThreadDeleted(_) | Effect::OpenAfter(_)) => {
+                    other @ (Effect::Open(_)
+                    | Effect::OpenDraft { .. }
+                    | Effect::LeaveGone
+                    | Effect::NoProjectRefused(_)
+                    | Effect::Moved
+                    | Effect::ThreadDeleted(_)
+                    | Effect::OpenAfter(_)) => {
                         panic!("{other:?}")
                     }
                 }

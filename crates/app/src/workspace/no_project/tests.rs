@@ -1,13 +1,13 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
-use tern_backend::{Backend, Event, Recorded};
+use tern_backend::{Backend, Event, RecordedCall};
 use tern_connections::servers::ServerKey;
-use tern_core::Shell;
+use tern_core::{RpcError, Shell};
 use tern_protocol::command::WorkspaceStrategy;
 use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::project::ENSURE_SCRATCH;
 use tern_protocol::shell::ShellStreamItem;
-use tern_sidebar::no_project::Refusal;
 
 use crate::prefs::{self, Language};
 use crate::workspace::test_support::{self, SERVER, open_window};
@@ -60,21 +60,39 @@ fn no_project() -> ProjectId {
     ProjectId("none".into())
 }
 
-/// A window on a server that keeps the requests it gets, which the test
-/// answers itself.
+/// A window on a server that keeps the calls it gets, which the test answers
+/// itself.
 fn open(
     cx: &mut TestAppContext,
 ) -> (
     Entity<Workspace>,
-    impl FnMut() -> Vec<Recorded>,
+    impl FnMut() -> Vec<RecordedCall>,
     &mut VisualTestContext,
 ) {
     let (workspace, cx) = open_window(cx);
-    let (backend, requests) = Backend::record_requests();
+    let (backend, calls) = Backend::record_calls();
     workspace.update(cx, |this, _| {
         this.answer_by(backend);
     });
-    (workspace, requests, cx)
+    (workspace, calls, cx)
+}
+
+/// Has the server answer the one question for its No project with `result`.
+fn answer(
+    calls: &mut impl FnMut() -> Vec<RecordedCall>,
+    result: Result<serde_json::Value, RpcError>,
+    cx: &mut VisualTestContext,
+) {
+    let asked = calls().into_iter();
+    let mut asked = asked.filter(|call| call.method == ENSURE_SCRATCH);
+    asked.next().expect("the window asked").answer(result);
+    assert!(asked.next().is_none(), "it asks once");
+    cx.run_until_parked();
+}
+
+/// What the server answers once it has its No project.
+fn made() -> Result<serde_json::Value, RpcError> {
+    Ok(json!({ "projectId": no_project().0 }))
 }
 
 #[test]
@@ -85,7 +103,7 @@ fn a_thread_without_a_project_opens_once_the_server_lists_its_project() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn opens_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, _requests, cx) = open(cx);
+    let (workspace, mut calls, cx) = open(cx);
     let offer = "or-start-without-project";
     workspace.update(cx, |this, cx| {
         this.new_thread(ProjectId("project".into()), cx)
@@ -97,14 +115,17 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
     });
     assert!(shows(offer, cx));
     cx.update(|window, cx| window.click(offer, cx));
-    workspace.update(cx, |this, cx| {
+    workspace.update(cx, |this, _| {
         // The new thread on screen stays until the other can take its place.
         assert_eq!(this.state.draft(), Some(&ProjectId("project".into())));
-        this.no_project_answered(Ok(no_project()), cx);
+        assert!(this.state.awaits_no_project());
+    });
+    answer(&mut calls, made(), cx);
+    workspace.update(cx, |this, cx| {
         assert_eq!(this.state.draft(), Some(&ProjectId("project".into())));
         list(this, cx);
         assert_eq!(this.state.draft(), Some(&no_project()));
-        assert!(this.no_project.is_none());
+        assert!(!this.state.awaits_no_project());
         let chosen = this.draft_overrides.runtime_mode.as_deref();
         assert_eq!(chosen, Some("approval-required"));
 
@@ -138,13 +159,15 @@ fn nothing_opens_over_what_the_user_went_to_meanwhile() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn left_meanwhile_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, _requests, cx) = open(cx);
+    let (workspace, mut calls, cx) = open(cx);
     workspace.update(cx, |this, cx| {
         configure(this, Some(SCRATCH), cx);
         this.select(Some(ThreadId("a".into())), cx);
         this.new_thread_without_project(false, cx);
         this.select(Some(ThreadId("b".into())), cx);
-        this.no_project_answered(Ok(no_project()), cx);
+    });
+    answer(&mut calls, made(), cx);
+    workspace.update(cx, |this, cx| {
         list(this, cx);
         assert_eq!(this.state.selected(), Some(&ThreadId("b".into())));
         assert_eq!(this.state.draft(), None);
@@ -159,7 +182,7 @@ fn a_server_without_projects_offers_what_it_can() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn empty_server_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, _requests, cx) = open(cx);
+    let (workspace, mut calls, cx) = open(cx);
     workspace.update(cx, |this, cx| {
         let clear = |shell: &mut Shell| {
             shell.projects.clear();
@@ -169,7 +192,7 @@ fn empty_server_in_scratch(cx: &mut TestAppContext) {
         // An older server names no folder.
         configure(this, None, cx);
         this.new_thread_here(cx);
-        assert!(this.no_project.is_none());
+        assert!(!this.state.awaits_no_project());
     });
     assert!(shows("add-first-project", cx));
     assert!(!shows("start-without-project", cx));
@@ -177,11 +200,11 @@ fn empty_server_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         configure(this, Some(SCRATCH), cx);
         this.new_thread_here(cx);
-        assert!(this.no_project.is_some());
+        assert!(this.state.awaits_no_project());
     });
     assert!(shows("start-without-project", cx));
+    answer(&mut calls, made(), cx);
     workspace.update(cx, |this, cx| {
-        this.no_project_answered(Ok(no_project()), cx);
         list(this, cx);
         assert_eq!(this.state.draft(), Some(&no_project()));
         // Its No project alone does not make it a server with projects.
@@ -198,13 +221,16 @@ fn a_refusal_says_what_to_do() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn refused_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, _requests, cx) = open(cx);
+    let (workspace, mut calls, cx) = open(cx);
     workspace.update(cx, |this, cx| {
         // The command is there on every server, and says why it cannot.
         configure(this, None, cx);
         this.new_thread_without_project(false, cx);
-        this.no_project_answered(Err(Refusal::TooOld), cx);
-        assert!(this.no_project.is_none());
+    });
+    let unknown = json!("Unknown request tag: projects.ensureScratch");
+    answer(&mut calls, Err(RpcError::Defect(unknown)), cx);
+    workspace.update(cx, |this, cx| {
+        assert!(!this.state.awaits_no_project());
         let said = this.state.failure().unwrap().reason.clone();
         assert_eq!(said, t(cx).server_needs_projects);
     });
@@ -218,7 +244,7 @@ fn the_no_project_is_called_what_the_language_does() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn renamed_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, _requests, cx) = open(cx);
+    let (workspace, _calls, cx) = open(cx);
     let title = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
             let mut projects = this.shell().projects.iter();

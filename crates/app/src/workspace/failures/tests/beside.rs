@@ -353,19 +353,14 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
         let fork = ask_aside(&workspace, cx);
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                let message = begin_move(this);
                 this.select(Some(id(next)), cx);
                 // Neither another thread's failure ends them, nor another
                 // command's of the thread that forks.
                 for thread in [Some("b"), Some("a"), None] {
                     refuse(this, thread, Attempt::Change, cx);
                     assert!(this.side_chats.is_starting(), "{thread:?}");
-                    assert!(is_moving(this), "{thread:?}");
                 }
                 refuse_message(this, MessageId("resume".into()), "b", cx);
-                assert!(is_moving(this));
-                refuse_message(this, message, "b, moved", cx);
-                assert!(!is_moving(this));
 
                 begin(&this.thread_view.clone(), cx);
                 this.dismiss_error(cx);
