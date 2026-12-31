@@ -12,9 +12,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{
-    self, FOLDER, SERVER, open_window, open_window_with, thread,
-};
+use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, open_window_with, thread};
 
 fn file_tab(name: &str) -> PanelTab {
     PanelTab::File(format!("{FOLDER}/{name}"))

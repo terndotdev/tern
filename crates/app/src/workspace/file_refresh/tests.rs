@@ -148,7 +148,9 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
 
 /// Clicks the file's first line, which gives the file the focus.
 fn click_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    let panel = workspace.read_with(cx, |this, _| this.docks.tools_right_and_width());
+    let panel = workspace.read_with(cx, |this, _| {
+        this.stage.chrome.docks.tools_right_and_width()
+    });
     let (right, width) = panel.unwrap();
     let header = cx.update(|window, _| window.find(REFRESH).bounds().center().y);
     let at = point(right - width + px(80.), header + px(34.));

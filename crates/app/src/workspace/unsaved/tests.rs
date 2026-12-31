@@ -160,7 +160,7 @@ fn close_shortcut_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| crate::keymap::apply(cx));
     edit(&workspace, "edited", cx);
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).file_focus.clone();
+        let focus = workspace.read(cx).stage.panels.file_focus.clone();
         window.focus(&focus, cx);
     });
     draw(cx);

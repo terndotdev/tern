@@ -66,7 +66,10 @@ impl Workspace {
             },
             sized_by,
         };
-        self.docks.arrange(shown, sidebar, panels, window, cx)
+        self.stage
+            .chrome
+            .docks
+            .arrange(shown, sidebar, panels, window, cx)
     }
 
     /// The thread on screen, or the new one, as the panel's sizes name it.
@@ -125,11 +128,11 @@ impl Workspace {
 
 impl Host for Workspace {
     fn docks(&self) -> &Docks {
-        &self.docks
+        &self.stage.chrome.docks
     }
 
     fn docks_mut(&mut self) -> &mut Docks {
-        &mut self.docks
+        &mut self.stage.chrome.docks
     }
 
     fn sized_by(&self) -> SizedBy {

@@ -122,10 +122,10 @@ fn each_press_in_scratch(cx: &mut TestAppContext) {
 
     // With focus in the file, the file's tab closes, and the panel keeps
     // focus for the next press.
-    focus(&workspace, |this| &this.file_focus, cx);
+    focus(&workspace, |this| &this.stage.panels.file_focus, cx);
     press(cx);
     assert_eq!(tabs(&workspace, cx), [changes.clone(), file("one.rs")]);
-    assert!(focused(&workspace, |this| &this.panel_focus, cx));
+    assert!(focused(&workspace, |this| &this.stage.panels.focus, cx));
 
     // A held key closes no more.
     for _ in 0..3 {
@@ -142,7 +142,7 @@ fn each_press_in_scratch(cx: &mut TestAppContext) {
     press(cx);
     assert!(tabs(&workspace, cx).is_empty());
     assert!(!shown(&workspace, cx));
-    assert!(!focused(&workspace, |this| &this.panel_focus, cx));
+    assert!(!focused(&workspace, |this| &this.stage.panels.focus, cx));
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     let tab = device("phone").tab();
     assert_eq!(tabs(&workspace, cx), [file("one.rs"), tab]);
 
-    focus(&workspace, |this| &this.panel_focus, cx);
+    focus(&workspace, |this| &this.stage.panels.focus, cx);
     press(cx);
     assert_eq!(tabs(&workspace, cx), [file("one.rs")]);
     let floats = workspace.read_with(cx, |this, _| {

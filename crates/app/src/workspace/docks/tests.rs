@@ -129,13 +129,17 @@ fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestConte
 
 /// How wide the panel was last drawn.
 fn width(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pixels {
-    let drawn = workspace.read_with(cx, |this, _| this.docks.tools_right_and_width());
+    let drawn = workspace.read_with(cx, |this, _| {
+        this.stage.chrome.docks.tools_right_and_width()
+    });
     drawn.unwrap().1
 }
 
 /// Where the edge of the panel is.
 fn edge(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Point<Pixels> {
-    let drawn = workspace.read_with(cx, |this, _| this.docks.tools_right_and_width());
+    let drawn = workspace.read_with(cx, |this, _| {
+        this.stage.chrome.docks.tools_right_and_width()
+    });
     let (right, width) = drawn.unwrap();
     point(right - width, px(400.))
 }
@@ -621,7 +625,13 @@ fn tree_in_scratch(cx: &mut TestAppContext) {
     let files = open_file(&workspace, "one.rs", true, cx);
     // The first button of the tree, which is at the right of the panel.
     let from_the_right = |window: &Window, cx: &App| {
-        let (right, _) = workspace.read(cx).docks.tools_right_and_width().unwrap();
+        let (right, _) = workspace
+            .read(cx)
+            .stage
+            .chrome
+            .docks
+            .tools_right_and_width()
+            .unwrap();
         right - window.find("files-refresh").bounds().left()
     };
     let settled = cx.update(|window, cx| from_the_right(window, cx));

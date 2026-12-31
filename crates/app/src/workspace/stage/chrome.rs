@@ -4,6 +4,7 @@
 use gpui_kit::{Entity, FocusHandle, Subscription};
 use tern_connections_view::connect::Fields;
 use tern_connections_view::presence::Watcher;
+use tern_panel_view::docks::Docks;
 use tern_thread_panel_view::card::Card;
 
 pub(in crate::workspace) struct Chrome {
@@ -18,6 +19,9 @@ pub(in crate::workspace) struct Chrome {
     /// The thread panel's, which closes its popover a moment after the pointer left it.
     /// Whether the panel is open is in the state.
     pub(in crate::workspace) thread_card: Entity<Card>,
+    /// How the panel and the terminal drawer were laid out last, and the size previewed
+    /// as an edge of theirs is dragged.
+    pub(in crate::workspace) docks: Docks,
     pub(in crate::workspace) _window_activation: Subscription,
     /// The preferences, of which the language is one.
     pub(in crate::workspace) _language_changes: Subscription,

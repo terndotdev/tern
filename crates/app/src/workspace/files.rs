@@ -273,13 +273,14 @@ impl Workspace {
 
     /// The tree spans from the drag position to the tool panel's right edge.
     pub(super) fn drag_files_pane(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let (Some(tab), Some((right, available))) =
-            (self.active_files_tab(), self.docks.tools_right_and_width())
-        else {
+        let (Some(tab), Some((right, available))) = (
+            self.active_files_tab(),
+            self.stage.chrome.docks.tools_right_and_width(),
+        ) else {
             return;
         };
         let panel = tab.panel.clone();
-        self.files_pane_dragged = true;
+        self.stage.panels.files_pane_dragged = true;
         panel.update(cx, |panel, cx| {
             panel.set_pane_width(right - x, available, cx)
         });
@@ -431,22 +432,26 @@ impl files_tab::Host for Workspace {
             .find(|tab| tab.id == id)?
             .preview
             .as_mut()?;
-        let parts = file.render_parts(menu, &self.file_focus, window, cx);
+        let parts = file.render_parts(menu, &self.stage.panels.file_focus, window, cx);
         Some(ShownFile {
             actions: parts.actions,
             notice: parts.notice,
             body: parts.body,
             key_context: file_panel::CONTEXT,
-            focus: self.file_focus.clone(),
+            focus: self.stage.panels.file_focus.clone(),
         })
     }
 
     fn files_tab_room(&self) -> Option<Pixels> {
-        self.docks.tools_right_and_width().map(|(_, width)| width)
+        self.stage
+            .chrome
+            .docks
+            .tools_right_and_width()
+            .map(|(_, width)| width)
     }
 
     fn files_pane_dragged(&self) -> bool {
-        self.files_pane_dragged
+        self.stage.panels.files_pane_dragged
     }
 }
 
