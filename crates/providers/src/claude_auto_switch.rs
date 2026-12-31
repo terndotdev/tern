@@ -1,8 +1,8 @@
 //! What tern remembers between the moments it looks at the Claude accounts,
 //! and what it does at each: the switch it owes, the runs that wait for it
 //! or stop just after it, what holds it back, and what the switch log says.
-//! Which account and when is decided in `crate::claude_switch`; the
-//! workspace asks the servers, tells the user and writes the log.
+//! Which account and when is decided in `crate::claude_switch`. The app
+//! asks the servers, tells the user and writes the log.
 
 use std::collections::{HashMap, HashSet};
 
@@ -184,14 +184,6 @@ pub struct Decision {
     pub log: Vec<String>,
 }
 
-/// What the accounts list shows of the switching, to tell when it changed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Shown {
-    limited: bool,
-    all_limited: Option<Option<Timestamp>>,
-    held: Option<Held>,
-}
-
 /// The switching between accounts, by hand and on a limit by itself.
 #[derive(Debug, Default)]
 pub struct AutoSwitching {
@@ -240,14 +232,6 @@ impl AutoSwitching {
     /// Going back up the order, while it waits for the Claude turns running.
     pub fn held(&self) -> Option<&Held> {
         self.held.as_ref()
-    }
-
-    pub fn shown(&self) -> Shown {
-        Shown {
-            limited: self.pending.is_limited(),
-            all_limited: self.pending.all_limited(),
-            held: self.held.clone(),
-        }
     }
 
     /// Whether limits checked at `checked_at` were read after the last

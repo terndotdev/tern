@@ -100,14 +100,22 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         Event::Config(mut config) => {
             #[cfg(debug_assertions)]
             tern_providers::debug_limits::add(&mut config.providers);
-            let config = Box::new(config);
-            (Some(Input::Config { server, config }), Left::Config)
+            let input = Input::Config {
+                server,
+                config: Box::new(config),
+                time: Timestamp::now(),
+            };
+            (Some(input), Left::Config)
         }
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         Event::Providers(mut providers) => {
             #[cfg(debug_assertions)]
             tern_providers::debug_limits::add(&mut providers);
-            let input = Input::Providers { server, providers };
+            let input = Input::Providers {
+                server,
+                providers,
+                time: Timestamp::now(),
+            };
             (Some(input), Left::Providers)
         }
         Event::Status(status) => {

@@ -2,6 +2,7 @@
 //! the disk with a copy of the list, one at a time.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_core::{Answer, Asked};
@@ -10,7 +11,7 @@ use tern_providers::claude_auto_switch::{Run, Why};
 use tern_providers::provider_settings::{self, Service};
 
 use super::super::{Out, State};
-use super::{AccountEffect, AccountRequest, Save, ask, log, tell};
+use super::{AccountRequest, Save, ask, log};
 
 /// What the window does to the list, and to the folders.
 #[derive(Debug)]
@@ -141,7 +142,13 @@ impl State {
     }
 
     /// Takes in how a step ended, does what follows it, then starts the one that waits.
-    pub(super) fn step_ended(&mut self, answer: Answer<StepEnd>, time: Timestamp, out: &mut Out) {
+    pub(super) fn step_ended(
+        &mut self,
+        answer: Answer<StepEnd>,
+        now: Instant,
+        time: Timestamp,
+        out: &mut Out,
+    ) {
         let claude = self.window.claude_mut();
         let ended = claude
             .step
@@ -164,13 +171,19 @@ impl State {
             Err(reason) => Err(AccountError::Failed(reason)),
         };
         match result {
-            Ok(stepped) => self.follow_step(then, stepped, time, out),
-            Err(error) => self.step_failed(&then, error, out),
+            Ok(stepped) => self.follow_step(then, stepped, (now, time), out),
+            Err(error) => self.step_failed(&then, error, (now, time), out),
         }
         self.next_step(out);
     }
 
-    fn follow_step(&mut self, then: Then, stepped: Stepped, time: Timestamp, out: &mut Out) {
+    fn follow_step(
+        &mut self,
+        then: Then,
+        stepped: Stepped,
+        (now, time): (Instant, Timestamp),
+        out: &mut Out,
+    ) {
         match (then, stepped) {
             (Then::SignIn, Stepped::Made(folder)) => self.folder_made(folder, time, out),
             (Then::Keep(folder), Stepped::Kept(account)) => {
@@ -182,15 +195,20 @@ impl State {
                     adding.kept();
                 }
                 log(format!("added {}", claude.name(&account)), out);
-                tell(AccountEffect::LimitsMayCount, out);
+                self.reread_limits(now, time, out);
             }
             (Then::Settle, Stepped::Kept(_) | Stepped::Done) => {
-                tell(AccountEffect::LimitsMayCount, out);
+                self.reread_limits(now, time, out);
             }
             (Then::Switch { to, resume, why }, Stepped::Ready(home)) => {
-                self.run_claude_in(&home, to, resume, why, time, out);
+                self.run_claude_in(&home, to, resume, why, (now, time), out);
             }
-            (Then::Move, Stepped::Done) => tell(AccountEffect::Reordered, out),
+            (Then::Move, Stepped::Done) => {
+                let claude = self.window.claude_mut();
+                if let Some(list) = &claude.list {
+                    claude.switching.reordered(list, time);
+                }
+            }
             (Then::Remove(account), Stepped::Done) => {
                 log(format!("removed {account}"), out);
                 let claude = self.window.claude_mut();
@@ -212,8 +230,15 @@ impl State {
         }
     }
 
-    fn step_failed(&mut self, then: &Then, error: AccountError, out: &mut Out) {
+    fn step_failed(
+        &mut self,
+        then: &Then,
+        error: AccountError,
+        (now, time): (Instant, Timestamp),
+        out: &mut Out,
+    ) {
         let claude = self.window.claude_mut();
+        claude.error = Some(error.clone());
         match then {
             Then::SignIn => {
                 log(format!("making an account folder failed: {error:?}"), out);
@@ -222,14 +247,13 @@ impl State {
             Then::Keep(folder) => {
                 log(format!("keeping an added account failed: {error:?}"), out);
                 claude.adding.take_if(|adding| adding.is_in(folder));
-                tell(AccountEffect::LimitsMayCount, out);
+                self.reread_limits(now, time, out);
             }
             Then::Settle => {}
             Then::Switch { .. } | Then::Move | Then::Rename | Then::Remove(_) => {
                 log(format!("an account step failed: {error:?}"), out);
             }
         }
-        claude.error = Some(error);
     }
 
     pub(super) fn make_folder(&mut self, out: &mut Out) {
@@ -256,7 +280,7 @@ impl State {
         to: String,
         resume: Vec<Run>,
         why: Why,
-        time: Timestamp,
+        (now, time): (Instant, Timestamp),
         out: &mut Out,
     ) {
         if let Err(error) = self.write_claude_home(home, time, out) {
@@ -271,13 +295,7 @@ impl State {
         log(format!("switched to {} ({why:?})", claude.name(&to)), out);
         let left = claude.signed_in.replace(to.clone());
         self.recheck_sign_ins(out);
-        let switched = AccountEffect::Switched {
-            to,
-            left,
-            resume,
-            why,
-        };
-        tell(switched, out);
+        self.claude_switched(&to, left.as_deref(), resume, why, (now, time), out);
     }
 
     /// Has every Claude instance on the servers here that runs in the accounts' homes run
@@ -335,11 +353,12 @@ impl State {
     }
 
     /// Forgets an account. Neither the one in use nor the default one can be removed, nor
-    /// one that a turn is `in_use` of.
-    pub(super) fn remove_account(&mut self, account: String, in_use: bool, out: &mut Out) {
+    /// one that a turn from before a switch still runs on.
+    pub(super) fn remove_account(&mut self, account: String, out: &mut Out) {
         let binary = self.claude_binary();
+        let is_run_on = self.has_run_left_on(&account);
         let claude = self.window.claude_mut();
-        if in_use {
+        if is_run_on {
             claude.error = Some(AccountError::StillRunning);
             return;
         }

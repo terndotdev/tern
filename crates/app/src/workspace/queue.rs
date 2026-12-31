@@ -115,8 +115,9 @@ impl Workspace {
             terminals,
             setup_terminals,
             watches,
+            awake,
         } = self.state.open();
-        self.runs.keep(&connected, &watches);
+        self.runs.keep(&connected, &watches, awake);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {
@@ -345,7 +346,6 @@ impl Workspace {
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
-            Effect::LimitsReset(server) => self.limits_reset(server, cx),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
@@ -386,6 +386,7 @@ impl Workspace {
         if self.state.watches_lag() {
             self.take_quietly(Input::UpdateEnded, cx);
         }
+        self.tell_going_back(cx);
         let shown = self.state.shown();
         if shown != self.shown {
             let Shown {

@@ -101,8 +101,12 @@ impl Workspace {
         config: ServerConfig,
         cx: &mut Context<Self>,
     ) {
-        let (server, config) = (self.id_of(key), Box::new(config));
-        self.take(Input::Config { server, config }, cx);
+        let config = Input::Config {
+            server: self.id_of(key),
+            config: Box::new(config),
+            time: Timestamp::now(),
+        };
+        self.take(config, cx);
     }
 
     pub(super) fn set_link(&mut self, key: &ServerKey, link: Link, cx: &mut Context<Self>) {

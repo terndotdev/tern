@@ -58,7 +58,12 @@ fn the_models_are_those_of_the_server_on_screen_as_it_said_last() {
     assert_eq!(window.models(), ["one", "two"]);
     let config: ServerConfig = serde_json::from_value(offers(&["three"], None)).unwrap();
     let providers = config.providers;
-    window.take(Input::Providers { server, providers });
+    let time = window.time();
+    window.take(Input::Providers {
+        server,
+        providers,
+        time,
+    });
     assert_eq!(window.models(), ["three"]);
 
     // One that has not said anything has none, nor has a window without a server.
