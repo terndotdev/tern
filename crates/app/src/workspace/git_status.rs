@@ -223,3 +223,6 @@ impl Workspace {
         self.start_checkout_reads();
     }
 }
+
+#[cfg(test)]
+mod tests;
