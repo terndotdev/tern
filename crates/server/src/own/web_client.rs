@@ -12,6 +12,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response};
 use serde::Deserialize;
+use tern_server_paths::access;
 
 use super::Body;
 
@@ -177,12 +178,8 @@ fn read_file(path: &Path) -> io::Result<Bytes> {
     if !metadata.is_file() {
         return Err(invalid_build());
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.nlink() != 1 {
-            return Err(invalid_build());
-        }
+    if access::names(&access::open(path)?)? != 1 {
+        return Err(invalid_build());
     }
     fs::read(path).map(Bytes::from)
 }
@@ -276,6 +273,7 @@ impl File {
 mod tests {
     use super::*;
     use hyper::StatusCode;
+    use tern_server_paths::testing::link;
 
     const SCRIPT: &str = "assets/index-abcd1234.js";
     const PAGE: &str = "<title>tern</title>";
@@ -440,11 +438,13 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn build_rejects_linked_files_and_directories() -> io::Result<()> {
-        use std::os::unix::fs::symlink;
+    /// Refused for the link, not for a file that is missing.
+    fn rejects(root: &Path) -> bool {
+        WebClient::load(root).is_err_and(|error| error.kind() == io::ErrorKind::InvalidData)
+    }
 
+    #[test]
+    fn build_rejects_linked_directories_and_a_file_with_another_name() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("web");
         build(&root)?;
@@ -452,21 +452,33 @@ mod tests {
         fs::write(&private, "private fixture")?;
         let script = root.join("dist").join(SCRIPT);
         fs::remove_file(&script)?;
-        symlink(&private, &script)?;
-        assert!(WebClient::load(&root).is_err());
-        fs::remove_file(&script)?;
         fs::hard_link(&private, &script)?;
-        assert!(WebClient::load(&root).is_err());
+        assert!(rejects(&root));
+        fs::remove_file(&private)?;
+        assert!(WebClient::load(&root).is_ok());
 
         let alias = dir.path().join("alias");
-        symlink(&root, &alias)?;
-        assert!(WebClient::load(&alias).is_err());
+        link(&root, &alias)?;
+        assert!(rejects(&alias));
         let dist = root.join("dist");
         let assets = dist.join("assets");
         let outside_assets = dir.path().join("assets");
         fs::rename(&assets, &outside_assets)?;
-        symlink(&outside_assets, &assets)?;
-        assert!(WebClient::load(&root).is_err());
+        link(&outside_assets, &assets)?;
+        assert!(rejects(&root));
+        Ok(())
+    }
+
+    #[test]
+    fn build_rejects_a_linked_file() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("web");
+        build(&root)?;
+        let script = root.join("dist").join(SCRIPT);
+        let moved = dir.path().join("script.js");
+        fs::rename(&script, &moved)?;
+        link(&moved, &script)?;
+        assert!(rejects(&root));
         Ok(())
     }
 }

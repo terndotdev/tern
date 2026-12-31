@@ -94,6 +94,7 @@ sha2 = "0.11"
 tar = "0.4"
 tempfile = "3"
 tern-server-claude = { workspace = true, features = ["testing"] }
+tern-server-paths = { workspace = true, features = ["testing"] }
 tern-server-stand-ins.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
