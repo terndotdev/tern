@@ -9,6 +9,7 @@ use gpui_kit::{Context, Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
+use tern_conversation::side_chat::Fork;
 use tern_core::Shell;
 use tern_core::command::{Attempt, Refused};
 use tern_core::panel::{PanelTab, owners::Owner};
@@ -17,6 +18,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::PanelTarget;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
+use crate::state::SideChatEnd;
 use crate::workspace::panel_agents::carry_out;
 use crate::workspace::preview_agents::OTHER_SERVER;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
@@ -439,4 +441,33 @@ fn question_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(deletes.count(), 1);
     let tabs = desk.update(|this, _| this.panel().tabs().tabs().to_vec());
     assert_eq!(tabs, [PanelTab::SideChat(second)]);
+}
+
+#[test]
+fn an_end_that_nobody_waits_for_changes_nothing() {
+    run("nobody_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn nobody_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let (answers, side) = desk.fork("a");
+    desk.fill("Something else");
+    desk.update(|this, cx| {
+        for end in [
+            SideChatEnd::Listed,
+            SideChatEnd::Refused("no room".into()),
+            SideChatEnd::TooLate,
+            SideChatEnd::Left,
+        ] {
+            this.side_chat_ended(Fork::of(id("a")), end, cx);
+        }
+        assert!(this.state.failure().is_none());
+        assert!(this.stage.conversations.main.read(cx).failure().is_none());
+    });
+    assert!(answers.borrow().is_empty());
+    assert_eq!(desk.said(), []);
+    desk.update(|this, cx| list(this, &side, cx));
+    assert_eq!(heard(&answers), opened(&side, true));
 }

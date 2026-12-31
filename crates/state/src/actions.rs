@@ -133,8 +133,6 @@ impl Actions {
             // The rows may have come this far before the answer did.
             effects = self.end_titles(shell);
         }
-        let deleted = self.awaited.deleted_by(command).cloned();
-        effects.extend(deleted.map(Effect::ThreadDeleted));
         let leaving = self.awaited.leaving_with(command).cloned();
         effects.extend(leaving.map(|leaving| Effect::OpenAfter(Box::new(leaving))));
         self.awaited.answer(command, true);

@@ -11,7 +11,7 @@ use tern_core::command::NotSent;
 use tern_core::panel::PanelTab;
 
 use super::*;
-use crate::state::Notice;
+use crate::state::{Notice, SideChatChange};
 
 #[cfg(test)]
 mod tests;
@@ -40,10 +40,10 @@ impl Workspace {
         if self.servers().is_active(from) {
             // The question of a side chat whose fork failed goes back to its
             // composer.
-            if let Some(fork) = &fork
-                && self.side_chats.starting() == Some(fork)
-            {
-                self.side_chat_refused(&reason, cx);
+            if let Some(side) = fork {
+                let reason = reason.clone();
+                let refused = SideChatChange::Refused { side, reason };
+                self.take(Input::SideChats(refused), cx);
             }
             if let Some(thread) = &thread {
                 self.view_of(thread, cx)

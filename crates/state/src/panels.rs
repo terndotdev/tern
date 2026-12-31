@@ -133,6 +133,16 @@ impl Panel {
         self.tabs.show_terminals(terminals);
     }
 
+    /// Has the tab of this side chat and of no other.
+    pub(super) fn show_side_chat(&mut self, shown: Option<ThreadId>, hidden: &ToolLayout) {
+        let shown = shown.map(PanelTab::SideChat);
+        self.tabs
+            .close_where(|tab| matches!(tab, PanelTab::SideChat(_)) && Some(tab) != shown.as_ref());
+        if let Some(tab) = shown.filter(|tab| !self.tabs.contains(tab)) {
+            self.tabs.open(tab, hidden);
+        }
+    }
+
     pub(super) fn change(&mut self, change: TabChange, hidden: &ToolLayout) {
         match change {
             TabChange::Open(tab) => {
@@ -154,15 +164,6 @@ impl Panel {
             }
             TabChange::Replace { old, new } => {
                 self.tabs.replace(&old, new);
-            }
-            TabChange::SideChat(shown) => {
-                let shown = shown.map(PanelTab::SideChat);
-                self.tabs.close_where(|tab| {
-                    matches!(tab, PanelTab::SideChat(_)) && Some(tab) != shown.as_ref()
-                });
-                if let Some(tab) = shown.filter(|tab| !self.tabs.contains(tab)) {
-                    self.tabs.open(tab, hidden);
-                }
             }
             TabChange::Toggle => self.tabs.toggle_collapsed(),
             TabChange::Device(change) => self.change_device(change, hidden),
@@ -249,8 +250,6 @@ pub enum TabChange {
         old: PanelTab,
         new: PanelTab,
     },
-    /// Has the tab of this side chat and of no other.
-    SideChat(Option<ThreadId>),
     /// Puts the panel away with its tabs, or brings it back.
     Toggle,
     Device(DeviceChange),
@@ -404,7 +403,6 @@ impl State {
                     | TabChange::Activate(_)
                     | TabChange::Turned(_)
                     | TabChange::Replace { .. }
-                    | TabChange::SideChat(_)
                     | TabChange::Toggle
                     | TabChange::Device(_)
                     | TabChange::Files(_) => None,

@@ -18,10 +18,7 @@ fn tabs() -> [Tab; 2] {
             this.open_subagent_tab(id("child"), cx)
         }),
         (PanelTab::SideChat(id("child")), |this, cx| {
-            if !this.side_chats.begin(id("a"), id("child"), None) {
-                panic!("no other side chat is on its way");
-            }
-            this.sync_side_chats(cx);
+            this.open_side_chat("a", "child", cx);
         }),
     ]
 }
@@ -367,14 +364,14 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
                 // command's of the thread that forks.
                 for thread in [Some("b"), Some("a"), None] {
                     refuse(this, thread, Attempt::Change, cx);
-                    assert!(this.side_chats.is_starting(), "{thread:?}");
+                    assert!(this.state.starting_side_chat().is_some(), "{thread:?}");
                 }
                 refuse_message(this, MessageId("resume".into()), "b", cx);
 
                 begin(&this.stage.conversations.main.clone(), cx);
                 this.dismiss_error(cx);
                 refuse_from(this, &server(SERVER), fork, cx);
-                assert!(!this.side_chats.is_starting());
+                assert!(this.state.starting_side_chat().is_none());
                 let expected = if next == "a" {
                     Said::in_conversation(Attempt::Action, cx)
                 } else {
@@ -411,7 +408,7 @@ fn timeout_in_scratch(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                assert!(!this.side_chats.is_starting());
+                assert!(this.state.starting_side_chat().is_none());
                 let Said {
                     conversation,
                     tab,

@@ -16,6 +16,7 @@ use super::on_link::OnLink;
 use super::openings::Openings;
 use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
+use super::side_chats::SideChatsBeside;
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
@@ -33,6 +34,7 @@ pub(super) struct OnScreen {
     new_thread: NewThread,
     panels: Panels<Panel>,
     beside: Beside,
+    side_chats: SideChatsBeside,
     files: FilesAsked,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
@@ -52,6 +54,7 @@ impl OnScreen {
             new_thread: NewThread::new(),
             panels: Panels::new(),
             beside: Beside::Nothing,
+            side_chats: SideChatsBeside::none(),
             files: FilesAsked::none(),
             on_link: None,
         }
@@ -168,6 +171,14 @@ impl OnScreen {
 
     pub(super) fn beside_mut(&mut self) -> &mut Beside {
         &mut self.beside
+    }
+
+    pub(super) fn side_chats(&self) -> &SideChatsBeside {
+        &self.side_chats
+    }
+
+    pub(super) fn side_chats_mut(&mut self) -> &mut SideChatsBeside {
+        &mut self.side_chats
     }
 
     pub(super) fn files(&self) -> &FilesAsked {

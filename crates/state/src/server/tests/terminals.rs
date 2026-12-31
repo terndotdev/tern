@@ -375,9 +375,9 @@ impl Window {
                 | Effect::PanelTaken { .. }
                 | Effect::TreesMoved
                 | Effect::BesideMoved
+                | Effect::SideChatEnded { .. }
                 | Effect::SubagentNotStarted { .. }
                 | Effect::VisitDue
-                | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)

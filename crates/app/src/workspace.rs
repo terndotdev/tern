@@ -326,13 +326,6 @@ pub struct Workspace {
     visit_query: Option<String>,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
-    /// The side chat open beside each thread, and the one on its way, with
-    /// the message to send it first.
-    side_chats: tern_conversation::side_chat::SideChats<SideChatDraft>,
-    /// Gives up on a side chat the shell does not list in time.
-    _side_chat_wait: Option<Task<()>>,
-    /// The agent that waits for the side chat on its way, if one asked for it.
-    side_chat_asked: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
 }
@@ -542,6 +535,7 @@ impl Workspace {
                 conversations: Conversations {
                     main: thread_view,
                     beside: side_view,
+                    askers: Default::default(),
                     area: Default::default(),
                     _main_events: thread_view_events,
                     _beside_events: side_view_events,
@@ -612,9 +606,6 @@ impl Workspace {
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
-            side_chats: Default::default(),
-            _side_chat_wait: None,
-            side_chat_asked: None,
             _unseen_changes: unseen_changes,
         };
         for endpoint in saved.endpoints {
@@ -1016,11 +1007,6 @@ impl Workspace {
     /// Lets go of what the window shows of the active server, whose ids mean
     /// nothing to another.
     fn leave_server(&mut self, cx: &mut Context<Self>) {
-        // Side chats are the server's threads, and their ids mean nothing to
-        // another.
-        self.side_chats.clear();
-        self._side_chat_wait = None;
-        self.side_chat_asked = None;
         self.select(None, cx);
         self.picked.clear();
         self.take(Input::ServerLeft, cx);
@@ -1936,11 +1922,6 @@ fn active_shell(state: &State) -> &Shell {
 fn active_devices<'a>(runs: &'a Runs, state: &State) -> &'a DeviceServiceState {
     let run = state.servers().active().and_then(|server| runs.of(server));
     run.map_or(&NOTHING_YET.1, |run| &run.old.device_state)
-}
-
-/// The backend of the active server, apart from the rest of the workspace.
-fn active_backend<'a>(runs: &'a Runs, state: &State) -> Option<&'a Backend> {
-    Some(&runs.of(state.servers().active()?)?.backend)
 }
 
 /// How `server`'s connection is, in words.

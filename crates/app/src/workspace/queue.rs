@@ -358,13 +358,6 @@ impl Workspace {
 
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
-            Effect::ThreadDeleted(thread) => {
-                if self.side_chats.parent_of(&thread).is_some() {
-                    self.side_chats.deleted(&thread);
-                    self.sync_side_chats(cx);
-                    cx.notify();
-                }
-            }
             Effect::Open(thread) => self.select(Some(thread), cx),
             Effect::OpenDraft { project, carries } => self.open_draft(project, carries, cx),
             Effect::LeaveGone => self.select(None, cx),
@@ -377,6 +370,7 @@ impl Workspace {
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
             Effect::BesideMoved => self.show_beside(cx),
+            Effect::SideChatEnded { fork, end } => self.side_chat_ended(fork, end, cx),
             Effect::SubagentNotStarted { message, why } => {
                 self.subagent_not_started(&message, why, cx);
             }
@@ -417,6 +411,10 @@ impl Workspace {
     /// drawn again, which each input leads to, and after a batch of events, which
     /// may have changed a conversation alone. So no change has to remember it.
     pub(super) fn show(&mut self, cx: &mut Context<Self>) {
+        debug_assert!(
+            self.askers_match(),
+            "whoever asked for a side chat hears once"
+        );
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);

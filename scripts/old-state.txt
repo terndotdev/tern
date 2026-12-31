@@ -42,9 +42,6 @@ Workspace._search_wait
 Workspace.file_picker
 Workspace.visit_query
 Workspace.node_lock
-Workspace.side_chats
-Workspace._side_chat_wait
-Workspace.side_chat_asked
 Workspace._unseen_changes
 
 Server.device_state

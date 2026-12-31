@@ -486,7 +486,6 @@ impl Workspace {
             for effect in opens {
                 self.carry_out(effect, cx);
             }
-            self.sync_side_chats(cx);
             // An item of its thread can come next, which is drawn by them.
             self.show_beside(cx);
             self.track_visit(cx);
