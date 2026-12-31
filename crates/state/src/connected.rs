@@ -4,6 +4,8 @@ use jiff::Timestamp;
 
 /// What lasts until the connection to a server drops.
 pub(super) struct Connected {
+    /// Whether the server said on it what it can run.
+    configured: bool,
     held: Option<Held>,
 }
 
@@ -16,7 +18,18 @@ struct Held {
 
 impl Connected {
     pub(super) fn new() -> Self {
-        Self { held: None }
+        Self {
+            configured: false,
+            held: None,
+        }
+    }
+
+    pub(super) fn configure(&mut self) {
+        self.configured = true;
+    }
+
+    pub(super) fn is_configured(&self) -> bool {
+        self.configured
     }
 
     /// Has the state look again at `due` though no thread changes until then.

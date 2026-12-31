@@ -134,7 +134,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // What watched or drew over the window for the thread on screen stops.
-        self.follow_thread_resources(cx);
         self.follow_performance(cx);
         self.sync_previews(false, window, cx);
         self.report_previews(window, cx);

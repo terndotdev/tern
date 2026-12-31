@@ -158,6 +158,12 @@ impl Server {
         self.link == Link::Connected
     }
 
+    /// Whether it said what it can run since the connection to it is up.
+    pub(super) fn is_configured(&self) -> bool {
+        let connected = self.connected.as_ref();
+        connected.is_some_and(Connected::is_configured)
+    }
+
     pub fn shell(&self) -> &Shell {
         &self.shell
     }
@@ -307,6 +313,9 @@ impl Server {
 
     pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {
         *self.config.change() = Some(config);
+        if let Some(connected) = &mut self.connected {
+            connected.configure();
+        }
         self.settings_revision = Unique::fresh();
         // The folder that tells the project may be new.
         self.name_no_project(locale);

@@ -7,12 +7,14 @@ use std::collections::HashMap;
 use tern_backend::Backend;
 
 use super::*;
-use crate::state::{self, ServerId};
+use crate::state::{self, ServerId, WatchId};
 
 pub(super) struct Run {
     pub(super) backend: Backend,
     pub(super) old: Server,
     _follow: Task<()>,
+    /// The streams it is asked for while something shows them.
+    watches: HashMap<WatchId, Task<()>>,
 }
 
 impl Run {
@@ -23,6 +25,7 @@ impl Run {
             backend,
             old: Server::new(),
             _follow: follow,
+            watches: HashMap::new(),
         }
     }
 }
@@ -47,9 +50,19 @@ impl Runs {
         self.0.get(&server).map(|run| &run.backend)
     }
 
-    /// Drops the connections nothing needs any more.
-    pub(super) fn keep(&mut self, connected: &[ServerId]) {
+    /// Has `task` take in what `server` streams for `id` until nothing needs that.
+    pub(super) fn watch(&mut self, server: ServerId, id: WatchId, task: Task<()>) {
+        if let Some(run) = self.0.get_mut(&server) {
+            run.watches.insert(id, task);
+        }
+    }
+
+    /// Drops the connections and the streams nothing needs any more.
+    pub(super) fn keep(&mut self, connected: &[ServerId], watches: &[WatchId]) {
         self.0.retain(|id, _| connected.contains(id));
+        for run in self.0.values_mut() {
+            run.watches.retain(|id, _| watches.contains(id));
+        }
     }
 }
 

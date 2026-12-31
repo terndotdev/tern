@@ -27,6 +27,7 @@ mod place;
 mod server;
 mod settings;
 mod terminals;
+mod watches;
 
 use std::time::Instant;
 
@@ -69,6 +70,7 @@ use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
+pub use watches::{PanelAround, Said, Watch, WatchId};
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -129,6 +131,8 @@ pub enum Input {
     ThreadPanel {
         open: bool,
     },
+    /// Something else shows around the thread panel now.
+    PanelAround(PanelAround),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -281,6 +285,16 @@ pub enum Input {
     FailureGone,
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
+    /// What a server streams said this.
+    Watched {
+        id: WatchId,
+        said: Said,
+    },
+    /// An update of the window is over, so what shows now stays. What a server streams only
+    /// while it shows follows here, and not with each input: a thread that the window passed
+    /// through is not asked about, and one that it came back to goes on. It comes where
+    /// [`State::watches_lag`].
+    UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
     /// The time [`Wakes`] named has come. This is what it is by the computer's
@@ -344,6 +358,8 @@ pub struct Open {
     /// The terminals that have a view, which keeps their screen while another
     /// thread or server shows. A shell is followed once its view is drawn.
     pub terminals: Vec<TerminalId>,
+    /// The streams that something still shows.
+    pub watches: Vec<WatchId>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -388,6 +404,12 @@ pub enum Request {
         server: ServerId,
         thread: ThreadId,
         terminal: String,
+    },
+    /// To stream this, which comes as [`Input::Watched`], for as long as [`Open`] names it.
+    Watch {
+        server: ServerId,
+        id: WatchId,
+        watch: Watch,
     },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
@@ -791,6 +813,13 @@ impl State {
                 }
             }
             Input::Counts(counts) => self.window.count(counts),
+            Input::PanelAround(around) => self.window.surround_panel(around),
+            Input::Watched { id, said } => {
+                if let Some(link) = self.on_screen.on_link_mut() {
+                    link.watches_mut().take(id, said);
+                }
+            }
+            Input::UpdateEnded => return self.follow_watches(),
             Input::Woke(time) => {
                 let mut out = Out::nothing();
                 self.window.pass(now);
@@ -1051,6 +1080,11 @@ impl State {
         self.window.thread_panel_open()
     }
 
+    /// What the window last told of what surrounds the thread panel.
+    pub fn panel_around(&self) -> PanelAround {
+        self.window.panel_around()
+    }
+
     /// How much of the subagents of the thread on screen the thread panel shows.
     pub fn agents_fold(&self) -> Option<&SubagentsFold> {
         self.on_screen.place().thread().map(OnThread::agents_fold)
@@ -1072,6 +1106,12 @@ impl State {
             connected: servers().map(Server::id).collect(),
             terminals: servers()
                 .flat_map(|server| server.shown_terminals().ids())
+                .collect(),
+            watches: self
+                .on_screen
+                .on_link()
+                .iter()
+                .flat_map(|link| link.watches().ids())
                 .collect(),
         }
     }
