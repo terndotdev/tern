@@ -108,55 +108,13 @@ impl Session {
         }
         let session_id = native_session_id(self.driver, provider_thread)?;
         let restarted = self.restart_runtime_if_required().await?;
-        let selection = &input["modelSelection"];
-        let policy = &input["runtimePolicy"];
-        let needs_activation =
-            restarted || self.lock().active_session_id.as_deref() != Some(session_id.as_str());
-        if needs_activation {
-            let activated = self.activate_session(&session_id).await?;
-            {
-                let mut state = self.lock();
-                state.active_session_id = Some(activated.session_id.clone());
-                state.loading_session_id = None;
-                state.active_setup = Some(activated.clone());
-            }
-            let runtime = self.runtime()?;
-            self.configure_session(&runtime, &activated, selection, policy)
-                .await?;
-            let mut state = self.lock();
-            state.active_selection = Some(selection.clone());
-            state.active_interaction_mode = policy["interactionMode"].as_str().map(str::to_owned);
-        } else {
-            let setup = {
-                let state = self.lock();
-                let unchanged = state
-                    .active_selection
-                    .as_ref()
-                    .is_some_and(|configured| model_selections_equal(configured, selection))
-                    && state.active_interaction_mode.as_deref()
-                        == policy["interactionMode"].as_str()
-                    && state.configured_runtime_mode.as_deref() == policy["runtimeMode"].as_str();
-                if unchanged {
-                    None
-                } else {
-                    Some(state.active_setup.clone().ok_or_else(|| {
-                        Failure::from(errors::protocol(
-                            self.driver,
-                            format!("ACP session {session_id} has no active setup metadata"),
-                        ))
-                    })?)
-                }
-            };
-            if let Some(setup) = setup {
-                let runtime = self.runtime()?;
-                self.configure_session(&runtime, &setup, selection, policy)
-                    .await?;
-                let mut state = self.lock();
-                state.active_selection = Some(selection.clone());
-                state.active_interaction_mode =
-                    policy["interactionMode"].as_str().map(str::to_owned);
-            }
-        }
+        self.set_up_session(
+            &session_id,
+            &input["modelSelection"],
+            &input["runtimePolicy"],
+            restarted,
+        )
+        .await?;
         if is_compaction_message(&input["message"]) && !self.advertises_compact(&session_id).await {
             return Err(errors::compaction_unsupported(
                 self.driver,
@@ -164,7 +122,6 @@ impl Session {
             )
             .into());
         }
-        self.validate_model_selection(selection)?;
         let wakes = self.begin_turn_wakes(&mut self.lock(), input);
         // A continuation run consumes the wakes the agent sent instead of prompting it.
         let parts = if wakes.continuation {
@@ -215,6 +172,66 @@ impl Session {
                 .await;
         });
         Ok(())
+    }
+
+    /// Readies the agent's session `session_id` for a turn on `selection` and `policy`: loads it
+    /// when the agent was `restarted` or has another one, and configures what changed.
+    pub(super) async fn set_up_session(
+        &self,
+        session_id: &str,
+        selection: &Value,
+        policy: &Value,
+        restarted: bool,
+    ) -> Result<(), Failure> {
+        let needs_activation =
+            restarted || self.lock().active_session_id.as_deref() != Some(session_id);
+        if needs_activation {
+            let activated = self.activate_session(session_id).await?;
+            {
+                let mut state = self.lock();
+                state.active_session_id = Some(activated.session_id.clone());
+                state.loading_session_id = None;
+                state.active_setup = Some(activated.clone());
+            }
+            let runtime = self.runtime()?;
+            self.configure_session(&runtime, &activated, selection, policy)
+                .await?;
+            let mut state = self.lock();
+            state.active_selection = Some(selection.clone());
+            state.active_interaction_mode = policy["interactionMode"].as_str().map(str::to_owned);
+        } else {
+            let setup = {
+                let state = self.lock();
+                let unchanged = state
+                    .active_selection
+                    .as_ref()
+                    .is_some_and(|configured| model_selections_equal(configured, selection))
+                    && state.active_interaction_mode.as_deref()
+                        == policy["interactionMode"].as_str()
+                    && state.configured_runtime_mode.as_deref() == policy["runtimeMode"].as_str();
+                if unchanged {
+                    None
+                } else {
+                    Some(state.active_setup.clone().ok_or_else(|| {
+                        Failure::from(errors::protocol(
+                            self.driver,
+                            format!("ACP session {session_id} has no active setup metadata"),
+                        ))
+                    })?)
+                }
+            };
+            if let Some(setup) = setup {
+                let runtime = self.runtime()?;
+                self.configure_session(&runtime, &setup, selection, policy)
+                    .await?;
+                let mut state = self.lock();
+                state.active_selection = Some(selection.clone());
+                state.active_interaction_mode =
+                    policy["interactionMode"].as_str().map(str::to_owned);
+            }
+        }
+        // The agent may have dropped the model since the session was configured with it.
+        self.validate_model_selection(selection)
     }
 
     /// Whether the session advertised `/compact` within [`LOADED_COMMANDS_WAIT`].
