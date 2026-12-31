@@ -31,7 +31,10 @@ use std::time::Instant;
 pub use clock::Counts;
 pub use failure::Failure;
 use for_window::ForWindow;
-pub use git::{GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest, Threads};
+pub use git::{
+    GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest, StashChange, StashEnded,
+    StashPlace, StashRequest, Threads,
+};
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use openings::Made;
@@ -296,7 +299,7 @@ pub struct Open {
     pub terminals: Vec<TerminalId>,
 }
 
-/// Something the state asks of a server.
+/// Something the state asks, of a server but for the last.
 pub enum Request {
     /// To do this. Its answer comes over the server's channel.
     Dispatch {
@@ -337,6 +340,8 @@ pub enum Request {
         server: ServerId,
         request: GitRequest,
     },
+    /// This one is for this computer's `git`, not for a server.
+    Stash(StashRequest),
 }
 
 /// Something the window does once.
@@ -461,6 +466,7 @@ impl State {
                 .push(Request::FollowSetup { server, instances });
         }
         self.follow_git(out);
+        self.follow_stashes();
     }
 
     fn change(&mut self, input: Input, now: Instant) -> Out {

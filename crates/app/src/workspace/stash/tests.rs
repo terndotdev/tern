@@ -226,7 +226,7 @@ impl Desk<'_> {
 }
 
 fn stashes(this: &Workspace) -> &tern_git::stash::Stashes {
-    &this.stashes.shown
+    this.state.stashes()
 }
 
 #[test]
@@ -359,6 +359,48 @@ fn leaves_in_scratch(cx: &mut TestAppContext) {
     desk.select("a");
     assert!(desk.shows_tab());
     assert!(matches!(desk.report(), Some((_, Ok(Done::Applied)))));
+}
+
+// The dialog names what it is about. It used to act on whatever thread showed as the user
+// confirmed, which could be in another folder.
+#[test]
+fn what_a_dialog_asks_about_is_done_where_it_was_opened() {
+    run("confirms_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn confirms_in_scratch(cx: &mut TestAppContext) {
+    let (repository, other) = (Repository::new("one"), Repository::new("two"));
+    let mut desk = desk(&repository, &other.folder, cx);
+    desk.answer_status();
+    for each in [&repository, &other] {
+        each.write("changed");
+    }
+    desk.update(|this, window, cx| this.ask_stash(window, cx));
+    desk.select("c");
+    desk.answer_status();
+    desk.click("stash");
+    desk.settle();
+    assert_eq!(
+        (repository.text(), other.text()),
+        ("first".into(), "changed".into())
+    );
+    assert!(!desk.shows_tab());
+    assert!(desk.report().is_none());
+    desk.select("a");
+    assert!(desk.shows_tab());
+    assert!(matches!(desk.report(), Some((_, Ok(Done::Stashed)))));
+
+    desk.answer_status();
+    other.stash("Theirs");
+    desk.click("stash-0-Drop");
+    desk.settle();
+    desk.select("c");
+    desk.click("ok");
+    desk.settle();
+    assert!(repository.stashes().is_empty());
+    assert_eq!(other.stashes(), ["Theirs"]);
 }
 
 #[test]

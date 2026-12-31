@@ -26,6 +26,7 @@ tern-terminal.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tern-git = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

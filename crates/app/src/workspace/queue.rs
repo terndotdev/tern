@@ -236,11 +236,12 @@ impl Workspace {
                     }
                 }
             },
+            Request::Stash(request) => self.ask_git_cli(request, cx),
         }
     }
 
     /// Runs `job` and takes its answer in, if it has one.
-    fn run_job(&self, job: Job<Input>, cx: &mut Context<Self>) {
+    pub(super) fn run_job(&self, job: Job<Input>, cx: &mut Context<Self>) {
         let door = self.door.clone();
         cx.spawn(async move |this, cx| {
             let Some(input) = job.0.await else {
@@ -282,6 +283,11 @@ impl Workspace {
                     self.fail(tern_git_view::text::t(cx).git_checkout_changed, cx);
                 }
                 GitEffect::Failed(failed) => self.git_action_failed(failed, cx),
+                GitEffect::StashesListed => self.leave_gone_stash(cx),
+                GitEffect::StashChanges { oid, changes } => {
+                    self.stash_changes_read(&oid, &changes, cx);
+                }
+                GitEffect::StashEnded(ended) => self.stash_ended(*ended, cx),
             },
         }
     }

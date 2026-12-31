@@ -110,6 +110,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::Stash(_)
         | Request::Git { .. } => panic!("only terminals close"),
     });
     closes.collect()

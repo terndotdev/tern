@@ -49,6 +49,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::Stash(_)
         | Request::CloseTerminal { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
