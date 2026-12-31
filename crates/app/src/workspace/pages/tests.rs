@@ -7,7 +7,8 @@ use gpui_kit::{
 };
 use serde_json::json;
 use tern_backend::{Backend, Event};
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
+use tern_connections_view::host::Host as _;
 use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{GET_ARCHIVED_SHELL, ShellStreamItem, ThreadLocation};
@@ -20,6 +21,7 @@ use crate::state::{Layer, ListingKind, PageChange};
 use crate::workspace::dialogs::delete_dialog;
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::workspace::{Links, Workspace, install_listings, install_usage};
+use crate::{OpenIssues, OpenPullRequests};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -225,10 +227,7 @@ fn after_both(first: Over, second: Over) -> Vec<(Vec<Over>, Option<Keys>)> {
             let covered = (vec![second, Settings], None);
             vec![covered.clone(), covered]
         }
-        // It opens under what covers it.
-        Usage if second != Workflows => {
-            vec![(vec![second, Usage], None), on(&[Usage], Usage), back]
-        }
+        // It takes the place of the first, or the usage makes way for it.
         _ => vec![on(&[second], second), back],
     }
 }
@@ -266,6 +265,138 @@ fn escape_in_scratch(cx: &mut TestAppContext) {
 }
 
 type Way = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
+/// How the user opens a page while the usage is on screen. The shortcuts, the menu bar and the
+/// palette send the same actions.
+const OPENS: [(&str, Way, Over); 10] = [
+    (
+        "the button of the pull requests",
+        |this, window, cx| this.open_page(Page::PullRequests, window, cx),
+        Pulls,
+    ),
+    (
+        "the button of the issues",
+        |this, window, cx| this.open_page(Page::Issues, window, cx),
+        Issues,
+    ),
+    (
+        "the button of the settings",
+        |this, window, cx| this.open_page(Page::Settings, window, cx),
+        Settings,
+    ),
+    (
+        "the action for the pull requests",
+        |_, window, cx| window.dispatch_action(Box::new(OpenPullRequests), cx),
+        Pulls,
+    ),
+    (
+        "the action for the issues",
+        |_, window, cx| window.dispatch_action(Box::new(OpenIssues), cx),
+        Issues,
+    ),
+    (
+        "the menu bar's settings",
+        |this, window, cx| this.open_settings(window, cx),
+        Settings,
+    ),
+    (
+        "the Claude accounts",
+        |this, window, cx| this.open_claude_accounts(window, cx),
+        Settings,
+    ),
+    (
+        "where Node is",
+        |this, window, cx| this.open_node_setting(window, cx),
+        Settings,
+    ),
+    (
+        "the scheduled tasks",
+        |this, window, cx| this.open_scheduled_tasks(false, window, cx),
+        Settings,
+    ),
+    (
+        "the defaults of a project",
+        |this, window, cx| {
+            let project = ServerProject::new(server(SERVER), ProjectId("project".into()));
+            this.open_project_thread_defaults(project, window, cx);
+        },
+        Settings,
+    ),
+];
+
+// The page opened under the usage, so nothing seemed to happen.
+#[test]
+fn every_way_to_open_a_page_has_the_usage_make_way() {
+    run("opens_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn opens_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    for (name, opens, page) in OPENS {
+        // Also where it is open under the usage, and its button would else close it.
+        for pages in [&[Usage][..], &[page, Usage]] {
+            desk.begin(pages);
+            desk.act(opens);
+            let case = format!("{name}, {pages:?}");
+            assert_eq!(desk.shows(), (vec![page], Keys::On(page)), "{case}");
+            // Escape can lead back within the settings first.
+            desk.act(|this, window, cx| this.close_layer(page.layer(), window, cx));
+            assert_eq!(desk.shows(), (vec![], Keys::Composer), "{case}");
+        }
+    }
+}
+
+#[test]
+fn the_palette_opens_a_page_in_place_of_the_usage() {
+    run("palette_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn palette_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let commands = desk.cx.update(|_, cx| {
+        let text = tern_listings_view::text::t(cx);
+        [(text.open_pull_requests, Pulls), (text.open_issues, Issues)]
+    });
+    for (title, page) in commands {
+        desk.begin(&[Usage]);
+        desk.act(|this, window, cx| this.open_palette(window, cx));
+        desk.cx.simulate_input(title);
+        draw(desk.cx);
+        desk.cx.simulate_keystrokes("enter");
+        draw(desk.cx);
+        assert_eq!(desk.shows(), (vec![page], Keys::On(page)));
+        desk.escape();
+        assert_eq!(desk.shows(), (vec![], Keys::Composer), "{page:?}");
+    }
+}
+
+#[test]
+fn the_button_of_a_listing_closes_it_unless_the_usage_alone_covers_it() {
+    run("button_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn button_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    for page in [Pulls, Issues] {
+        for (pages, left) in [
+            (&[page][..], &[][..]),
+            (&[page, Usage], &[page]),
+            // It would not show, so nothing makes way for it.
+            (&[page, Settings], &[Settings]),
+            (&[page, Settings, Usage], &[Settings, Usage]),
+        ] {
+            desk.begin(pages);
+            desk.toggle(page);
+            assert_eq!(desk.shows().0, left, "{pages:?}");
+        }
+    }
+}
 
 /// How the window goes elsewhere on the server on screen, whether that leaves the
 /// settings too, and whether it leaves the usage.

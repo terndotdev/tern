@@ -137,6 +137,22 @@ fn a_page_over_the_thread_hides_that_it_ends_until_it_goes() {
     }
 }
 
+// The thread is under the page that the usage makes way for, so nobody saw it in between.
+#[test]
+fn a_page_that_the_usage_makes_way_for_shows_nothing_of_the_thread_under_it() {
+    for page in PAGES.into_iter().filter(|page| *page != Layer::Usage) {
+        let (mut window, home, _) = window();
+        window.take(open(Layer::Usage));
+        window.take(Input::UpdateEnded);
+        window.ends(home, None);
+        assert_eq!(visit(&window.take(open(page))), None, "{page:?}");
+        assert_eq!(visit(&window.take(Input::UpdateEnded)), None, "{page:?}");
+        assert_eq!(window.seen(), [""; 0], "{page:?}");
+        window.take(Input::Pages(PageChange::Close(page)));
+        assert_eq!(visit(&window.take(Input::UpdateEnded)), Some((false, None)));
+    }
+}
+
 #[test]
 fn an_alert_goes_by_where_the_window_was_as_the_same_input_leads_elsewhere() {
     let (mut window, home, _) = window();
