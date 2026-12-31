@@ -54,6 +54,48 @@ fn projects_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn what_was_typed_goes_along_to_a_thread_without_a_project() {
+    run("drafts::carried_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn carried_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    // The project that stands for none is as any other here.
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| {
+                let mut none = shell.projects[0].clone();
+                none.id = ProjectId("none".into());
+                shell.projects.push(none);
+            },
+            cx,
+        );
+    });
+    let leave_project = |desk: &mut Desk<'_>| {
+        let (project, carries) = (ProjectId("none".into()), true);
+        desk.update(|this, cx| this.take(Input::Draft { project, carries }, cx));
+    };
+    begin(&mut desk, SERVER, "project");
+    desk.type_in(&view, "Sketch a parser");
+    desk.attach(&view, "shot.png");
+    leave_project(&mut desk);
+    let sketch = ("Sketch a parser".to_owned(), files(&["shot.png"]));
+    assert_eq!(desk.shows(&view), sketch);
+    begin(&mut desk, SERVER, "project");
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+
+    // What waits there already stays, and the other is not lost.
+    desk.type_in(&view, "Fix the build");
+    leave_project(&mut desk);
+    assert_eq!(desk.shows(&view), sketch);
+    begin(&mut desk, SERVER, "project");
+    assert_eq!(desk.shows(&view).0, "Fix the build");
+}
+
+#[test]
 fn a_file_is_read_to_its_end_while_a_queued_message_is_edited() {
     run("drafts::file_in_scratch");
 }

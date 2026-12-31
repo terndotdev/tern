@@ -527,10 +527,6 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
                     Said::in_conversation(Attempt::Action, cx)
                 };
                 assert_eq!(said(this, cx), expected);
-                this.stage
-                    .conversations
-                    .main
-                    .update(cx, |view, cx| view.take_draft(cx));
                 this.select(None, cx);
             });
         });

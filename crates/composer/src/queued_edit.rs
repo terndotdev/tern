@@ -1,22 +1,21 @@
 //! Editing a queued message in the composer, as upstream's
-//! `QueuedRunsControl`: which one it holds, what it held before, and what
-//! each becomes when the edit is saved, cancelled or overtaken by the queue.
+//! `QueuedRunsControl`: which one it holds, and what becomes of its text when
+//! the edit is saved or overtaken by the queue. What the composer held before
+//! waits among the drafts.
 
-use tern_conversation_interface::QueuedMessage;
+use tern_conversation_interface::QueuedText;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{RunId, ThreadId};
 
 use crate::command;
-use crate::drafts::Draft;
+use crate::drafts::{Draft, under};
 
-/// A queued message the composer holds for editing, with what the composer
-/// held before, which comes back once the edit is saved or cancelled.
+/// A queued message the composer holds for editing.
 #[derive(Debug)]
-pub struct QueuedEdit<A> {
+pub struct QueuedEdit {
     run: RunId,
     /// The message's text when the edit began, to tell whether it changed.
     original: String,
-    stash: Draft<A>,
 }
 
 /// What the composer holds once an edit's message left the queue.
@@ -28,21 +27,13 @@ pub enum Overtaken<A> {
     Discarded(Draft<A>),
 }
 
-impl<A> QueuedEdit<A> {
-    /// Starts editing the message of `run`, which says `text`, keeping
-    /// `held`, what the composer holds.
-    pub fn new(run: RunId, text: String, held: Draft<A>) -> Self {
+impl QueuedEdit {
+    /// Starts editing the message of `run`, which says `text`.
+    pub fn new(run: RunId, text: String) -> Self {
         Self {
             run,
             original: text,
-            stash: held,
         }
-    }
-
-    /// Moves on to the message of `run`, which says `text`. What the
-    /// composer held before the first edit stays kept.
-    pub fn switch_to(self, run: RunId, text: String) -> Self {
-        Self::new(run, text, self.stash)
     }
 
     /// The run the message edited starts.
@@ -50,55 +41,29 @@ impl<A> QueuedEdit<A> {
         &self.run
     }
 
-    /// The attachments of what the composer held before, to finish one that was on its way in.
-    pub fn attachments_mut(&mut self) -> impl Iterator<Item = &mut A> {
-        self.stash.attachments.iter_mut()
-    }
-
     /// Whether the message edited still waits in `queued`.
-    pub fn waits_in(&self, queued: &[QueuedMessage<'_>]) -> bool {
-        queued.iter().any(|message| *message.run == self.run)
-    }
-
-    /// Ends the edit without saving it, and returns what the composer held
-    /// before.
-    pub fn cancel(self) -> Draft<A> {
-        self.stash
+    pub fn waits_in(&self, queued: &[QueuedText]) -> bool {
+        queued.iter().any(|message| message.run == self.run)
     }
 
     /// Ends the edit with `text` in the composer. Returns the command that
-    /// saves it to `thread`, when it changes the message in `queued`, and
-    /// what the composer held before.
-    pub fn save(
-        self,
-        thread: Option<ThreadId>,
-        queued: &[QueuedMessage<'_>],
-        text: &str,
-    ) -> (Option<Command>, Draft<A>) {
-        let command = thread.and_then(|thread| {
-            let message = queued.iter().find(|message| *message.run == self.run)?;
-            command::edit_queued(thread, message, text)
-        });
-        (command, self.stash)
+    /// saves it to `thread`, when it changes the message in `queued`.
+    pub fn save(self, thread: ThreadId, queued: &[QueuedText], text: &str) -> Option<Command> {
+        let message = queued.iter().find(|message| message.run == self.run)?;
+        command::edit_queued(thread, message, text)
     }
 
     /// Ends an edit whose message left the queue, as when its run started,
-    /// with `text` in the composer: a changed text stays, as upstream's, and
-    /// an unchanged one gives the composer back what it held.
-    pub fn overtaken(self, text: String) -> Overtaken<A> {
+    /// with `text` in the composer, which held `draft` before: a changed text
+    /// stays, as upstream's, and an unchanged one gives the composer back what
+    /// it held.
+    pub fn overtaken<A>(self, text: String, draft: Draft<A>) -> Overtaken<A> {
         if text == self.original || text.trim().is_empty() {
-            return Overtaken::Discarded(self.stash);
+            Overtaken::Discarded(draft)
+        } else {
+            // The draft the edit set aside follows the kept edit.
+            Overtaken::Kept(under(text, draft))
         }
-        // The draft the edit set aside follows the kept edit.
-        let draft = self.stash.text.trim();
-        Overtaken::Kept(Draft {
-            text: if draft.is_empty() {
-                text
-            } else {
-                format!("{text}\n\n{draft}")
-            },
-            attachments: self.stash.attachments,
-        })
     }
 }
 
@@ -113,60 +78,44 @@ mod tests {
         }
     }
 
-    fn edit(held: &str) -> QueuedEdit<&'static str> {
-        QueuedEdit::new(RunId("first".into()), "queued".into(), draft(held))
+    fn edit() -> QueuedEdit {
+        QueuedEdit::new(RunId("first".into()), "queued".into())
     }
 
-    fn queued(run: &RunId) -> QueuedMessage<'_> {
-        QueuedMessage {
-            run,
-            text: "queued",
-            attachments: Vec::new(),
-            steer_into: None,
-            starts_now: false,
-            attribution: None,
-            scheduled_task: None,
-            sender: None,
+    fn queued(run: &RunId) -> QueuedText {
+        QueuedText {
+            run: run.clone(),
+            text: "queued".into(),
+            has_attachments: false,
         }
-    }
-
-    #[test]
-    fn moving_to_another_message_keeps_the_first_draft() {
-        let edit = edit("mine").switch_to(RunId("second".into()), "other".into());
-        assert_eq!(edit.run(), &RunId("second".into()));
-        assert_eq!(edit.cancel(), draft("mine"));
     }
 
     #[test]
     fn saving_sends_only_a_change_to_a_message_still_queued() {
         let (first, other) = (RunId("first".into()), RunId("other".into()));
-        let thread = || Some(ThreadId("thread".into()));
-        let (command, held) = edit("mine").save(thread(), &[queued(&first)], "changed");
+        let thread = || ThreadId("thread".into());
         assert!(matches!(
-            command,
+            edit().save(thread(), &[queued(&first)], "changed"),
             Some(Command::QueuedRunEdit { run_id, text, .. }) if run_id == first && text == "changed"
         ));
-        assert_eq!(held, draft("mine"));
         for (messages, text) in [([queued(&first)], "queued"), ([queued(&other)], "changed")] {
-            let (command, held) = edit("mine").save(thread(), &messages, text);
-            assert_eq!(command, None);
-            assert_eq!(held, draft("mine"));
+            assert_eq!(edit().save(thread(), &messages, text), None);
         }
     }
 
     #[test]
     fn a_changed_text_stays_when_its_message_leaves_the_queue() {
         assert_eq!(
-            edit(" mine \n").overtaken("changed".into()),
+            edit().overtaken("changed".into(), draft(" mine \n")),
             Overtaken::Kept(draft("changed\n\nmine"))
         );
         assert_eq!(
-            edit(" ").overtaken("changed".into()),
+            edit().overtaken("changed".into(), draft(" ")),
             Overtaken::Kept(draft("changed"))
         );
         for text in ["queued", " \n"] {
             assert_eq!(
-                edit("mine").overtaken(text.into()),
+                edit().overtaken(text.into(), draft("mine")),
                 Overtaken::Discarded(draft("mine"))
             );
         }

@@ -11,7 +11,6 @@ use gpui_kit::*;
 use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Draft};
-use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::facts::Facts;
@@ -30,9 +29,10 @@ use tern_protocol::thread::{
 };
 
 use crate::prefs::{self, Prefs, TextSize};
-use crate::state::{self, AnswerStep, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange};
+use crate::state::{
+    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange,
+};
 use crate::workspace::McpSignIns;
-use tern_connections::servers::ServerProject;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
@@ -68,6 +68,7 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
+pub use sending::{Restore, TakenBack};
 mod talk;
 
 pub struct ThreadView {
@@ -92,15 +93,10 @@ pub struct ThreadView {
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Conversation,
-    /// The composer's text and files, with the drafts of the threads, and
-    /// new threads, not on screen.
-    held: Held<Place>,
+    /// The composer's text and files, and where they belong.
+    held: Held<DraftPlace>,
     /// Why the last attachment was turned away, until the next comes in.
     attach_error: Option<SharedString>,
-    /// The queued message the composer holds for editing.
-    queued_edit: Option<QueuedEdit<Staged<attach::Preview>>>,
-    /// What became of an edit whose message left the queue.
-    queue_notice: Option<SharedString>,
     /// The images sent messages carry, as fetched.
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
@@ -177,31 +173,12 @@ pub struct ComposerParts {
     pub notice: Option<AnyElement>,
 }
 
-/// Where a draft belongs: a thread, the new thread a project is about to
-/// start, or the new subagent a thread is about to start.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Place {
-    Thread(ThreadId),
-    New(ServerProject),
-    NewSubagent(ThreadId),
-}
-
-/// What the composer held for one new thread, on its way to another.
-pub struct Carried {
-    from: Place,
-    draft: Draft<Staged<attach::Preview>>,
-}
-
 /// The new thread an empty conversation's first message starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NewThread {
-    /// A thread in `project`, titled `title`.
-    InProject {
-        project: ServerProject,
-        title: SharedString,
-    },
-    /// The same in the project of its server that stands for none.
-    WithoutProject(ServerProject),
+    /// A thread in the project of this title.
+    InProject(SharedString),
+    WithoutProject,
     /// A subagent of `parent`, titled `title`, which the user starts.
     Subagent {
         parent: ThreadId,
@@ -214,7 +191,7 @@ enum NewThread {
 #[derive(Clone)]
 pub struct SideChatDraft {
     /// Where it was typed.
-    place: Place,
+    place: DraftPlace,
     /// The whole message, `/side` included.
     typed: String,
     /// What followed `/side`, as typed.
@@ -224,6 +201,19 @@ pub struct SideChatDraft {
     /// The text and attachments that go, or `None` for `/side` alone, which
     /// opens the side chat empty.
     message: Option<(String, Vec<Outgoing>)>,
+}
+
+impl SideChatDraft {
+    /// What goes back to the composer it was typed in, should its side chat not start.
+    pub fn restore(self) -> Restore {
+        Restore {
+            place: self.place,
+            draft: Draft {
+                text: self.typed,
+                attachments: self.items,
+            },
+        }
+    }
 }
 
 /// What the view asks of the workspace.
@@ -238,6 +228,17 @@ pub enum ThreadViewEvent {
         step: AnswerStep,
         composed: Option<String>,
         files: Vec<Staged<attach::Preview>>,
+    },
+    /// The user edits the queued message that starts `run` in the composer, which `held` this.
+    BeginEdit {
+        stream: StreamId,
+        run: RunId,
+        held: Draft<Staged<attach::Preview>>,
+    },
+    /// They end the edit, with the text that it saves.
+    EndEdit {
+        stream: StreamId,
+        saves: Option<String>,
     },
     /// A file that is no longer in the composer was read, or why not.
     FileRead {
@@ -417,8 +418,6 @@ impl ThreadView {
             conversation,
             held: Held::new(composer),
             attach_error: None,
-            queued_edit: None,
-            queue_notice: None,
             sent_images: attach::SentImages::default(),
             pages,
             outbox: Default::default(),
@@ -493,37 +492,17 @@ impl ThreadView {
     }
 
     /// Shows an empty conversation whose first message starts a thread in
-    /// `project`, titled `title`, or without one where that is `None`. It
-    /// takes in what was `carried` to it.
+    /// the project titled `project`, or without one.
     pub fn start_draft(
         &mut self,
         talk: OpenTalk,
-        project: ServerProject,
-        title: Option<SharedString>,
-        carried: Option<Carried>,
+        project: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
         self.open(talk, cx);
-        self.begin_draft(project, title, carried, cx);
-    }
-
-    fn begin_draft(
-        &mut self,
-        project: ServerProject,
-        title: Option<SharedString>,
-        carried: Option<Carried>,
-        cx: &mut Context<Self>,
-    ) {
         self.mention_menu.reset();
         self.launching = None;
-        self.draft = Some(match title {
-            Some(title) => NewThread::InProject { project, title },
-            None => NewThread::WithoutProject(project),
-        });
-        self.move_draft(cx);
-        if let Some(carried) = carried {
-            self.take_in(carried, cx);
-        }
+        self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
         cx.notify();
     }
 
@@ -555,7 +534,6 @@ impl ThreadView {
         self.mention_menu.reset();
         self.launching = None;
         self.draft = Some(NewThread::Subagent { parent, title });
-        self.move_draft(cx);
         cx.notify();
     }
 
@@ -574,7 +552,6 @@ impl ThreadView {
         self.open(talk, cx);
         if self.draft.take().is_some() {
             self.launching = None;
-            self.move_draft(cx);
             cx.notify();
         }
     }
@@ -632,12 +609,6 @@ impl ThreadView {
         self.conversation.closed.is_some()
     }
 
-    /// What the composer holds, once it draws it.
-    #[cfg(test)]
-    pub(crate) fn typed(&self, cx: &App) -> String {
-        self.held.text(cx)
-    }
-
     /// Continues `run`, which a server restart cancelled: the Retry on its
     /// notice. The button spins until the continuation starts or the server
     /// refuses it.
@@ -655,7 +626,12 @@ impl ThreadView {
 
     /// Shows what `talk` names, empty until its first snapshot lands.
     pub fn open(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
-        let OpenTalk { thread, stream } = talk;
+        // What the composer holds went before, as the state names another place.
+        let OpenTalk {
+            thread,
+            stream,
+            place: _,
+        } = talk;
         self.talk.follow(stream);
         self.go(thread, cx);
     }
@@ -665,10 +641,6 @@ impl ThreadView {
         if self.open == thread {
             return;
         }
-        // An edit under way gives the composer back its draft, which stays
-        // with the thread it was typed in.
-        self.cancel_queued_edit(cx);
-        self.queue_notice = None;
         self.conversation.queue_show_all = false;
         self.conversation.queue_open.clear();
         // Find belongs to the thread it was opened in.
@@ -676,7 +648,6 @@ impl ThreadView {
         self.open = thread;
         self.draft = None;
         self.mention_menu.reset();
-        self.move_draft(cx);
         self.leave_sent_images(cx);
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
@@ -786,8 +757,8 @@ impl Render for ThreadView {
         // or, for a new thread, before it exists.
         let blank = match (&self.open, &self.draft) {
             _ if self.sending_here() => None,
-            (None, Some(NewThread::InProject { title, .. })) => Some(Blank::NewThread(title)),
-            (None, Some(NewThread::WithoutProject(_))) => Some(Blank::NewThreadWithoutProject),
+            (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
+            (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
             _ => self.conversation.blank(),
         };

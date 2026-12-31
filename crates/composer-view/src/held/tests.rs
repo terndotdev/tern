@@ -2,12 +2,23 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::{
     Context, Entity, IntoElement, Render, SharedString, TestAppContext, VisualTestContext, Window,
 };
-use tern_composer::drafts::Draft;
+use tern_composer::drafts::Drafts;
 
 use super::Held;
 
 struct View {
     held: Held<&'static str>,
+    /// As whoever keeps the drafts does.
+    drafts: Drafts<&'static str, super::Staged<super::Preview>>,
+}
+
+impl View {
+    fn go(&mut self, place: &'static str, cx: &mut Context<Self>) {
+        let (from, held) = self.held.leave(Some(place), cx).unwrap();
+        let draft = self.drafts.switch(from, held, Some(&place));
+        self.held.hold(draft);
+        cx.notify();
+    }
 }
 
 impl Render for View {
@@ -22,6 +33,7 @@ fn view<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<View>, &'a mut Vi
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|window, cx| View {
         held: Held::new(crate::field::new(window, cx)),
+        drafts: Drafts::default(),
     });
     go(&view, "a", cx);
     type_in(&view, text, cx);
@@ -29,10 +41,7 @@ fn view<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<View>, &'a mut Vi
 }
 
 fn go(view: &Entity<View>, place: &'static str, cx: &mut VisualTestContext) {
-    view.update(cx, |view, cx| {
-        view.held.move_to(Some(place), cx);
-        cx.notify();
-    });
+    view.update(cx, |view, cx| view.go(place, cx));
     cx.run_until_parked();
 }
 
@@ -48,13 +57,6 @@ fn shown(view: &Entity<View>, cx: &mut VisualTestContext) -> SharedString {
     view.read_with(cx, |view, cx| view.held.field.read(cx).value())
 }
 
-fn failed(text: &str) -> Draft<super::Staged<super::Preview>> {
-    Draft {
-        text: text.into(),
-        attachments: Vec::new(),
-    }
-}
-
 #[gpui_kit::test]
 fn each_place_shows_its_own_draft(cx: &mut TestAppContext) {
     let (view, cx) = view("For a", cx);
@@ -66,10 +68,10 @@ fn each_place_shows_its_own_draft(cx: &mut TestAppContext) {
 
     // Moves before a render carry the text that waits, not the field's.
     view.update(cx, |view, cx| {
-        view.held.move_to(Some("b"), cx);
+        view.go("b", cx);
         assert_eq!(view.held.text(cx), "For b");
-        view.held.move_to(Some("a"), cx);
-        cx.notify();
+        view.go("a", cx);
+        assert!(view.held.leave(Some("a"), cx).is_none(), "it is there");
     });
     cx.run_until_parked();
     assert_eq!(shown(&view, cx), "For a");
@@ -100,23 +102,22 @@ fn a_user_who_only_browsed_leaves_with_their_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_message_that_did_not_go_comes_back_unless_something_was_typed(cx: &mut TestAppContext) {
-    let (view, cx) = view("", cx);
-    let give_back = |place, cx: &mut VisualTestContext| {
-        view.update(cx, |view, cx| {
-            view.held.give_back(place, failed("Failed"), cx);
-            cx.notify();
-        });
+fn it_has_room_for_a_draft_until_it_holds_something(cx: &mut TestAppContext) {
+    let (view, cx) = view(" \n", cx);
+    let is_empty = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
+        view.read_with(cx, |view, cx| view.held.is_empty(cx))
     };
-    give_back("a", cx);
-    assert_eq!(shown(&view, cx), "Failed");
-    type_in(&view, "Typed since", cx);
-    give_back("a", cx);
-    assert_eq!(shown(&view, cx), "Typed since");
-    // One sent from another place waits there.
-    give_back("b", cx);
-    assert_eq!(shown(&view, cx), "Typed since");
-    go(&view, "b", cx);
-    assert_eq!(shown(&view, cx), "Failed");
+    assert!(is_empty(cx));
+    type_in(&view, "Typed", cx);
+    assert!(!is_empty(cx));
+    type_in(&view, "", cx);
+    // What waits for the next render is held already.
+    view.update(cx, |view, cx| {
+        view.held.put_text("Back".into());
+        assert!(!view.held.is_empty(cx));
+        cx.notify();
+    });
+    assert!(!is_empty(cx));
+    assert_eq!(shown(&view, cx), "Back");
 }

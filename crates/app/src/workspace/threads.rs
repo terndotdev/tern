@@ -119,26 +119,17 @@ impl Workspace {
         self.take(Input::Draft { project, carries }, cx);
     }
 
-    /// Has the rest of the window follow to the new thread that the state went to. When it
-    /// `carries`, it takes in what was typed for the one whose place it took.
-    pub(super) fn draft_opened(&mut self, carries: bool, cx: &mut Context<Self>) {
-        let view = self.stage.conversations.main.clone();
-        // Before the view leaves it, which keeps it for that one.
-        let carried = view.update(cx, |view, cx| {
-            carries.then(|| view.take_draft(cx)).flatten()
-        });
+    /// Has the rest of the window follow to the new thread that the state went to.
+    pub(super) fn draft_opened(&mut self, cx: &mut Context<Self>) {
         self.follow_selection(cx);
         let mut projects = self.shell().projects.iter();
-        let row = projects.find(|project| Some(&project.id) == self.state.draft());
-        let (Some(row), Some(server)) = (row, self.servers().active_key()) else {
+        let Some(row) = projects.find(|project| Some(&project.id) == self.state.draft()) else {
             return;
         };
         let title = (!self.is_no_project_here(row)).then(|| row.title.clone().into());
-        let of = ServerProject::new(server.clone(), row.id.clone());
         let talk = self.state.talk(Pane::Main);
-        view.update(cx, |view, cx| {
-            view.start_draft(talk, of, title, carried, cx)
-        });
+        let main = &self.stage.conversations.main;
+        main.update(cx, |view, cx| view.start_draft(talk, title, cx));
     }
 
     /// Starts a thread from the draft on screen with its first message,

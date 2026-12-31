@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_composer::attachments::AttachError;
+use tern_composer::drafts::Draft;
 use tern_conversation::facts::Facts;
 use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_core::command::{Attempt, stop_thread};
@@ -20,13 +21,14 @@ use tern_sidebar::awaited::Origin;
 
 use super::answers::{AnswerAsk, File, ShownQuestion, To};
 use super::beside::Beside;
+use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
 use super::{Effect, Out, Reply, Server, ServerId, State};
 
 /// Which of the two conversations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pane {
     /// That of the thread or the new thread on screen.
     Main,
@@ -36,7 +38,7 @@ pub enum Pane {
 
 /// What a conversation is of.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Of {
+pub(super) enum Of {
     Nothing,
     Thread(ThreadId),
     /// The new thread that is about to start in this project.
@@ -48,6 +50,8 @@ enum Of {
 /// What lasts until a conversation is of something else.
 pub(super) struct Talk {
     of: Of,
+    /// What became of the last edit of a queued message.
+    pub(super) queue_notice: Option<QueueNotice>,
     /// What failed there last, until the user goes on.
     failure: Option<TalkFailure>,
     /// The provider's guess at the next prompt.
@@ -79,6 +83,8 @@ pub enum TalkChange {
     Told { stream: StreamId, facts: Facts },
     /// The user asks this of it, as it was drawn. It is dropped once its stream started over.
     Asked { stream: StreamId, ask: TalkAsk },
+    /// The same about a queued message in its composer.
+    Edit { stream: StreamId, ask: EditAsk },
     /// The provider of the thread on screen guesses this next prompt, or no more any.
     Suggested {
         thread: ThreadId,
@@ -92,6 +98,26 @@ pub enum TalkChange {
         thread: ThreadId,
         message: MessageId,
     },
+    /// The composer goes `from` where it was, with what it `held` there, to where the
+    /// conversation is now. It gets what is kept for that
+    /// ([`Reply::Draft`](super::Reply::Draft)).
+    Turned {
+        pane: Pane,
+        from: Option<DraftPlace>,
+        held: Draft<File>,
+    },
+    /// A message that held this did not go, so it goes back to where it was typed.
+    GiveBack {
+        pane: Pane,
+        place: DraftPlace,
+        draft: Draft<File>,
+    },
+    /// What came back to the composer of `pane` ([`Effect::DraftBack`]), which has `room` for
+    /// it while nothing was typed there since.
+    BringBack { pane: Pane, room: bool },
+    /// The composer of `pane` holds this text of an edit whose message left the queue
+    /// ([`Effect::EditOvertaken`]).
+    EditOvertaken { pane: Pane, text: String },
     /// A file that left its composer as it was still read is read to its end.
     FileRead {
         file: String,
@@ -143,6 +169,10 @@ pub struct ShownTalk {
     pub question: Option<ShownQuestion>,
     /// The requests whose answers are on their way.
     pub responding: HashSet<RuntimeRequestId>,
+    /// The run whose queued message the composer holds to edit.
+    pub editing: Option<RunId>,
+    /// What became of the last edit, where its message left the queue.
+    pub queue_notice: Option<QueueNotice>,
 }
 
 impl ShownTalk {
@@ -155,6 +185,8 @@ impl ShownTalk {
             stopping: false,
             question: None,
             responding: HashSet::new(),
+            editing: None,
+            queue_notice: None,
         }
     }
 }
@@ -164,6 +196,8 @@ impl ShownTalk {
 pub struct OpenTalk {
     pub thread: Option<ThreadId>,
     pub stream: StreamId,
+    /// Where what its composer holds belongs.
+    pub place: Option<DraftPlace>,
 }
 
 impl Talk {
@@ -177,8 +211,17 @@ impl Talk {
                 says: None,
                 changes: None,
             },
+            queue_notice: None,
             on_stream: OnStream::new(),
         }
+    }
+
+    pub(super) fn of(&self) -> &Of {
+        &self.of
+    }
+
+    pub(super) fn facts(&self) -> &Facts {
+        self.on_stream.facts()
     }
 
     fn turn_to(&mut self, of: Of) {
@@ -226,7 +269,7 @@ impl Talks {
         }
     }
 
-    fn of_mut(&mut self, pane: Pane) -> &mut Talk {
+    pub(super) fn of_mut(&mut self, pane: Pane) -> &mut Talk {
         match pane {
             Pane::Main => &mut self.main,
             Pane::Beside => &mut self.beside,
@@ -346,6 +389,7 @@ impl State {
     /// The pictures that the window has to hold.
     pub fn pictures(&self) -> HashSet<PictureId> {
         let files = self.on_screen.talks().files();
+        let files = files.chain(self.window.composers().files());
         files.filter_map(|file| file.preview).collect()
     }
 
@@ -354,8 +398,9 @@ impl State {
         let talks = self.on_screen.talks_mut();
         match change {
             TalkChange::Told { stream, facts } => {
-                if let Some((_, talk)) = talks.on(stream) {
+                if let Some((pane, talk)) = talks.on(stream) {
                     talk.on_stream.hear(facts);
+                    self.look_at_edit(pane, &mut out);
                 }
             }
             TalkChange::Asked { stream, ask } => {
@@ -363,6 +408,14 @@ impl State {
                 if let Some((pane, talk)) = talks.on(stream)
                     && let Some(command) = talk.ask(ask, pane, server, now, &mut out)
                 {
+                    self.send(command, Origin::Conversation, now, &mut out);
+                }
+            }
+            TalkChange::Edit { stream, ask } => {
+                if let Some((pane, _)) = talks.on(stream)
+                    && let Some(command) = self.edit_queued(pane, ask, &mut out)
+                {
+                    self.on_screen.talks_mut().of_mut(pane).failure = None;
                     self.send(command, Origin::Conversation, now, &mut out);
                 }
             }
@@ -382,12 +435,19 @@ impl State {
                 });
                 out.reply = Some(Reply::Declines(declines));
             }
+            TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
+            TalkChange::GiveBack { pane, place, draft } => {
+                return self.give_draft_back(pane, place, draft);
+            }
+            TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
+            TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
             TalkChange::FileRead {
                 file,
                 result,
                 preview,
             } => {
-                if let Some(file) = talks.file_mut(&file) {
+                let kept = self.window.composers_mut().file_mut(&file);
+                if let Some(file) = kept.or_else(|| talks.file_mut(&file)) {
                     file.complete(result, preview);
                 }
             }
@@ -430,6 +490,7 @@ impl State {
         OpenTalk {
             thread: talk.thread().cloned(),
             stream: talk.on_stream.id(),
+            place: self.draft_place(pane),
         }
     }
 
@@ -444,6 +505,8 @@ impl State {
                 stopping: talk.on_stream.stopping(),
                 question: talk.on_stream.answers().shown(talk.on_stream.facts()),
                 responding: talk.on_stream.answers().responding(),
+                editing: self.editing(pane).cloned(),
+                queue_notice: talk.queue_notice,
             }
         })
     }

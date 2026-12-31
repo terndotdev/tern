@@ -28,6 +28,7 @@ mod conversation;
 mod devices;
 mod docker;
 mod draft;
+mod drafts;
 mod file_saves;
 mod files;
 mod git;

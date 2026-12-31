@@ -14,8 +14,6 @@ use crate::{SendAlternate, keymap};
 use super::*;
 use composition::Marked;
 
-#[cfg(test)]
-mod carried_tests;
 mod composition;
 #[cfg(test)]
 mod list_tests;
@@ -60,7 +58,7 @@ impl ThreadView {
         // While a queued message is edited, sending saves the edit, as
         // upstream's Update queued message. A queued message stays in its
         // thread, so one that says `/side` is not saved.
-        if self.queued_edit.is_some() {
+        if self.talk.editing().is_some() {
             if tern_composer::side_chat::parse(&typed).is_some() {
                 let why = t(cx).side_chat_not_queued.to_owned();
                 self.ask(TalkAsk::Fail(Attempt::Change, why), cx);
@@ -217,26 +215,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Gives a `/side` question whose side chat did not start back to the
-    /// composer it was typed in.
-    pub fn take_side_chat_back(&mut self, draft: SideChatDraft, cx: &mut Context<Self>) {
-        let SideChatDraft {
-            place,
-            typed,
-            items,
-            ..
-        } = draft;
-        self.held.give_back(
-            place,
-            drafts::Draft {
-                text: typed,
-                attachments: items,
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
     /// Sends a `/side` question as the first message of its side chat,
     /// `thread`, as any message goes: it shows at once, and one the server
     /// refuses comes back to the side chat's composer.
@@ -260,7 +238,7 @@ impl ThreadView {
         };
         let chips = outgoing.iter().map(|sent| sent.chip.clone()).collect();
         self.show_sent_at(
-            Place::Thread(thread.clone()),
+            DraftPlace::Thread(thread.clone()),
             thread,
             message_id.clone(),
             text,
@@ -293,52 +271,6 @@ impl ThreadView {
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
         self.ask(TalkAsk::Stop, cx);
-    }
-
-    /// Keeps the composer's draft for where it was, and brings back the one
-    /// kept for where it is now.
-    pub(super) fn move_draft(&mut self, cx: &mut Context<Self>) {
-        let place = match (&self.open, &self.draft) {
-            (Some(thread), _) => Some(Place::Thread(thread.clone())),
-            (
-                None,
-                Some(NewThread::InProject { project, .. } | NewThread::WithoutProject(project)),
-            ) => Some(Place::New(project.clone())),
-            (None, Some(NewThread::Subagent { parent, .. })) => {
-                Some(Place::NewSubagent(parent.clone()))
-            }
-            (None, None) => None,
-        };
-        if self.held.move_to(place, cx) {
-            self.attach_error = None;
-            cx.notify();
-        }
-    }
-
-    /// Takes what the composer holds for the new thread on screen, for
-    /// another to take in.
-    pub fn take_draft(&mut self, cx: &mut Context<Self>) -> Option<Carried> {
-        if !matches!(self.held.place(), Some(Place::New(_))) {
-            return None;
-        }
-        self.held.end_browsing();
-        let from = self.held.place()?.clone();
-        let draft = self.held.take(cx);
-        // The field shows the text until the next render, which is not to be
-        // kept as this new thread's too.
-        self.held.put_text(String::new());
-        Some(Carried { from, draft })
-    }
-
-    /// Holds what was `carried` for the new thread on screen, unless one was
-    /// typed for it before: then that stays, and the other goes back.
-    pub(super) fn take_in(&mut self, carried: Carried, cx: &mut Context<Self>) {
-        let Carried { from, draft } = carried;
-        if self.held.text(cx).trim().is_empty() && self.held.attachments.is_empty() {
-            self.held.hold(draft);
-        } else {
-            self.held.give_back(from, draft, cx);
-        }
     }
 
     /// Puts `prompt` in the composer of the new thread on screen, under the
@@ -429,7 +361,7 @@ impl ThreadView {
             question_banner: self.render_question_banner(cx),
             bounds: self.composer_bounds.clone(),
             notice: parts.notice,
-            queue_notice: self.queue_notice.clone(),
+            queue_notice: self.queue_notice(cx),
             attach_error: self.attach_error.clone(),
             command_error: self.failure_notice(cx),
         };
@@ -495,7 +427,7 @@ impl ThreadView {
             empty,
             working: self.conversation.thread.is_working(),
             resumes: self.shows_resume(empty),
-            editing: self.queued_edit.is_some(),
+            editing: self.talk.editing().is_some(),
             ready: self.can_attach() && !self.held.attachments.preparing(),
         };
         let follow = || {

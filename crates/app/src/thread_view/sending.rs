@@ -10,11 +10,21 @@ use tern_protocol::ids::MessageId;
 
 use super::*;
 
+/// What a message that did not go leaves.
+pub struct TakenBack {
+    /// What sending it was meant to do.
+    pub attempt: Attempt,
+    /// Whether it was sent from where the composer is now.
+    pub shows: bool,
+    /// What it held, for the composer it was sent from. A retry held nothing.
+    pub restore: Option<Restore>,
+}
+
 /// What a message held in the composer, to give back if it is not sent.
 #[derive(Debug, Clone)]
-pub(super) struct Restore {
-    pub(super) place: Place,
-    pub(super) draft: drafts::Draft<Staged<attach::Preview>>,
+pub struct Restore {
+    pub place: DraftPlace,
+    pub draft: drafts::Draft<Staged<attach::Preview>>,
 }
 
 impl ThreadView {
@@ -64,7 +74,7 @@ impl ThreadView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn show_sent_at(
         &mut self,
-        place: Place,
+        place: DraftPlace,
         thread: ThreadId,
         message: MessageId,
         text: String,
@@ -134,15 +144,9 @@ impl ThreadView {
         images::hand_over(&self.sent_images, handoffs);
     }
 
-    /// Takes back a message the server did not take, and gives what it held
-    /// back to its composer, unless something was typed there since. Returns
-    /// what sending it was meant to do, and whether that composer is the one
-    /// the view shows now, or `None` for one not sent here.
-    pub fn take_back(
-        &mut self,
-        message: &MessageId,
-        cx: &mut Context<Self>,
-    ) -> Option<(Attempt, bool)> {
+    /// Takes back a message the server did not take, and gives what it held.
+    /// `None` for one not sent here.
+    pub fn take_back(&mut self, message: &MessageId, cx: &mut Context<Self>) -> Option<TakenBack> {
         // A retry the server refused offers itself again.
         if self
             .conversation
@@ -152,7 +156,11 @@ impl ThreadView {
             self.conversation.end_retry();
             self.set_rows(cx);
             cx.notify();
-            return Some((Attempt::Action, true));
+            return Some(TakenBack {
+                attempt: Attempt::Action,
+                shows: true,
+                restore: None,
+            });
         }
         let sent = self.outbox.fail(message)?;
         {
@@ -164,12 +172,13 @@ impl ThreadView {
         if self.launching.as_ref() == Some(&sent.thread) {
             self.launching = None;
         }
-        let Restore { place, draft } = sent.restore;
-        let shows = self.held.place() == Some(&place);
-        self.held.give_back(place, draft, cx);
         self.set_rows(cx);
         cx.notify();
-        Some((Attempt::Message, shows))
+        Some(TakenBack {
+            attempt: Attempt::Message,
+            shows: self.held.place() == Some(&sent.restore.place),
+            restore: Some(sent.restore),
+        })
     }
 }
 

@@ -5,6 +5,7 @@ use tern_conversation::outbox::Intent;
 use tern_protocol::ids::{MessageId, ThreadId};
 
 use super::ThreadView;
+use crate::state::DraftPlace;
 
 fn thread<'a>(
     messages: &[&str],
@@ -16,7 +17,7 @@ fn thread<'a>(
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());
         view.open = Some(thread.clone());
-        view.move_draft(cx);
+        view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
         for (index, message) in messages.iter().enumerate() {
             view.show_sent(
                 thread.clone(),
@@ -192,10 +193,9 @@ fn switching_threads_keeps_the_draft_while_only_browsing(cx: &mut TestAppContext
     input(&view, cx, "My draft", 0);
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "Prior prompt");
-    view.update(cx, |view, cx| view.go(Some(ThreadId("other".into())), cx));
-    cx.run_until_parked();
-    assert_eq!(value(&view, cx), "");
-    view.update(cx, |view, cx| view.go(Some(ThreadId("history".into())), cx));
-    cx.run_until_parked();
-    assert_eq!(value(&view, cx), "My draft");
+    let other = DraftPlace::Thread(ThreadId("other".into()));
+    let left = view.update(cx, |view, cx| view.leave_place(Some(other), cx));
+    let (from, draft) = left.unwrap();
+    let history = DraftPlace::Thread(ThreadId("history".into()));
+    assert_eq!((from, draft.text.as_str()), (Some(history), "My draft"));
 }

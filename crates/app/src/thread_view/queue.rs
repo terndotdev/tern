@@ -1,13 +1,13 @@
 //! Messages waiting for the run under way, as upstream's
 //! `QueuedRunsControl`: sending one now, editing it in the composer and
 //! removing it, and the composer's Resume thread for a queue a stop held.
-//! `tern_conversation_view::queue` draws them, and
-//! `tern_composer::queued_edit` keeps the edit under way.
+//! `tern_conversation_view::queue` draws them, and the state keeps the edit
+//! under way.
 
 use super::*;
 use crate::keymap;
+use crate::state::QueueNotice;
 use tern_composer::command;
-use tern_composer::queued_edit::{Overtaken, QueuedEdit};
 use tern_composer_view::text::t;
 use tern_conversation_view::queue;
 
@@ -29,7 +29,7 @@ impl ThreadView {
     /// `canResume && !hasSendableContent`.
     pub(super) fn shows_resume(&self, empty: bool) -> bool {
         empty
-            && self.queued_edit.is_none()
+            && self.talk.editing().is_none()
             && !self.working()
             && self.conversation.thread.queue_held()
     }
@@ -53,80 +53,51 @@ impl ThreadView {
         if self.edit_blocked(cx).is_some() {
             return;
         }
-        let Some(text) = self
-            .conversation
-            .thread
-            .queued_messages()
-            .into_iter()
-            .find(|message| *message.run == run)
-            .map(|message| message.text.to_owned())
-        else {
-            return;
-        };
+        self.held.field.focus_handle(cx).focus(window, cx);
         self.held.end_browsing();
-        self.queued_edit = Some(match self.queued_edit.take() {
-            Some(edit) => edit.switch_to(run, text.clone()),
-            None => QueuedEdit::new(run, text.clone(), self.held.take(cx)),
-        });
-        self.queue_notice = None;
-        let end = text.len();
+        if let Some(stream) = self.talk.stream() {
+            cx.emit(ThreadViewEvent::BeginEdit {
+                stream,
+                run,
+                held: self.held.draft(cx),
+            });
+        }
+    }
+
+    /// Puts the cursor after the text, as an edit begins.
+    pub fn go_to_end(&self, cx: &mut Context<Self>) {
         self.held.field.update(cx, |composer, cx| {
-            composer.set_value(text, window, cx);
+            let end = composer.value().len();
             composer.set_selected_range(end..end, cx);
         });
-        self.held.field.focus_handle(cx).focus(window, cx);
-        self.conversation.remeasure_queue(cx);
-        cx.notify();
     }
 
     /// Ends the edit and gives the composer back what it held before.
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some(edit) = self.queued_edit.take() {
-            self.held.hold(edit.cancel());
-            self.conversation.remeasure_queue(cx);
-            cx.notify();
-        }
+        self.end_queued_edit(None, cx);
     }
 
     /// Saves the edit with the composer's text, as the composer's Update
     /// queued message, and gives the composer back what it held before.
     pub(super) fn save_queued_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.queued_edit.take() else {
-            return;
-        };
         let text = self.held.field.read(cx).value().to_string();
-        let (command, held) = edit.save(
-            self.open.clone(),
-            &self.conversation.thread.queued_messages(),
-            &text,
-        );
-        if let Some(command) = command {
-            self.dispatch(command, cx);
-        }
-        self.held.hold(held);
-        self.conversation.remeasure_queue(cx);
-        cx.notify();
+        self.end_queued_edit(Some(text), cx);
     }
 
-    /// Ends an edit whose message left the queue, as when its run started:
-    /// a changed text stays in the composer, as upstream's, and an
-    /// unchanged one gives the composer back what it held.
-    pub(super) fn end_stale_queued_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self
-            .queued_edit
-            .take_if(|edit| !edit.waits_in(&self.conversation.thread.queued_messages()))
-        else {
-            return;
-        };
-        let text = self.held.text(cx);
+    fn end_queued_edit(&self, saves: Option<String>, cx: &mut Context<Self>) {
+        if let Some(stream) = self.talk.stream() {
+            cx.emit(ThreadViewEvent::EndEdit { stream, saves });
+        }
+    }
+
+    /// What became of an edit whose message left the queue.
+    pub(super) fn queue_notice(&self, cx: &App) -> Option<SharedString> {
         let t = t(cx);
-        let (draft, notice) = match edit.overtaken(text) {
-            Overtaken::Kept(draft) => (draft, t.edit_kept),
-            Overtaken::Discarded(draft) => (draft, t.edit_discarded),
+        let notice = match self.talk.queue_notice()? {
+            QueueNotice::Kept => t.edit_kept,
+            QueueNotice::Discarded => t.edit_discarded,
         };
-        self.held.hold(draft);
-        self.queue_notice = Some(notice.into());
-        cx.notify();
+        Some(notice.into())
     }
 
     /// Edits the last queued message in the composer, as upstream's
@@ -144,7 +115,7 @@ impl ThreadView {
             .last()
             .map(|message| message.run.clone());
         match last {
-            Some(run) if self.queued_edit.is_none() && self.edit_blocked(cx).is_none() => {
+            Some(run) if self.talk.editing().is_none() && self.edit_blocked(cx).is_none() => {
                 self.conversation.queue_show_all = true;
                 self.begin_queued_edit(run, window, cx);
             }
@@ -215,7 +186,7 @@ impl ThreadView {
             queued: self.conversation.thread.queued_messages(),
             sending,
             show_all: self.conversation.queue_show_all,
-            editing: self.queued_edit.as_ref().map(|edit| edit.run().clone()),
+            editing: self.talk.editing().cloned(),
             blocked: self.edit_blocked(cx),
             open: &self.conversation.queue_open,
             steer_shortcut: keymap::symbols_for("thread.steerQueuedMessage", cx),

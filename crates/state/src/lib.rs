@@ -25,6 +25,7 @@ mod connected;
 mod conversation;
 mod devices;
 mod docker;
+mod drafts;
 mod failure;
 mod file_saves;
 mod files;
@@ -70,6 +71,7 @@ pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
 pub use docker::{DockerId, ShownDocker};
+pub use drafts::{DraftPlace, EditAsk, QueueNotice};
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
@@ -441,6 +443,8 @@ pub enum Reply {
     Browser(OpenedBrowser),
     /// What goes with the device of [`DevicesChange::Closes`].
     DeviceClosed(ClosedDevice),
+    /// What the composer of [`TalkChange::Turned`] holds now.
+    Draft(tern_composer::drafts::Draft<File>),
     /// What goes before the message of [`TalkChange::Declines`].
     Declines(Vec<Command>),
 }
@@ -673,11 +677,8 @@ pub enum Effect {
     TreesMoved,
     /// A server has this to tell the user, on screen or not.
     Tell(Tell),
-    /// The window went to a new thread. When it `carries`, that takes in what was typed for
-    /// the one whose place it took.
-    DraftOpened {
-        carries: bool,
-    },
+    /// The window went to a new thread.
+    DraftOpened,
     /// The server has no No project to start a thread without a project in.
     NoProjectRefused(Refusal),
     /// The server kept a title it was asked to change: it fits already.
@@ -709,6 +710,12 @@ pub enum Effect {
     Save(SaveEffect),
     /// A composer holds something else now.
     Compose(Compose),
+    /// A draft came back to this composer, which can take it
+    /// ([`TalkChange::BringBack`]).
+    DraftBack(Pane),
+    /// This composer holds the edit of a message that left the queue, and is to give its
+    /// text ([`TalkChange::EditOvertaken`]).
+    EditOvertaken(Pane),
     /// A single choice showed for long enough, so the user goes on from it with what the
     /// composer holds.
     AnswerOn(Pane),
@@ -1071,11 +1078,16 @@ impl State {
             }
             Input::Linked { server, link } => {
                 let on_screen = self.servers.active().map(Server::id) == Some(server);
-                if on_screen && link == Link::Connecting {
+                let starts_over = on_screen && link == Link::Connecting;
+                let followed = self.server_mut(server);
+                let mut out = Out::of(followed.is_some_and(|server| server.set_link(link)));
+                if starts_over {
                     self.on_screen.talks_mut().start_over();
+                    for pane in [Pane::Main, Pane::Beside] {
+                        self.look_at_edit(pane, &mut out);
+                    }
                 }
-                let server = self.server_mut(server);
-                return Out::of(server.is_some_and(|server| server.set_link(link)));
+                return out;
             }
             Input::Shell {
                 server: id,
@@ -1337,6 +1349,7 @@ impl State {
             return;
         }
         let chosen = self.chosen().filter(|_| carries).cloned();
+        let from = self.draft_place(Pane::Main);
         self.leave_page(out);
         // What is on screen is left for the new thread, not taken along to it.
         if !self.on_screen.place().is_at(None) {
@@ -1344,7 +1357,10 @@ impl State {
         }
         let draft = Draft::new(project, chosen.unwrap_or_default());
         self.go(Place::Draft(draft), now, out);
-        out.effects.push(Effect::DraftOpened { carries });
+        if carries {
+            self.carry_draft(from);
+        }
+        out.effects.push(Effect::DraftOpened);
     }
 
     fn ask(&mut self, ask: Ask, now: Instant) -> Out {

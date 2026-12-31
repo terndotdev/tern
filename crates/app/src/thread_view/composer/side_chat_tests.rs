@@ -11,8 +11,8 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
 
-use super::super::{SideChatDraft, ThreadView, ThreadViewEvent};
-use crate::state::ShownTalk;
+use super::super::{Restore, SideChatDraft, ThreadView, ThreadViewEvent};
+use crate::state::{DraftPlace, ShownTalk};
 
 /// The events the view sent, as `(side chat draft, message command)`.
 type Seen = Rc<RefCell<(Option<SideChatDraft>, Option<Command>)>>;
@@ -42,7 +42,7 @@ fn view_on<'a>(
     let thread = ThreadId(thread.into());
     view.update(cx, |view, cx| {
         view.open = Some(thread.clone());
-        view.move_draft(cx);
+        view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
         view.show_talk(
             ShownTalk {
                 row: Some(shell(&thread.0)),
@@ -79,7 +79,7 @@ fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui_kit::test]
-fn a_side_chat_that_does_not_start_gives_its_question_back(cx: &mut TestAppContext) {
+fn a_question_for_a_side_chat_goes_back_to_where_it_was_typed(cx: &mut TestAppContext) {
     let (view, seen, cx) = view_on("main", cx);
     type_and_send(&view, "/side 반례가 있을까?", cx);
     assert_eq!(value(&view, cx), "", "the question left the composer");
@@ -89,9 +89,9 @@ fn a_side_chat_that_does_not_start_gives_its_question_back(cx: &mut TestAppConte
         .take()
         .expect("a side chat was asked for");
 
-    view.update(cx, |view, cx| view.take_side_chat_back(draft, cx));
-    cx.run_until_parked();
-    assert_eq!(value(&view, cx), "/side 반례가 있을까?");
+    let Restore { place, draft } = draft.restore();
+    assert_eq!(place, DraftPlace::Thread(ThreadId("main".into())));
+    assert_eq!(draft.text, "/side 반례가 있을까?");
 }
 
 #[gpui_kit::test]
@@ -126,7 +126,7 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     cx.update(|window, cx| {
         side.update(cx, |view, cx| {
             view.open = Some(side_thread.clone());
-            view.move_draft(cx);
+            view.leave_place(Some(DraftPlace::Thread(side_thread.clone())), cx);
             // No window draws this view.
             view.held.show_waiting(window, cx);
             view.send_side_chat_question(side_thread.clone(), draft, cx);
@@ -146,16 +146,11 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     assert_eq!(text, "용어가 뭐였지?");
 
     let taken = side.update(cx, |view, cx| view.take_back(&message_id, cx));
-    let shown = Some((Attempt::Message, true));
-    assert_eq!(taken, shown, "the side chat's pane took it back");
-    // The composer takes it at its next draw, as any refused message.
-    assert_eq!(
-        side.read_with(cx, |view, cx| view
-            .held
-            .text_waits()
-            .then(|| view.held.text(cx))),
-        Some("용어가 뭐였지?".into())
-    );
+    let taken = taken.expect("the side chat's pane took it back");
+    assert!(taken.attempt == Attempt::Message && taken.shows);
+    let Restore { place, draft } = taken.restore.unwrap();
+    assert_eq!(place, DraftPlace::Thread(side_thread));
+    assert_eq!(draft.text, "용어가 뭐였지?");
     // The main thread's composer stays as the user left it.
     assert_eq!(value(&main, cx), "");
 }

@@ -15,6 +15,13 @@ pub struct Draft<A> {
 }
 
 impl<A> Draft<A> {
+    pub fn nothing() -> Self {
+        Self {
+            text: String::new(),
+            attachments: Vec::new(),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
@@ -39,16 +46,28 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
     /// `to`, empty when there is none. A draft with nothing in it is not kept.
     pub fn switch(&mut self, from: Option<K>, current: Draft<A>, to: Option<&K>) -> Draft<A> {
         if let Some(from) = from {
-            if current.is_empty() {
-                self.kept.remove(&from);
-            } else {
-                self.kept.insert(from, current);
-            }
+            self.put_away(from, current);
         }
-        to.and_then(|to| self.kept.remove(to)).unwrap_or(Draft {
-            text: String::new(),
-            attachments: Vec::new(),
-        })
+        to.map_or_else(Draft::nothing, |to| self.take(to))
+    }
+
+    /// Keeps `draft` as the one of `place`.
+    pub fn put_away(&mut self, place: K, draft: Draft<A>) {
+        if draft.is_empty() {
+            self.kept.remove(&place);
+        } else {
+            self.kept.insert(place, draft);
+        }
+    }
+
+    /// Takes out the draft of `place`, empty when there is none.
+    pub fn take(&mut self, place: &K) -> Draft<A> {
+        self.kept.remove(place).unwrap_or_else(Draft::nothing)
+    }
+
+    /// Whether one is kept for `place`.
+    pub fn has(&self, place: &K) -> bool {
+        self.kept.contains_key(place)
     }
 
     /// Keeps `draft` for `place` when nothing is kept there, as a message
@@ -62,12 +81,31 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
         true
     }
 
-    /// The attachments of every kept draft, to finish one that was on its
+    /// The attachments of every kept draft.
+    pub fn attachments(&self) -> impl Iterator<Item = &A> {
+        self.kept.values().flat_map(|draft| &draft.attachments)
+    }
+
+    /// The same, to finish one that was on its
     /// way in when its draft was put away.
     pub fn attachments_mut(&mut self) -> impl Iterator<Item = &mut A> {
         self.kept
             .values_mut()
             .flat_map(|draft| draft.attachments.iter_mut())
+    }
+}
+
+/// The draft with `text` over it, as when what became of a queued message comes back to a
+/// composer that holds something.
+pub fn under<A>(text: String, draft: Draft<A>) -> Draft<A> {
+    let below = draft.text.trim();
+    Draft {
+        text: if below.is_empty() {
+            text
+        } else {
+            format!("{text}\n\n{below}")
+        },
+        attachments: draft.attachments,
     }
 }
 

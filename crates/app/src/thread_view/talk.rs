@@ -5,7 +5,7 @@ use tern_protocol::command::Command;
 use tern_protocol::thread::PromptSuggestion;
 
 use super::*;
-use crate::state::{ShownQuestion, ShownTalk, TalkFailure};
+use crate::state::{QueueNotice, ShownQuestion, ShownTalk, TalkFailure};
 
 pub(super) struct Given {
     shown: ShownTalk,
@@ -66,6 +66,15 @@ impl Given {
         self.shown.responding.contains(request)
     }
 
+    /// The run whose queued message the composer holds to edit.
+    pub(super) fn editing(&self) -> Option<&RunId> {
+        self.shown.editing.as_ref()
+    }
+
+    pub(super) fn queue_notice(&self) -> Option<QueueNotice> {
+        self.shown.queue_notice
+    }
+
     pub(super) fn stream(&self) -> Option<StreamId> {
         self.stream
     }
@@ -74,8 +83,39 @@ impl Given {
 impl ThreadView {
     /// Goes on with what the state has of the conversation now.
     pub fn show_talk(&mut self, shown: ShownTalk, cx: &mut Context<Self>) {
+        let edits = self.talk.shown.editing != shown.editing;
         self.talk.shown = shown;
+        if edits {
+            self.conversation.remeasure_queue(cx);
+        }
         cx.notify();
+    }
+
+    /// Has the composer go to `place`, and gives where it was with what it held there. What it
+    /// holds there comes next, by [`Self::hold`].
+    pub fn leave_place(
+        &mut self,
+        place: Option<DraftPlace>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<DraftPlace>, Draft<Staged<attach::Preview>>)> {
+        let left = self.held.leave(place, cx)?;
+        self.attach_error = None;
+        Some(left)
+    }
+
+    pub fn hold(&mut self, draft: Draft<Staged<attach::Preview>>, cx: &mut Context<Self>) {
+        self.held.hold(draft);
+        cx.notify();
+    }
+
+    /// Whether the composer has room for a draft that comes back.
+    pub fn has_room(&self, cx: &App) -> bool {
+        self.held.is_empty(cx)
+    }
+
+    /// The text that the composer holds.
+    pub fn typed(&self, cx: &App) -> String {
+        self.held.text(cx)
     }
 
     /// Has the composer hold what the state says, at once: what is typed next goes after it.

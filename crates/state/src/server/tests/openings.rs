@@ -4,7 +4,8 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
 use tern_sidebar::no_project::Refusal;
 
-use super::super::super::Made;
+use super::super::super::{Made, Pane};
+use super::drafts::text;
 use super::*;
 
 fn id(id: &str) -> ThreadId {
@@ -57,10 +58,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
             Some(thread) => format!("open {}", thread.0),
             None => "leave".into(),
         }),
-        Effect::DraftOpened { carries } => {
-            let project = state.draft().unwrap();
-            Some(format!("draft {} {carries}", project.0))
-        }
+        Effect::DraftOpened => Some(format!("draft {}", state.draft().unwrap().0)),
         // They go along: the panel, and the alert of a thread that is gone.
         Effect::PanelCame(_) | Effect::Tell(_) => None,
         Effect::NoProjectRefused(Refusal::TooOld) => Some("too old".into()),
@@ -82,6 +80,8 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::Git(_)
         | Effect::Save(_)
         | Effect::Compose(_)
+        | Effect::DraftBack(_)
+        | Effect::EditOvertaken(_)
         | Effect::AnswerOn(_)
         | Effect::AnswerRefused(_)) => panic!("{other:?}"),
     });
@@ -213,22 +213,27 @@ fn a_thread_that_was_started_is_forgotten_as_the_server_is_left() {
 fn a_new_thread_without_a_project_waits_for_the_answer_and_the_list() {
     for carries in [false, true] {
         let (mut window, server) = window();
+        window.take(new_thread("mine"));
+        let from = window.state.talk(Pane::Main).place;
         // The list comes first, then the answer, and the other way round.
         let ticket = window.ask_no_project(carries);
         assert!(window.list(server, listing(&["a", "b"], true)).is_empty());
         let made = window.made(ticket, Ok(project("project")));
-        assert_eq!(made, [format!("draft project {carries}")]);
+        assert_eq!(made, ["draft project"]);
+        // What was typed for the one whose place it took goes along or not.
+        let typed = window.turn(Pane::Main, from, text("Typed"));
+        assert_eq!(typed, text(if carries { "Typed" } else { "" }));
         assert!(!window.state.awaits_no_project());
 
         window.list(server, listing(&["a", "b"], false));
         let ticket = window.ask_no_project(carries);
         assert!(window.made(ticket, Ok(project("project"))).is_empty());
         let listed = window.list(server, listing(&["a", "b"], true));
-        assert_eq!(listed, [format!("draft project {carries}")]);
+        assert_eq!(listed, ["draft project"]);
 
         // One that is listed needs no question.
         let went = window.goes_by(Input::StartWithoutProject { carries });
-        assert_eq!(went, [format!("draft project {carries}")]);
+        assert_eq!(went, ["draft project"]);
         assert!(!window.state.awaits_no_project());
     }
 }
@@ -255,7 +260,7 @@ fn no_new_thread_opens_over_what_the_user_went_to() {
     window.take(Input::Select(Some(id("a"))));
     window.made(ticket, Ok(project("project")));
     let listed = window.list(server, listing(&["a", "b"], true));
-    assert_eq!(listed, ["draft project false"]);
+    assert_eq!(listed, ["draft project"]);
 }
 
 #[test]
@@ -294,7 +299,7 @@ fn a_gone_thread_is_left_and_one_that_opens_goes_before_that() {
     let ticket = window.ask_no_project(true);
     window.made(ticket, Ok(project("project")));
     let rows = listing(&["b"], true);
-    assert_eq!(window.list(server, rows), ["draft project true"]);
+    assert_eq!(window.list(server, rows), ["draft project"]);
 
     // One that the lists leave out is there all the same, and so is a new thread.
     window.take(Input::SelectUnlisted {

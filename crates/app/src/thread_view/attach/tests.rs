@@ -4,9 +4,10 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
+use super::super::drafts;
 use super::super::sending::Restore;
-use super::super::{Place, drafts};
 use super::{SentImage, ThreadView};
+use crate::state::DraftPlace;
 
 fn png() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -47,7 +48,7 @@ fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, b
 /// Puts a message to the open thread, with the image `id`, on its way.
 fn send(view: &mut ThreadView, id: &str) {
     let restore = Restore {
-        place: Place::Thread(ThreadId("first".into())),
+        place: DraftPlace::Thread(ThreadId("first".into())),
         draft: drafts::Draft {
             text: String::new(),
             attachments: Vec::new(),
