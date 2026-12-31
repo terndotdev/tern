@@ -311,6 +311,21 @@ class PlatformContract(unittest.TestCase):
         self.assertIn("/check/scripts/smoke-installed-app.mjs", (ROOT / "scripts/check-linux-installation.sh").read_text())
         self.assertIn("smoke-installed-app.mjs", (ROOT / "scripts/check-macos-installation.sh").read_text())
 
+    def test_the_daily_check_builds_as_a_release_does_without_handing_anything_over(self):
+        daily = ROOT / ".github/workflows/ci-installed-app.yml"
+        text = daily.read_text()
+        for word in ("secrets", "environment:", ": write", "upload-artifacts"):
+            self.assertNotIn(word, text)
+        for platform in json.loads(TABLE.read_text())["platforms"]:
+            self.assertEqual(job_lines(daily, platform["id"]), [
+                "    needs: plan",
+                "    if: needs.plan.outputs.due == 'true'",
+                f"    uses: ./.github/workflows/{platform['producer']}",
+                "    with:",
+                "      ref: ${{ github.sha }}",
+                "      version: ${{ needs.plan.outputs.version }}",
+            ])
+
     def test_windows_pc_artifacts_are_separate_from_the_release_handoff(self):
         workflow = ROOT / ".github/workflows/ci-windows-package.yml"
         text = workflow.read_text()
