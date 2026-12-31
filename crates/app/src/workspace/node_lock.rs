@@ -78,7 +78,7 @@ impl Workspace {
         }
         self.stage.pickers.focus_before = None;
         self.add_menu_open = false;
-        self.thread_panel_hover.cancel();
+        self.stay_with_thread_card(cx);
         if !prefs::get(cx).thread_panel_pinned {
             self.take(Input::ThreadPanel { open: false }, cx);
         }

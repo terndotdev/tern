@@ -77,7 +77,7 @@ fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Bounds<
     let strip = cx.debug_bounds("scrollbar-strip").unwrap();
     let (pane, composer) = workspace.read_with(cx, |this, cx| {
         let composer = this.stage.conversations.main.read(cx).composer_cell();
-        (this.thread_panel_area.get(), composer.get())
+        (this.stage.conversations.area.get(), composer.get())
     });
     [strip, pane, composer]
 }
