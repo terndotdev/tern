@@ -32,6 +32,7 @@ use tern_protocol::thread::{
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{self, AnswerStep, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange};
 use crate::workspace::McpSignIns;
+use tern_connections::servers::ServerProject;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
@@ -181,8 +182,7 @@ pub struct ComposerParts {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Place {
     Thread(ThreadId),
-    New(SharedString),
-    NewWithoutProject,
+    New(ServerProject),
     NewSubagent(ThreadId),
 }
 
@@ -195,9 +195,13 @@ pub struct Carried {
 /// The new thread an empty conversation's first message starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NewThread {
-    /// A thread in the project of this title.
-    InProject(SharedString),
-    WithoutProject,
+    /// A thread in `project`, titled `title`.
+    InProject {
+        project: ServerProject,
+        title: SharedString,
+    },
+    /// The same in the project of its server that stands for none.
+    WithoutProject(ServerProject),
     /// A subagent of `parent`, titled `title`, which the user starts.
     Subagent {
         parent: ThreadId,
@@ -489,28 +493,33 @@ impl ThreadView {
     }
 
     /// Shows an empty conversation whose first message starts a thread in
-    /// the project titled `project`, or without one. It takes in what was
-    /// `carried` to it.
+    /// `project`, titled `title`, or without one where that is `None`. It
+    /// takes in what was `carried` to it.
     pub fn start_draft(
         &mut self,
         talk: OpenTalk,
-        project: Option<SharedString>,
+        project: ServerProject,
+        title: Option<SharedString>,
         carried: Option<Carried>,
         cx: &mut Context<Self>,
     ) {
         self.open(talk, cx);
-        self.begin_draft(project, carried, cx);
+        self.begin_draft(project, title, carried, cx);
     }
 
     fn begin_draft(
         &mut self,
-        project: Option<SharedString>,
+        project: ServerProject,
+        title: Option<SharedString>,
         carried: Option<Carried>,
         cx: &mut Context<Self>,
     ) {
         self.mention_menu.reset();
         self.launching = None;
-        self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
+        self.draft = Some(match title {
+            Some(title) => NewThread::InProject { project, title },
+            None => NewThread::WithoutProject(project),
+        });
         self.move_draft(cx);
         if let Some(carried) = carried {
             self.take_in(carried, cx);
@@ -777,8 +786,8 @@ impl Render for ThreadView {
         // or, for a new thread, before it exists.
         let blank = match (&self.open, &self.draft) {
             _ if self.sending_here() => None,
-            (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
-            (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
+            (None, Some(NewThread::InProject { title, .. })) => Some(Blank::NewThread(title)),
+            (None, Some(NewThread::WithoutProject(_))) => Some(Blank::NewThreadWithoutProject),
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
             _ => self.conversation.blank(),
         };

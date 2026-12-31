@@ -123,12 +123,12 @@ impl Workspace {
     /// that one.
     pub(super) fn open_draft(&mut self, project: ProjectId, carries: bool, cx: &mut Context<Self>) {
         let mut projects = self.shell().projects.iter();
-        let Some((title, without_project)) = projects
-            .find(|candidate| candidate.id == project)
-            .map(|project| (project.title.clone(), self.is_no_project_here(project)))
-        else {
+        let row = projects.find(|candidate| candidate.id == project);
+        let (Some(row), Some(server)) = (row, self.servers().active_key()) else {
             return;
         };
+        let title = (!self.is_no_project_here(row)).then(|| row.title.clone().into());
+        let of = ServerProject::new(server.clone(), project.clone());
         let carried = if carries {
             self.stage
                 .conversations
@@ -145,8 +145,7 @@ impl Workspace {
         self.sync_project_search(cx);
         let talk = self.state.talk(Pane::Main);
         self.stage.conversations.main.update(cx, |view, cx| {
-            let project = (!without_project).then(|| title.into());
-            view.start_draft(talk, project, carried, cx)
+            view.start_draft(talk, of, title, carried, cx)
         });
         cx.notify();
     }
