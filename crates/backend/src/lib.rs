@@ -267,6 +267,8 @@ pub enum Recorded {
     /// Boxed: a settings patch is much larger than the other requests.
     Settings(Box<UpdateSettingsInput>),
     RecheckSignIn(String),
+    /// To read every provider's limits again.
+    RefreshLimits,
     /// A Claude account to check, with where its answer goes.
     CheckClaudeAccount(
         CheckClaudeAccountInput,
@@ -589,8 +591,9 @@ impl Backend {
     }
 
     /// A backend that records dispatched commands, settings it is asked to
-    /// save, sign-ins it is asked to check again and Claude accounts it is
-    /// asked to check, without opening a connection.
+    /// save, sign-ins it is asked to check again, limits it is asked to read
+    /// again and Claude accounts it is asked to check, without opening a
+    /// connection.
     #[cfg(feature = "testing")]
     pub fn record_requests() -> (Self, impl FnMut() -> Vec<Recorded>) {
         let (requests, mut received) = mpsc::unbounded_channel();
@@ -605,6 +608,7 @@ impl Backend {
                     Request::Dispatch(command, _, _) => Some(Recorded::Dispatch(command)),
                     Request::UpdateSettings(input) => Some(Recorded::Settings(Box::new(input))),
                     Request::RecheckSignIn(instance) => Some(Recorded::RecheckSignIn(instance)),
+                    Request::RefreshLimits => Some(Recorded::RefreshLimits),
                     Request::CheckClaudeAccount(input, reply) => {
                         Some(Recorded::CheckClaudeAccount(input, reply))
                     }

@@ -263,7 +263,7 @@ impl Workspace {
 
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
-    fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
+    pub(super) fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
         let lone = self.servers().len() < 2;
         let color = self
             .servers()
