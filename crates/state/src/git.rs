@@ -1,6 +1,6 @@
 //! What the window knows of Git on the server on screen: the status of the folder
-//! the thread there works in, the branches its other threads are on, and the action
-//! the user runs.
+//! the thread there works in, the branches its other threads are on, the action the
+//! user runs, and the stashes of that folder.
 
 use std::collections::HashSet;
 use std::time::Instant;
@@ -17,20 +17,26 @@ use super::on_link::OnLink;
 use super::{Effect, Out, Request, Server, State};
 
 mod actions;
+mod stashes;
 
 pub(super) use actions::Running;
 pub use actions::{GitAction, GitConfirm};
+pub(super) use stashes::Stashes;
+pub use stashes::{StashChange, StashEnded, StashPlace, StashRequest};
 
 /// What becomes of it.
 pub enum GitChange {
     /// The status of the thread on screen is about to be looked at, or something
     /// other than a run may have changed its folder. For now the window says so of
-    /// the thread panel and the stashes, until they are in the state.
+    /// the thread panel, until that is in the state.
     Reread,
     /// The branch this thread is on is about to show.
     BranchShows(ThreadId),
     /// So are those of many threads.
-    BranchesShow { of: Threads, reread: Reread },
+    BranchesShow {
+        of: Threads,
+        reread: Reread,
+    },
     /// The server answered [`GitRequest::ReadStatus`], or could not.
     StatusRead {
         request: u64,
@@ -50,6 +56,7 @@ pub enum GitChange {
         action: String,
         error: Option<String>,
     },
+    Stashes(StashChange),
 }
 
 /// What the user asks of the folder of the thread on screen.
@@ -102,6 +109,14 @@ pub enum GitEffect {
     /// could not be read.
     CheckoutChanged,
     Failed(Failed),
+    /// The stashes were read. One whose changes show may be gone.
+    StashesListed,
+    /// The changes of the stash `oid` were read, or why they could not be.
+    StashChanges {
+        oid: String,
+        changes: Result<String, String>,
+    },
+    StashEnded(Box<StashEnded>),
 }
 
 impl State {
@@ -146,6 +161,7 @@ impl State {
             GitChange::StreamEnded { action, error } => {
                 self.action_stream_ended(&action, error, now, &mut out);
             }
+            GitChange::Stashes(change) => return self.change_stashes(change),
         }
         out
     }
@@ -218,6 +234,11 @@ impl State {
         thread_folder(row, &shell.projects)
     }
 
+    /// The folder that the thread on screen works in.
+    fn selected_folder(&self) -> Option<&str> {
+        self.folder_of(self.selected()?)
+    }
+
     fn folders_of(&self, threads: Threads) -> HashSet<String> {
         let shell = self.servers.active().map(Server::shell);
         let folders = shell.into_iter().flat_map(|shell| {
@@ -268,8 +289,7 @@ impl State {
     /// The status of the folder that the thread on screen works in, as it was read
     /// last. Whether an action may start from it, [`Self::git_unsettled`] says.
     pub fn git_status(&self) -> Option<&VcsStatus> {
-        let folder = self.folder_of(self.selected()?)?;
-        self.git_status_of(folder)
+        self.git_status_of(self.selected_folder()?)
     }
 
     /// The status of `folder`. Only that of the thread on screen has one.

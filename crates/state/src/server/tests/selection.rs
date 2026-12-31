@@ -62,6 +62,7 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::Stash(_)
             | Request::CloseTerminal { .. }
             | Request::Git { .. } => panic!("a visit is a command"),
         }

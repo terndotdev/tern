@@ -20,9 +20,7 @@ impl Workspace {
     /// Whether the server followed runs on this Mac, so the folders it names
     /// can be opened here.
     pub(super) fn on_this_mac(&self) -> bool {
-        self.servers()
-            .active_key()
-            .is_some_and(|key| folders::picker(key.origin()) == folders::Picker::Finder)
+        self.state.is_on_this_computer()
     }
 
     /// The primary modifier toggles a row's selection. Shift picks the rows

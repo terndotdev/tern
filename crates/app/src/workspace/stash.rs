@@ -2,51 +2,36 @@
 //! stashing the working changes from the Git actions menu.
 //!
 //! The server offers no stash call, so tern runs the local `git` in the
-//! folder, which it reaches only while the server runs on this Mac. The tab
-//! itself is `tern_git_view::stash_list`, which reads the stashes and asks
-//! for commands through its `Host`.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+//! folder, which it reaches only while the server runs on this Mac. The state
+//! says when, and this runs it, asks the user first where that is needed and
+//! has the panels follow. The tab itself is `tern_git_view::stash_list`.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
+use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::cli as git_cli;
-use tern_git::stash::{self, Action, Blocked, Done, Failure, Op, Stash, Stashes};
+use tern_git::stash::{self, Action, Blocked, Op, Stash};
+use tern_git_view::changes_panel::StashActions;
 use tern_git_view::stash as git_stash;
 use tern_git_view::stash_list;
 
 use super::*;
+use crate::state::{GitChange, StashChange, StashEnded, StashPlace, StashRequest};
 
 #[cfg(test)]
 mod tests;
 
-/// The stashes of the thread's folder, with the tasks that read and run them.
-#[derive(Default)]
-pub(super) struct ThreadStashes {
-    git: git_cli::Located,
-    shown: Stashes,
-    _list_task: Option<Task<()>>,
-    _run_task: Option<Task<()>>,
-    _show_task: Option<Task<()>>,
-}
-
 impl Workspace {
     /// The `git` CLI to run, looked up again when its setting changes.
     fn git_cli(&self, cx: &App) -> Option<PathBuf> {
-        self.stashes.git.get(prefs::get(cx).git_cli)
+        self.stage.git_cli.get(prefs::get(cx).git_cli)
     }
 
     /// Where tern stands to run stash commands on the thread's folder.
     fn stash_context(&self, cx: &App) -> stash::Context<'_> {
-        stash::Context {
-            local: self.on_this_mac(),
-            git_found: self.git_cli(cx).is_some(),
-            status: self.git_status(),
-            unsettled: self
-                .thread_folder()
-                .and_then(|folder| self.state.git_unsettled(&folder)),
-            busy: self.stashes.shown.running().is_some(),
-        }
+        self.state.stash_context(self.git_cli(cx).is_some())
     }
 
     /// Why the working changes cannot be stashed now, if they cannot.
@@ -58,6 +43,10 @@ impl Workspace {
     /// Mac.
     pub(super) fn offers_stashes(&self) -> bool {
         self.on_this_mac()
+    }
+
+    fn change_stashes(&mut self, change: StashChange, cx: &mut Context<Self>) {
+        self.take(Input::Git(GitChange::Stashes(change)), cx);
     }
 
     /// Shows the Source Control tab, or hides it when it shows.
@@ -72,184 +61,149 @@ impl Workspace {
 
     /// Shows the Source Control tab and reads the stashes again.
     pub(super) fn open_source_control(&mut self, cx: &mut Context<Self>) {
+        self.place_source_control(cx);
+        self.change_stashes(StashChange::Opened, cx);
+    }
+
+    fn place_source_control(&mut self, cx: &App) {
         self.panel.tabs.open(
             PanelTab::Tool(ToolTab::SourceControl),
             &prefs::get(cx).panel_tools,
         );
-        self.load_stashes(cx);
-        cx.notify();
     }
 
-    fn source_control_open(&self) -> bool {
-        self.panel
-            .tabs
-            .tabs()
-            .contains(&PanelTab::Tool(ToolTab::SourceControl))
+    /// The stash whose changes the Changes tab shows, by its commit.
+    fn shown_stash(&self, cx: &App) -> Option<String> {
+        let (panel, _) = self.panel.changes.as_ref()?;
+        panel.read(cx).shown_stash().map(str::to_owned)
     }
 
-    /// Follows the thread's folder: another folder forgets the stashes of
-    /// the last one, and reads its own while the tab is open.
+    /// Goes back from a stash's changes to the thread's.
+    fn leave_stash(&self, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.panel.changes {
+            panel.update(cx, |panel, cx| panel.leave_stash(cx));
+        }
+    }
+
+    /// Follows the thread's folder: a stash of another folder no longer shows, and the
+    /// state hears whether the stashes are looked at, by which it reads them.
     pub(super) fn sync_stashes(&mut self, cx: &mut Context<Self>) {
-        let folder = self.thread_folder();
         // A thread that shows a stash keeps it until its folder changes.
-        if self.panel.stash_folder.is_some() && self.panel.stash_folder != folder {
+        if self.panel.stash_folder.is_some() && self.panel.stash_folder != self.thread_folder() {
             self.panel.stash_folder = None;
-            if let Some((panel, _)) = &self.panel.changes {
-                panel.update(cx, |panel, cx| panel.leave_stash(cx));
+            self.leave_stash(cx);
+        }
+        let tab = PanelTab::Tool(ToolTab::SourceControl);
+        let show = StashChange::Show {
+            tab: self.panel.tabs.contains(&tab),
+            changes: self.shown_stash(cx).is_some(),
+        };
+        self.take_quietly(Input::Git(GitChange::Stashes(show)), cx);
+    }
+
+    /// Does what the state asks this computer's `git`.
+    pub(super) fn ask_git_cli(&self, request: StashRequest, cx: &mut Context<Self>) {
+        let git = self.git_cli(cx);
+        let input = |change| Input::Git(GitChange::Stashes(change));
+        let missing = git_stash::blocked_text(Blocked::NoGit, cx);
+        let job = match request {
+            StashRequest::List { folder, ticket } => {
+                let list = cx.background_spawn(async move {
+                    let git = git.as_ref();
+                    git.map(|git| git_cli::list(git, &folder)).transpose()
+                });
+                ticket.read(list, move |answer| input(StashChange::Listed(answer)))
             }
-        }
-        // An agent may have opened the tab of a thread in the same folder while
-        // another thread showed, with nothing read yet.
-        let unread = self.source_control_open()
-            && self.stashes.shown.list().is_none()
-            && self.stashes._list_task.is_none();
-        if folder.as_deref() == self.stashes.shown.folder() && !unread {
-            return;
-        }
-        self.stashes.shown.follow(folder);
-        self.stashes._list_task = None;
-        let shows_stash = self
-            .panel
-            .changes
-            .as_ref()
-            .is_some_and(|(panel, _)| panel.read(cx).shown_stash().is_some());
-        if self.source_control_open() || shows_stash {
-            self.load_stashes(cx);
+            StashRequest::Run { folder, op, ticket } => {
+                let run = cx.background_spawn(async move {
+                    let git = git.ok_or(missing)?;
+                    Ok(git_cli::perform(&git, &folder, &op))
+                });
+                ticket.write(run, move |answer| input(StashChange::Ran(answer)))
+            }
+            StashRequest::ReadChanges {
+                folder,
+                oid,
+                ticket,
+            } => {
+                let read = cx.background_spawn(async move {
+                    let git = git.ok_or(missing)?;
+                    git_cli::show(&git, &folder, &oid)
+                });
+                ticket.read(read, move |answer| input(StashChange::ChangesRead(answer)))
+            }
+        };
+        self.run_job(job, cx);
+    }
+
+    /// The stash whose changes show may be gone, as when another app dropped it.
+    pub(super) fn leave_gone_stash(&mut self, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown_stash(cx)
+            && let Some(Ok(list)) = self.state.stashes().list()
+            && !stash::still_listed(list, &shown)
+        {
+            self.leave_stash(cx);
         }
     }
 
-    /// Reads the stashes of the thread's folder.
-    fn load_stashes(&mut self, cx: &mut Context<Self>) {
-        let folder = self.thread_folder();
-        self.stashes.shown.start_read(folder.clone());
-        let (Some(folder), Some(git), true) = (folder, self.git_cli(cx), self.on_this_mac()) else {
-            self.stashes._list_task = None;
-            self.stashes.shown.forget_list();
-            return;
-        };
-        let read = {
-            let folder = folder.clone();
-            cx.background_spawn(async move { git_cli::list(&git, &folder) })
-        };
-        self.stashes._list_task = Some(cx.spawn(async move |this, cx| {
-            let list = read.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.stashes.shown.folder() != Some(folder.as_str()) {
-                    return;
-                }
-                this.stashes._list_task = None;
-                // The stash whose changes show is gone, as when another app
-                // dropped it.
-                if let (Ok(list), Some((panel, _))) = (&list, &this.panel.changes) {
-                    let shown = panel.read(cx).shown_stash().map(str::to_owned);
-                    if shown.is_some_and(|shown| !stash::still_listed(list, &shown)) {
-                        panel.update(cx, |panel, cx| panel.leave_stash(cx));
-                    }
-                }
-                this.stashes.shown.finish_read(list);
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Runs `op` on the thread's folder, then reads again what it moved.
-    fn run_stash(&mut self, op: Op, cx: &mut Context<Self>) {
-        let context = self.stash_context(cx);
-        let blocked = match &op {
-            Op::Push { .. } => context.push_blocked(),
-            Op::Entry(..) => context.entries_blocked(),
-        };
-        let (None, Some(folder), Some(git)) = (blocked, self.thread_folder(), self.git_cli(cx))
-        else {
-            return;
-        };
-        self.stashes.shown.start(op.clone());
-        let owner = self.panels.on_screen().clone();
-        let run = {
-            let (folder, op) = (folder.clone(), op.clone());
-            cx.background_spawn(async move { git_cli::perform(&git, &folder, &op) })
-        };
-        self.stashes._run_task = Some(cx.spawn(async move |this, cx| {
-            let result = run.await;
-            let _ = this.update(cx, |this, cx| {
-                // Its outcome shows in the thread it ran in.
-                this.stashes.shown.end();
-                this.on_panel_of(owner, cx, |this, cx| this.end_stash(folder, op, result, cx));
-            });
-        }));
-        cx.notify();
-    }
-
-    fn end_stash(
+    /// Hands the changes of a stash to the panels that show it, on screen or not.
+    pub(super) fn stash_changes_read(
         &mut self,
-        folder: String,
-        op: Op,
-        result: Result<Done, Failure>,
+        oid: &str,
+        changes: &Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        let shown = self
-            .panel
-            .changes
-            .as_ref()
-            .and_then(|(panel, _)| panel.read(cx).shown_stash().map(str::to_owned));
-        let followup = stash::followup(&op, &result, shown.as_deref());
-        if let Some((panel, _)) = &self.panel.changes {
+        for (panel, _) in self.all_panels().filter_map(|own| own.changes.as_ref()) {
             panel.update(cx, |panel, cx| {
-                if followup.leave_shown {
-                    panel.leave_stash(cx);
-                }
-                if followup.refresh_status {
-                    panel.reload(cx);
-                }
+                panel.receive_stash(oid, changes.clone(), cx)
             });
         }
-        if followup.refresh_status {
-            self.refresh_git(cx);
-        }
-        self.stashes.shown.set_report(folder, op, result);
-        // The line saying how it went shows in the Source Control tab, even
-        // when the command ran from the Changes tab.
-        self.panel.tabs.open(
-            PanelTab::Tool(ToolTab::SourceControl),
-            &prefs::get(cx).panel_tools,
-        );
-        if followup.reload_list {
-            self.load_stashes(cx);
-        }
-        cx.notify();
+    }
+
+    /// Says how a command ended in the panel of the thread it ran in.
+    pub(super) fn stash_ended(&mut self, ended: StashEnded, cx: &mut Context<Self>) {
+        let StashEnded { thread, op, result } = ended;
+        self.on_panel_of(Owner::Thread(thread), cx, |this, cx| {
+            let shown = this.shown_stash(cx);
+            let followup = stash::followup(&op, &result, shown.as_deref());
+            if followup.leave_shown {
+                this.leave_stash(cx);
+            }
+            if followup.refresh_status
+                && let Some((panel, _)) = &this.panel.changes
+            {
+                panel.update(cx, |panel, cx| panel.reload(cx));
+            }
+            // The line saying how it went shows in the Source Control tab, even
+            // when the command ran from the Changes tab.
+            this.place_source_control(cx);
+        });
     }
 
     /// Shows the changes of `picked` in the Changes tab.
     fn show_stash(&mut self, picked: &Stash, cx: &mut Context<Self>) {
-        let (Some(folder), Some(git)) = (self.thread_folder(), self.git_cli(cx)) else {
+        let (Some(at), true) = (self.state.stash_place(), self.git_cli(cx).is_some()) else {
             return;
         };
         self.open_changes(None, cx);
         let Some(panel) = self.panel.changes.as_ref().map(|(panel, _)| panel.clone()) else {
             return;
         };
-        let oid = picked.oid.clone();
-        let actions: tern_git_view::changes_panel::StashActions = {
-            let (workspace, picked) = (cx.weak_entity(), picked.clone());
-            std::rc::Rc::new(move |action, window, cx| {
-                let _ = workspace.update(cx, |this, cx| {
-                    this.stash_action(action, &picked, window, cx)
-                });
-            })
-        };
-        self.panel.stash_folder = Some(folder.clone());
+        self.panel.stash_folder = self.thread_folder();
+        // They stay with the tab, wherever the window goes meanwhile.
+        let wanted = picked.clone();
+        let actions: StashActions = self.sending(
+            move |action| (at.clone(), action, wanted.clone()),
+            |this, (at, action, picked), window, cx| {
+                this.stash_action(at, action, &picked, window, cx);
+            },
+            cx,
+        );
         panel.update(cx, |panel, cx| {
             panel.show_stash(picked.clone(), actions, cx)
         });
-        let read = {
-            let oid = oid.clone();
-            cx.background_spawn(async move { git_cli::show(&git, &folder, &oid) })
-        };
-        self.stashes._show_task = Some(cx.spawn(async move |_, cx| {
-            let patch = read.await;
-            panel.update(cx, |panel, cx| panel.receive_stash(&oid, patch, cx));
-        }));
-        cx.notify();
+        let oid = picked.oid.clone();
+        self.change_stashes(StashChange::ChangesShow { oid }, cx);
     }
 
     /// Asks for a message and whether to take the untracked files, then
@@ -258,24 +212,56 @@ impl Workspace {
         if self.stash_push_blocked(cx).is_some() {
             return;
         }
-        let workspace = cx.weak_entity();
-        let stash: git_stash::Run = std::rc::Rc::new(move |op, cx| {
-            // The workspace outlives its dialogs.
-            let _ = workspace.update(cx, |this, cx| {
-                this.open_source_control(cx);
-                this.run_stash(op, cx);
-            });
-        });
-        git_stash::ask(stash, window, cx);
+        let Some(at) = self.state.stash_place() else {
+            return;
+        };
+        git_stash::ask(Self::run_confirmed(at, true, cx), window, cx);
     }
 
-    /// Asks before dropping `picked`, which cannot be undone.
-    fn confirm_drop_stash(&mut self, picked: &Stash, window: &mut Window, cx: &mut Context<Self>) {
+    /// Runs what a dialog asked about where that was opened, wherever the window is by
+    /// then. With `opens` the Source Control tab shows how it goes, if its thread is
+    /// still on screen.
+    fn run_confirmed(at: StashPlace, opens: bool, cx: &Context<Self>) -> git_stash::Run {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the dialog uses it once this update is over"
+        )]
         let workspace = cx.weak_entity();
-        let drop: git_stash::Run = std::rc::Rc::new(move |op, cx| {
-            let _ = workspace.update(cx, |this, cx| this.run_stash(op, cx));
-        });
-        git_stash::confirm_drop(picked, drop, window, cx);
+        Rc::new(move |op, cx| {
+            // The workspace outlives its dialogs.
+            let _ = workspace.update(cx, |this, cx| {
+                if opens && this.state.stash_place().as_ref() == Some(&at) {
+                    this.open_source_control(cx);
+                }
+                this.run_stash(at.clone(), op, cx);
+            });
+        })
+    }
+
+    fn run_stash(&mut self, at: StashPlace, op: Op, cx: &mut Context<Self>) {
+        if self.git_cli(cx).is_some() {
+            self.change_stashes(StashChange::Run { at, op }, cx);
+        }
+    }
+
+    /// Does `action` to `picked`, for which it asks before dropping it, as that cannot be
+    /// undone.
+    fn stash_action(
+        &mut self,
+        at: StashPlace,
+        action: Action,
+        picked: &Stash,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            Action::Drop => {
+                git_stash::confirm_drop(picked, Self::run_confirmed(at, false, cx), window, cx);
+            }
+            Action::Apply | Action::Pop => {
+                self.run_stash(at, Op::Entry(action, picked.oid.clone()), cx);
+            }
+        }
     }
 
     /// What the Source Control tab shows: its stashes, with the controls
@@ -283,39 +269,23 @@ impl Workspace {
     pub(super) fn render_source_control(&self, cx: &mut Context<Self>) -> AnyElement {
         stash_list::render(self, cx)
     }
-
-    fn stash_action(
-        &mut self,
-        action: Action,
-        picked: &Stash,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            Action::Drop => self.confirm_drop_stash(picked, window, cx),
-            _ => self.run_stash(Op::Entry(action, picked.oid.clone()), cx),
-        }
-    }
 }
 
 impl stash_list::Host for Workspace {
     fn stash_tab(&self, cx: &App) -> stash_list::Tab<'_> {
-        let shown = &self.stashes.shown;
+        let shown = self.state.stashes();
         stash_list::Tab {
             context: self.stash_context(cx),
             folder: shown.folder(),
             list: shown.list(),
-            reading: self.stashes._list_task.is_some(),
+            reading: self.state.reads_stashes(),
             running: shown.running(),
             report: shown.report(),
         }
     }
 
     fn shown_stash(&self, cx: &App) -> Option<String> {
-        self.panel
-            .changes
-            .as_ref()
-            .and_then(|(panel, _)| panel.read(cx).shown_stash().map(str::to_owned))
+        self.shown_stash(cx)
     }
 
     fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,10 +293,7 @@ impl stash_list::Host for Workspace {
     }
 
     fn reload_stashes(&mut self, cx: &mut Context<Self>) {
-        self.stashes.shown.clear_report();
-        self.load_stashes(cx);
-        self.refresh_git(cx);
-        cx.notify();
+        self.change_stashes(StashChange::Refreshed, cx);
     }
 
     fn open_stash(&mut self, picked: &Stash, cx: &mut Context<Self>) {
@@ -340,7 +307,9 @@ impl stash_list::Host for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stash_action(action, picked, window, cx);
+        if let Some(at) = self.state.stash_place() {
+            self.stash_action(at, action, picked, window, cx);
+        }
     }
 
     fn choose_git_cli(cx: &mut App) {

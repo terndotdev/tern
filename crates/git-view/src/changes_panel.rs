@@ -21,6 +21,7 @@ use tern_git::diff::{self, FileDiff, FileStatus, Line, LineKind, LineMatch, Patc
 use tern_git::stash::{Action, Stash};
 use tern_protocol::diff::TurnDiff;
 use tern_protocol::ids::ThreadId;
+use tern_ui::Sends;
 use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
 
@@ -66,7 +67,7 @@ impl Load {
 
 /// What the Changes tab does to the stash whose changes show, from the
 /// buttons in its header.
-pub type StashActions = Rc<dyn Fn(Action, &mut Window, &mut App)>;
+pub type StashActions = Sends<Action>;
 
 /// The stash whose changes show in place of the thread's.
 struct ShownStash {
@@ -531,7 +532,7 @@ impl ChangesPanel {
                 icon,
                 tooltip,
             )
-            .on_click(move |_, window, cx| actions(action, window, cx))
+            .on_click(move |_, _, cx| actions.send(action, cx))
         };
         Some(
             h_flex()
@@ -945,10 +946,11 @@ fn line_row(
 #[cfg(test)]
 mod tests {
     use super::{ChangesPanel, Load, Patch, Rc, format_line_count, line_marks};
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::TestAppContext;
     use tern_git::diff::LineMatch;
     use tern_l10n::Locale;
     use tern_protocol::ids::ThreadId;
+    use tern_ui::Sends;
     use tern_ui::text;
 
     #[gpui_kit::test]
@@ -988,12 +990,18 @@ mod tests {
     fn the_scope_of_a_shown_stash_follows_the_language(cx: &mut TestAppContext) {
         let stash = tern_git::testing::stashes(jiff::Timestamp::UNIX_EPOCH).remove(0);
         let title = stash.message.clone();
-        let panel = cx.new(ChangesPanel::new);
-        panel.update(cx, |panel, cx| {
-            panel.show_stash(stash, Rc::new(|_, _, _| {}), cx)
+        cx.update(gpui_kit::component::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            tern_ui::theme::install(cx);
+            ChangesPanel::new(cx)
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            let window = window.window_handle();
+            let actions = Sends::new(cx.weak_entity(), window, |_| (), |_, (), _, _| {});
+            panel.show_stash(stash, actions, cx)
         });
         for locale in [Locale::Korean, Locale::English] {
-            cx.update(|cx| cx.set_global(text::ChosenLocale(Some(locale))));
+            cx.update(|_, cx| cx.set_global(text::ChosenLocale(Some(locale))));
             let label = panel.read_with(cx, |panel, cx| panel.stash_label(cx));
             let expected = (crate::text::text(locale).stash_scope)(&title);
             assert_eq!(label, Some(expected));

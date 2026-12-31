@@ -85,6 +85,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::Stash(_)
         | Request::CloseTerminal { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
@@ -111,6 +112,7 @@ impl Window {
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
+                | Request::Stash(_)
                 | Request::CloseTerminal { .. }
                 | Request::Git { .. } => None,
             });

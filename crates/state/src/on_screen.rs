@@ -8,7 +8,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::Failure;
 use super::actions::Actions;
-use super::git::Running;
+use super::git::{Running, Stashes};
 use super::on_link::OnLink;
 use super::openings::Openings;
 use super::place::{OnThread, Place, PlaceId};
@@ -25,6 +25,7 @@ pub(super) struct OnScreen {
     /// Whether it is checking its providers, for the notice above a composer.
     checks_providers: bool,
     git: Running,
+    stashes: Stashes,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -39,6 +40,7 @@ impl OnScreen {
             failure: None,
             checks_providers: false,
             git: Running::none(),
+            stashes: Stashes::none(),
             on_link: None,
         }
     }
@@ -119,6 +121,14 @@ impl OnScreen {
 
     pub(super) fn git_mut(&mut self) -> &mut Running {
         &mut self.git
+    }
+
+    pub(super) fn stashes(&self) -> &Stashes {
+        &self.stashes
+    }
+
+    pub(super) fn stashes_mut(&mut self) -> &mut Stashes {
+        &mut self.stashes
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {
