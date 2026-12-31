@@ -306,8 +306,15 @@ impl Workspace {
             return;
         }
         // Either conversation may show the image.
-        if self.side_view.read(cx).open_thread().is_some() {
-            self.side_view.update(cx, |view, cx| {
+        if self
+            .stage
+            .conversations
+            .beside
+            .read(cx)
+            .open_thread()
+            .is_some()
+        {
+            self.stage.conversations.beside.update(cx, |view, cx| {
                 view.attachment_bytes(id.clone(), bytes.clone(), cx)
             });
         }

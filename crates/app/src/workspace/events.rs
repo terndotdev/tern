@@ -196,7 +196,10 @@ impl Workspace {
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
                     self.stage.conversations.main.update(cx, ThreadView::reset);
-                    self.side_view.update(cx, ThreadView::reset);
+                    self.stage
+                        .conversations
+                        .beside
+                        .update(cx, ThreadView::reset);
                 }
                 if !connected {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
@@ -282,8 +285,15 @@ impl Workspace {
                 }
                 // The composer's `@` menu asked for the folder on screen.
                 if active && self.composer_folder().as_ref() == Some(&cwd) {
-                    if self.side_view.read(cx).open_thread().is_some() {
-                        self.side_view.update(cx, |view, cx| {
+                    if self
+                        .stage
+                        .conversations
+                        .beside
+                        .read(cx)
+                        .open_thread()
+                        .is_some()
+                    {
+                        self.stage.conversations.beside.update(cx, |view, cx| {
                             view.receive_files(query.clone(), result.clone(), cx)
                         });
                     }

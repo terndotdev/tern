@@ -128,9 +128,12 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     /// whether the footer does.
     fn says(&mut self) -> (bool, bool) {
         self.update(|this, _, cx| {
-            let conversation = [&this.stage.conversations.main, &this.side_view]
-                .iter()
-                .any(|view| view.read(cx).failure().is_some());
+            let conversation = [
+                &this.stage.conversations.main,
+                &this.stage.conversations.beside,
+            ]
+            .iter()
+            .any(|view| view.read(cx).failure().is_some());
             (conversation, this.state.failure().is_some())
         })
     }
@@ -538,7 +541,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         // The tab says it, and not the conversation beside it.
         desk.update(|this, _, cx| {
             assert!(this.panel().tabs().is_active(&tab));
-            assert!(this.side_view.read(cx).failure().is_some());
+            assert!(this.stage.conversations.beside.read(cx).failure().is_some());
             assert!(this.stage.conversations.main.read(cx).failure().is_none());
             assert!(this.state.failure().is_none());
         });

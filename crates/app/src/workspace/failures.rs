@@ -81,12 +81,15 @@ impl Workspace {
         self.subagent_refused(message);
         self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
-        let sender = [&self.stage.conversations.main, &self.side_view]
-            .into_iter()
-            .find_map(|view| {
-                let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
-                Some((shows.then(|| view.clone()), attempt))
-            });
+        let sender = [
+            &self.stage.conversations.main,
+            &self.stage.conversations.beside,
+        ]
+        .into_iter()
+        .find_map(|view| {
+            let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
+            Some((shows.then(|| view.clone()), attempt))
+        });
         if let Some(project) = folder_missing {
             let view = sender.as_ref().and_then(|(view, _)| view.clone());
             if self.say_missing_folder(view, ServerProject::new(from.clone(), project), cx) {
@@ -182,7 +185,7 @@ impl Workspace {
     /// it, since the footer would not be there to read when the user comes
     /// back.
     pub(super) fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
-        let (open, on_screen) = if *view == self.side_view {
+        let (open, on_screen) = if *view == self.stage.conversations.beside {
             let tab = self.beside_shown(cx).filter(
                 |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),
             );

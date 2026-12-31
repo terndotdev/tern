@@ -43,7 +43,9 @@ impl Workspace {
         }
         self.open_tab(slot, PanelTab::NewSubagent, cx);
         self.sync_beside_view(cx);
-        self.side_view
+        self.stage
+            .conversations
+            .beside
             .update(cx, |view, cx| view.focus_composer(window, cx));
         cx.notify();
     }
@@ -118,7 +120,9 @@ impl Workspace {
             }
             Err(reason) => {
                 let message = started_subagent_message(command);
-                self.side_view
+                self.stage
+                    .conversations
+                    .beside
                     .update(cx, |view, cx| view.send_failed(&message, reason, cx));
             }
         }
@@ -169,7 +173,7 @@ impl Workspace {
             driver: self.tab_driver(&PanelTab::NewSubagent, cx),
             parent,
             mark: tern_providers_view::usage::provider_icon,
-            conversation: self.side_view.clone().into_any_element(),
+            conversation: self.stage.conversations.beside.clone().into_any_element(),
             close: self.closes_subagent(cx),
         };
         subagent_tab::new_tab(tab, cx)
