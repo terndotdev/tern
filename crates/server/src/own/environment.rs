@@ -173,6 +173,7 @@ impl Environment {
                 "sideChats": true,
                 "newThreadDefaults": true,
                 "projectThreadDefaults": true,
+                "projectFolderChange": true,
                 "usagePriceOverrides": true,
                 "usageModelAliases": true,
                 "customSkills": true,

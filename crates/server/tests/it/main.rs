@@ -31,6 +31,7 @@ mod own_legacy_import;
 mod own_mac_app;
 mod own_missing_folder;
 mod own_pages;
+mod own_project_folder;
 mod own_projects;
 mod own_pull_request_watches;
 mod own_remote;

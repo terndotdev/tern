@@ -640,6 +640,11 @@ impl Own {
         let Some(started) = self.providers.started() else {
             return;
         };
+        let providers = Arc::downgrade(&self.providers);
+        self.projects.attach_claude_homes(move || {
+            let providers = providers.upgrade();
+            providers.map_or_else(Vec::new, |providers| providers.claude_homes())
+        });
         let (sink, events) = tokio::sync::mpsc::channel(256);
         let adapters = rust_adapters::registry(self, &environment, started, sink);
         self.turns.attach(Arc::new(adapters), events);
