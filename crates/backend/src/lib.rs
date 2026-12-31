@@ -91,10 +91,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod coordination;
 mod live;
 mod route;
+mod sink;
 mod workflows;
 pub use coordination::CoordinationEvent;
 pub use live::Session;
 pub use route::Route;
+pub use sink::{Gone, Sink};
 pub use workflows::WorkflowEvent;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
