@@ -1,9 +1,13 @@
 //! What the server is asked of the devices, and what stays of them as the window goes to
 //! another thread or server and as the connection is lost.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::EntityId;
 use serde_json::json;
 use tern_backend::{Backend, RecordedCall};
+use tern_devices_view::device_setup::SetupDone;
 use tern_protocol::device::DEVICE_CLOSE;
 
 use super::*;
@@ -214,4 +218,48 @@ fn off_elsewhere_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| this.switch_to(&key(SERVER), cx));
     select(&workspace, "a", cx);
     assert_eq!(places(&workspace, cx).tabs, tabs_of(&["tablet"]));
+}
+
+/// The setup of one server's devices showed what another one said of its own, and opened
+/// the devices of that one as it was done.
+#[test]
+fn the_setup_of_devices_is_of_the_server_it_was_opened_for() {
+    run("server::setup_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn setup_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    select(&workspace, "a", cx);
+    tell_devices(&workspace, DeviceServiceState::default(), cx);
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_devices(window, cx)));
+    draw(cx);
+    let setup = workspace.read_with(cx, |this, _| {
+        let (_, setup) = this.device_setup.as_ref().unwrap();
+        setup.upgrade().unwrap()
+    });
+    let told = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let told = told.clone();
+        cx.observe(&setup, move |_, _| told.set(told.get() + 1))
+            .detach();
+    });
+
+    go_to_other(&workspace, cx);
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("there")), cx);
+        let said = Incoming::Device(DeviceEvent::State(devices(&[], &["phone"])));
+        this.take_in(this.id_of(&key(OTHER)), said, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(told.get(), 0);
+    // It hears what its own says also from there.
+    tell_devices(&workspace, devices(&[], &["tablet"]), cx);
+    assert_eq!(told.get(), 1);
+
+    setup.update(cx, |_, cx| cx.emit(SetupDone));
+    draw(cx);
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(places(&workspace, cx).tabs, []);
 }

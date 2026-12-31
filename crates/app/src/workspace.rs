@@ -301,8 +301,11 @@ pub struct Workspace {
     text_panes: std::rc::Rc<TextPanes>,
     /// The devices the selected thread shows, in the panel or apart from it.
     device: Vec<devices::ShownDevice>,
-    /// The setup of the server's devices, while it is open.
-    device_setup: WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
+    /// The setup of a server's devices, while it is open, and which server's.
+    device_setup: Option<(
+        ServerId,
+        WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
+    )>,
     /// The devices the user opened, by thread, the latest last. Closing one
     /// closes it on the server.
     user_devices: tern_devices::user_devices::UserDevices,
@@ -595,7 +598,7 @@ impl Workspace {
             docker: None,
             text_panes: Default::default(),
             device: Vec::new(),
-            device_setup: WeakEntity::new_invalid(),
+            device_setup: None,
             user_devices: Default::default(),
             floating: Default::default(),
             _search_wait: None,
