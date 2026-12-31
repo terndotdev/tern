@@ -30,6 +30,9 @@ pub struct Text {
     pub no_matching_files: &'static str,
     pub more_matches: &'static str,
     pub retry: fn(&str) -> String,
+    /// The project's folder is not there, by its path.
+    pub folder_missing: fn(&str) -> String,
+    pub change_folder: &'static str,
     pub dismiss: &'static str,
     pub folder_empty: &'static str,
     /// A folder's row while it is first listed.
@@ -68,6 +71,10 @@ static EN: Text = Text {
     no_matching_files: "No matching files.",
     more_matches: "More matches available. Refine your search.",
     retry: |error| format!("{error} Click to retry."),
+    folder_missing: |folder| {
+        format!("The project's folder is not at {folder}. If you moved it, change its folder.")
+    },
+    change_folder: "Change Folder…",
     dismiss: "Dismiss",
     folder_empty: "This folder is empty.",
     loading: "Loading…",
@@ -107,6 +114,10 @@ static KO: Text = Text {
     no_matching_files: "일치하는 파일이 없어요.",
     more_matches: "일치하는 파일이 더 있어요. 검색어를 더 구체적으로 입력하세요.",
     retry: |error| format!("{error} 클릭하면 다시 시도해요."),
+    folder_missing: |folder| {
+        format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
+    },
+    change_folder: "폴더 변경…",
     dismiss: "닫기",
     folder_empty: "이 폴더는 비어 있어요.",
     loading: "불러오는 중…",

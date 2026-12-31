@@ -160,6 +160,7 @@ pub struct Text {
     pub reveal_in_finder: &'static str,
     /// Renames a thread or a project.
     pub rename: &'static str,
+    pub change_folder: &'static str,
     pub archive: &'static str,
     pub restore: &'static str,
     pub delete_ellipsis: &'static str,
@@ -355,6 +356,7 @@ static EN: Text = Text {
         "Show in File Manager",
     ),
     rename: "Rename…",
+    change_folder: "Change Folder…",
     archive: "Archive",
     restore: "Restore",
     delete_ellipsis: "Delete…",
@@ -550,6 +552,7 @@ static KO: Text = Text {
         "파일 관리자에서 보기",
     ),
     rename: "이름 변경…",
+    change_folder: "폴더 변경…",
     archive: "보관",
     restore: "복원",
     delete_ellipsis: "삭제…",

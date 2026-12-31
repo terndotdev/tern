@@ -139,6 +139,7 @@ mod perf;
 mod performance;
 mod preview_agents;
 mod previews;
+mod project_folder;
 mod project_search;
 mod providers;
 mod pull_requests;
@@ -1009,6 +1010,7 @@ impl Workspace {
                 }
             }
             ThreadViewEvent::Fork(thread, run) => this.fork(thread.clone(), run.clone(), cx),
+            ThreadViewEvent::ChangeProjectFolder => this.change_shown_project_folder(window, cx),
             ThreadViewEvent::RunInTerminal(command) => this.run_in_terminal(command, window, cx),
             ThreadViewEvent::LoadOlder(thread, cursor) => {
                 if let Some(backend) = this.backend() {

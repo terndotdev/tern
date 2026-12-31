@@ -265,6 +265,9 @@ pub enum ThreadViewEvent {
         ThreadId,
         tern_protocol::ids::MessageId,
     ),
+    /// The project of the thread on screen, to point at the folder it was
+    /// moved to.
+    ChangeProjectFolder,
     /// The new thread on screen, without its project.
     StartWithoutProject,
     /// Answers to questions, with the files attached to each answer by

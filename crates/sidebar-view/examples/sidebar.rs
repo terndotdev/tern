@@ -204,6 +204,7 @@ impl menus::Host for Example {
             title: project.title.clone().into(),
             folder: project.workspace_root.clone().into(),
             local: true,
+            movable: true,
         }
     }
 

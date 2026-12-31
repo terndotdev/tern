@@ -121,6 +121,10 @@ impl sidebar_menus::Host for Workspace {
             title: project.title.clone().into(),
             folder: project.workspace_root.clone().into(),
             local: self.on_this_mac(),
+            movable: !self
+                .servers
+                .get(server)
+                .is_some_and(|server| server.is_no_project(project)),
         }
     }
 
@@ -207,6 +211,10 @@ impl sidebar_menus::Host for Workspace {
                 self.open_project_thread_defaults(project, window, cx);
             }
             ProjectAction::Rename => rename_project_dialog(id, title, cx.weak_entity(), window, cx),
+            ProjectAction::ChangeFolder => {
+                let project = ServerProject::new(project.server.clone(), id);
+                self.change_project_folder(project, window, cx);
+            }
             ProjectAction::Remove => remove_project_dialog(id, title, cx.weak_entity(), window, cx),
         }
     }

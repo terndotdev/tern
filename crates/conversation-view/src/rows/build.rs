@@ -441,6 +441,7 @@ fn step(
             .server
             .map(|server| share(old.and_then(|old| old.server.as_ref()), server)),
         usage_limit: work.run.filter(|_| work.usage_limit).cloned(),
+        folder_missing: work.folder_missing,
         sign_in: work.sign_in.map(|notice| StepSignIn {
             target: McpSignInStartInput {
                 thread_id: notice.thread.clone(),

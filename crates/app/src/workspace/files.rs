@@ -11,7 +11,7 @@ use tern_core::paths;
 use tern_explorer_view::files_tab::{self, ShownFile};
 use tern_explorer_view::panel::{FilesEvent, FilesPanel};
 use tern_protocol::project::{
-    LIST_ENTRIES, ListEntriesResult, SEARCH_ENTRIES, SearchEntriesResult,
+    LIST_ENTRIES, ListEntriesResult, ROOT_NOT_FOUND, SEARCH_ENTRIES, SearchEntriesResult,
 };
 
 use super::*;
@@ -328,13 +328,17 @@ impl Workspace {
                 let (folder, listed, ticket) =
                     (folder, listing.folder().to_owned(), listing.ticket);
                 cx.spawn(async move |this, cx| {
-                    let result = match answer.await {
-                        Ok(result) => result.map_err(|error| error.to_string()),
-                        Err(_) => Err(RpcError::Interrupted.to_string()),
-                    };
+                    let answer = answer.await.unwrap_or(Err(RpcError::Interrupted));
+                    let is_missing = matches!(
+                        &answer,
+                        Err(RpcError::Failed(error)) if error["failure"] == ROOT_NOT_FOUND
+                    );
+                    let result = answer.map_err(|error| error.to_string());
                     let _ = this.update(cx, |this, cx| {
+                        let is_missing = is_missing && this.is_project_folder(&folder);
                         if let Some(panel) = this.files_panel(id) {
                             panel.update(cx, |panel, cx| {
+                                panel.set_folder_missing(is_missing);
                                 panel.receive(&folder, &listed, ticket, result, cx)
                             });
                         }
@@ -381,6 +385,7 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            FilesEvent::ChangeFolder => self.change_shown_project_folder(window, cx),
             FilesEvent::Kept => self.keep_files_tab(Some(id), cx),
             FilesEvent::CopyMention(path) => {
                 tern_ui::copy_feedback::copy_from_menu(
