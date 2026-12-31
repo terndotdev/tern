@@ -40,12 +40,13 @@ what its own pull request needs, and the queue has to require every entry to pas
 (`diff_range`). Any other event, such as a push to `main`, selects everything. A
 pull request or queue entry that changes nothing but the release version, as the
 one Release: Cut opens does, needs no job: the release workflow builds and tests
-that commit on its tag. Without `--event`, it reads the changed paths, one per
+that commit on its tag. A queue entry on whose exact code CI already passed needs none
+either (scripts/ci_tested.py). Without `--event`, it reads the changed paths, one per
 line, on standard input. `--all` selects everything. The crates come from
 `cargo metadata`, which it runs only when a crate is selected.
 
 usage: scripts/ci-changes.py --event
-       git diff --name-only <base> <head> | scripts/ci-changes.py
+       git diff --name-only --no-renames <base> <head> | scripts/ci-changes.py
        scripts/ci-changes.py --all
 """
 
@@ -58,6 +59,7 @@ import subprocess
 import sys
 
 import cargo_path
+import ci_tested
 import macos_code
 import workspace_crates
 
@@ -234,6 +236,7 @@ RULES = [
             ".github/workflows/ci.yml",
             ".github/workflows/ci-macos.yml",
             "scripts/ci-changes.py",
+            "scripts/ci_tested.py",
             "scripts/ci-rust.sh",
             "scripts/macos_code.py",
             "scripts/workspace_crates.py",
@@ -483,7 +486,9 @@ def fetch_missing(commit):
 def changed_paths(base, head):
     for commit in (base, head):
         fetch_missing(commit)
-    return git("diff", "--name-only", base, head, capture=True).splitlines()
+    # Without `--no-renames`, Git names only where a moved file went, and what it left,
+    # such as a crate that still needs it, would not be checked.
+    return git("diff", "--name-only", "--no-renames", base, head, capture=True).splitlines()
 
 
 def reader(commit):
@@ -513,7 +518,8 @@ def read_event():
 
 def select_for_event(graph):
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
-    commits = diff_range(event_name, read_event())
+    event = read_event()
+    commits = diff_range(event_name, event)
     if commits is None:
         print(f"{event_name or 'This event'} selects every crate and job", file=sys.stderr)
         return everything(graph)
@@ -524,8 +530,11 @@ def select_for_event(graph):
     if version_bump_only(paths, version_diff(*commits)):
         print("Only the release version changed; the release workflow tests it on its tag", file=sys.stderr)
         return nothing()
-    if event_name != "pull_request":
-        return select(paths, graph)
+    if event_name == "merge_group":
+        selection = select(paths, graph)
+        # The queue leaves macos to the push to main, so it does not ask for it here.
+        jobs = [job for job in job_names(selection) if job != "macos"]
+        return nothing() if jobs and ci_tested.passed(event, jobs) else selection
     selection = select(paths, graph, [reader(commit) for commit in commits])
     if (selection["crates"] or selection["node"]) and not selection["macos"]:
         print("No code only macOS builds changed, so macos runs after merge on main", file=sys.stderr)

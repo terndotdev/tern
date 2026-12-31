@@ -47,10 +47,13 @@ jobs:
   # side skips its jobs. A pull request selects macos only when it changes
   # code only macOS builds, a dependency or the job itself. Merge queue
   # entries skip macos, and pushes to main run every crate and job including
-  # macos post-merge.
+  # macos post-merge. An entry selects nothing when CI already passed on
+  # exactly its code (scripts/ci_tested.py), which reads CI's runs and their
+  # jobs (`actions: read`).
   changes:
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -79,6 +82,8 @@ jobs:
       # one installs the pinned toolchain.
       - id: jobs
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.event_name == 'merge_group' && github.token || '' }}
         run: ./scripts/ci-changes.py --event | tee -a "$GITHUB_OUTPUT"
       # `macos` is skipped on `merge_group` (it runs post-merge on pushes to
       # `main`), so no merge-queue recovery snapshot is taken while that holds.
@@ -205,6 +210,9 @@ jobs:
   # builds (docs/ci.md, "macOS on a pull request"), merge_group skips it so
   # hosted macOS shortages do not stall the queue, and pushes to main run it
   # post-merge across the whole workspace (and save main's Rust cache).
+  # Keep the call a local one (`./`): GitHub then names the commit this run
+  # tested in its record of the run, also when the job is skipped, and
+  # scripts/ci_tested.py has it from there.
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' && github.event_name != 'merge_group'

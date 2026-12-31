@@ -93,9 +93,10 @@ class Repository(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     @contextlib.contextmanager
-    def inside(self):
+    def inside(self, folder=None):
+        """Runs in the repository, or in `folder`, such as a clone of it."""
         cwd = os.getcwd()
-        os.chdir(self.repo.name)
+        os.chdir(folder or self.repo.name)
         try:
             yield
         finally:
@@ -154,6 +155,21 @@ class Events(Repository):
                 pull_request, queued = self.both(**{path: text})
                 self.assertEqual(pull_request, queued)
                 self.assertEqual(pull_request["macos"], "true")
+
+    def test_a_file_moved_to_another_crate_selects_the_one_it_left_too(self):
+        self.git("checkout", "-q", "-B", "feature", self.base)
+        Path(self.repo.name, "crates/server-usage/src").mkdir(parents=True)
+        self.git("mv", "crates/usage-view/src/lib.rs", "crates/server-usage/src/lib.rs")
+        self.git("commit", "-q", "-m", "move")
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-B", "merge", self.base)
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "feature")
+        group = {"base_sha": self.base, "head_sha": head}
+        for event_name, event in (("pull_request", {}), ("merge_group", {"merge_group": group})):
+            with self.subTest(event_name=event_name):
+                selected = self.select(event_name, event)
+                self.assertEqual(selected["client"], "-p tern -p tern-usage-view")
+                self.assertEqual(selected["server"], "-p tern-server -p tern-server-usage")
 
     def test_a_queue_entry_selects_its_own_pull_request_not_the_ones_ahead(self):
         # GitHub gives an entry the commit of the one ahead as its base, as #1322's
@@ -442,6 +458,7 @@ class PullRequest(unittest.TestCase):
             ".github/workflows/ci.yml",
             ".github/workflows/ci-macos.yml",
             "scripts/ci-changes.py",
+            "scripts/ci_tested.py",
             "scripts/ci-rust.sh",
             "scripts/macos_code.py",
             "scripts/workspace_crates.py",
