@@ -14,7 +14,7 @@ use tern_conversation::file_saves::{self, FileSaves, Newer, Refreshed, Step};
 use tern_core::{Answer, Asked, Ticket};
 use tern_protocol::project::ReadFileResult;
 
-use super::{Effect, Out, Request, ServerId, State};
+use super::{Effect, Out, Reply, Request, ServerId, State};
 
 /// What writes one file.
 pub struct Writer {
@@ -69,7 +69,7 @@ pub enum SaveChange {
     Edited(SaveTarget, String),
     /// A server read the file with this text to show it.
     Read(SaveTarget, String),
-    /// It read the file again, as it was asked to at [`FileSaves::asked`]. [`Out::refreshed`]
+    /// It read the file again, as it was asked to at [`FileSaves::asked`]. [`Reply::Refreshed`]
     /// says what to do with that.
     Refreshed {
         target: SaveTarget,
@@ -86,8 +86,8 @@ pub enum SaveChange {
     Discard(SaveTarget),
     /// The user chose to write the edits over the file, which changed on disk.
     Overwrite(SaveTarget),
-    /// The user chose the file on disk, which changed, over the edits. [`Out::reloaded`] is
-    /// what to show.
+    /// The user chose the file on disk, which changed, over the edits. [`Reply::Reloaded`]
+    /// is what to show.
     Reload(SaveTarget),
     /// No tab shows the file any more.
     Unseen(SaveTarget),
@@ -164,7 +164,7 @@ impl State {
                 read,
             } => {
                 let refreshed = saves.refreshed(&target, asked, &read, auto_save);
-                out.refreshed = Some(refreshed);
+                out.reply = Some(Reply::Refreshed(refreshed));
                 if refreshed == Refreshed::KeepEdits {
                     out.mark(target.clone());
                     self.pump_save(target, now, &mut out);
@@ -191,8 +191,8 @@ impl State {
                 }
             }
             SaveChange::Reload(target) => {
-                out.reloaded = saves.reload(&target);
-                if out.reloaded.is_some() {
+                out.reply = saves.reload(&target).map(Reply::Reloaded);
+                if out.reply.is_some() {
                     out.mark(target.clone());
                     self.pump_save(target, now, &mut out);
                 }

@@ -6,16 +6,18 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use tern_backend::{Backend, Event};
 use tern_conversation::file_links::FileLink;
-use tern_conversation_view::notice::SHOWN_FOR;
 use tern_core::Shell;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::{ReadFileError, ReadFileResult};
 
-use crate::state::TabChange;
+use crate::state::{FileAsked, FileChange, Input, Reply, TabChange};
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, thread};
 use crate::workspace::{ServerKey, Workspace};
+
+/// How long the notice that a file could not open shows.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -42,11 +44,18 @@ fn source_asked(
     path: &str,
     cx: &mut VisualTestContext,
 ) {
-    workspace.update(cx, |this, _| {
-        assert_eq!(this.panel_reads.len(), 1);
-        let owner = this.take_reader(folder, path, None);
-        assert_eq!(owner, Owner::Thread(id("a")));
-        assert!(this.panel_reads.is_empty());
+    let file = FileAsked {
+        cwd: folder.into(),
+        path: path.into(),
+        line: None,
+    };
+    workspace.update(cx, |this, cx| {
+        // What nobody asked for opens where the user is, which is on no thread.
+        this.select(None, cx);
+        for owner in [Owner::Thread(id("a")), Owner::Nothing] {
+            let came = Input::Files(FileChange::Came(file.clone()));
+            assert_eq!(this.apply(came, cx).reply, Some(Reply::ReadFor(owner)));
+        }
     });
 }
 
@@ -68,7 +77,7 @@ fn not_served_in_scratch(cx: &mut TestAppContext) {
             let (file, folder) = (page(path.clone()), Some(FOLDER.to_owned()));
             this.served_page(None, file, folder, Owner::Thread(id("a")), window, cx);
             assert_eq!(this.state.selected(), Some(&id("b")));
-            assert!(this.file_notice.is_none());
+            assert!(this.state.file_notice().is_none());
         });
     });
     // Its source goes to the panel of the thread that asked.
@@ -112,8 +121,7 @@ fn no_tab_opens_in_scratch(cx: &mut TestAppContext) {
 /// The file that the notice is about, if one shows.
 fn notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| {
-        let (notice, _) = this.file_notice.as_ref()?;
-        Some(notice.path.to_string())
+        this.state.file_notice().map(|notice| notice.path.clone())
     })
 }
 
@@ -128,7 +136,7 @@ fn notice_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let refuse = |path: &str, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            this.read_for_panel(FOLDER.into(), path.into(), None);
+            this.read_for_panel(FOLDER.into(), path.into(), None, cx);
             let read = Event::FileRead {
                 cwd: FOLDER.into(),
                 path: path.into(),
@@ -148,17 +156,17 @@ fn notice_in_scratch(cx: &mut TestAppContext) {
     };
     refuse("one", cx);
     assert_eq!(notice(&workspace, cx).as_deref(), Some("one"));
-    pass(SHOWN_FOR / 2, cx);
+    pass(NOTICE_FOR / 2, cx);
     assert_eq!(notice(&workspace, cx).as_deref(), Some("one"));
     // Another takes its place, for as long.
     refuse("two", cx);
-    pass(SHOWN_FOR / 2, cx);
+    pass(NOTICE_FOR / 2, cx);
     assert_eq!(notice(&workspace, cx).as_deref(), Some("two"));
     // It stays while the user goes elsewhere.
     workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
-    pass(SHOWN_FOR / 4, cx);
+    pass(NOTICE_FOR / 4, cx);
     assert_eq!(notice(&workspace, cx).as_deref(), Some("two"));
-    pass(SHOWN_FOR / 4, cx);
+    pass(NOTICE_FOR / 4, cx);
     assert_eq!(notice(&workspace, cx), None);
 
     refuse("three", cx);
@@ -180,7 +188,7 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
     let path = format!("{FOLDER}/one.rs");
     let ask = |thread: &str, this: &mut Workspace, cx: &mut Context<Workspace>| {
         this.select(Some(id(thread)), cx);
-        this.read_for_panel(FOLDER.into(), path.clone(), None);
+        this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
     };
     let answer = |this: &mut Workspace, cx: &mut Context<Workspace>| {
         let read = Event::FileRead {
@@ -219,6 +227,6 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
         );
         answer(this, cx);
         assert_eq!(tabs("b", this), 0);
-        assert!(this.file_notice.is_none());
+        assert!(this.state.file_notice().is_none());
     });
 }

@@ -15,6 +15,7 @@ use tern_connections_view::{front, node_lock};
 
 use super::*;
 use crate::state::ClaudeSetupChange;
+use crate::state::FileChange;
 
 #[cfg(test)]
 mod tests;
@@ -85,7 +86,7 @@ impl Workspace {
         }
         self.end_player_drag(cx);
         self.close_window(cx);
-        self.file_notice = None;
+        self.take(Input::Files(FileChange::NoticeGone), cx);
         // The start screen says it.
         let notice = front::no_node_notice(cx);
         self.unsay(&notice, cx);

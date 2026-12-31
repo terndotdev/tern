@@ -79,6 +79,9 @@ impl Window {
                 Request::Git { request, .. } => statuses.push(request),
                 Request::Dispatch { .. }
                 | Request::WriteFile(_)
+                | Request::ReadFile { .. }
+                | Request::SearchFiles { .. }
+                | Request::StopSearch { .. }
                 | Request::MakeNoProject { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }

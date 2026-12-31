@@ -41,7 +41,7 @@ fn open_thread(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 fn open_file(workspace: &Entity<Workspace>, name: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let path = format!("{FOLDER}/{name}");
-        this.read_for_panel(FOLDER.into(), path.clone(), None);
+        this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
         let read = tern_backend::Event::FileRead {
             cwd: FOLDER.into(),
             path,

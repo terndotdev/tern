@@ -19,7 +19,6 @@ Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.search
 Workspace._search_changes
-Workspace.file_notice
 Workspace.beside_target
 Workspace.subagent_overrides
 Workspace.starting_subagents
@@ -31,13 +30,10 @@ Workspace.sidebar_tabs
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
-Workspace.panel_reads
 Workspace.app_menu
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported
-Workspace.content_search
-Workspace.content_searches
 Workspace.next_files
 Workspace.text_panes
 Workspace.device

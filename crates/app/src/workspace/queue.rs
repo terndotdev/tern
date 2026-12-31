@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
@@ -12,8 +11,7 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, OpeningFile, Out, Request,
-    Shown,
+    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Reply, Request, Shown,
 };
 
 #[cfg(test)]
@@ -25,9 +23,7 @@ pub(super) struct After {
     pub(super) refused: Option<Origin>,
     pub(super) changed: bool,
     pub(super) moved: Vec<ProjectMoved>,
-    pub(super) opening: Option<OpeningFile>,
-    pub(super) refreshed: Option<Refreshed>,
-    pub(super) reloaded: Option<Newer>,
+    pub(super) reply: Option<Reply>,
 }
 
 impl After {
@@ -37,9 +33,7 @@ impl After {
             refused: None,
             changed: false,
             moved: Vec::new(),
-            opening: None,
-            refreshed: None,
-            reloaded: None,
+            reply: None,
         }
     }
 }
@@ -54,10 +48,8 @@ impl Workspace {
             // For what is left of the old code of an event.
             changed: _,
             moved: _,
-            opening: _,
-            // Who needs these holds the text they are about, and takes them from `apply`.
-            refreshed: _,
-            reloaded: _,
+            // Who needs it holds what it is about, and takes it from `apply`.
+            reply: _,
         } = self.apply(input, cx);
         // Only a server refuses, and what it says comes in by `take_in`.
         debug_assert!(refused.is_none());
@@ -74,12 +66,9 @@ impl Workspace {
             refused,
             changed,
             moved,
-            opening,
-            refreshed,
-            reloaded,
+            reply,
         } = self.apply(input, cx);
-        debug_assert!(refreshed.is_none() && reloaded.is_none());
-        debug_assert!(effects.is_empty() && refused.is_none() && opening.is_none());
+        debug_assert!(effects.is_empty() && refused.is_none() && reply.is_none());
         debug_assert!(!changed && moved.is_empty());
     }
 
@@ -94,12 +83,9 @@ impl Workspace {
             refused,
             changed,
             moved,
-            opening,
-            refreshed,
-            reloaded,
+            reply,
         } = self.apply(input, cx);
-        debug_assert!(refreshed.is_none() && reloaded.is_none());
-        debug_assert!(refused.is_none() && opening.is_none());
+        debug_assert!(refused.is_none() && reply.is_none());
         debug_assert!(!changed && moved.is_empty());
         for effect in effects {
             self.carry_out(effect, cx);
@@ -122,9 +108,7 @@ impl Workspace {
             refused,
             changed,
             moved,
-            opening,
-            refreshed,
-            reloaded,
+            reply,
         } = self.state.apply(input, cx.background_executor().now());
         let Open {
             connected,
@@ -149,9 +133,7 @@ impl Workspace {
             refused,
             changed,
             moved,
-            opening,
-            refreshed,
-            reloaded,
+            reply,
         }
     }
 
@@ -317,6 +299,30 @@ impl Workspace {
                     }
                 }
             },
+            Request::ReadFile {
+                server,
+                cwd,
+                path,
+                line,
+            } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.read_file(cwd, path, line);
+                }
+            }
+            Request::SearchFiles {
+                server,
+                number,
+                input,
+            } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.search_contents(number, input);
+                }
+            }
+            Request::StopSearch { server } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.cancel_content_search();
+                }
+            }
             Request::WriteFile(request) => self.write_file(request, cx),
             Request::Stash(request) => self.ask_git_cli(request, cx),
         }

@@ -37,7 +37,10 @@ impl Window {
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_)
-            | Request::WriteFile(_) => None,
+            | Request::WriteFile(_)
+            | Request::ReadFile { .. }
+            | Request::SearchFiles { .. }
+            | Request::StopSearch { .. } => None,
         });
         streamed.collect()
     }
