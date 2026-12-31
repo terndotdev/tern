@@ -19,9 +19,8 @@ use tern_protocol::preview_automation::{
     Status, Tab,
 };
 
-use super::stage::PanelViews;
 use super::*;
-use crate::state::TabChange;
+use crate::state::{BrowserChange, BrowserPage, BrowserRefusal, BrowserUse, TabChange};
 
 pub(super) const OTHER_SERVER: &str = "tern's window is on another server now, so this thread has no panel there. Ask the user to open the thread in tern.";
 pub(super) const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a tab in. Ask the user to open the thread in tern.";
@@ -49,24 +48,9 @@ pub(super) enum Done {
 
 pub(super) type Doing = Task<Result<Done, String>>;
 
-/// A page an agent works in: a browser tab's, or that of a window the tab's page
-/// opened, such as a sign-in's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AgentsPage {
-    tab: Unique,
-    /// The window's number in the tab.
-    popup: Option<u64>,
-}
-
-impl AgentsPage {
-    fn of_tab(tab: Unique) -> Self {
-        Self { tab, popup: None }
-    }
-}
-
 /// Keep the browser through the final status read, including when another
 /// request for the same tab finishes first.
-pub(super) type Started = (Option<AgentsPage>, Doing, Option<AgentUse>);
+pub(super) type Started = (Option<BrowserPage>, Doing, Option<AgentUse>);
 
 /// The browser tab a request is about, and what it has to work with.
 #[derive(Clone, Copy)]
@@ -124,13 +108,13 @@ impl Workspace {
                 .state
                 .panels()
                 .filter_map(|(owner, panel)| match owner {
-                    Owner::Thread(thread) => Some((thread, self.stage.panels.views(panel.slot())?)),
+                    Owner::Thread(thread) => Some((thread, panel)),
                     _ => None,
                 })
-                .flat_map(|(thread, views)| {
-                    pages(views, cx).map(|(page, _)| ReportedTab {
+                .flat_map(|(thread, panel)| {
+                    panel.browser_pages().map(|page| ReportedTab {
                         thread_id: thread.clone(),
-                        tab_id: self.preview_tab_id(page),
+                        tab_id: page.name(),
                     })
                 })
                 .collect();
@@ -157,74 +141,21 @@ impl Workspace {
         }
     }
 
-    /// What the tabs of `thread`'s panel show, if it has one.
-    fn views_of(&self, thread: &ThreadId) -> Option<&PanelViews> {
-        let panel = self.state.panel_of(&Owner::Thread(thread.clone()))?;
-        self.stage.panels.views(panel.slot())
-    }
-
-    /// What agents call the browser tab or window `page`: its number, and which run of
-    /// tern gave it that.
-    fn preview_tab_id(&self, page: AgentsPage) -> String {
-        let tab = format!("preview-{:x}-{}", *RUN, page.tab);
-        match page.popup {
-            Some(popup) => format!("{tab}-window-{popup}"),
-            None => tab,
-        }
-    }
-
-    /// The page of `thread` that `asked` names, else the one its agent worked in
-    /// last, the tab that shows in its panel, or the last it opened. A window
-    /// that closed leaves its agent on the tab it came from.
-    pub(super) fn agents_tab(
-        &self,
-        thread: &ThreadId,
-        asked: Option<&str>,
-        cx: &App,
-    ) -> Result<Option<AgentsPage>, String> {
-        let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
-        let views = self.views_of(thread);
-        let open = || views.into_iter().flat_map(|views| pages(views, cx));
-        if let Some(asked) = asked {
-            return open()
-                .map(|(page, _)| page)
-                .find(|page| self.preview_tab_id(*page) == asked)
-                .map(Some)
-                .ok_or_else(|| {
-                    format!("This thread has no browser tab {asked}. Call preview_status to see its tabs.")
-                });
-        }
-        let (Some(panel), Some(views)) = (panel, views) else {
-            return Ok(None);
-        };
-        let shown = match panel.tabs().active() {
-            Some(PanelTab::Preview(id)) => Some(AgentsPage::of_tab(*id)),
-            _ => None,
-        };
-        let there = |page: &AgentsPage| open().any(|(open, _)| open == *page);
-        let worked = views.agent_preview.and_then(|worked| {
-            [worked, AgentsPage::of_tab(worked.tab)]
-                .into_iter()
-                .find(there)
-        });
-        let last = || {
-            views
-                .previews
-                .last()
-                .map(|(id, ..)| AgentsPage::of_tab(*id))
-        };
-        Ok(worked.or(shown).or_else(last))
-    }
-
+    /// What draws `page` of `thread`, while it is open.
     fn thread_preview(
         &self,
         thread: &ThreadId,
-        page: AgentsPage,
+        page: BrowserPage,
         cx: &App,
     ) -> Option<Entity<PreviewPanel>> {
-        let views = self.views_of(thread)?;
-        let (_, open) = pages(views, cx).find(|(open, _)| *open == page)?;
-        Some(open.clone())
+        let slot = self.state.panel_of(&Owner::Thread(thread.clone()))?.slot();
+        let tab = self.preview(slot, &PanelTab::Preview(page.tab))?;
+        let Some(window) = page.window else {
+            return Some(tab);
+        };
+        let mut windows = tab.read(cx).popups();
+        let (_, window) = windows.find(|(number, _)| *number == window)?;
+        Some(window.clone())
     }
 
     /// Starts `operation` on the browser tab `asked` names. Answers the tab it
@@ -242,13 +173,19 @@ impl Workspace {
             served,
             deadline,
         } = asked;
-        let found = self.agents_tab(thread, asked, cx)?;
+        // A page may have opened or closed a window since.
+        self.note_browser_windows(cx);
+        let page_for = |this: &Self, wanted| {
+            let page = this.state.browser_page_for(thread, asked, wanted);
+            page.map_err(why)
+        };
         let served_at = served.map(|(_, url)| url);
         let done = || Task::ready(Ok(Done::Seen));
-        let (address, readiness, tab) = match operation {
+        let (address, readiness, page) = match operation {
             Operation::Status => {
+                let found = self.state.browser_page(thread, asked).map_err(why)?;
                 let activity = found
-                    .and_then(|tab| self.thread_preview(thread, tab, cx))
+                    .and_then(|page| self.thread_preview(thread, page, cx))
                     .map(|panel| panel.update(cx, |panel, cx| panel.agent_use(window, cx)));
                 return Ok((found, done(), activity));
             }
@@ -279,6 +216,7 @@ impl Workspace {
                 show,
                 reuse,
             } => {
+                let found = self.state.browser_page(thread, asked).map_err(why)?;
                 // Nothing opens for an address that will not.
                 let address = address
                     .map(|address| self.reachable(thread, &address, served_at))
@@ -286,30 +224,24 @@ impl Workspace {
                 // A window keeps the page that opened it, so a page asked for
                 // goes in the tab.
                 let kept = found.filter(|_| reuse).map(|page| page.tab);
-                let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
-                (address, Readiness::Load, AgentsPage::of_tab(tab))
+                let page = self.open_agents_preview(thread, kept, show, window, cx)?;
+                (address, Readiness::Load, page)
             }
             Operation::Navigate { address, readiness } => {
-                let tab = found.ok_or(NO_TAB)?;
-                if tab.popup.is_some() {
-                    return Err(A_WINDOW.to_owned());
-                }
-                (
-                    Some(self.reachable(thread, &address, served_at)?),
-                    readiness,
-                    tab,
-                )
+                let page = page_for(self, BrowserUse::Lead)?;
+                let address = self.reachable(thread, &address, served_at)?;
+                self.note_agents_page(thread, page, cx);
+                (Some(address), readiness, page)
             }
             Operation::Close => {
-                let page = found.ok_or(NO_TAB)?;
-                if let Some(popup) = page.popup {
+                let page = page_for(self, BrowserUse::Act)?;
+                if let Some(popup) = page.window {
                     let opener = self
-                        .thread_preview(thread, AgentsPage::of_tab(page.tab), cx)
+                        .thread_preview(thread, BrowserPage::of_tab(page.tab), cx)
                         .ok_or(NO_TAB)?;
                     opener.update(cx, |opener, cx| opener.close_popup(popup, cx));
                 } else {
                     self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
-                        this.drop_preview(slot, page.tab, cx);
                         let closed = TabChange::Close(PanelTab::Preview(page.tab));
                         this.change_tabs(slot, closed, cx);
                     });
@@ -318,22 +250,22 @@ impl Workspace {
                 return Ok((None, done(), None));
             }
             operation => {
-                let tab = found.ok_or(NO_TAB)?;
-                // A script could type a password there, or lead it elsewhere.
-                if tab.popup.is_some() && matches!(operation, Operation::Evaluate { .. }) {
-                    return Err(A_WINDOW.to_owned());
-                }
-                self.note_agents_tab(thread, Some(tab));
-                let panel = self.thread_preview(thread, tab, cx).ok_or(NO_TAB)?;
+                let wanted = match operation {
+                    // A script could type a password there, or lead it elsewhere.
+                    Operation::Evaluate { .. } => BrowserUse::Lead,
+                    _ => BrowserUse::Act,
+                };
+                let page = page_for(self, wanted)?;
+                self.note_agents_page(thread, page, cx);
+                let panel = self.thread_preview(thread, page, cx).ok_or(NO_TAB)?;
                 let (doing, activity) = panel.update(cx, |panel, cx| {
                     let activity = panel.agent_use(window, cx);
                     (in_tab(panel, operation, deadline, cx), activity)
                 });
-                return Ok((Some(tab), doing, Some(activity)));
+                return Ok((Some(page), doing, Some(activity)));
             }
         };
-        self.note_agents_tab(thread, Some(tab));
-        let panel = self.thread_preview(thread, tab, cx).ok_or(NO_TAB)?;
+        let panel = self.thread_preview(thread, page, cx).ok_or(NO_TAB)?;
         let backend = self.backend().cloned();
         let (loaded, activity) = panel.update(cx, |panel, cx| {
             if let Some((path, url)) = served {
@@ -344,7 +276,7 @@ impl Workspace {
             (load, panel.agent_use(window, cx))
         });
         let doing = cx.background_spawn(async move { loaded.await.map(|()| Done::Seen) });
-        Ok((Some(tab), doing, Some(activity)))
+        Ok((Some(page), doing, Some(activity)))
     }
 
     /// What `address` opens here, for `thread` of the server on screen. A
@@ -375,9 +307,12 @@ impl Workspace {
         automation::target(address, reach)
     }
 
-    fn note_agents_tab(&mut self, thread: &ThreadId, tab: Option<AgentsPage>) {
-        if let Some(panel) = self.state.panel_of(&Owner::Thread(thread.clone())) {
-            self.stage.panels.views_mut(panel.slot()).agent_preview = tab;
+    /// Has the agent of `thread` work in `page` from now on.
+    fn note_agents_page(&mut self, thread: &ThreadId, page: BrowserPage, cx: &mut Context<Self>) {
+        let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
+        if let Some(slot) = panel.map(state::Panel::slot) {
+            let worked = TabChange::Browser(BrowserChange::Worked(page));
+            self.change_tabs(slot, worked, cx);
         }
     }
 
@@ -390,61 +325,50 @@ impl Workspace {
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<Unique, String> {
+    ) -> Result<BrowserPage, String> {
         let mut opened = None;
         self.on_agents_panel(thread, cx, |this, slot, cx| {
-            let previews = this.stage.panels.views(slot);
-            let selected = previews
-                .iter()
-                .flat_map(|views| &views.previews)
-                .find(|(id, ..)| this.state.picked_profile(*id))
-                .map(|(_, panel, _)| panel.read(cx).profile())
-                .unwrap_or_else(|| tern_preview_view::settings::chosen(cx));
-            let tab = kept
-                .filter(|id| {
-                    this.preview(slot, &PanelTab::Preview(*id))
-                        .is_some_and(|panel| panel.read(cx).profile() == selected)
-                })
-                .unwrap_or_else(|| this.add_in_profile(slot, selected, window, cx));
-            let in_panel = PanelTab::Preview(tab);
-            if show {
-                this.open_tab(slot, in_panel, cx);
-            } else {
-                this.change_tabs(slot, TabChange::OpenBehind(in_panel), cx);
-            }
-            opened = Some(tab);
+            let open = BrowserChange::OpenForAgent {
+                kept,
+                chosen: tern_preview_view::settings::chosen(cx),
+                in_front: show,
+            };
+            this.open_browser(slot, open, window, cx);
+            // It works in the one that this opened.
+            opened = this.state.browser_page(thread, None).ok().flatten();
         });
-        cx.notify();
         opened.ok_or_else(|| NO_THREAD.to_owned())
     }
 
-    /// What `thread`'s tabs are now, about `tab`.
+    /// What `thread`'s tabs are now, about the one with `page`.
     pub(super) fn preview_status(
-        &self,
+        &mut self,
         thread: &ThreadId,
-        tab: Option<AgentsPage>,
-        cx: &App,
+        page: Option<BrowserPage>,
+        cx: &mut Context<Self>,
     ) -> Status {
         let mut status = Status {
             available: tern_preview_view::host::SUPPORTED,
             ..Status::default()
         };
-        let Some(views) = self.views_of(thread) else {
+        self.note_browser_windows(cx);
+        let Some(panel) = self.state.panel_of(&Owner::Thread(thread.clone())) else {
             return status;
         };
-        for (page, preview) in pages(views, cx) {
+        for open in panel.browser_pages() {
+            let Some(preview) = self.thread_preview(thread, open, cx) else {
+                continue;
+            };
             let state = preview.read(cx).state();
-            let tab_id = self.preview_tab_id(page);
+            let tab_id = open.name();
             status.tabs.push(Tab {
                 tab_id: tab_id.clone(),
                 url: state.url.clone(),
                 title: state.title.clone(),
                 visible: state.visible,
-                opened_by: page
-                    .popup
-                    .map(|_| self.preview_tab_id(AgentsPage::of_tab(page.tab))),
+                opened_by: open.window.map(|_| BrowserPage::of_tab(open.tab).name()),
             });
-            if Some(page) == tab {
+            if Some(open) == page {
                 status.tab_id = Some(tab_id);
                 status.visible = state.visible;
                 status.url = state.url;
@@ -460,29 +384,16 @@ impl Workspace {
     }
 }
 
-/// The browser tabs among `views`, each before the windows its page opened.
-fn pages<'a>(
-    views: &'a PanelViews,
-    cx: &'a App,
-) -> impl Iterator<Item = (AgentsPage, &'a Entity<PreviewPanel>)> {
-    views.previews.iter().flat_map(|(tab, preview, _)| {
-        let windows = preview.read(cx).popups().map(|(number, window)| {
-            let page = AgentsPage {
-                tab: *tab,
-                popup: Some(number),
-            };
-            (page, window)
-        });
-        std::iter::once((AgentsPage::of_tab(*tab), preview)).chain(windows)
-    })
+/// Why an agent cannot do what it asks of the browser tabs, for the agent.
+fn why(refusal: BrowserRefusal) -> String {
+    match refusal {
+        BrowserRefusal::NoTab => NO_TAB.to_owned(),
+        BrowserRefusal::NoSuchTab(name) => {
+            format!("This thread has no browser tab {name}. Call preview_status to see its tabs.")
+        }
+        BrowserRefusal::InWindow => A_WINDOW.to_owned(),
+    }
 }
-
-/// A number of this run's own, so a tab an agent remembers from before tern
-/// started again is not taken for another.
-static RUN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
-    use std::hash::{BuildHasher, Hasher};
-    std::hash::RandomState::new().build_hasher().finish() >> 32
-});
 
 /// Starts what an agent does in a tab that is open.
 fn in_tab(
@@ -621,7 +532,7 @@ async fn carry_out(
             .map(|url| (path, url)),
         None => None,
     };
-    let (tab, doing, _activity) = window
+    let (page, doing, _activity) = window
         .update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 // The window may have gone to another server while this one answered.
@@ -645,21 +556,19 @@ async fn carry_out(
         Done::Seen => None,
         Done::Selected(selected) => Some(selected),
         Done::Value(value) => return Ok(value),
-        Done::Page(mut page) => {
-            let id = this
-                .update(cx, |this, _| tab.map(|tab| this.preview_tab_id(tab)))
-                .map_err(|_| GONE)?;
-            page["tabId"] = id.into();
-            return Ok(page);
+        Done::Page(mut read) => {
+            read["tabId"] = page.map(BrowserPage::name).into();
+            return Ok(read);
         }
     };
-    let (tab, size) = this
+    let (page, size) = this
         .update(cx, |this, cx| {
+            this.note_browser_windows(cx);
             // A close leaves the thread on another of its tabs.
-            let tab = tab.or_else(|| this.agents_tab(&thread, None, cx).ok().flatten());
-            let panel = tab.and_then(|tab| this.thread_preview(&thread, tab, cx));
+            let page = page.or_else(|| this.state.browser_page(&thread, None).ok().flatten());
+            let panel = page.and_then(|page| this.thread_preview(&thread, page, cx));
             let size = panel.map(|panel| panel.update(cx, |panel, cx| panel.agent_size(cx)));
-            (tab, size)
+            (page, size)
         })
         .map_err(|_| GONE)?;
     let size = match size {
@@ -667,7 +576,7 @@ async fn carry_out(
         None => None,
     };
     let mut status = this
-        .read_with(cx, |this, cx| this.preview_status(&thread, tab, cx))
+        .update(cx, |this, cx| this.preview_status(&thread, page, cx))
         .map_err(|_| GONE)?;
     status.selected = selected;
     status.viewport = size.map(|(width, height)| Size { width, height });

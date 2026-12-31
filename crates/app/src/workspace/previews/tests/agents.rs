@@ -2,13 +2,18 @@
 //! done, and which tabs there are. Each request is answered once, whatever becomes of
 //! its tab, its thread and its server meanwhile.
 
+use std::rc::Rc;
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use tern_backend::{Backend, RecordedCall};
 use tern_connections::servers::ServerKey;
 use tern_core::RpcError;
+use tern_preview::opening::NewWindow;
+use tern_preview_view::host::{Host, Opened};
 use tern_protocol::attachments::CREATE_ASSET_URL;
 use tern_protocol::preview_automation::{
-    REPORT, RESPOND, ReportInput, Request, RequestItem, RespondInput,
+    Address, REPORT, RESPOND, Readiness, ReportInput, Request, RequestItem, RespondInput,
 };
 
 use super::*;
@@ -41,7 +46,7 @@ fn key(origin: &str) -> ServerKey {
 }
 
 /// The end of a server that the window reports to and answers.
-struct Server {
+pub(super) struct Server {
     origin: &'static str,
     calls: Box<dyn FnMut() -> Vec<RecordedCall>>,
     kept: Vec<RecordedCall>,
@@ -89,7 +94,7 @@ impl Server {
     }
 
     /// Its agent of `thread` asks for `operation` on `tab`.
-    fn asks(
+    pub(super) fn asks(
         &self,
         workspace: &Entity<Workspace>,
         (request, thread, tab): (&str, &str, Option<&str>),
@@ -174,6 +179,13 @@ fn snapshot() -> Operation {
     }
 }
 
+/// Has the calls to the server on screen come to the test.
+pub(super) fn listen(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Server {
+    let (backend, calls) = Backend::record_calls();
+    workspace.update(cx, |this, _| this.answer_by(backend));
+    Server::new(SERVER, calls)
+}
+
 /// A window on the thread `a`, with the first page open behind the second, whose server
 /// is told of what the window does.
 fn window(
@@ -185,9 +197,8 @@ fn window(
     &mut VisualTestContext,
 ) {
     let (workspace, first, second, cx) = open_tabs(cx);
-    let (backend, calls) = Backend::record_calls();
-    workspace.update(cx, |this, _| this.answer_by(backend));
-    (workspace, Server::new(SERVER, calls), [first, second], cx)
+    let server = listen(&workspace, cx);
+    (workspace, server, [first, second], cx)
 }
 
 /// Has the window follow another server too, which has the thread `there`.
@@ -211,6 +222,17 @@ fn go(workspace: &Entity<Workspace>, origin: &str, cx: &mut VisualTestContext) {
 fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.select(Some(id(thread)), cx));
     draw(cx);
+}
+
+/// Has the page of `tab` open a window, over a web view that the calls are of.
+fn open_popup(tab: &FakeTab) -> Calls {
+    let (view, calls) = FakeWebView::new();
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let opened = Opened::new(receiver, true, |_, _| Some(Host::over(Box::new(view))));
+    let window = NewWindow::new((None, None), opened);
+    tab.events.send(HostEvent::Opened(Rc::new(window))).unwrap();
+    calls
 }
 
 /// The tabs that a status says the thread has, in the order they opened.
@@ -492,6 +514,57 @@ fn served_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn an_agent_reaches_the_window_its_tab_opened() {
+    run("agents::popup_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn popup_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, [first, _second], cx) = window(cx);
+    let calls = open_popup(&first);
+    cx.run_until_parked();
+
+    // The window comes after the tab whose page opened it.
+    server.asks(&workspace, ("1", "a", None), Operation::Status, cx);
+    let status = server.answer("1").unwrap();
+    let [tab, window, _]: [Value; 3] = tabs(&status).try_into().unwrap();
+    let openers = status["tabs"].as_array().unwrap().iter();
+    let openers: Vec<_> = openers.map(|tab| tab.get("openedBy")).collect();
+    assert_eq!(openers, [None, Some(&tab), None]);
+
+    // Its page is waited for, so it goes nowhere else. A script could lead it elsewhere
+    // too, or type a password.
+    let evaluate = Operation::Evaluate {
+        expression: "location.href = '/'".into(),
+        await_promise: true,
+    };
+    for refused in [navigate(SECOND), evaluate] {
+        server.asks(&workspace, ("2", "a", window.as_str()), refused, cx);
+        let why = server.answer("2").unwrap_err();
+        assert!(why.contains("A page opened this window"), "{why}");
+    }
+    // To read it is fine, and the agent goes on there. The fake page answers nothing.
+    server.asks(&workspace, ("3", "a", window.as_str()), snapshot(), cx);
+    let why = server.answer("3").unwrap_err();
+    assert!(!why.contains("A page opened this window"), "{why}");
+    assert_eq!(server.tab_of(&workspace, "a", cx), window);
+
+    // It goes on in the tab once the window is gone.
+    server.asks(
+        &workspace,
+        ("4", "a", window.as_str()),
+        Operation::Close,
+        cx,
+    );
+    let left = server.answer("4").unwrap();
+    assert_eq!((&left["tabId"], tabs(&left).len()), (&tab, 2));
+    assert_eq!(Rc::strong_count(&calls), 1, "its web view is gone");
+    server.asks(&workspace, ("5", "a", window.as_str()), snapshot(), cx);
+    assert!(server.answer("5").is_err());
+}
+
+#[test]
 fn a_server_hears_of_its_tabs_as_they_change_and_of_none_once_the_window_left_it() {
     run("agents::report_in_scratch");
 }
@@ -522,15 +595,7 @@ fn report_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(told(&server.report(cx)), (Some(id("b")), both.clone()));
 
     // A page opens a window while its tab is off screen.
-    let (view, _) = FakeWebView::new();
-    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
-    events.send(HostEvent::Ready).unwrap();
-    let opened = Opened::new(receiver, true, |_, _| Some(Host::over(Box::new(view))));
-    let popup = NewWindow::new((None, None), opened);
-    first
-        .events
-        .send(HostEvent::Opened(Rc::new(popup)))
-        .unwrap();
+    open_popup(&first);
     let window = json!(format!("{}-window-1", both[0].as_str().unwrap()));
     let all = vec![both[0].clone(), window, both[1].clone()];
     let last = server.reports(cx).pop().unwrap();

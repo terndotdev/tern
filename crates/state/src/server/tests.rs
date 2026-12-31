@@ -18,6 +18,7 @@ mod accounts;
 mod actions;
 mod attachments;
 mod beside;
+mod browsers;
 mod claude_setup;
 mod controls;
 mod conversation;
