@@ -39,6 +39,9 @@ struct Presentation {
     /// Whether the instance says where its own global skills are
     /// ([`Instance::skill_folders`]).
     manages_global_skills: bool,
+    /// Whether the instance was closed, after which it lists nothing more over the one that
+    /// replaced it.
+    closed: bool,
 }
 
 const PRESENTATION_KEYS: [&str; 2] = ["displayName", "accentColor"];
@@ -97,6 +100,16 @@ struct Live {
     usage_access: UsageAccess,
     presentation: Arc<Mutex<Presentation>>,
     follow: tokio::task::AbortHandle,
+}
+
+/// A row for the list: an instance that was built or renamed.
+struct Listing {
+    instance: Arc<dyn Instance>,
+    presentation: Arc<Mutex<Presentation>>,
+    /// The status saved before the server started, which stands in until the first check.
+    cached: Option<Value>,
+    /// Whether the row is saved also before the first check.
+    save: bool,
 }
 
 struct Unavailable {
@@ -357,31 +370,20 @@ impl Registry {
             .map(|live| live.id.clone())
             .chain(unavailable.iter().map(|entry| entry.id.clone()))
             .collect();
-        let mut rows = Vec::new();
+        let rows = live
+            .iter()
+            .filter(|live| added.contains(&live.id) || renamed.contains(&live.id))
+            .map(|live| Listing {
+                instance: live.instance.clone(),
+                presentation: live.presentation.clone(),
+                cached: boot
+                    .then(|| cache::read(&self.host.status_cache_dir(), &live.id))
+                    .flatten(),
+                save: !boot,
+            })
+            .collect();
         {
             let mut instances = lock(&self.instances);
-            for id in &added {
-                let Some(added) = live.iter().find(|live| live.id == *id) else {
-                    continue;
-                };
-                let snapshot = added.instance.snapshot();
-                let placeholder = lock(&added.presentation).restamp(snapshot.get());
-                // At start, an instance's last status stands in until its first check.
-                let row = if boot && snapshot.awaiting_first_check() {
-                    cache::read(&self.host.status_cache_dir(), id)
-                        .map(|cached| (cache::hydrate(&cached, &placeholder), false))
-                } else {
-                    None
-                };
-                rows.push(row.unwrap_or((placeholder, !boot)));
-            }
-            for id in &renamed {
-                if let Some(renamed) = live.iter().find(|live| live.id == *id) {
-                    let row =
-                        lock(&renamed.presentation).restamp(renamed.instance.snapshot().get());
-                    rows.push((row, true));
-                }
-            }
             instances.live = live;
             instances.unavailable = unavailable;
         }
@@ -475,10 +477,12 @@ impl Registry {
             receives_custom_skills: driver.metadata().receives_custom_skills,
             receives_custom_hooks: tern_protocol::hooks::agent(driver.kind()).is_some(),
             manages_global_skills: !instance.skill_folders().is_empty(),
+            closed: false,
         }));
-        // Followed before it starts, so its first check is not missed.
+        // Subscribed here and not in the task, which may first run after a check has ended.
         let follow = tokio::spawn(follow_instance(
             self.me.clone(),
+            instance.snapshot().subscribe(),
             instance.clone(),
             presentation.clone(),
         ));
@@ -503,11 +507,10 @@ impl Registry {
         Some(lock(&live.presentation).restamp(instance.snapshot().get()))
     }
 
-    /// `upsertProviders`: `rows` (with whether each is saved) merged into the list, the
-    /// unavailable rows replaced, rows of instances not in `known` dropped, and the list
-    /// published when it changed.
-    fn publish_rows(&self, rows: Vec<(Value, bool)>, unavailable: Vec<Value>, known: &[String]) {
-        let mut saved = Vec::new();
+    /// `upsertProviders`: `rows` merged into the list, the unavailable rows replaced, rows of
+    /// instances not in `known` dropped, and the list published when it changed. The rows are
+    /// read and saved as [`Registry::sync_row`] does.
+    fn publish_rows(&self, rows: Vec<Listing>, unavailable: Vec<Value>, known: &[String]) {
         self.list.send_if_modified(|list| {
             let before = list.clone();
             let mut providers: Vec<Value> = list.as_array().cloned().unwrap_or_default();
@@ -516,32 +519,44 @@ impl Registry {
                 upsert_row(&mut providers, row, true);
             }
             let mut touched = Vec::new();
-            for (row, save) in rows {
-                let merged = upsert_row(&mut providers, row, false);
-                if save {
-                    touched.push(merged["instanceId"].clone());
+            for listing in rows {
+                let (snapshot, checked) = listing.instance.snapshot().latest();
+                let row = lock(&listing.presentation).restamp(snapshot);
+                if checked || listing.save {
+                    touched.push(row["instanceId"].clone());
+                }
+                let cached = listing.cached.map(|cached| cache::hydrate(&cached, &row));
+                let stands_in = cached.is_some() && !checked;
+                // Under a check that has ended too, which keeps the models it could not list.
+                if let Some(cached) = cached {
+                    upsert_row(&mut providers, cached, false);
+                }
+                if !stands_in {
+                    upsert_row(&mut providers, row, false);
                 }
             }
             order_providers(&mut providers);
             self.rate(&mut providers);
-            saved = providers
-                .iter()
-                .filter(|row| touched.contains(&row["instanceId"]))
-                .cloned()
-                .collect();
+            for row in &providers {
+                if touched.contains(&row["instanceId"]) {
+                    let _ = self.saves.send(row.clone());
+                }
+            }
             *list = Value::Array(providers);
             *list != before
         });
-        for row in saved {
-            let _ = self.saves.send(row);
-        }
         self.refresh_ratings();
     }
 
-    /// A row a live instance published, merged into the list and saved when it changed.
-    pub(crate) fn sync_row(&self, row: Value) {
-        let mut saved = None;
+    /// An instance's row, merged into the list and saved when it changed.
+    ///
+    /// `read` runs while the list is locked, and the row is handed to the writer before the list
+    /// is let go. A row read or saved outside could replace a newer one.
+    pub(crate) fn sync_row(&self, read: impl FnOnce() -> Option<Value>) {
         self.list.send_if_modified(|list| {
+            let Some(row) = read() else {
+                return false;
+            };
             let mut providers: Vec<Value> = list.as_array().cloned().unwrap_or_default();
             let id = row["instanceId"].clone();
             let previous = providers
@@ -559,12 +574,11 @@ impl Registry {
                 return false;
             }
             *list = Value::Array(providers);
-            saved = merged;
+            if let Some(row) = merged {
+                let _ = self.saves.send(row);
+            }
             true
         });
-        if let Some(row) = saved {
-            let _ = self.saves.send(row);
-        }
         self.refresh_ratings();
     }
 
@@ -604,8 +618,8 @@ impl Registry {
     }
 }
 
-/// Replaces `row`'s instance's row (merged unless `replace`), or adds it; the row as listed.
-fn upsert_row(providers: &mut Vec<Value>, row: Value, replace: bool) -> Value {
+/// Replaces `row`'s instance's row (merged unless `replace`), or adds it.
+fn upsert_row(providers: &mut Vec<Value>, row: Value, replace: bool) {
     let position = providers
         .iter()
         .position(|known| known["instanceId"] == row["instanceId"]);
@@ -618,13 +632,14 @@ fn upsert_row(providers: &mut Vec<Value>, row: Value, replace: bool) -> Value {
         object.shift_remove("updateState");
     }
     match position {
-        Some(index) => providers[index] = merged.clone(),
-        None => providers.push(merged.clone()),
+        Some(index) => providers[index] = merged,
+        None => providers.push(merged),
     }
-    merged
 }
 
 fn close(live: &Live) {
+    // Aborting does not stop a row that is being listed on another thread.
+    lock(&live.presentation).closed = true;
     live.follow.abort();
     live.instance.snapshot().close();
     if let Some(auth) = live.instance.auth() {
@@ -633,21 +648,21 @@ fn close(live: &Live) {
     live.instance.close();
 }
 
-/// Sends each snapshot `instance` publishes to the list, while it is live.
+/// Lists `instance` again on each of its `changes`, while it is live.
 async fn follow_instance(
     registry: Weak<Registry>,
+    mut changes: watch::Receiver<Value>,
     instance: Arc<dyn Instance>,
     presentation: Arc<Mutex<Presentation>>,
 ) {
-    let mut changes = instance.snapshot().subscribe();
-    changes.borrow_and_update();
     while changes.changed().await.is_ok() {
-        let snapshot = changes.borrow_and_update().clone();
         let Some(registry) = registry.upgrade() else {
             return;
         };
-        let row = lock(&presentation).restamp(snapshot);
-        registry.sync_row(row);
+        registry.sync_row(|| {
+            let presentation = lock(&presentation);
+            (!presentation.closed).then(|| presentation.restamp(instance.snapshot().get()))
+        });
     }
 }
 

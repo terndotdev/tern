@@ -199,6 +199,12 @@ impl ManagedSnapshot {
         self.changes.subscribe()
     }
 
+    /// The snapshot now, and whether a check has ended.
+    pub(crate) fn latest(&self) -> (Value, bool) {
+        let state = lock(&self.state);
+        (state.snapshot.clone(), state.checked)
+    }
+
     /// Sends the snapshot to who follows it. `state` is still locked, so of two changes made at
     /// once the older is not published last.
     fn publish(&self, state: &MutexGuard<'_, State>) {
