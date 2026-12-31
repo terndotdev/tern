@@ -80,7 +80,7 @@ impl Workspace {
         self.add_menu_open = false;
         self.thread_panel_hover.cancel();
         if !prefs::get(cx).thread_panel_pinned {
-            self.thread_panel_open = false;
+            self.take(Input::ThreadPanel { open: false }, cx);
         }
         self.end_player_drag(cx);
         self.close_window(cx);

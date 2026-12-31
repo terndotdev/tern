@@ -29,11 +29,9 @@ Workspace.beside_target
 Workspace.subagent_overrides
 Workspace.starting_subagents
 Workspace.sidebar_hidden
-Workspace.thread_panel_open
 Workspace.thread_panel_hover
 Workspace.thread_resources
 Workspace.host_pressure
-Workspace.subagents_fold
 Workspace.thread_panel_area
 Workspace.settings
 Workspace.focus_before_settings

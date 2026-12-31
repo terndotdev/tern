@@ -28,12 +28,6 @@ impl Workspace {
         self.state.git_status()
     }
 
-    /// Has the status of the thread on screen read again, after what may have
-    /// changed its folder outside a run.
-    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        self.take(Input::Git(GitChange::Reread), cx);
-    }
-
     pub(super) fn checkout_for(&self, thread: &ThreadShell, active_server: bool) -> Checkout<'_> {
         if !active_server || !self.is_connected() {
             return Checkout::RecordedOnly;

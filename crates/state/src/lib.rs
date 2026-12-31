@@ -34,7 +34,7 @@ pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
 use for_window::ForWindow;
-pub use for_window::{OpeningFile, Picker};
+pub use for_window::{Launch, OpeningFile, Picker};
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
@@ -68,6 +68,7 @@ use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_th
 use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
+use tern_thread_panel::agents::{Fold, SubagentsFold};
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -80,6 +81,8 @@ pub enum Ask {
     /// To start on this model or in this mode, of a new thread. What a thread goes on
     /// with names it ([`Input::Set`]).
     StartOn(Setting),
+    /// To show more or less of its subagents in the thread panel.
+    FoldAgents(Fold),
     Terminals(TerminalAsk),
     Git(GitAsk),
 }
@@ -122,6 +125,10 @@ pub enum Input {
     ModelOptions(RememberedOptions),
     PickerOpened(Picker),
     PickerClosed(Picker),
+    /// The thread panel opens or closes.
+    ThreadPanel {
+        open: bool,
+    },
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -491,16 +498,9 @@ pub struct State {
 }
 
 impl State {
-    /// `drawer_was_open` says whether the last quit left the terminal drawer open.
-    pub fn new(
-        locale: Locale,
-        active: bool,
-        drawer_was_open: bool,
-        model_options: RememberedOptions,
-        now: Instant,
-    ) -> Self {
+    pub fn new(launch: Launch, now: Instant) -> Self {
         Self {
-            window: ForWindow::new(locale, active, drawer_was_open, model_options, now),
+            window: ForWindow::new(launch, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
@@ -574,6 +574,12 @@ impl State {
             Input::ModelOptions(options) => self.window.remember_options(options),
             Input::PickerOpened(picker) => self.window.picker_opened(picker),
             Input::PickerClosed(picker) => self.window.picker_closed(picker),
+            Input::ThreadPanel { open } => {
+                if open && !self.window.thread_panel_open() {
+                    self.reread_git();
+                }
+                self.window.open_thread_panel(open);
+            }
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
@@ -853,6 +859,11 @@ impl State {
                 }
             }
             Ask::StartOn(setting) => self.start_on(setting),
+            Ask::FoldAgents(fold) => {
+                if let Some(on) = self.on_screen.place_mut().thread_mut() {
+                    on.fold_agents(fold);
+                }
+            }
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
             Ask::Git(ask) => return self.ask_of_git(ask),
         }
@@ -1034,6 +1045,17 @@ impl State {
         self.window.open_picker()
     }
 
+    /// Whether the thread panel is open. It shows only where there is a thread it can be
+    /// about.
+    pub fn thread_panel_open(&self) -> bool {
+        self.window.thread_panel_open()
+    }
+
+    /// How much of the subagents of the thread on screen the thread panel shows.
+    pub fn agents_fold(&self) -> Option<&SubagentsFold> {
+        self.on_screen.place().thread().map(OnThread::agents_fold)
+    }
+
     /// The options the user last chose for each model.
     pub fn model_options(&self) -> &RememberedOptions {
         self.window.model_options()
@@ -1200,10 +1222,7 @@ mod tests {
     /// A state, and when it began.
     fn state() -> (State, Instant) {
         let now = Instant::now();
-        (
-            State::new(Locale::English, true, false, Default::default(), now),
-            now,
-        )
+        (State::new(Launch::plain(), now), now)
     }
 
     #[test]
@@ -1224,7 +1243,13 @@ mod tests {
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
         let now = Instant::now();
-        let mut state = State::new(Locale::Korean, true, false, Default::default(), now);
+        let mut state = State::new(
+            Launch {
+                locale: Locale::Korean,
+                ..Launch::plain()
+            },
+            now,
+        );
         assert_eq!(state.locale(), Locale::Korean);
         state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
@@ -1233,7 +1258,13 @@ mod tests {
     #[test]
     fn the_window_is_active_as_it_was_last_told() {
         let now = Instant::now();
-        let mut state = State::new(Locale::English, false, false, Default::default(), now);
+        let mut state = State::new(
+            Launch {
+                active: false,
+                ..Launch::plain()
+            },
+            now,
+        );
         assert!(!state.window_active());
         for active in [true, true, false] {
             state.apply(Input::Activated(active), now);
