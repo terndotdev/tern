@@ -34,10 +34,9 @@ pub(crate) async fn read_local_version(
             .env_clear()
             .envs(environment)
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = tern_server_process::spawn(&mut command).ok()?;
+        let mut child = tern_server_process::spawn_check(&mut command).ok()?;
         let mut stdout = Vec::new();
         if let Some(pipe) = child.stdout.take() {
             let _ = pipe

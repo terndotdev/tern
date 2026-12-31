@@ -267,7 +267,7 @@ pub async fn cli_version(
     let process = process_environment(environment, home_path);
     let mut command = command(binary, &["--version".to_owned()], &process, cwd);
     let timeout = probe_timeout(VERSION_TIMEOUT_MS, environment);
-    let output = tokio::time::timeout(timeout, tern_server_process::output(&mut command))
+    let output = tokio::time::timeout(timeout, tern_server_process::check_output(&mut command))
         .await
         .ok()?
         .ok()?;

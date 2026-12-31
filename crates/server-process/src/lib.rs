@@ -6,7 +6,11 @@
 //! ends at once: when the program is stopped, when it has ended by itself and its [`Child`] is
 //! dropped, and when the server ends, however that happens. On Unix a program gets a signal and
 //! the end of its input, and stops what it started itself or through the process group its
-//! caller gave it, so a [`Tree`] and [`follow`] do nothing there.
+//! caller gave it, so the [`Tree`] of [`spawn`] and [`follow`] do nothing there.
+//!
+//! A program run for a check, such as `claude --version`, reads no input that could tell it the
+//! server is gone, and may hang. [`spawn_check`] ends it with the server on every system, also when
+//! the server is killed right as it starts it.
 //!
 //! A program that must finish what it writes when the server ends, such as Git, is started without
 //! this.
@@ -17,6 +21,8 @@ use std::process::{Output, Stdio};
 
 use tokio::process::Command;
 
+#[cfg(test)]
+mod check_tests;
 #[cfg(windows)]
 mod list;
 #[cfg(windows)]
@@ -54,9 +60,17 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
     Ok(Child { child, tree })
 }
 
-/// Runs `command` to its end and collects what it writes, as [`Command::output`] does.
-pub async fn output(command: &mut Command) -> io::Result<Output> {
-    spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?
+/// Starts `command`, a short run that checks something, so that it and what it starts end with the
+/// server, however the server ends. It gets an empty standard input. This sets the command's
+/// creation flags on Windows, and its process group on Unix.
+pub fn spawn_check(command: &mut Command) -> io::Result<Child> {
+    let (child, tree) = platform::spawn_check(command.stdin(Stdio::null()).kill_on_drop(true))?;
+    Ok(Child { child, tree })
+}
+
+/// Runs a check to its end and collects what it writes, as [`Command::output`] does.
+pub async fn check_output(command: &mut Command) -> io::Result<Output> {
+    spawn_check(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?
         .wait_with_output()
         .await
 }

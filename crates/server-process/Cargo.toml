@@ -14,20 +14,23 @@ tier = "core"
 [dependencies]
 tokio = { workspace = true, features = ["process"] }
 
-# Job Objects, and the process and thread lists, which the standard library has
-# nothing for.
+# Job Objects, the process and thread lists, and tying a program to the server, which the
+# standard library has nothing for.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

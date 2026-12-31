@@ -79,10 +79,9 @@ pub async fn run(
         .env_clear()
         .envs(environment)
         .current_dir(cwd)
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match tern_server_process::spawn(&mut command) {
+    let mut child = match tern_server_process::spawn_check(&mut command) {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Outcome::Missing,
         Err(error) => {
