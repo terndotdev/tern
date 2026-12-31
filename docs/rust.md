@@ -53,6 +53,15 @@ Tests cover what tern decides, and the error and edge cases of it.
 
 A test's name says the behavior it keeps, as a sentence. A test for a fixed bug also says in a comment what the user met, so whoever breaks it knows what comes back.
 
+### Tests and time
+
+A test gives the same result on a slow computer as on a fast one.
+
+- **A rule with a time in it:** the code takes the time as an argument, or reads a clock a test can stop: `cx.background_executor().now()` in a view, tokio's paused clock in async code that waits for no program, file or socket. The app passes `Instant::now()`. The test picks the times and checks the rule just before it ends and as it ends.
+- **Something that must come:** wait for the event itself, or look for it in a loop, with the crate's one long limit of a minute, such as `PATIENCE`. The limit only stops a test that hangs, so never tune it.
+- **Something that must not take long:** show it without a clock, such as by counting calls. Where only real time can, set the bound far over what a slow runner needs and well under what the wrong behavior would take: a minute for a program that would run for ten.
+- **Something that must not come:** a short wait is fine, since a slow computer cannot fail it. Better, wait for a sign that the work is done, then look.
+
 ## Report
 
 Say which commands you ran, their results and how many tests passed. Name each check you could not run and why. Never report a check as passed when you did not run it.
