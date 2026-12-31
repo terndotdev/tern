@@ -48,8 +48,10 @@ pub struct Text {
     pub(super) setting_help: &'static str,
     pub(super) setting_unknown: &'static str,
     pub(super) setting_unsupported: &'static str,
+    pub(super) setting_offline: &'static str,
     pub(super) setting_section_help: &'static str,
     /// Each a label, what the setting does, and words it is also found by.
+    pub(super) setting_agent_limit: [&'static str; 3],
     pub(super) setting_agents_start: [&'static str; 3],
     pub(super) setting_triggers_start: [&'static str; 3],
     pub(super) setting_confirm: [&'static str; 3],
@@ -174,6 +176,15 @@ impl Text {
         }
     }
 
+    /// Why a setting was not saved, in a sentence.
+    pub(super) fn not_saved(&self, failure: &Failure) -> String {
+        match failure {
+            Failure::Offline | Failure::Unanswered => self.setting_offline.to_owned(),
+            Failure::Refused(refusal) => refusal.message.clone(),
+            Failure::Failed(reason) => reason.clone(),
+        }
+    }
+
     /// How a question ended: the choice, or that there was none.
     pub(super) fn decision_line(&self, decision: &WorkflowDecision, names: Names) -> String {
         match decision.outcome {
@@ -236,7 +247,13 @@ static EN: Text = Text {
     setting_help: "Run several agents step by step and decide yourself where it counts. While this is off, runs that haven't ended wait until it's on again.",
     setting_unknown: "Shown once the server sends its settings.",
     setting_unsupported: "Update the server to use this setting.",
-    setting_section_help: "Choose how far publishing workflows run on their own",
+    setting_offline: "The server isn't connected. Try again once it is.",
+    setting_section_help: "Choose how many agents work at once and how far publishing workflows run on their own",
+    setting_agent_limit: [
+        "Agents working at once",
+        "Up to 20, 2 by default. More agents reach your usage limits sooner and keep the computer busier. Threads you start don't count.",
+        "workflow agent limit number parallel concurrent simultaneous usage",
+    ],
     setting_agents_start: [
         "Allow agent publishing",
         "Agents can start and resume approved workflows that push or open pull requests, within their own thread's permissions.",
@@ -419,7 +436,13 @@ static KO: Text = Text {
     setting_help: "여러 에이전트에게 일을 단계별로 맡기고 중요한 결정은 직접 해요. 꺼 두면 끝나지 않은 워크플로우는 다시 켤 때까지 기다려요.",
     setting_unknown: "서버에서 설정을 받으면 표시돼요.",
     setting_unsupported: "서버를 업데이트하면 이 설정을 사용할 수 있어요.",
-    setting_section_help: "푸시나 풀 리퀘스트를 여는 워크플로우를 어디까지 자동으로 허용할지 정해요",
+    setting_offline: "서버와 연결이 끊겼어요. 다시 연결되면 시도하세요.",
+    setting_section_help: "동시에 일하는 에이전트 수와 게시 워크플로우를 자동으로 실행할 범위를 정해요",
+    setting_agent_limit: [
+        "동시에 일하는 에이전트 수",
+        "최대 20개, 기본값은 2개예요. 늘리면 사용량 한도에 더 빨리 닿고 컴퓨터도 바빠져요. 직접 시작한 스레드는 제외돼요.",
+        "워크플로우 에이전트 동시 병렬 개수 제한 한도 사용량 workflow agent limit parallel concurrent",
+    ],
     setting_agents_start: [
         "에이전트 게시 허용",
         "승인된 워크플로우 중 푸시하거나 풀 리퀘스트를 여는 작업도 에이전트가 시작하고 재개할 수 있어요. 자기 스레드의 권한을 넘지는 못해요.",

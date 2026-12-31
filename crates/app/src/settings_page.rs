@@ -15,6 +15,7 @@ mod search;
 mod shortcuts;
 mod source_control;
 mod themes;
+mod workflows;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
@@ -118,8 +119,9 @@ enum Item {
     /// The Usage limits section's settings, which `tern-providers-view`
     /// draws.
     Limits(LimitItem),
-    /// Whether the server runs workflows, in Labs, and what they do without a
-    /// person, in their own section. `tern-scheduled-view` draws them.
+    /// Whether the server runs workflows, in Labs, and how many agents they
+    /// have at work at once and what they do without a person, in their own
+    /// section. `tern-scheduled-view` draws them.
     Workflows(WorkflowItem),
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
@@ -357,7 +359,7 @@ impl Section {
             Section::LocalServer => vec![Item::NodePath],
             Section::Performance => Vec::new(),
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
-            Section::Workflows => WorkflowItem::AUTONOMY.map(Item::Workflows).to_vec(),
+            Section::Workflows => WorkflowItem::SECTION.map(Item::Workflows).to_vec(),
             Section::Providers => vec![
                 Item::Providers,
                 Item::ClaudeAccounts,
@@ -1181,12 +1183,7 @@ impl SettingsPage {
                 );
             }
             Item::Workflows(item) => {
-                return workflows_setting::row(
-                    item,
-                    server_settings(cx),
-                    workspace::update_server_settings,
-                    cx,
-                );
+                return workflows::row(item, server_settings(cx), cx);
             }
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
             Item::PreventSleep => return power::row(cx),
@@ -1675,9 +1672,27 @@ mod tests {
         // What the server does not say yet counts as off.
         let servers = [(None, false), (saying(false), false), (saying(true), true)];
         let confirms = [WorkflowItem::ConfirmPublishing];
-        for (locale, workflow, autonomy, draft) in [
-            (tern_l10n::Locale::English, "workflow", "autonomy", "draft"),
-            (tern_l10n::Locale::Korean, "워크플로우", "자율", "초안"),
+        let publishing = [
+            WorkflowItem::AgentsStart,
+            WorkflowItem::TriggersStart,
+            WorkflowItem::ConfirmPublishing,
+        ];
+        let limit = [WorkflowItem::AgentLimit];
+        for (locale, workflow, autonomy, draft, parallel) in [
+            (
+                tern_l10n::Locale::English,
+                "workflow",
+                "autonomy",
+                "draft",
+                "parallel",
+            ),
+            (
+                tern_l10n::Locale::Korean,
+                "워크플로우",
+                "자율",
+                "초안",
+                "병렬",
+            ),
         ] {
             for (server, runs) in servers.clone() {
                 cx.update(|cx| {
@@ -1699,11 +1714,12 @@ mod tests {
                         // The switch that turns them on is found either way.
                         (
                             workflow,
-                            own(&WorkflowItem::AUTONOMY),
+                            own(&WorkflowItem::SECTION),
                             vec![(Section::Labs, switch)],
                         ),
-                        (autonomy, own(&WorkflowItem::AUTONOMY), Vec::new()),
+                        (autonomy, own(&publishing), Vec::new()),
                         (draft, own(&confirms), Vec::new()),
+                        (parallel, own(&limit), Vec::new()),
                     ] {
                         let expected: Vec<_> = own.into_iter().chain(others).collect();
                         assert_eq!(search::find(query, &sections), expected, "{query}");
