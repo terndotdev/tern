@@ -5,6 +5,7 @@ set -euo pipefail
 
 package="${1:?pass the current package path}"
 version="${2:?pass the bare version}"
+older="${3:?pass the older package path}"
 scratch=/tmp/package-test
 profile_home="$scratch/profile-check/home"
 lib=/usr/lib/tern-desktop
@@ -111,3 +112,11 @@ test ! -e "/usr/share/applications/$app_id.desktop"
 test ! -e "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 check_profile
 echo 'smoke: upgrade, reinstall and removal preserved the thread, attachment and settings'
+
+# Then as a person uses it, from the installation on (docs/ci.md, "The installed
+# app scenario"). The person may install packages with sudo.
+echo 'package-test ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/package-test
+as_test_user env LANG=C.UTF-8 timeout 1200s xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- \
+	sh -c 'openbox & exec "$0" "$@"' /check/node /check/scripts/smoke-installed-app.mjs \
+	--disposable-computer --package "$package" --older "$older" --version "$version" \
+	--sdk /check/claude-agent-sdk --logs /logs
