@@ -3,7 +3,7 @@
 
 use super::*;
 use tern_conversation::rewind;
-use tern_conversation_view::rewind_dialog;
+use tern_conversation_view::rewind_dialog::{self, Rewind};
 
 impl ThreadView {
     /// Whether the thread's provider can rewind, as the server says.
@@ -29,26 +29,33 @@ impl ThreadView {
             self.ask(TalkAsk::Fail(Attempt::Action, why), cx);
             return;
         }
-        let Some(projection) = &self.conversation.thread.projection else {
+        let (Some(thread), Some(projection)) =
+            (self.open.clone(), &self.conversation.thread.projection)
+        else {
             return;
         };
         let files = rewind::can_restore_files(projection, turn_count);
-        rewind_dialog::ask(turn_count, text, files, cx.entity().downgrade(), window, cx);
+        let rewind = Rewind {
+            thread,
+            turn_count,
+            text,
+        };
+        rewind_dialog::ask(rewind, files, cx.entity().downgrade(), window, cx);
     }
 }
 
 /// What the rewind dialog asks of the thread view.
 impl rewind_dialog::Host for ThreadView {
-    fn rewind(
-        &mut self,
-        turn_count: u64,
-        restore_files: bool,
-        text: SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(thread), Some(projection)) =
-            (self.open.clone(), &self.conversation.thread.projection)
-        else {
+    fn rewind(&mut self, rewind: Rewind, restore_files: bool, cx: &mut Context<Self>) {
+        let Rewind {
+            thread,
+            turn_count,
+            text,
+        } = rewind;
+        // The checkpoints of another thread are not those the user was asked about.
+        let is_open = self.open.as_ref() == Some(&thread);
+        let projection = self.conversation.thread.projection.as_ref();
+        let Some(projection) = projection.filter(|_| is_open) else {
             return;
         };
         let Some(command) = rewind::rewind(thread, projection, turn_count, restore_files) else {
