@@ -45,7 +45,7 @@ The `branch names` ruleset, which blocks creating a branch outside `feat/`, `fix
 
 A pull request that enters the queue first, with nothing merged since its CI ran, holds exactly the code that run passed on. CI does not test it again: the `changes` job selects nothing, `check` passes, and the entry waits only for `codex-review`. Of the 106 queue runs that passed from 2026-12-28 to 31, at least 41 would have been such entries, which took 5 hours and 19 minutes together. The run's summary says which it was, with a link to the run the entry relies on, or why everything runs.
 
-`scripts/ci_tested.py` looks for that run once `scripts/ci-changes.py` has selected the entry's jobs. It counts only when all of this holds, and in every other case, such as when GitHub does not answer within 8 seconds, all of the jobs run:
+`scripts/ci_tested.py` looks for that run once `scripts/ci-changes.py` has selected the entry's jobs. It counts only when all of this holds, and in every other case, such as when Git and GitHub take over 8 seconds to answer, all of the jobs run:
 
 - **The same code.** The commit the run tested has the same tree as the entry's, on a base with the same tree. The place in the queue, the times and the pull request's head say nothing about this: on 2026-12-31 #1818 was first in the queue with its CI passed, and failed there, because #1851 had come to `main` in between. With the same two trees `scripts/ci-changes.py` selects the same crates.
 - **The same pull request.** The run is one of `ci.yml` in this repository, for this pull request (`pull_request`) or an earlier entry of it (`merge_group`).

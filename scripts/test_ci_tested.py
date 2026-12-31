@@ -312,7 +312,7 @@ class NotTrusted(Queue):
             with self.subTest(why=why):
                 self.runs.clear()
                 self.pull_run(referenced_workflows=calls)
-                self.assert_runs_everything("what GitHub says could not be read")
+                self.assert_runs_everything("what Git and GitHub say could not be read")
 
     def test_a_run_that_skipped_or_lacks_a_job(self):
         for why, jobs in {
@@ -411,9 +411,35 @@ class Unanswered(Queue):
             released.wait()
             raise TimeoutError
 
+        # Git has answered already, so that the time runs out on the request.
+        with self.inside():
+            group = self.group(self.entry, self.base)["merge_group"]
+            entry = ci_tested.Entry(group, lambda: 60)
         within = ci_tested.within
-        with patch.object(ci_tested, "within", lambda _, work: within(0.05, work)):
-            self.assert_runs_everything("GitHub did not answer within", urlopen=stuck)
+        with (
+            patch.object(ci_tested, "Entry", lambda group, left: entry),
+            patch.object(ci_tested, "within", lambda _, work: within(0.05, work)),
+        ):
+            self.assert_runs_everything("took over 8 seconds", urlopen=stuck)
+
+    def test_git_that_hangs_is_not_waited_for(self):
+        env = self.environment("merge_group", {})
+        given = []
+
+        def hangs(args, *, timeout, **how):
+            given.append(timeout)
+            raise subprocess.TimeoutExpired(args, timeout)
+
+        def hangs_at_diff(args, *, run=subprocess.run, **how):
+            return hangs(args, **how) if args[1] == "diff" else run(args, **how)
+
+        for run in (hangs, hangs_at_diff):
+            with self.subTest(run=run.__name__), self.inside(), patch("subprocess.run", run):
+                with self.assertRaisesRegex(ci_tested.Doubt, "took over 8 seconds"):
+                    ci_tested.find(self.group(self.entry, self.base), WEB_JOBS, env)
+        self.assertEqual(len(given), 2)
+        self.assertLessEqual(max(given), ci_tested.SECONDS)
+        self.assertEqual(self.asked, [])
 
     def test_all_requests_share_one_limit(self):
         self.select()

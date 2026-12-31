@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 
 import github_api
 
-# How long all of it may take, for every request together.
+# How long all of it may take, for Git and every request together.
 SECONDS = 8
 
 # The runners' images and the tools they install change, so an older result says too little.
@@ -54,33 +54,37 @@ class Doubt(Exception):
 
 class Entry:
     """What a queue entry holds: its pull request's number, and the trees of its commit
-    and of the commit it is built on."""
+    and of the commit it is built on. `left` says how many seconds Git may still take."""
 
-    def __init__(self, group):
+    def __init__(self, group, left):
         head = group["head_sha"]
         named = QUEUE_BRANCH.fullmatch(group["head_ref"].removeprefix("refs/heads/"))
         # The commit's own first parent, which a checkout that is too shallow does not have.
-        self.base = git("rev-parse", "--verify", f"{head}^1")
+        self.base = read(left, "rev-parse", "--verify", f"{head}^1")
         if named is None or not self.base == named[2] == group["base_sha"]:
             raise Doubt("the entry is not one pull request on the commit its branch names")
         self.number = int(named[1])
-        self.tree = git("rev-parse", "--verify", f"{head}^{{tree}}")
-        self.base_tree = git("rev-parse", "--verify", f"{self.base}^{{tree}}")
-        changed = subprocess.run(
-            ["git", "diff", "--quiet", self.base, head, "--", *CI_ITSELF],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self.tree = read(left, "rev-parse", "--verify", f"{head}^{{tree}}")
+        self.base_tree = read(left, "rev-parse", "--verify", f"{self.base}^{{tree}}")
+        changed = git(left, "diff", "--quiet", self.base, head, "--", *CI_ITSELF)
         if changed.returncode == 1:
             raise Doubt("it changes CI itself (`.github/` or `scripts/`)")
         if changed.returncode != 0:
             raise Doubt("Git could not compare it with its base")
 
 
-def git(*args):
-    result = subprocess.run(
-        ["git", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+def git(left, *args):
+    return subprocess.run(
+        ["git", *args],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=left(),
     )
+
+
+def read(left, *args):
+    result = git(left, *args)
     if result.returncode != 0:
         raise Doubt("Git could not read the entry's commit and its base")
     return result.stdout.strip()
@@ -222,23 +226,23 @@ def find(event, jobs, env, seconds=SECONDS):
     if not env.get("GITHUB_TOKEN"):
         raise Doubt("there is no token to ask GitHub with")
     try:
-        entry = Entry(event["merge_group"])
 
         def work(left):
+            entry = Entry(event["merge_group"], left)
             get = github_api.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"], left)
             return search(get, env, entry, jobs, datetime.now(timezone.utc))
 
         return within(seconds, work)
     except Doubt:
         raise
-    except TimeoutError:
-        raise Doubt(f"GitHub did not answer within {seconds} seconds") from None
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise Doubt(f"looking for an earlier run took over {seconds} seconds") from None
     except urllib.error.HTTPError as error:
         raise Doubt(f"GitHub answered with HTTP {error.code}") from None
     # An answer can be wrong in any way, and none may fail the entry. Only the kind of the
     # error is told: its text can hold part of the answer.
     except Exception as error:
-        raise Doubt(f"what GitHub says could not be read ({type(error).__name__})") from None
+        raise Doubt(f"what Git and GitHub say could not be read ({type(error).__name__})") from None
 
 
 def passed(event, jobs, env=os.environ):
