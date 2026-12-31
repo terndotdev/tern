@@ -88,23 +88,9 @@ impl Workspace {
         }
     }
 
-    /// Settles the thread on screen, or unsettles it when it is settled.
-    pub(super) fn toggle_settle(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected_thread() else {
-            return;
-        };
-        let id = thread.id.clone();
-        if is_settled(thread) {
-            self.forget_failure(cx);
-            self.send(
-                sidebar_command::unsettle_thread(id),
-                Origin::Conversation,
-                cx,
-            );
-        } else {
-            let (threads, origin) = (vec![id], Origin::Conversation);
-            self.take(Input::Settle { threads, origin }, cx);
-        }
+    /// Asks this of the thread that was drawn last.
+    pub(super) fn ask_of_shown(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.take(Input::At(self.place, ask), cx);
     }
 
     /// Opens a new thread in the project on screen: the new thread's, the
@@ -241,20 +227,6 @@ impl Workspace {
         let (target, fork) = tern_conversation::command::fork_thread(thread, run, &title);
         backend.dispatch(fork);
         self.take(Input::Starting(target), cx);
-    }
-
-    /// Pins the thread on screen, or unpins it.
-    pub(super) fn toggle_pin(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected_thread() else {
-            return;
-        };
-        let id = thread.id.clone();
-        let command = if thread.pinned_at.is_some() {
-            sidebar_command::unpin_thread(id)
-        } else {
-            sidebar_command::pin_thread(id, pin_order::top_key(self.shell()))
-        };
-        self.send(command, Origin::Conversation, cx);
     }
 
     /// Sends `command` for the sidebar while there is a server to take it.

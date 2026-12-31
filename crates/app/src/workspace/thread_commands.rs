@@ -35,13 +35,12 @@ macro_rules! command {
 
 static COMMANDS: &[ThreadCommand] = &[
     // The thread itself.
-    command!(TogglePin, |this, _, cx| this.toggle_pin(cx)),
-    command!(ToggleSettle, |this, _, cx| this.toggle_settle(cx)),
+    command!(TogglePin, |this, _, cx| this
+        .ask_of_shown(Ask::TogglePin, cx)),
+    command!(ToggleSettle, |this, _, cx| this
+        .ask_of_shown(Ask::ToggleSettle, cx)),
     command!(RegenerateTitle, |this, _, cx| {
-        if let Some(thread) = this.state.selected().cloned() {
-            let origin = Origin::Conversation;
-            this.take(Input::RegenerateTitle { thread, origin }, cx);
-        }
+        this.ask_of_shown(Ask::RegenerateTitle, cx)
     }),
     command!(SteerQueued, |this, _, cx| {
         this.thread_view.update(cx, |view, cx| view.steer_next(cx))

@@ -9,11 +9,12 @@ use tern_sidebar::awaited::Origin;
 use super::Failure;
 use super::actions::Actions;
 use super::openings::Openings;
-use super::place::{OnThread, Place};
+use super::place::{OnThread, Place, PlaceId};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
     place: Place,
+    stay: PlaceId,
     openings: Openings,
     actions: Actions,
     /// What failed last. It is here also when it is no server's, as when a file
@@ -27,6 +28,7 @@ impl OnScreen {
     pub(super) fn new() -> Self {
         Self {
             place: Place::Nothing,
+            stay: PlaceId::fresh(),
             openings: Openings::none(),
             actions: Actions::none(),
             failure: None,
@@ -50,11 +52,16 @@ impl OnScreen {
         &mut self.openings
     }
 
+    pub(super) fn stay(&self) -> PlaceId {
+        self.stay
+    }
+
     /// Goes to `place`, where the user stays: what would have opened after the
     /// thread they left does not.
     pub(super) fn go(&mut self, place: Place) {
         self.actions.stay();
         self.place = place;
+        self.stay = PlaceId::fresh();
     }
 
     pub(super) fn actions(&self) -> &Actions {

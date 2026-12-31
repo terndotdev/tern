@@ -31,13 +31,13 @@ use for_window::ForWindow;
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use openings::Made;
+pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
-use tern_core::{Answer, Ticket};
+use tern_core::{Answer, Ticket, is_settled};
 use tern_l10n::Locale;
-use tern_notifications::Ask;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
@@ -46,12 +46,26 @@ use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
-use tern_sidebar::command::settle_thread;
+use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_thread};
 use tern_sidebar::no_project::Refusal;
+use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
+
+/// What the user asks of the thread on screen by a command that does not name it.
+/// What must not be lost, such as a title they typed, is an [`Input`] that says
+/// which thread it is for.
+pub enum Ask {
+    /// To settle it, or to bring it back when it is settled.
+    ToggleSettle,
+    TogglePin,
+    RegenerateTitle,
+}
 
 /// What reaches the window and changes what it knows.
 pub enum Input {
+    /// The user asks this of what was drawn last. It is dropped once the window is
+    /// elsewhere: they did not mean what came in its place.
+    At(PlaceId, Ask),
     /// The language tern shows is another one now.
     Language(Locale),
     /// The person opened a tab in a specific profile. Only that thread's
@@ -172,12 +186,12 @@ pub enum Input {
     /// What the agents of those runs' steps ask.
     StepsAsk {
         server: ServerId,
-        asks: Option<Vec<Ask>>,
+        asks: Option<Vec<tern_notifications::Ask>>,
     },
     /// What the workers of the server's coordinators ask.
     WorkersAsk {
         server: ServerId,
-        asks: Option<Vec<Ask>>,
+        asks: Option<Vec<tern_notifications::Ask>>,
     },
     /// How far the setup of a provider instance of the server is.
     ProviderSetup {
@@ -420,6 +434,14 @@ impl State {
                     }
                 }
             }
+            Input::At(place, ask) => {
+                let is_there = place == self.on_screen.stay();
+                return if is_there {
+                    self.ask(ask, now)
+                } else {
+                    Out::nothing()
+                };
+            }
             Input::ProfilePicked { tab, siblings } => {
                 for old in siblings {
                     self.selected_profiles.remove(&old);
@@ -657,6 +679,43 @@ impl State {
         out
     }
 
+    fn ask(&mut self, ask: Ask, now: Instant) -> Out {
+        let origin = Origin::Conversation;
+        let mut out = Out::nothing();
+        match ask {
+            Ask::ToggleSettle => {
+                let thread = self.selected_thread();
+                let Some((thread, settled)) = thread.map(|row| (row.id.clone(), is_settled(row)))
+                else {
+                    return out;
+                };
+                if !settled {
+                    return self.settle(vec![thread], origin, now);
+                }
+                self.on_screen.fail(None);
+                self.send(unsettle_thread(thread), origin, now, &mut out);
+            }
+            Ask::TogglePin => {
+                let (Some(row), Some(server)) = (self.selected_thread(), self.servers.active())
+                else {
+                    return out;
+                };
+                let thread = row.id.clone();
+                let command = match row.pinned_at {
+                    Some(_) => unpin_thread(thread),
+                    None => pin_thread(thread, pin_order::top_key(server.shell())),
+                };
+                self.send(command, origin, now, &mut out);
+            }
+            Ask::RegenerateTitle => {
+                if let Some(thread) = self.selected().cloned() {
+                    return self.regenerate_title(thread, origin);
+                }
+            }
+        }
+        out
+    }
+
     /// Has the server on screen do `command`, unless the same waits for its answer.
     /// Gives the id of the command whose answer says how it went, or `None` without a
     /// server.
@@ -668,8 +727,7 @@ impl State {
         out: &mut Out,
     ) -> Option<CommandId> {
         let server = self.servers.active()?;
-        let sent = self.on_screen.send(command, origin, server.shell(), now);
-        let (id, command) = sent;
+        let (id, command) = self.on_screen.send(command, origin, server.shell(), now);
         out.requests
             .extend(command.map(|command| Request::Dispatch {
                 server: server.id(),
@@ -861,6 +919,11 @@ impl State {
                 .and_then(OnThread::visit_due),
             undo: self.on_screen.actions().undo_ends(),
         }
+    }
+
+    /// What a view that draws now asks by, of what is on screen ([`Input::At`]).
+    pub fn place(&self) -> PlaceId {
+        self.on_screen.stay()
     }
 
     /// The thread on screen, of the server on screen.

@@ -3,11 +3,12 @@
 
 use tern_core::command::{delete_thread, rename_thread};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::ids::{CommandId, ProjectId, ThreadId};
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command::{archive_thread, pin_thread, settle_thread};
 use tern_sidebar::undo::{Action, NOTICE_FOR};
 
+use super::super::super::Ask;
 use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -327,4 +328,61 @@ fn settling_again_while_that_waits_goes_with_the_first() {
     assert!(window.settle(&["a"]).is_empty());
     assert!(window.act(settle_thread(id("a"))).is_empty());
     assert_eq!(effects(window.answer(&first, true)), ["open the next"]);
+}
+
+#[test]
+fn what_is_asked_of_the_thread_on_screen_goes_by_how_it_is() {
+    let (mut window, server) = window();
+    let mut row = listing(&["a", "b"]);
+    for (pinned, settled) in [(false, false), (true, true)] {
+        let thread = &mut row["snapshot"]["threads"][0];
+        thread["pinnedAt"] = json!(pinned.then_some("2026-12-01T12:00:00Z"));
+        thread["settledOverride"] = json!(settled.then_some("settled"));
+        window.shell(server, row.clone());
+        let [pin, settle, title] =
+            [Ask::TogglePin, Ask::ToggleSettle, Ask::RegenerateTitle].map(|ask| {
+                let place = window.state.place();
+                sent(window.take(Input::At(place, ask))).pop()
+            });
+        let pin = pin.unwrap();
+        assert_eq!(matches!(pin, Command::ThreadUnpin { .. }), pinned);
+        assert_eq!(matches!(pin, Command::ThreadPin { .. }), !pinned);
+        let settle = settle.unwrap();
+        assert_eq!(matches!(settle, Command::ThreadUnsettle { .. }), settled);
+        assert_eq!(matches!(settle, Command::ThreadSettle { .. }), !settled);
+        // The first one is still on its way as it is asked for again.
+        assert_eq!(title.is_some(), !pinned);
+        let origin = window.state.awaited().origin_of(settle.id());
+        assert_eq!(origin, Some(Origin::Conversation));
+        window.answer(pin.id(), true);
+        window.answer(settle.id(), false);
+    }
+}
+
+#[test]
+fn what_was_asked_of_a_place_the_window_has_left_is_dropped() {
+    let leaves: [fn(&mut Window); 4] = [
+        |window| drop(window.take(Input::Select(Some(id("b"))))),
+        // Back on the thread, it is another stay.
+        |window| {
+            window.take(Input::Select(None));
+            window.take(Input::Select(Some(id("a"))));
+        },
+        |window| drop(window.take(Input::Draft(ProjectId("project".into())))),
+        |window| {
+            window.take(Input::ServerLeft);
+            window.take(Input::Select(Some(id("a"))));
+        },
+    ];
+    for leave in leaves {
+        let (mut window, _) = window();
+        let drawn = window.state.place();
+        // Selecting the same thread, or a change of its rows, goes nowhere.
+        window.take(Input::Select(Some(id("a"))));
+        assert!(window.state.place() == drawn);
+        leave(&mut window);
+        for ask in [Ask::ToggleSettle, Ask::TogglePin, Ask::RegenerateTitle] {
+            assert!(sent(window.take(Input::At(drawn, ask))).is_empty());
+        }
+    }
 }

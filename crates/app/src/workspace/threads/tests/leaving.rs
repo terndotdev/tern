@@ -156,7 +156,7 @@ fn settled_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.notice(), Some((Action::Settled, 1)));
     assert_eq!(desk.open().as_deref(), Some("a"));
     // The shortcut again meanwhile settles it once all the same.
-    desk.update(|this, _, cx| this.toggle_settle(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::ToggleSettle, cx));
     assert!(desk.sent().is_empty());
     desk.take(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("b"));
@@ -333,7 +333,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
 /// Presses the shortcut that settles the thread on screen, and gives the
 /// command that went.
 fn press_settle<F: FnMut() -> Vec<Command>>(desk: &mut Desk<'_, F>) -> Command {
-    desk.update(|this, _, cx| this.toggle_settle(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::ToggleSettle, cx));
     let [settle] = desk.sent().try_into().expect("it goes once");
     settle
 }
@@ -354,7 +354,7 @@ fn at_conversation_in_scratch(cx: &mut TestAppContext) {
     desk.update(|this, _, cx| this.select(Some(id("b")), cx));
     assert_eq!(desk.says(), (false, false));
 
-    desk.update(|this, _, cx| this.toggle_pin(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::TogglePin, cx));
     let [pin] = desk.sent().try_into().expect("the pin goes");
     desk.refuse(&pin);
     assert_eq!(desk.says(), (true, false));
@@ -365,6 +365,28 @@ fn at_conversation_in_scratch(cx: &mut TestAppContext) {
     desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
     desk.refuse(&settle);
     assert_eq!(desk.says(), (false, true));
+}
+
+// Two shortcuts can come before the window is drawn between them, or a click may
+// have been on its way: the user has not seen the thread that took the place.
+#[test]
+fn what_was_pressed_for_a_thread_that_gave_way_is_not_done_to_the_next() {
+    run("leaving::given_way_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn given_way_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.update(|this, _, cx| {
+        this.select(Some(id("b")), cx);
+        this.ask_of_shown(Ask::ToggleSettle, cx);
+        this.ask_of_shown(Ask::TogglePin, cx);
+    });
+    assert!(desk.sent().is_empty());
+    // It is drawn now.
+    let settle = press_settle(&mut desk);
+    assert!(matches!(settle, Command::ThreadSettle { thread_id, .. } if thread_id == id("b")));
 }
 
 // Nobody could read the footer then.

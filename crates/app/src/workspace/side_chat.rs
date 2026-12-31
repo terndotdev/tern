@@ -228,7 +228,7 @@ impl side_chat_view::Host for Workspace {
     }
 
     /// Deletes the side chat `side`. Its tab closes once the server deleted it
-    /// ([`Workspace::command_taken`]), and stays when it did not.
+    /// ([`Effect::ThreadDeleted`](crate::state::Effect)), and stays when it did not.
     fn delete_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
         self.send(
             command::delete_thread(side.clone()),
