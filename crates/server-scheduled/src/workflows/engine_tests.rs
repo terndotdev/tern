@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::tz::TimeZone;
 use serde_json::json;
+use tern_protocol::server::DEFAULT_WORKFLOW_AGENT_LIMIT;
 use tern_server_store::db::Database;
 
 use super::*;
@@ -286,7 +287,14 @@ fn life<T>(
     clock: &Arc<TestClock>,
     body: impl AsyncFnOnce(Arc<Engine>) -> T,
 ) -> T {
-    limited_life(dir, versions, fake, clock, pools::AGENT_LIMIT, body)
+    limited_life(
+        dir,
+        versions,
+        fake,
+        clock,
+        DEFAULT_WORKFLOW_AGENT_LIMIT,
+        body,
+    )
 }
 
 /// A [`life`] in which `agent_limit` agent steps work at once.
@@ -306,13 +314,13 @@ fn limited_life<T>(
         Arc::new(Database::open(dir).unwrap()),
         clock.clone() as Arc<dyn Clock>,
     );
-    let engine = Engine::with_agent_limit(
+    let engine = Engine::new(
         store,
         templates(versions).with_definitions(dir.join("workflows")),
         fake.clone() as Arc<dyn Executor>,
-        agent_limit,
     );
     let result = runtime.block_on(async {
+        engine.set_agent_limit(agent_limit);
         // Enable directly so the startup sweep below is the only one running.
         engine.enabled.send_replace(true);
         engine.sweep().await.unwrap();

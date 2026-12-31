@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tern_protocol::server::{PreventSleep, WorkflowAutonomy};
+use tern_protocol::server::{DEFAULT_WORKFLOW_AGENT_LIMIT, PreventSleep, WorkflowAutonomy};
 use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
@@ -34,6 +34,7 @@ mod shadows;
 pub use shadows::CodexShadowHome;
 mod source_control;
 mod usage_prices;
+pub mod workflow_agent_limit;
 pub mod workflow_autonomy;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
@@ -65,6 +66,7 @@ const APPLIED: &[&str] = &[
     "defaultThreadEnvMode",
     new_thread_defaults::ENFORCE_FOR_AGENTS,
     workflow_autonomy::SETTING,
+    workflow_agent_limit::SETTING,
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -184,6 +186,11 @@ impl Settings {
             workflow_autonomy::SETTING.to_owned(),
             json!(WorkflowAutonomy::default()),
         );
+        // Also tern's own. Its presence tells clients that the number can be set here.
+        defaults.insert(
+            workflow_agent_limit::SETTING.to_owned(),
+            json!(DEFAULT_WORKFLOW_AGENT_LIMIT),
+        );
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let mut file = read(&path);
         let settings = Arc::new(Self {
@@ -296,6 +303,7 @@ impl Settings {
         }
         // What the file says of it means nothing.
         settings[workflow_autonomy::SETTING] = json!(WorkflowAutonomy::default());
+        settings[workflow_agent_limit::SETTING] = json!(workflow_agent_limit::of(&settings));
         idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
         usage_prices::normalize(&mut settings);
@@ -472,6 +480,10 @@ impl Settings {
             let mode: PreventSleep = serde_json::from_value(value.clone())
                 .map_err(|_| invalid("preventSleep must be off, pluggedIn or always"))?;
             self.set(&mut file, "preventSleep", json!(mode));
+        }
+        if let Some(limit) = patch.get(workflow_agent_limit::SETTING) {
+            let limit = workflow_agent_limit::checked(limit).map_err(|cause| invalid(&cause))?;
+            self.set(&mut file, workflow_agent_limit::SETTING, json!(limit));
         }
         if let Some(enabled) = patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());

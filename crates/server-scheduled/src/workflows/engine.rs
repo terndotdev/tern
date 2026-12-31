@@ -16,7 +16,8 @@
 //!   for a person at once. The steps beside it finish and keep their outputs, and the resume runs
 //!   only what did not complete.
 //! - A step whose [`pools`] are full waits in line and lets go of the run, which goes on once the
-//!   step is given its place. By default two agent steps work at once ([`pools::AGENT_LIMIT`]).
+//!   step is given its place. How many agent steps work at once is the user's setting
+//!   ([`Engine::set_agent_limit`]).
 //! - An ask step opens its question and lets go of the run, which waits until a person answers
 //!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
 //!   on from it however many restarts come between. Branches beside it go on meanwhile.
@@ -527,8 +528,6 @@ pub struct Engine {
     store: Arc<WorkflowStore>,
     templates: Templates,
     executor: Arc<dyn Executor>,
-    /// How many agent steps work at once.
-    agent_limit: u32,
     enabled: watch::Sender<bool>,
     /// What the user lets workflows do by themselves ([`super::autonomy`]).
     pub(super) autonomy: watch::Sender<WorkflowAutonomy>,
@@ -546,22 +545,10 @@ impl Engine {
         templates: Templates,
         executor: Arc<dyn Executor>,
     ) -> Arc<Self> {
-        Self::with_agent_limit(store, templates, executor, pools::AGENT_LIMIT)
-    }
-
-    /// An engine that lets `agent_limit` agent steps, at least one, work at once across all its
-    /// runs.
-    pub fn with_agent_limit(
-        store: Arc<WorkflowStore>,
-        templates: Templates,
-        executor: Arc<dyn Executor>,
-        agent_limit: u32,
-    ) -> Arc<Self> {
         Arc::new(Self {
             store,
             templates,
             executor,
-            agent_limit,
             enabled: watch::Sender::new(false),
             autonomy: watch::Sender::default(),
             drives: Mutex::default(),
@@ -618,6 +605,21 @@ impl Engine {
         if enabled && !was {
             let engine = self.clone();
             tokio::spawn(async move { engine.sweep_logged().await });
+        }
+    }
+
+    /// How many agent steps work at once across all runs.
+    pub fn agent_limit(&self) -> u32 {
+        self.store.agent_limit()
+    }
+
+    /// Lets `limit` agent steps work at once across all runs from now on. Raised, the steps in line
+    /// for a place start, in the order they asked. Lowered, those at work finish, and none starts
+    /// until there is room.
+    pub fn set_agent_limit(self: &Arc<Self>, limit: u32) {
+        if self.store.set_agent_limit(limit) < limit {
+            let engine = self.clone();
+            tokio::spawn(async move { engine.hand_out(Vec::new()).await });
         }
     }
 
@@ -1157,7 +1159,7 @@ impl Engine {
                 step,
                 &run.summary.workflow,
                 plan.agent_limit,
-                self.agent_limit,
+                self.agent_limit(),
             ),
             agent: Planned::of(plan, step, &run.input, outputs),
             call: StepCall {

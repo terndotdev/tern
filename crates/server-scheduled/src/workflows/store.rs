@@ -17,12 +17,14 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
+use tern_protocol::server::DEFAULT_WORKFLOW_AGENT_LIMIT;
 use tokio::sync::watch;
 
 use super::definitions::{self, Kept};
@@ -868,6 +870,8 @@ pub struct WorkflowStore {
     clock: Arc<dyn Clock>,
     /// The revision this process last wrote.
     changes: watch::Sender<u64>,
+    /// How many agent steps work at once ([`super::pools`]).
+    pub(super) agent_limit: AtomicU32,
 }
 
 impl WorkflowStore {
@@ -881,6 +885,7 @@ impl WorkflowStore {
             db,
             clock,
             changes: watch::Sender::new(0),
+            agent_limit: AtomicU32::new(DEFAULT_WORKFLOW_AGENT_LIMIT),
         })
     }
 

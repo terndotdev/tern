@@ -25,6 +25,17 @@ A start names the workflow as `custom/<name>` with an approved version, so a def
 
 A person can also pin a run, rename it, and delete it once it has ended, in the app only: the tools an agent has do none of that ([Pinned, renamed and deleted runs](server-orchestration.md#pinned-renamed-and-deleted-runs)). Deleting a run leaves its definition as it is.
 
+## How many agents work at once
+
+Across all runs, a server lets as many agent steps work at once as the user set in Settings → Workflows, from 1 to 20 (#1752). The others wait in line, each run in the order it asked. The server keeps the number as `workflowAgentLimit` in `userdata/settings.json`, 2 while nobody set it, and every client shows and changes the same one.
+
+- **A change holds from the next place given out**, without a restart, also for the steps in line. Raised, they start up to the new number. Lowered, agents at work finish their step, and none starts until there is room.
+- **Other limits stay.** A definition's own limit of agents, a step's `max` and a pool a plan names apply under it as they did. Threads the user starts and scheduled tasks do not count.
+- **A number that cannot be read** or is outside the range counts as 2, so a damaged file does not stop workflows. A change to one is refused, saying the range.
+- **Who may change it:** a connection with `settings:write`, as for any setting that lets nothing reach others.
+
+The places are in `crates/server-scheduled/src/workflows/pools.rs`.
+
 ## Publishing
 
 One operation sends something where others see it: `pull-request.create`. Its definition cannot make it do so by itself, however it is written.

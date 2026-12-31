@@ -1,25 +1,44 @@
 //! The settings about a server's workflows: the switch that turns them on, in
-//! the Labs section, and how far those that publish something go without a
-//! person, in a section of their own that is there while they are on. They are
-//! the server's settings, so they stay unknown until the server sends them, and
-//! show a change once the server confirms it.
+//! the Labs section, and in a section of their own that is there while they are
+//! on, how many agents work at once and how far those that publish something go
+//! without a person. They are the server's settings, so they stay unknown until
+//! the server sends them, and show a change once the server confirms it.
+
+use std::rc::Rc;
 
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::server::{
-    ConfirmPublishing, ServerSettings, SettingsPatch, WorkflowAutonomyPatch,
+    ConfirmPublishing, ServerSettings, SettingsPatch, WORKFLOW_AGENT_LIMITS, WorkflowAutonomyPatch,
 };
+use tern_scheduled::workflows::Failure;
 use tern_ui::look;
+use tern_ui::number_setting::NumberSetting;
 
 use super::text::{Text, t};
 
 /// What changes the server's settings.
 pub type Save = fn(SettingsPatch, &mut App);
 
+/// What changes them on the server it was made for, and answers once they show
+/// the change, or why that server did not make it.
+pub type Ask = Rc<dyn Fn(SettingsPatch, &mut App) -> Task<Result<(), Failure>>>;
+
+/// The server's settings as they are, for their rows.
+pub struct Settings<'a> {
+    /// What names the server among those tern follows.
+    pub server: &'a str,
+    /// Its settings, once it sent them.
+    pub shown: Option<&'a ServerSettings>,
+    pub save: Save,
+    pub ask: Ask,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowItem {
     Enabled,
+    AgentLimit,
     AgentsStart,
     TriggersStart,
     ConfirmPublishing,
@@ -33,7 +52,8 @@ pub fn section(cx: &App) -> [&'static str; 2] {
 
 impl WorkflowItem {
     /// What their own section has, in its order.
-    pub const AUTONOMY: [Self; 3] = [
+    pub const SECTION: [Self; 4] = [
+        Self::AgentLimit,
         Self::AgentsStart,
         Self::TriggersStart,
         Self::ConfirmPublishing,
@@ -44,29 +64,42 @@ impl WorkflowItem {
         let t = t(cx);
         match self {
             Self::Enabled => [t.title, t.setting_help, t.palette_keywords],
+            Self::AgentLimit => t.setting_agent_limit,
             Self::AgentsStart => t.setting_agents_start,
             Self::TriggersStart => t.setting_triggers_start,
             Self::ConfirmPublishing => t.setting_confirm,
         }
     }
+
+    /// Whether the server that sent `settings` has this one.
+    fn known_to(self, settings: &ServerSettings) -> bool {
+        match self {
+            Self::Enabled => true,
+            Self::AgentLimit => settings.workflow_agent_limit.is_some(),
+            Self::AgentsStart | Self::TriggersStart | Self::ConfirmPublishing => {
+                settings.workflow_autonomy.is_some()
+            }
+        }
+    }
 }
 
-/// The row of `item` over the server's `settings`, which `save` changes.
-pub fn row(
-    item: WorkflowItem,
-    settings: Option<&ServerSettings>,
-    save: Save,
-    cx: &App,
-) -> AnyElement {
+/// The row of `item` over the server's `settings`.
+pub fn row(item: WorkflowItem, settings: Settings, cx: &App) -> AnyElement {
     let text = t(cx);
     let [label, help, _] = item.texts(cx);
-    let autonomy = settings.map(|settings| settings.workflow_autonomy);
-    let help = match (item, autonomy) {
-        (_, None) => text.setting_unknown,
-        (WorkflowItem::Enabled, _) | (_, Some(Some(_))) => help,
-        (_, Some(None)) => text.setting_unsupported,
+    let Settings {
+        server,
+        shown: settings,
+        save,
+        ask,
+    } = settings;
+    let autonomy = settings.and_then(|settings| settings.workflow_autonomy);
+    let limit = settings.and_then(|settings| settings.workflow_agent_limit);
+    let help = match settings {
+        None => text.setting_unknown,
+        Some(settings) if !item.known_to(settings) => text.setting_unsupported,
+        Some(_) => help,
     };
-    let autonomy = autonomy.flatten();
     let control = match item {
         WorkflowItem::Enabled => {
             let on = settings.map(|settings| settings.workflows_enabled);
@@ -76,6 +109,31 @@ pub fn row(
             };
             switch("workflows-enabled", label, on, change, save)
         }
+        WorkflowItem::AgentLimit => match limit {
+            Some(limit) => {
+                let save = move |limit, cx: &mut App| {
+                    let change = SettingsPatch {
+                        workflow_agent_limit: Some(limit),
+                        ..SettingsPatch::default()
+                    };
+                    let answer = ask(change, cx);
+                    cx.spawn(async move |_| {
+                        let saved = answer.await;
+                        saved.map_err(|failure| text.not_saved(&failure).into())
+                    })
+                };
+                let row = NumberSetting {
+                    id: SharedString::from(format!("workflows-agent-limit-{server}")).into(),
+                    label,
+                    help,
+                    value: limit,
+                    range: WORKFLOW_AGENT_LIMITS,
+                    save: Rc::new(save),
+                };
+                return row.into_any_element();
+            }
+            None => Empty.into_any_element(),
+        },
         WorkflowItem::AgentsStart => {
             let on = autonomy.map(|autonomy| autonomy.agents_start);
             let change = |on| WorkflowAutonomyPatch {
@@ -140,4 +198,26 @@ fn confirm(current: ConfirmPublishing, text: &Text, save: Save) -> AnyElement {
         };
         save(allowing(change), cx)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tern_protocol::server::ServerSettings;
+
+    use super::WorkflowItem;
+
+    #[test]
+    fn a_setting_is_offered_only_by_a_server_that_has_it() {
+        let known = |settings| {
+            let settings: ServerSettings = serde_json::from_value(settings).unwrap();
+            WorkflowItem::SECTION.map(|item| item.known_to(&settings))
+        };
+        // The oldest has none of them, and the publishing ones came before the limit.
+        assert_eq!(known(json!({})), [false; 4]);
+        let publishing = json!({ "workflowAutonomy": {} });
+        assert_eq!(known(publishing), [false, true, true, true]);
+        let limit = json!({ "workflowAutonomy": {}, "workflowAgentLimit": 2 });
+        assert_eq!(known(limit), [true; 4]);
+    }
 }

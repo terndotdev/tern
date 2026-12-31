@@ -2808,6 +2808,7 @@ type server::ServerSettings (read) = {
   enableAgentMacAppAccess?: bool
   workflowsEnabled?: bool
   workflowAutonomy?: server::WorkflowAutonomy | null (read by `setting`)
+  workflowAgentLimit?: u32 | null (read by `setting`)
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2830,6 +2831,7 @@ type server::SettingsPatch (written) = {
   enableAgentMacAppAccess?: bool
   workflowsEnabled?: bool
   workflowAutonomy?: server::WorkflowAutonomyPatch
+  workflowAgentLimit?: u32
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>

@@ -95,7 +95,7 @@ A step with `forEach` beside its `agent` has one agent work on each item of a li
 ```
 
 - The list has a `maxItems` of at most 20, so whoever approves the definition knows how many agents it can start. Once it is there, the run has the steps `worker-1`, `worker-2` and so on, one for each item in its order. No other step or worktree can have such a name.
-- `max` is how many work at once, up to 20. The server lets two agents work at once in all, so a higher `max` waits for that.
+- `max` is how many work at once, up to 20. Across all workflows, no more agents work at once than the user set in Settings → Workflows, from 1 to 20 and 2 unless they changed it. The others wait in line, whatever `max` says.
 - Each agent is told its item by a quote from `{ "item": true }`, or from a `field` of it. At least one quote has to be.
 - `"worktree": "own"` gives each a worktree to itself. They work side by side, so no other name is taken here. Without it they share the project's folder, which is for agents that only read.
 - `next` is the one step that waits for all of them. A list with nothing in it goes straight there. `minItems` keeps that from happening.

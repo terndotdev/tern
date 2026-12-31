@@ -12,6 +12,9 @@
 //! - Each pool is first in, first out by when a step asked, and the first step without room holds
 //!   back everyone behind it. The smallest limit of the steps inside applies, so one that takes a
 //!   pool as a lock has it to itself.
+//! - The user sets how many agents work at once ([`WorkflowStore::set_agent_limit`]). That limit
+//!   counts as it is when a place is given out, whatever it was when a step asked, so a change
+//!   holds for the steps in line too. Lowered, it takes no place back.
 //! - A paused run is passed over, and keeps its turn. So does a step that failed: it gives its
 //!   places back, and once its run is resumed it takes them again ahead of whoever asked later.
 //!
@@ -20,6 +23,7 @@
 //! right the next time one looks.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 
 use rusqlite::{Row, Transaction, params};
 
@@ -28,11 +32,8 @@ use super::plan::{PlanStep, Pool};
 use super::store::{StoreError, WorkflowStore, count, live, queue_step, say_doing, start_step};
 use super::{QueuePosition, RunStatus, StepKind};
 
-/// How many workflow agent steps work at once on a server. Scheduled tasks have a limit of their
-/// own.
-pub const AGENT_LIMIT: u32 = 2;
-
-/// The pool of the server's places for agents. A plan cannot name a pool like it.
+/// The pool of the server's places for agents. A plan cannot name a pool like it. The size kept
+/// with its places is what the limit was when their steps asked, and limits nothing.
 const AGENTS: &str = "@agents";
 
 /// The pools the step takes a place in, in the order it asks for them.
@@ -157,11 +158,17 @@ struct Place {
     waits: bool,
 }
 
-fn read_place(row: &Row<'_>) -> rusqlite::Result<Place> {
+/// `agent_limit` is how many places for agents the server has now.
+fn read_place(row: &Row<'_>, agent_limit: u32) -> rusqlite::Result<Place> {
+    let pool: String = row.get(1)?;
+    let limit = match pool.as_str() {
+        AGENTS => agent_limit,
+        _ => count(row, 2)?,
+    };
     Ok(Place {
         seq: row.get(0)?,
-        pool: row.get(1)?,
-        limit: count(row, 2)?,
+        pool,
+        limit,
         run_id: row.get(3)?,
         step: row.get(4)?,
         held: row.get(5)?,
@@ -170,8 +177,8 @@ fn read_place(row: &Row<'_>) -> rusqlite::Result<Place> {
 }
 
 /// Gives out the free places of every pool, each to the first in line, and returns the steps given
-/// one.
-fn give(transaction: &Transaction<'_>) -> Result<Vec<Given>, StoreError> {
+/// one. The server has `agent_limit` places for agents.
+fn give(transaction: &Transaction<'_>, agent_limit: u32) -> Result<Vec<Given>, StoreError> {
     settle(transaction)?;
     let places: Vec<Place> = transaction
         .prepare_cached(
@@ -182,7 +189,7 @@ fn give(transaction: &Transaction<'_>) -> Result<Vec<Given>, StoreError> {
              JOIN workflow_steps s ON s.run_id = p.run_id AND p.name = s.name || '/' || p.pool \
              ORDER BY p.seq",
         )?
-        .query_map([], read_place)?
+        .query_map([], |row| read_place(row, agent_limit))?
         .collect::<rusqlite::Result<_>>()?;
     // How many places of each pool are taken, and the smallest limit of the steps that hold them.
     let mut taken: HashMap<&str, (u32, u32)> = HashMap::new();
@@ -252,6 +259,19 @@ pub(super) fn positions(
 }
 
 impl WorkflowStore {
+    /// How many agent steps work at once across all runs. Places are given out by it in the
+    /// transaction that reads it, so the one that follows a change sees whoever was put in line
+    /// before it.
+    pub(super) fn agent_limit(&self) -> u32 {
+        self.agent_limit.load(Ordering::SeqCst)
+    }
+
+    /// Changes that number, and returns what it was. The places it adds are given out next
+    /// ([`places_given`](Self::places_given)).
+    pub(super) fn set_agent_limit(&self, limit: u32) -> u32 {
+        self.agent_limit.swap(limit, Ordering::SeqCst)
+    }
+
     /// Takes the step's places and starts its next attempt, in one transaction, or puts it in line
     /// for the first place it lacks. A step that is `lost`, running when the server stopped, takes
     /// its places back and starts no attempt. The agents the run's steps were given are read in
@@ -277,7 +297,7 @@ impl WorkflowStore {
                 queue_step(transaction, run_id, step, kind, &at)?;
             }
             ask(transaction, run_id, step, pools)?;
-            let mut given = give(transaction)?;
+            let mut given = give(transaction, self.agent_limit())?;
             given.retain(|(run, name)| run != run_id || name != step);
             let waits = positions(transaction, run_id)?.contains_key(step);
             let begun = if waits {
@@ -311,7 +331,7 @@ impl WorkflowStore {
                     )?
                     .execute([run_id])?;
             }
-            give(transaction)
+            give(transaction, self.agent_limit())
         })
     }
 }

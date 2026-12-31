@@ -90,6 +90,19 @@ async fn start(engine: &Arc<Engine>, workflow: &str, key: &str, step: &str) -> S
     id
 }
 
+/// Waits until agents were asked for `count` attempts at `step`. A step runs before its agent is
+/// asked, so without this two that start together can take each other's gate, or end before they
+/// were at work together.
+async fn until_called(fake: &Fake, step: &str, count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.called(step) < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 /// Where the run's step stands in line, once it does.
 async fn line(engine: &Engine, run: &str, step: &str) -> (String, u32) {
     until_step(engine, run, step, StepStatus::Queued).await;
@@ -180,10 +193,11 @@ fn agent_steps_go_in_the_order_they_asked_within_the_limit() {
                 .map(|_| gated(&fake, "work", done(json!("done"))))
                 .collect();
             let mut runs = Vec::new();
+            let working = usize::try_from(limit).unwrap();
             for key in ["a", "b", "c", "d"] {
                 runs.push(start(&engine, "solo", key, "work").await);
+                until_called(&fake, "work", runs.len().min(working)).await;
             }
-            let working = usize::try_from(limit).unwrap();
             for run in &runs[..working] {
                 until_step(&engine, run, "work", StepStatus::Running).await;
             }
@@ -200,6 +214,7 @@ fn agent_steps_go_in_the_order_they_asked_within_the_limit() {
                 until_step(&engine, &runs[at], "work", StepStatus::Completed).await;
                 if let Some(next) = runs.get(at + working) {
                     until_step(&engine, next, "work", StepStatus::Running).await;
+                    until_called(&fake, "work", at + working + 1).await;
                 }
             }
             engine.idle().await;
@@ -207,6 +222,137 @@ fn agent_steps_go_in_the_order_they_asked_within_the_limit() {
             assert_eq!(fake.most_agents(), working);
         });
     }
+}
+
+#[test]
+fn a_raised_limit_starts_the_steps_in_line_in_their_order_while_earlier_ones_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    limited_life(dir.path(), &[1], &fake, &clock, 1, async |engine| {
+        let gates: Vec<_> = (0..5)
+            .map(|_| gated(&fake, "work", done(json!("done"))))
+            .collect();
+        let mut runs = Vec::new();
+        for key in ["working", "paused", "second", "third", "last"] {
+            runs.push(start(&engine, "solo", key, "work").await);
+        }
+        let [working, paused, second, third, last] = runs.try_into().unwrap();
+        until_step(&engine, &working, "work", StepStatus::Running).await;
+        assert!(engine.pause(&paused).await.unwrap());
+        assert_eq!(line(&engine, &last, "work").await, agents(2));
+
+        // Every step here asked while one agent could work, the one at work too.
+        engine.set_agent_limit(3);
+        for run in [&second, &third] {
+            until_step(&engine, run, "work", StepStatus::Running).await;
+        }
+        until_called(&fake, "work", 3).await;
+        assert_eq!(line(&engine, &last, "work").await, agents(0));
+        // Passed over, the paused run kept its turn.
+        assert!(engine.resume(&paused).await.unwrap());
+        assert_eq!(line(&engine, &paused, "work").await, agents(0));
+        assert_eq!(line(&engine, &last, "work").await, agents(1));
+        gates.iter().for_each(|gate| gate.notify_one());
+        engine.idle().await;
+        for run in [&working, &paused, &second, &third, &last] {
+            assert_eq!(summary(&engine, run).await.status, RunStatus::Completed);
+        }
+        assert_eq!(fake.most_agents(), 3);
+    });
+}
+
+#[test]
+fn a_lowered_limit_stops_nothing_and_starts_nothing_until_there_is_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    limited_life(dir.path(), &[1], &fake, &clock, 3, async |engine| {
+        let gates: Vec<_> = (0..4)
+            .map(|_| gated(&fake, "work", done(json!("done"))))
+            .collect();
+        let mut runs = Vec::new();
+        for key in ["a", "b", "c", "queued"] {
+            runs.push(start(&engine, "solo", key, "work").await);
+            until_called(&fake, "work", runs.len().min(3)).await;
+        }
+        let queued = runs.pop().unwrap();
+        engine.set_agent_limit(1);
+        for run in &runs {
+            until_step(&engine, run, "work", StepStatus::Running).await;
+        }
+        for (gate, run) in gates.iter().zip(&runs) {
+            engine.sweep().await.unwrap();
+            assert_eq!(line(&engine, &queued, "work").await, agents(0));
+            gate.notify_one();
+            until_step(&engine, run, "work", StepStatus::Completed).await;
+        }
+        until_step(&engine, &queued, "work", StepStatus::Running).await;
+        gates[3].notify_one();
+        engine.idle().await;
+        for run in runs.iter().chain([&queued]) {
+            assert_eq!(summary(&engine, run).await.status, RunStatus::Completed);
+        }
+    });
+}
+
+#[test]
+fn a_raised_limit_leaves_the_limits_of_a_template_and_a_named_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    limited_life(dir.path(), &[1], &fake, &clock, 1, async |engine| {
+        let left = gated(&fake, "left", done(json!("done")));
+        let narrow = start(&engine, "narrow", "narrow", "right").await;
+        until_step(&engine, &narrow, "left", StepStatus::Running).await;
+        let build = gated(&fake, "build", done(json!("built")));
+        let first = start(&engine, "locked", "first", "build").await;
+        // Behind the other branch, which waits for its template first.
+        assert_eq!(line(&engine, &first, "build").await, agents(1));
+        let second = start(&engine, "locked", "second", "build").await;
+
+        engine.set_agent_limit(20);
+        until_step(&engine, &first, "build", StepStatus::Running).await;
+        engine.sweep().await.unwrap();
+        for (run, step, pool) in [
+            (&narrow, "right", "@agents:narrow"),
+            (&second, "build", "builds"),
+        ] {
+            assert_eq!(line(&engine, run, step).await, (pool.to_owned(), 0));
+        }
+        left.notify_one();
+        build.notify_one();
+        engine.idle().await;
+        assert_eq!(fake.order("build"), [first, second]);
+    });
+}
+
+#[test]
+fn a_restart_with_another_limit_goes_by_it_for_the_steps_already_in_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    fake.script("work", Script::Hang);
+    let runs = limited_life(dir.path(), &[1], &fake, &clock, 1, async |engine| {
+        let mut runs = Vec::new();
+        for key in ["a", "b", "c"] {
+            runs.push(start(&engine, "solo", key, "work").await);
+        }
+        assert_eq!(line(&engine, &runs[2], "work").await, agents(1));
+        runs
+    });
+
+    *fake.recovery.lock().unwrap() = Some(Recovery::NotStarted);
+    let gates: Vec<_> = (0..3)
+        .map(|_| gated(&fake, "work", done(json!("done"))))
+        .collect();
+    limited_life(dir.path(), &[1], &fake, &clock, 2, async |engine| {
+        for run in &runs[..2] {
+            until_step(&engine, run, "work", StepStatus::Running).await;
+        }
+        assert_eq!(line(&engine, &runs[2], "work").await, agents(0));
+        gates.iter().for_each(|gate| gate.notify_one());
+        engine.idle().await;
+        for run in &runs {
+            assert_eq!(summary(&engine, run).await.status, RunStatus::Completed);
+        }
+    });
 }
 
 #[test]

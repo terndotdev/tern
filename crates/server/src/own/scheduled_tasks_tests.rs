@@ -388,6 +388,26 @@ async fn the_workflow_runner_starts_beside_the_tasks_and_follows_its_setting() {
     workflows_turn(own, true).await;
 }
 
+#[tokio::test]
+async fn the_workflow_runner_has_as_many_agents_at_work_as_the_settings_say() {
+    let fixture = fixture().await;
+    let own = &fixture.own;
+    // Set before the runner starts, as when a server starts again.
+    let patch = json!({ "patch": { "workflowAgentLimit": 5 } });
+    own.settings.update(&patch).await.unwrap();
+    own.run_scheduled_tasks();
+    assert_eq!(own.workflows.agent_limit(), 5);
+    let patch = json!({ "patch": { "workflowAgentLimit": 3 } });
+    own.settings.update(&patch).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while own.workflows.agent_limit() != 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the workflow runner did not take the new limit");
+}
+
 /// Only a question, so a run waits for a person as soon as it starts.
 fn approval(_: &Value) -> Result<Plan, String> {
     let end = |ending| Target::End(End::new(ending));

@@ -143,6 +143,7 @@ mod providers;
 mod pull_requests;
 mod right_panel;
 mod scheduled;
+pub(crate) mod server_settings;
 mod settings;
 mod side_chat;
 mod sidebar;
