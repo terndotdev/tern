@@ -179,6 +179,7 @@ impl RenderOnce for NumberSetting {
             range,
             save,
         } = self;
+        let width = width(*range.end());
         let field = window.use_keyed_state(id, cx, |window, cx| {
             Field::new(value, range, save, window, cx)
         });
@@ -197,7 +198,7 @@ impl RenderOnce for NumberSetting {
                     .child(not_saved_because(&reason, cx))
             }));
         let control = div()
-            .w(px(WIDTH))
+            .w(width)
             .capture_action(|_: &Paste, _, cx| {
                 let pasted = cx.read_from_clipboard().and_then(|item| item.text());
                 if pasted.is_some_and(|text| joins_lines(&text)) {
@@ -233,5 +234,10 @@ fn joins_lines(text: &str) -> bool {
         .contains(['\r', '\n', '\t'])
 }
 
-/// Upstream's for a number, whose field is as wide without buttons.
-const WIDTH: f32 = 96.;
+/// How wide the field is for numbers up to `most`: 56px for three digits, with
+/// room beside them, and as much more as each further digit takes. In rems, as
+/// the digits grow with the text size.
+fn width(most: u32) -> Rems {
+    let digits = most.max(1).ilog10() + 1;
+    rems(3.5 + 0.5625 * digits.saturating_sub(3) as f32)
+}

@@ -9,10 +9,10 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, IntoElement,
     Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-    div, point, px, size,
+    div, point, px, rems, size,
 };
 
-use super::{NumberSetting, WIDTH};
+use super::{NumberSetting, width};
 use crate::look;
 
 /// How long the page takes to save a number.
@@ -88,7 +88,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 /// Presses the field, at the right end of the row.
 fn press(cx: &mut VisualTestContext) {
-    let field = point(px(600. - WIDTH / 2.), px(look::SETTING_ROW_HEIGHT / 2.));
+    let field = point(px(580.), px(look::SETTING_ROW_HEIGHT / 2.));
     cx.simulate_click(field, Modifiers::none());
     draw(cx);
 }
@@ -319,4 +319,13 @@ fn a_step_is_saved_though_its_row_goes_away_before_the_last_one_is(cx: &mut Test
     saved(cx);
     saved(cx);
     assert_eq!(page.read_with(cx, |page, _| page.value), 4);
+}
+
+#[test]
+fn the_field_is_as_wide_as_its_longest_number_needs() {
+    for short in [0, 9, 20, 999] {
+        assert_eq!(width(short), rems(3.5), "{short}");
+    }
+    let wider = [1_000, 10_000, u32::MAX].map(|most| width(most).0);
+    assert!(rems(3.5).0 < wider[0] && wider.is_sorted_by(|a, b| a < b));
 }
