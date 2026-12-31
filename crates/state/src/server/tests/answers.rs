@@ -518,3 +518,32 @@ fn a_suggested_answer_stays_as_its_thread_came_again_unless_something_was_typed(
         assert_eq!(shown.draft.unwrap().custom.as_deref(), Some(custom));
     }
 }
+
+#[test]
+fn an_option_stays_picked_as_its_thread_came_again_also_where_an_answer_is_suggested() {
+    let (mut window, server) = window_of_two();
+    let mut asked = questions("request", &["first"]);
+    let mut waiting = asked.questions[0].clone();
+    waiting.questions[0].initial_answer = Some("As it is".into());
+    asked.questions = Arc::from([waiting]);
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked.clone());
+    let pick = AnswerAsk::Pick {
+        question: key("request", 0),
+        value: "yes".into(),
+    };
+    window.answers(Pane::Main, pick);
+    let given = |window: &Window| window.talk_shown(Pane::Main).question.unwrap().draft;
+    let before = given(&window);
+    let link = Link::Connecting;
+    window.take(Input::Linked { server, link });
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked);
+    let holds = AnswerAsk::Holds {
+        question: key("request", 0),
+        text: String::new(),
+    };
+    window.answers(Pane::Main, holds);
+    assert_eq!(given(&window), before);
+    assert_eq!(before.unwrap().selected, ["yes"]);
+}

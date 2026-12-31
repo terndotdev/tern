@@ -308,10 +308,12 @@ impl Answers {
             AnswerAsk::Holds { question, text } => {
                 let active = self.shows(facts, &question)?;
                 let typed = self.questions.draft(&active);
-                let typed = typed.and_then(|draft| draft.custom.as_ref());
+                let typed = typed.and_then(|draft| draft.custom.as_deref());
+                // To type what is typed already can take away an option that was picked.
+                let is_known = typed.unwrap_or_default() == text;
                 // The answer that a question suggests is not in the composer.
-                let is_suggested = typed == active.question.initial_answer.as_ref();
-                if !(text.is_empty() && is_suggested) {
+                let is_suggested = typed == active.question.initial_answer.as_deref();
+                if !is_known && !(text.is_empty() && is_suggested) {
                     self.questions.type_answer(&pending, &text);
                 }
             }
