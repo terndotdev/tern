@@ -10,7 +10,7 @@ use tern_providers::claude_auto_switch::{Run, Why};
 use tern_providers::provider_settings::{self, Service};
 
 use super::super::{Out, State};
-use super::{AccountEffect, AccountRequest, AddingStep, Save, ask, log, tell};
+use super::{AccountEffect, AccountRequest, Save, ask, log, tell};
 
 /// What the window does to the list, and to the folders.
 #[derive(Debug)]
@@ -116,7 +116,7 @@ impl State {
     }
 
     /// Does `step` once no other is under way.
-    fn step_when_free(&mut self, step: Waiting, out: &mut Out) {
+    pub(super) fn step_when_free(&mut self, step: Waiting, out: &mut Out) {
         self.window.claude_mut().waiting.push_back(step);
         self.next_step(out);
     }
@@ -171,13 +171,13 @@ impl State {
 
     fn follow_step(&mut self, then: Then, stepped: Stepped, time: Timestamp, out: &mut Out) {
         match (then, stepped) {
-            (Then::SignIn, Stepped::Made(folder)) => {
-                tell(AccountEffect::FolderMade(Some(folder)), out);
-            }
+            (Then::SignIn, Stepped::Made(folder)) => self.folder_made(folder, time, out),
             (Then::Keep, Stepped::Kept(account)) => {
-                let name = self.window.claude().name(&account);
-                log(format!("added {name}"), out);
-                tell(AccountEffect::Added { kept: true }, out);
+                let claude = self.window.claude_mut();
+                if let Some(adding) = &mut claude.adding {
+                    adding.kept();
+                }
+                log(format!("added {}", claude.name(&account)), out);
                 tell(AccountEffect::LimitsMayCount, out);
             }
             (Then::Settle, Stepped::Kept(_) | Stepped::Done) => {
@@ -213,11 +213,11 @@ impl State {
         match then {
             Then::SignIn => {
                 log(format!("making an account folder failed: {error:?}"), out);
-                tell(AccountEffect::FolderMade(None), out);
+                claude.adding = None;
             }
             Then::Keep => {
                 log(format!("keeping an added account failed: {error:?}"), out);
-                tell(AccountEffect::Added { kept: false }, out);
+                claude.adding = None;
                 tell(AccountEffect::LimitsMayCount, out);
             }
             Then::Settle => {}
@@ -228,20 +228,9 @@ impl State {
         claude.error = Some(error);
     }
 
-    pub(super) fn step_for_adding(&mut self, step: AddingStep, out: &mut Out) {
-        match step {
-            AddingStep::MakeFolder => {
-                let default_home = self.window.claude().homes().default_dir();
-                self.start_step(AccountStep::MakeFolder { default_home }, Then::SignIn, out);
-            }
-            AddingStep::Keep(folder) => {
-                let binary = self.claude_binary();
-                self.step_when_free(Waiting::Keep { folder, binary }, out);
-            }
-            AddingStep::Settle { folder, binary } => {
-                self.step_when_free(Waiting::Settle { folder, binary }, out);
-            }
-        }
+    pub(super) fn make_folder(&mut self, out: &mut Out) {
+        let default_home = self.window.claude().homes().default_dir();
+        self.start_step(AccountStep::MakeFolder { default_home }, Then::SignIn, out);
     }
 
     /// Switches Claude to the account `to`, and resumes `resume` once the servers run it

@@ -20,10 +20,14 @@ use tern_core::panel::PanelTab;
 use tern_panel_view::docks;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::terminal::AttachEvent;
+use tern_providers::claude_add::TERMINAL_THREAD;
+use tern_providers::provider_settings::Service;
 use tern_terminal::Sessions;
 
 use super::*;
-use crate::state::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
+use crate::state::{
+    AccountChange, Refocus, SetupTerminalId, TerminalAct, TerminalAsk, TerminalChange, TerminalId,
+};
 use tern_terminal_view::surfaces::{
     self, Asks, CloseInDrawer, Drawer, HideDrawer, PanelTerminal, Select, Side, StartInDrawer,
     StartInPanel, ToDrawer, ToPanel,
@@ -354,6 +358,51 @@ impl Workspace {
         }
     }
 
+    /// Keeps a view for each of these terminals, in which an agent is set up, and for no
+    /// others.
+    pub(super) fn keep_setup_terminals(
+        &mut self,
+        open: Vec<SetupTerminalId>,
+        cx: &mut Context<Self>,
+    ) {
+        for id in self.stage.terminals.setup.keep(open) {
+            let Some(terminal) = self.state.setup_terminal(id) else {
+                continue;
+            };
+            let Some(run) = self.run(&terminal.server) else {
+                continue;
+            };
+            let thread = ThreadId(TERMINAL_THREAD.to_owned());
+            let (name, folder) = (terminal.name.clone(), terminal.folder.clone());
+            let command = format!("{}\r", terminal.command);
+            let backend = run.backend.clone();
+            let view = cx.new(|cx| {
+                TerminalView::new(thread, name, folder, None, backend, cx)
+                    .run_for_provider(Service::Claude.default_instance().to_owned(), command)
+            });
+            let events = cx.subscribe(&view, move |this, _, event, cx| match event {
+                TerminalEvent::Exited => {
+                    let ended = AccountChange::TerminalEnded(id);
+                    this.take(accounts::input(ended), cx);
+                }
+                TerminalEvent::CommandRunning(_) => {}
+            });
+            self.stage.terminals.setup.insert(id, view, events);
+        }
+    }
+
+    /// The view that takes the stream of the terminal `name` of `thread` on `from`, if an
+    /// agent is set up in it.
+    fn setup_terminal_view(
+        &self,
+        from: &ServerKey,
+        thread: &ThreadId,
+        name: &str,
+    ) -> Option<Entity<TerminalView>> {
+        let id = self.state.setup_terminal_named(from, thread, name)?;
+        self.stage.terminals.setup.view(id).cloned()
+    }
+
     /// The shell of a terminal ended, on screen or not.
     fn terminal_exited(&mut self, id: TerminalId, cx: &mut Context<Self>) {
         let Some(terminal) = self.state.terminal(id) else {
@@ -385,7 +434,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(view) = self
-            .claude_add_terminal(from, &thread, &terminal)
+            .setup_terminal_view(from, &thread, &terminal)
             .or_else(|| self.claude_install_terminal(from, &thread, &terminal))
         {
             view.update(cx, |view, cx| view.receive(event, cx));
