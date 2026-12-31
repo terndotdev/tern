@@ -12,6 +12,9 @@ use tern_protocol::vcs::VcsRef;
 use super::*;
 use tern_git_view::text::t;
 
+#[cfg(test)]
+mod tests;
+
 /// The new thread's workspace and branch, with the pickers that choose them.
 pub(super) struct DraftGit {
     pub(super) draft: Draft,
