@@ -9,7 +9,8 @@ use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::ApprovalDecision;
 
 use super::super::super::{
-    AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, TalkAsk, TalkChange, ToSend,
+    AnswerAsk, AnswerStep, Carried, Compose, File, Pane, PictureId, QuestionKey, TalkAsk,
+    TalkChange, ToSend,
 };
 use super::beside::id;
 use super::talk::{came, window_of_two};
@@ -420,7 +421,7 @@ fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_come
     let stream = reconnect(&mut window, server);
     assert_eq!(window.state.pictures().len(), 1);
     let out = window.tells(stream, both());
-    let [Effect::AnswerCarried(Pane::Main, question)] = &out.effects[..] else {
+    let [Effect::AnswerCarried(Pane::Main, question, Carried::Typed)] = &out.effects[..] else {
         panic!("the composer has its answer");
     };
     assert_eq!(*question, key("request", 1));
@@ -475,7 +476,7 @@ fn an_answer_that_nobody_heard_of_can_be_given_again_if_its_question_waits_still
     let out = window.tells(stream, asked());
     assert!(matches!(
         out.effects[..],
-        [Effect::AnswerRefused(Pane::Main)]
+        [Effect::AnswerCarried(Pane::Main, _, Carried::Sent)]
     ));
     assert!(!window.talk_shown(Pane::Main).question.unwrap().responding);
     let back = window.answers(Pane::Main, AnswerAsk::BringBack { text: true });

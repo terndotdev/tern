@@ -394,3 +394,27 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     assert_eq!(answers(&mut desk), []);
 }
+
+#[test]
+fn what_was_typed_since_an_answer_was_sent_is_the_answer_as_its_question_waits_still() {
+    run("answers::typed_since_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn typed_since_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let asked = asks(&["first"]);
+    desk.hears("a", [snapshot("a", &asked)]);
+    desk.type_in(&view, "Because");
+    desk.press(&view, false);
+    assert_eq!(answers(&mut desk).len(), 1);
+    desk.reconnect();
+    desk.type_in(&view, "On second thought");
+    desk.hears("a", [snapshot("a", &asked)]);
+    assert_eq!(desk.shows(&view).0, "On second thought");
+    desk.press(&view, false);
+    let went = json!({ "first": "On second thought" });
+    assert_eq!(answers(&mut desk), [(went, vec![])]);
+}

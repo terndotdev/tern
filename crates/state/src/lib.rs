@@ -62,7 +62,7 @@ pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
-pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
+pub use answers::{AnswerAsk, Carried, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
@@ -735,10 +735,9 @@ pub enum Effect {
     /// composer holds.
     AnswerOn(Pane),
     /// This question waits still as its thread came again, so what the composer holds is its
-    /// answer ([`AnswerAsk::Holds`]).
-    AnswerCarried(Pane, QuestionKey),
-    /// The answer from this composer was refused, or nobody heard how it went and its question
-    /// waits still. It gets back what it does not have
+    /// answer ([`AnswerAsk::Holds`]), and one that was sent is back as one that was refused.
+    AnswerCarried(Pane, QuestionKey, Carried),
+    /// The answer from this composer was refused. It gets back what it does not have
     /// something else for by now ([`AnswerAsk::BringBack`]).
     AnswerRefused(Pane),
 }

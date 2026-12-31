@@ -20,7 +20,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
-use super::answers::{AnswerAsk, Carried, File, QuestionKey, ShownQuestion, To};
+use super::answers::{AnswerAsk, File, QuestionKey, ShownQuestion, To};
 use super::beside::Beside;
 use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
@@ -443,13 +443,10 @@ impl State {
             TalkChange::Told { stream, facts } => {
                 if let Some((pane, talk)) = talks.on(stream) {
                     let came = facts.loaded && !talk.facts().loaded;
-                    match talk.on_stream.hear(facts) {
-                        Some((_, Carried::Sent)) => out.effects.push(Effect::AnswerRefused(pane)),
-                        Some((question, Carried::Typed)) => {
-                            out.effects.push(Effect::AnswerCarried(pane, question));
-                        }
-                        None => {}
-                    }
+                    let carried = talk.on_stream.hear(facts);
+                    let carried =
+                        carried.map(|(question, was)| Effect::AnswerCarried(pane, question, was));
+                    out.effects.extend(carried);
                     self.look_at_edit(pane, &mut out);
                     if came {
                         self.look_for_lost(pane, &mut out);

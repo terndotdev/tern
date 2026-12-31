@@ -101,7 +101,7 @@ pub(super) struct Answers {
 
 /// What becomes of a question that waits still as its thread came again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Carried {
+pub enum Carried {
     /// The composer holds its answer, which the user may have gone on with meanwhile.
     Typed,
     /// Its answer was on its way, and nobody hears how that went any more. The composer gets
