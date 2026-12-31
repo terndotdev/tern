@@ -10,7 +10,6 @@ use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::plot::shape::{Arc, ArcData};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, IconNamed as _, Sizable, Size,
     StyledExt as _, h_flex, resolve_icon_path, v_flex,
@@ -194,7 +193,7 @@ pub fn viewer_button(
         .shadow_sm()
         .hover(move |style| style.bg(hover).text_color(hover_foreground))
         .child(Icon::new(icon).size(size))
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+        .live_tooltip(label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
