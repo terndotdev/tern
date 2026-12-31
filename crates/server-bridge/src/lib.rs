@@ -19,3 +19,8 @@ pub use process::{Bridge, BridgeError, Client, Command, Event, Options, StartErr
 fn millis(started: tokio::time::Instant) -> String {
     format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
 }
+
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+#[cfg(test)]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);

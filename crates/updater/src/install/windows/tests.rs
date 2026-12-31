@@ -95,7 +95,6 @@ fn the_new_process_confirms_its_own_version_once() {
 #[test]
 fn helper_checks_the_locked_bytes_and_handles_setup_failures() {
     use super::super::tool;
-    use std::time::Duration;
 
     let root = tempfile::tempdir().unwrap();
     let mut command = native::powershell(concat!(
@@ -107,7 +106,7 @@ fn helper_checks_the_locked_bytes_and_handles_setup_failures() {
     ))
     .unwrap();
     command.env("TERN_UPDATE_FIXTURE", root.path());
-    let output = tool::run(&mut command, Duration::from_secs(30)).unwrap();
+    let output = tool::run(&mut command, tool::PATIENCE).unwrap();
     assert!(
         output.status.success(),
         "{}",

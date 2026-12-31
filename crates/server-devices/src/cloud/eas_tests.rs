@@ -242,13 +242,10 @@ async fn release_rejects_malformed_and_unrelated_agent_replies_before_retry() {
         drop(listener.accept().await.unwrap());
     });
     assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            release(&http, &disconnected, &session)
-        )
-        .await
-        .unwrap()
-        .is_err()
+        tokio::time::timeout(crate::PATIENCE, release(&http, &disconnected, &session))
+            .await
+            .unwrap()
+            .is_err()
     );
     worker.await.unwrap();
     release(&http, &endpoint, &session).await.unwrap();

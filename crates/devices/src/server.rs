@@ -654,7 +654,7 @@ mod screenshot_tests {
         let endpoint = format!("ws://{}", socket.local_addr().unwrap());
         socket.set_nonblocking(true).unwrap();
         let served = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + crate::PATIENCE;
             let mut connection = loop {
                 match socket.accept() {
                     Ok((connection, _)) => break connection,
@@ -669,12 +669,8 @@ mod screenshot_tests {
             };
             // On Windows the accepted socket inherits the nonblocking listener mode.
             connection.set_nonblocking(false).unwrap();
-            connection
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            connection
-                .set_write_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+            connection.set_read_timeout(Some(crate::PATIENCE)).unwrap();
+            connection.set_write_timeout(Some(crate::PATIENCE)).unwrap();
             let headers: Vec<_> = BufReader::new(&mut connection)
                 .lines()
                 .map(Result::unwrap)

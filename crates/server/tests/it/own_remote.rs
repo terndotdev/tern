@@ -26,6 +26,9 @@ pub const PAGE: &str = "https://home.example.ts.net";
 pub const PHONE: &str = "203.0.113.7";
 pub const STRANGER: &str = "198.51.100.9";
 
+/// When a stranger guesses codes, on the clock the test sets.
+pub const GUESSED_AT: i64 = 1_798_675_200_000; // 2026-12-31T00:00:00Z
+
 pub struct Server {
     pub own: Arc<Own>,
     pub local: u16,
@@ -270,6 +273,7 @@ async fn guessing_codes_is_limited_and_then_refused() -> TestResult {
     let dir = tempfile::tempdir()?;
     let server = start(dir.path()).await?;
     let code = server.code(&["orchestration:read"])?;
+    server.own.remote.set_clock(|| GUESSED_AT);
     for _ in 0..5 {
         assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 401);
     }
@@ -278,7 +282,7 @@ async fn guessing_codes_is_limited_and_then_refused() -> TestResult {
     assert_eq!(status, 429, "{answer}");
     assert_eq!(answer["_tag"], "EnvironmentRateLimitedError");
     let seconds = answer["retryAfterSeconds"].as_i64().ok_or("no wait")?;
-    assert!((1..=30).contains(&seconds), "{seconds}");
+    assert_eq!(seconds, 30);
     assert!(
         head.to_lowercase()
             .contains(&format!("retry-after: {seconds}")),

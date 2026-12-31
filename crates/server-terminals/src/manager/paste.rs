@@ -17,7 +17,7 @@ use super::session::{SessionKey, SessionStatus};
 
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
 const BRACKETED_PASTE_START: &str = "\x1b[200~";
-const PASTE_IDLE_TIMEOUT: Duration = Duration::from_millis(15_000);
+pub(super) const PASTE_IDLE_TIMEOUT: Duration = Duration::from_millis(15_000);
 
 /// The split write one process is taking, shared by its writes and its idle timeout.
 pub(super) type PasteSlot = Arc<tokio::sync::Mutex<Option<ActivePaste>>>;
@@ -239,6 +239,7 @@ impl TerminalManager {
             key: writer.key.clone(),
             pty: writer.pty.clone(),
             instance_id,
+            timeout: self.paste_idle_timeout,
         };
         let setup = tokio::spawn(async move {
             initial_write.await?;
@@ -353,11 +354,13 @@ pub(super) struct IdlePaste {
     pub(super) key: SessionKey,
     pub(super) pty: Arc<PtyHandle>,
     pub(super) instance_id: u64,
+    /// How long the paste may go without a write.
+    pub(super) timeout: Duration,
 }
 
 impl IdlePaste {
     /// Closes the paste `finished` belongs to once its writer stopped: after
-    /// `PASTE_IDLE_TIMEOUT` without a write, a bracketed paste gets its closing marker and the
+    /// `timeout` without a write, a bracketed paste gets its closing marker and the
     /// slot is freed, under one guard so no End or Start can come between. It stops when the
     /// paste finishes or another takes the slot, and releases it when the process is replaced,
     /// as upstream's `activePastes.get(process) === paste` checks.
@@ -373,7 +376,7 @@ impl IdlePaste {
                     return;
                 };
                 let elapsed = paste.last_write.elapsed();
-                if elapsed >= PASTE_IDLE_TIMEOUT {
+                if elapsed >= self.timeout {
                     if paste.bracketed {
                         let _ = self
                             .pty
@@ -383,7 +386,7 @@ impl IdlePaste {
                     ActivePaste::finish(&mut guard);
                     return;
                 }
-                PASTE_IDLE_TIMEOUT - elapsed
+                self.timeout - elapsed
             };
             tokio::select! {
                 () = tokio::time::sleep(sleep_for) => {}

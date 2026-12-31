@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // Not all of `super`, whose `gpui_kit::*` has a `test` of its own.
 use gpui_kit::{
@@ -20,6 +20,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::{ABOVE, BAR, BLANK, EMPTY, LEAST, MOST, SIZE, UNDER, place_on};
 use crate::host::{Host, Opened};
+use crate::panel::tests::deadline;
 use crate::panel::{PreviewPanel, PreviewPanelEvent, idle};
 
 const APP: &str = "https://app.example/";
@@ -138,10 +139,9 @@ fn open(tab: &Tab, written: &'static str, cx: &mut VisualTestContext) -> Asked {
 fn agent_presses(tab: &Tab, cx: &mut VisualTestContext) {
     let (key, modifiers) = ("Enter".into(), Vec::new());
     let press = Action::Press { key, modifiers };
-    let deadline = Instant::now() + Duration::from_secs(5);
     let acted = tab
         .panel()
-        .update(cx, |panel, cx| panel.agent_act(press, deadline, cx));
+        .update(cx, |panel, cx| panel.agent_act(press, deadline(), cx));
     acted.detach();
     cx.run_until_parked();
 }

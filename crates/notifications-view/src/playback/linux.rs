@@ -81,7 +81,8 @@ mod tests {
         let missing = ("/nonexistent/tern-player", &[][..]);
         let success = ("/usr/bin/cat", &[][..]);
         let failed = ("/usr/bin/false", &[][..]);
-        let limit = Duration::from_secs(2);
+        // Only stops a test that hangs.
+        let limit = Duration::from_secs(60);
         assert_eq!(
             play_with(&[missing], b"clip", limit)
                 .await

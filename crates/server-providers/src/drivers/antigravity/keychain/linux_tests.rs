@@ -2,7 +2,6 @@
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time::timeout;
@@ -11,6 +10,7 @@ use zbus::zvariant::{ObjectPath, OwnedValue};
 
 use super::*;
 use crate::drivers::antigravity::{KeychainReader, lock, probe::read_local_auth};
+use crate::testing::PATIENCE;
 
 const ROOT: &str = "/org/freedesktop/secrets";
 const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
@@ -197,7 +197,7 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
     )?;
     let mut line = String::new();
     let mut stdout = BufReader::new(daemon.stdout.take().unwrap());
-    timeout(Duration::from_secs(5), stdout.read_line(&mut line)).await??;
+    timeout(PATIENCE, stdout.read_line(&mut line)).await??;
     let address: Address = line.trim().parse()?;
     let private = address.clone();
     let reader: KeychainReader = Arc::new(move || Box::pin(read_from(private.clone())));
@@ -218,7 +218,7 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
         .serve_at(ITEM, Item(state.clone()))?
         .name("org.freedesktop.secrets")?
         .build();
-    let _server = timeout(Duration::from_secs(5), server).await??;
+    let _server = timeout(PATIENCE, server).await??;
     // agy 1.6.4 with a Unified item only and no file storage.
     let auth = probe().await;
     assert!(auth.authenticated);
@@ -286,13 +286,13 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
             mode,
             ..State::default()
         };
-        let auth = timeout(Duration::from_secs(8), probe()).await?;
+        let auth = timeout(PATIENCE, probe()).await?;
         assert_eq!(lock(&state).calls, calls, "{mode:?}");
         assert_eq!(auth.email.as_deref(), Some(expected), "{mode:?}");
         assert!(!format!("{auth:?}").contains("fake-secret"));
     }
     resume.notify_one();
-    timeout(Duration::from_secs(5), daemon.kill()).await??;
+    timeout(PATIENCE, daemon.kill()).await??;
     // A headless host with no session bus.
     assert_eq!(probe().await.email.as_deref(), Some("file@example.invalid"));
     Ok(())

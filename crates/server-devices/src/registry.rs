@@ -377,7 +377,7 @@ mod tests {
         }));
         drop(guard);
         for task in calls {
-            let answer = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            let answer = tokio::time::timeout(crate::PATIENCE, task)
                 .await
                 .unwrap()
                 .unwrap();

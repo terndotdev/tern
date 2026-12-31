@@ -29,6 +29,7 @@ pub mod wire;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 pub use tern_server_paths::{access, canonicalize, links, plain};
@@ -60,6 +61,10 @@ pub enum Read {
     ListRefs,
 }
 
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// What the reads share across sockets.
 pub struct Reads {
     /// `os.homedir()` of this process.
@@ -68,18 +73,21 @@ pub struct Reads {
     paths: Option<ServerPaths>,
     pub(crate) indexes: index::Indexes,
     host: host::HostState,
+    /// How long a content search looks for more once it found something.
+    search_budget: Duration,
 }
 
 impl Reads {
     /// The reads of the server with `paths`, with this process's home.
     pub fn new(paths: ServerPaths) -> Arc<Self> {
         let home = std::env::home_dir().and_then(|home| home.to_str().map(str::to_owned));
-        Self::build(home, Some(paths))
+        Self::build(home, Some(paths), index::SEARCH_BUDGET)
     }
 
-    /// For tests: a fixed home and server folders.
+    /// For tests: a fixed home and server folders, and content searches that find all there is
+    /// however slow the computer is.
     pub fn with_paths(home: &str, paths: Option<ServerPaths>) -> Arc<Self> {
-        Self::build(Some(home.to_owned()), paths)
+        Self::build(Some(home.to_owned()), paths, PATIENCE)
     }
 
     /// For tests: whether the content index of `cwd`, a resolved folder, has
@@ -91,12 +99,17 @@ impl Reads {
             .map_err(|error| format!("{error:?}"))
     }
 
-    fn build(home: Option<String>, paths: Option<ServerPaths>) -> Arc<Self> {
+    fn build(
+        home: Option<String>,
+        paths: Option<ServerPaths>,
+        search_budget: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             home,
             paths,
             indexes: index::Indexes::default(),
             host: host::HostState::default(),
+            search_budget,
         })
     }
 

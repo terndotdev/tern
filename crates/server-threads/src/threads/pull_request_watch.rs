@@ -1125,8 +1125,6 @@ impl PullRequestWatches {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     fn target(watch: Value) -> Target {
@@ -1213,7 +1211,7 @@ mod tests {
             })
             .await
         });
-        tokio::time::timeout(Duration::from_secs(5), writing)
+        tokio::time::timeout(crate::PATIENCE, writing)
             .await
             .unwrap()
             .unwrap();
@@ -1221,7 +1219,7 @@ mod tests {
         assert!(awaiting.await.unwrap_err().is_cancelled());
         assert!(writes.try_write().is_err());
         release.send(()).unwrap();
-        let _retry = tokio::time::timeout(Duration::from_secs(5), writes.write())
+        let _retry = tokio::time::timeout(crate::PATIENCE, writes.write())
             .await
             .unwrap();
         committed.await.unwrap();

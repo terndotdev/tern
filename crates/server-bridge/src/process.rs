@@ -501,7 +501,7 @@ read -r line"#,
         );
         command.clear_env = true;
         let (bridge, mut events) = Bridge::new(Options::new(command, Arc::new(NoRequests), 1));
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(crate::PATIENCE, async {
             let client = bridge.client().await.unwrap();
             assert_eq!(client.request("closeOutput", Value::Null).await, Err(CallError::Closed));
             assert!(matches!(

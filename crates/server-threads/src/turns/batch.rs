@@ -650,7 +650,7 @@ mod tests {
             .await;
         for reply in [queued, later] {
             assert!(
-                tokio::time::timeout(Duration::from_secs(5), reply)
+                tokio::time::timeout(crate::PATIENCE, reply)
                     .await
                     .unwrap()
                     .unwrap()

@@ -18,10 +18,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
-use tern_server_auth::remote::limits::Limits;
-
 use super::cut::{Cut, stopped};
-use super::{Own, answer, spawn_boxed};
+use super::{Attempts, Own, answer, spawn_boxed};
 
 /// Connections served at once. A socket that opened no longer counts, so this many clients
 /// that have not shown a credential yet can wait on the server, and no more.
@@ -51,7 +49,7 @@ pub enum StartError {
 #[derive(Default)]
 pub struct Remote {
     /// Kept while the listener is off, so turning it off and on forgives nobody who guessed codes.
-    limits: Arc<Limits>,
+    attempts: Arc<Attempts>,
     running: Mutex<Option<Running>>,
 }
 
@@ -86,6 +84,15 @@ pub(super) async fn listen(addresses: &[SocketAddr]) -> Result<TcpListener, Star
 }
 
 impl Remote {
+    /// For tests: runs the waits of those who guessed on `clock`, in milliseconds.
+    pub fn set_clock(&self, clock: fn() -> i64) {
+        *self
+            .attempts
+            .clock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = clock;
+    }
+
     /// Where it listens, if it does. While a call starts or stops it, this waits for the outcome.
     pub async fn address(&self) -> Option<SocketAddr> {
         let running = self.running.lock().await;
@@ -141,12 +148,12 @@ impl Remote {
             .map_err(|error| StartError::Failed(error.to_string()))?;
         let (alive, running) = watch::channel(());
         let (opened, open) = mpsc::channel(1);
-        let (own, limits) = (own.clone(), self.limits.clone());
+        let (own, attempts) = (own.clone(), self.attempts.clone());
         let accepting = spawn_boxed(Box::pin(async move {
             tokio::select! {
                 biased;
                 () = stopped(&running) => {}
-                () = accept(&listener, own, limits, &running, opened) => {}
+                () = accept(&listener, own, attempts, &running, opened) => {}
             }
         }));
         tracing::info!(%address, "listening for remote clients");
@@ -163,7 +170,7 @@ impl Remote {
 async fn accept(
     listener: &TcpListener,
     own: Arc<Own>,
-    limits: Arc<Limits>,
+    attempts: Arc<Attempts>,
     running: &watch::Receiver<()>,
     opened: mpsc::Sender<()>,
 ) {
@@ -181,14 +188,14 @@ async fn accept(
                 continue;
             }
         };
-        let (own, limits) = (own.clone(), limits.clone());
+        let (own, attempts) = (own.clone(), attempts.clone());
         let stopped = stopped(running);
         let stream = Cut::new(stream, opened.clone(), running);
         spawn_boxed(Box::pin(async move {
             let _connection = connection;
             let service = service_fn(move |request: Request<Incoming>| {
-                let (own, limits) = (own.clone(), limits.clone());
-                async move { Ok::<_, Infallible>(answer(request, own, &limits, peer.ip()).await) }
+                let (own, attempts) = (own.clone(), attempts.clone());
+                async move { Ok::<_, Infallible>(answer(request, own, &attempts, peer.ip()).await) }
             });
             let serving = http1::Builder::new()
                 .timer(TokioTimer::new())

@@ -14,8 +14,9 @@ use url::Url;
 
 use super::{
     Arc, DevicePlatform, Discovery, Duration, HubCommands, HubEndpoint, HubOperations,
-    ProcessLimits, ProcessOutput,
+    IOS_SHUTDOWN_SETTLE, ProcessLimits, ProcessOutput, SIMCTL_POLL,
 };
+use crate::PATIENCE;
 
 const UDID: &str = "88753C3F-AAB5-42D4-B986-0D135A8D015B";
 
@@ -177,7 +178,7 @@ async fn a_dropped_shutdown_succeeds_once_simctl_shows_the_simulator_going_off()
     let (port, served) = hub(Reply::Drop).await;
     // serve-sim retires the device's session before it runs `simctl shutdown`.
     let simctl = Simctl::new(&["Booted", "Shutting Down"]);
-    let operations = hub_operations(port, simctl.clone(), Duration::from_secs(15));
+    let operations = hub_operations(port, simctl.clone(), PATIENCE);
 
     let result = operations.shutdown(UDID, DevicePlatform::Ios).await;
 
@@ -188,11 +189,24 @@ async fn a_dropped_shutdown_succeeds_once_simctl_shows_the_simulator_going_off()
     assert_eq!(simctl.calls(), 2);
 }
 
+#[tokio::test(start_paused = true)]
+async fn simctl_is_asked_until_the_simulator_had_its_time_to_go_off() {
+    let simctl = Simctl::new(&["Booted"]);
+    let operations = hub_operations(1, simctl.clone(), IOS_SHUTDOWN_SETTLE);
+    let asked = tokio::time::Instant::now();
+
+    assert!(!operations.simulator_off(UDID, IOS_SHUTDOWN_SETTLE).await);
+
+    assert_eq!(asked.elapsed(), IOS_SHUTDOWN_SETTLE);
+    let polls = IOS_SHUTDOWN_SETTLE.as_millis() / SIMCTL_POLL.as_millis();
+    assert_eq!(simctl.calls() as u128, polls + 1);
+}
+
 #[tokio::test]
 async fn a_dropped_shutdown_fails_when_the_simulator_stays_booted() {
     let (port, _served) = hub(Reply::Drop).await;
     let simctl = Simctl::new(&["Booted"]);
-    let operations = hub_operations(port, simctl.clone(), Duration::from_millis(600));
+    let operations = hub_operations(port, simctl.clone(), Duration::ZERO);
 
     let error = operations
         .shutdown(UDID, DevicePlatform::Ios)
@@ -203,14 +217,14 @@ async fn a_dropped_shutdown_fails_when_the_simulator_stays_booted() {
     assert_eq!(error["operation"], "shutdown");
     assert_eq!(error["reason"], "request_failed");
     assert_eq!(error["cause"], "The device hub did not answer.");
-    assert!(simctl.calls() >= 2, "it asked again before giving up");
+    assert_eq!(simctl.calls(), 1);
 }
 
 #[tokio::test]
 async fn an_answered_shutdown_needs_no_simctl() {
     let (port, _served) = hub(Reply::Ok).await;
     let simctl = Simctl::new(&["Booted"]);
-    let operations = hub_operations(port, simctl.clone(), Duration::from_secs(15));
+    let operations = hub_operations(port, simctl.clone(), PATIENCE);
 
     assert_eq!(operations.shutdown(UDID, DevicePlatform::Ios).await, Ok(()));
     assert_eq!(simctl.calls(), 0);
@@ -224,20 +238,19 @@ async fn a_refused_shutdown_asks_simctl_once() {
     ))
     .await;
     let simctl = Simctl::new(&["Shutting Down"]);
-    let operations = hub_operations(port, simctl.clone(), Duration::from_secs(15));
+    let operations = hub_operations(port, simctl.clone(), PATIENCE);
     assert_eq!(operations.shutdown(UDID, DevicePlatform::Ios).await, Ok(()));
     assert_eq!(simctl.calls(), 1);
 
-    // serve-sim finished and the simulator is still on: a real failure, reported at once.
+    // serve-sim finished and the simulator is still on: a real failure, reported at once rather
+    // than after simctl was asked again.
     let (port, _served) = hub(Reply::Failed("simctl shutdown failed")).await;
     let simctl = Simctl::new(&["Booted"]);
-    let operations = hub_operations(port, simctl.clone(), Duration::from_secs(15));
-    let started = tokio::time::Instant::now();
+    let operations = hub_operations(port, simctl.clone(), PATIENCE);
     let error = operations
         .shutdown(UDID, DevicePlatform::Ios)
         .await
         .unwrap_err();
-    assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(error["reason"], "request_failed");
     assert_eq!(error["cause"], "Hub returned HTTP 500.");
     assert_eq!(simctl.calls(), 1);

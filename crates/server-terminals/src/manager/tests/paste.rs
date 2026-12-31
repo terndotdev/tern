@@ -3,7 +3,7 @@
 use tokio::sync::Notify;
 
 use super::*;
-use crate::manager::paste::{ActivePaste, IdlePaste};
+use crate::manager::paste::{ActivePaste, IdlePaste, PASTE_IDLE_TIMEOUT};
 
 /// The paste slot of the one process `manager` runs.
 fn paste_slot(manager: &TerminalManager) -> (u64, PasteSlot) {
@@ -116,7 +116,7 @@ async fn queued_write_wakes_even_if_paste_finishes_right_after_unlock() {
         .await
         .unwrap();
 
-    let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+    let res = tokio::time::timeout(WAIT, waiter)
         .await
         .expect("queued write must not strand after split write completes")
         .unwrap();
@@ -220,18 +220,13 @@ async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
     }
     drop(start);
 
-    let mut owned = false;
-    for _ in 0..200 {
-        if paste_slot(&manager).1.lock().await.is_some() {
-            owned = true;
-            break;
+    tokio::time::timeout(WAIT, async {
+        while paste_slot(&manager).1.lock().await.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(
-        owned,
-        "the written start must still own a paste with a timeout"
-    );
+    })
+    .await
+    .expect("the written start must still own a paste with a timeout");
     manager
         .write(paste("tail\x1b[201~", WritePhase::End), Some("viewer"))
         .await
@@ -336,7 +331,7 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
     assert!(!blocked_write.is_finished());
 
     tokio::time::timeout(
-        Duration::from_secs(3),
+        WAIT,
         manager.close(CloseInput {
             thread_id: "t-blocked-paste".into(),
             terminal_id: Some("term-blocked-paste".into()),
@@ -347,7 +342,7 @@ async fn stop_process_signals_pty_before_awaiting_paste_lock() {
     .expect("close must not deadlock while split write holds paste_lock")
     .unwrap();
 
-    let _ = tokio::time::timeout(Duration::from_secs(2), blocked_write)
+    let _ = tokio::time::timeout(WAIT, blocked_write)
         .await
         .expect("blocked write task should unwind after close cancels writes");
     manager.shutdown().await;
@@ -373,7 +368,7 @@ async fn expired_paste_is_finished_before_another_viewer_can_start() {
     *slot.lock().await = Some(ActivePaste {
         owner: "viewer-a".to_owned(),
         bracketed: false,
-        last_write: Instant::now().checked_sub(Duration::from_secs(16)).unwrap(),
+        last_write: Instant::now().checked_sub(PASTE_IDLE_TIMEOUT).unwrap(),
         trailing_data: String::new(),
         finished: finished.clone(),
     });
@@ -383,6 +378,7 @@ async fn expired_paste_is_finished_before_another_viewer_can_start() {
         key,
         pty,
         instance_id,
+        timeout: PASTE_IDLE_TIMEOUT,
     };
 
     // The timeout, viewer-a's End and viewer-b's Start queue on the slot in that order.

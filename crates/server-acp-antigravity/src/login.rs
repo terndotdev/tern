@@ -211,7 +211,8 @@ sys.exit(0 if input() == "fake" else 1)
                 .take()
                 .is_some_and(|send| send.send("fake".into()).is_ok())
         });
-        tokio::time::timeout(std::time::Duration::from_secs(15), result)
+        // Only stops a test that hangs.
+        tokio::time::timeout(std::time::Duration::from_secs(60), result)
             .await
             .unwrap()
             .unwrap();

@@ -1,13 +1,12 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{DeviceHost, DeviceService, Fixture, Registry, Settings, SshHost};
 use crate::ssh::{Probe, SUMMARY_FAILURE};
-use crate::{DevicePlatform, HostKind, HostStatus, Session};
+use crate::{DevicePlatform, HostKind, HostStatus, PATIENCE, Session};
 
 fn poison(host: &SshHost, interrupt: impl FnOnce()) {
     assert!(
@@ -59,7 +58,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
     drop(connection);
     drop(agent);
 
-    timeout(Duration::from_secs(2), async {
+    timeout(PATIENCE, async {
         unavailable(ready.await.unwrap_err());
         unavailable(binding.await.err().unwrap());
         unavailable(host.inspect().await.err().unwrap());
@@ -92,7 +91,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
     .unwrap();
 
     let replacement = SshHost::new(fixture.connection("remote"), Arc::new(|_, _| {}));
-    let fresh = timeout(Duration::from_secs(5), replacement.inspect())
+    let fresh = timeout(PATIENCE, replacement.inspect())
         .await
         .unwrap()
         .unwrap();
@@ -102,7 +101,7 @@ async fn failed_read_and_publication_stop_waiters_before_ssh() {
 
 #[tokio::test]
 async fn failed_summary_blocks_agent_and_inventory_and_survives_reconciliation() {
-    timeout(Duration::from_secs(12), async {
+    timeout(PATIENCE, async {
         let fixture = Fixture::new().unwrap();
         let path = fixture.base().join("settings.json");
         let mut config = json!({
@@ -197,7 +196,7 @@ async fn supervisor_reports_failure_and_stops_without_reconnecting() {
     host.inner.connection.lock().await.activated = true;
     poison(&host, || panic!("interrupted publication"));
     timeout(
-        Duration::from_secs(3),
+        PATIENCE,
         crate::ssh::Inner::supervise(Arc::downgrade(&host.inner), 0),
     )
     .await

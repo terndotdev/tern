@@ -1,14 +1,12 @@
 //! What Claude asks of the person on a scripted SDK: the cards tern shows, and what each answer
 //! tells Claude.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
 use tokio::sync::mpsc;
 
 use super::tests::{Harness, harness};
-use super::turn_tests::{prompt, turn_input};
+use super::turn_tests::{DEADLINE, prompt, turn_input};
 
 /// A turn that asks before each action.
 async fn asking_turn(harness: &Harness) {
@@ -24,7 +22,7 @@ async fn asking_turn(harness: &Harness) {
 async fn until(events: &mut mpsc::Receiver<SessionEvent>, kind: &str, status: &str) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        let event = tokio::time::timeout(DEADLINE, events.recv())
             .await
             .expect("the event comes")
             .expect("the session sends events");

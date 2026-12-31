@@ -137,12 +137,14 @@ impl Catalog {
     }
 
     pub async fn read(&self, state_dir: &Path) -> Snapshot {
-        self.read_with(state_dir, fetch()).await
+        self.read_with(state_dir, Instant::now, fetch()).await
     }
 
+    /// Reads the time from `clock` as it asks whether to try again, and as a download fails.
     async fn read_with(
         &self,
         state_dir: &Path,
+        clock: impl Fn() -> Instant,
         download: impl Future<Output = Option<(Saved, Entry)>>,
     ) -> Snapshot {
         let mut state = self.0.lock().await;
@@ -163,7 +165,7 @@ impl Catalog {
         });
         let backoff = state
             .last_failure
-            .is_some_and(|last| last.elapsed() < RETRY);
+            .is_some_and(|last| clock().saturating_duration_since(last) < RETRY);
         if !recent && !backoff {
             if let Some((saved, entry)) = download.await {
                 let result = tokio::task::spawn_blocking(move || write_saved(&path, &saved)).await;
@@ -175,7 +177,7 @@ impl Catalog {
                 state.last_failure = None;
             } else {
                 state.fresh = false;
-                state.last_failure = Some(Instant::now());
+                state.last_failure = Some(clock());
             }
         }
         match &state.entry {

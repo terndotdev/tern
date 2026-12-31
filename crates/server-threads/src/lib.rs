@@ -14,3 +14,8 @@ use tern_server_mcp as mcp;
 use tern_server_projection::{composer_context, legacy, reads};
 use tern_server_store::{db, settings};
 use tern_server_vcs as vcs;
+
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+#[cfg(test)]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);

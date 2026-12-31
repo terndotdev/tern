@@ -27,7 +27,8 @@ use crate::testing::{
 use crate::workflows::Filter;
 use crate::workflows::state::Standing;
 
-const WAIT: Duration = Duration::from_secs(10);
+/// How long what must come may take, which only stops a test that hangs.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// One of the definitions, whose file changed since it was approved.
 const NIGHTLY: &str = "custom/nightly-check";

@@ -59,16 +59,13 @@ pub(super) struct Harness {
     pub events: mpsc::Receiver<SessionEvent>,
 }
 
-/// How long [`Harness::next`] waits, whatever other events come meanwhile.
-const EVENT_DEADLINE: Duration = Duration::from_secs(30);
-
 impl Harness {
-    /// The next event of `kind`, skipping the others. A test that waits out a longer delay on
-    /// the paused clock uses [`Harness::next_within`].
+    /// The next event of `kind` within [`crate::PATIENCE`], skipping the others. A test that
+    /// waits out a longer delay on the paused clock uses [`Harness::next_within`].
     pub(super) async fn next(&mut self, kind: &str) -> Value {
-        self.next_within(kind, EVENT_DEADLINE)
+        self.next_within(kind, crate::PATIENCE)
             .await
-            .unwrap_or_else(|| panic!("no {kind} event within {EVENT_DEADLINE:?}"))
+            .unwrap_or_else(|| panic!("no {kind} event within {:?}", crate::PATIENCE))
     }
 
     /// The next event of `kind`, skipping the others, or `None` when `limit` passes first.

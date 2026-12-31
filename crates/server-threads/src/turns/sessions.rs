@@ -1025,9 +1025,7 @@ mod tests {
         );
         drop(closing);
         for future in [first, second] {
-            let result = tokio::time::timeout(Duration::from_secs(5), future)
-                .await
-                .unwrap();
+            let result = tokio::time::timeout(crate::PATIENCE, future).await.unwrap();
             let Err(error) = result else {
                 panic!("the opener must reject poisoned state");
             };
@@ -1064,7 +1062,7 @@ mod tests {
             .unwrap();
         turns.mark_idle("t", &first);
 
-        let deadline = Duration::from_secs(5);
+        let deadline = crate::PATIENCE;
         tokio::time::timeout(deadline, provider.closing.notified())
             .await
             .expect("idle timer must reach the provider's close");

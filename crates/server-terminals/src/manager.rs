@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tern_server_store::settings::Settings;
 use tokio::sync::mpsc;
@@ -68,6 +69,8 @@ pub struct TerminalManager {
     next_sub_id: AtomicU64,
     next_process_instance_id: AtomicU64,
     active_pastes: Mutex<HashMap<u64, PasteSlot>>,
+    /// How long a split paste may go without a write.
+    paste_idle_timeout: Duration,
     persisted_cursors: Mutex<HashMap<SessionKey, PersistenceCursor>>,
     persist_locks: Mutex<HashMap<SessionKey, Arc<Mutex<()>>>>,
     persist_tx: mpsc::UnboundedSender<PersistCommand>,
@@ -110,6 +113,22 @@ impl TerminalManager {
         ports: Arc<PortDiscovery>,
         overrides: impl IntoIterator<Item = (String, Option<String>)>,
     ) -> anyhow::Result<Arc<Self>> {
+        Self::with_paste_timeout(
+            logs_dir,
+            settings,
+            ports,
+            overrides,
+            paste::PASTE_IDLE_TIMEOUT,
+        )
+    }
+
+    fn with_paste_timeout(
+        logs_dir: impl Into<PathBuf>,
+        settings: Option<Arc<Settings>>,
+        ports: Arc<PortDiscovery>,
+        overrides: impl IntoIterator<Item = (String, Option<String>)>,
+        paste_idle_timeout: Duration,
+    ) -> anyhow::Result<Arc<Self>> {
         let mut base_env = current_base_env();
         let own_home = home_directory(&base_env);
         for (key, value) in overrides {
@@ -139,6 +158,7 @@ impl TerminalManager {
             next_sub_id: AtomicU64::new(1),
             next_process_instance_id: AtomicU64::new(1),
             active_pastes: Mutex::default(),
+            paste_idle_timeout,
             persisted_cursors: Mutex::default(),
             persist_locks: Mutex::default(),
             persist_tx,

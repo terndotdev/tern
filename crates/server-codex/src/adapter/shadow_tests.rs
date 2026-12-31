@@ -116,11 +116,11 @@ async fn shadow_turns_require_the_registered_workspace_and_resume_the_same_threa
         .run(Operation::SteerTurn, input.clone())
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), events.recv())
+    tokio::time::timeout(crate::PATIENCE, events.recv())
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while CodexShadowHome::prepare_for_login(&base, &id).is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

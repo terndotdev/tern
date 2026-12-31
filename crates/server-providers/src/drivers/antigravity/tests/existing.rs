@@ -92,7 +92,7 @@ async fn a_sign_in_replaces_the_one_agy_refused_and_stops_what_still_tries_it() 
     let instance = existing(&fixture).await;
     let snapshot = instance.snapshot().clone();
     snapshot.start();
-    let tried = tokio::time::timeout(Duration::from_secs(20), async {
+    let tried = tokio::time::timeout(PATIENCE, async {
         while fixture.count("acp:session/new") == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -202,10 +202,7 @@ async fn follows_external_account_switch_and_sign_out_in_either_store() {
                 assert!(!token(&fixture).exists());
             }
         };
-        fixture.host.background.report("fixture", 1, &json!({
-            "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
-            "scopes": [{"type": "provider-status"}],
-        })).unwrap();
+        fixture.show_statuses();
         let instance = existing(&fixture).await;
         let snapshot = instance.snapshot();
         switch(Some("first@example.invalid"));

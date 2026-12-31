@@ -10,7 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{Socket, TestResult, call, connect, connect_with_status};
 use crate::own_access::{http_with, pairing_form};
-use crate::own_remote::{HOST, STRANGER, Server, now_ms, start};
+use crate::own_remote::{GUESSED_AT, HOST, STRANGER, Server, now_ms, start};
 
 const STATE: &str = "/api/remote-listener";
 const START: &str = "/api/remote-listener/start";
@@ -139,14 +139,19 @@ async fn turning_it_off_and_on_forgives_nobody_who_guessed_codes() -> TestResult
     let dir = tempfile::tempdir()?;
     let server = start(dir.path()).await?;
     let app = administrator(&server)?;
+    server.own.remote.set_clock(|| GUESSED_AT);
     for _ in 0..5 {
         assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 401);
     }
     assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 429);
+    // The wait runs on while the listener is off, and is over after 30 seconds.
+    server.own.remote.set_clock(|| GUESSED_AT + 29_999);
     stop(&server, &app).await?;
     let address = format!("127.0.0.1:{}", server.remote);
     assert_eq!(start_on(&server, &app, &address).await?.0, 200);
     assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 429);
+    server.own.remote.set_clock(|| GUESSED_AT + 30_000);
+    assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 401);
     Ok(())
 }
 

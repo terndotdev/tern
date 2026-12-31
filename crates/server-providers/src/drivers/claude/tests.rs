@@ -5,6 +5,7 @@ use tern_server_claude::pipe::fake::FakeSdk;
 use tern_server_claude::pipe::{Probe as SdkProbe, SdkError};
 
 use super::*;
+use crate::testing::PATIENCE;
 
 #[test]
 fn a_usage_read_lists_windows_spend_and_the_overage_bucket() {
@@ -494,7 +495,7 @@ async fn limits_read_for_the_account_before_a_sign_in_change_are_never_shown() {
     // new account's.
     snapshot.refresh_usage().await;
     assert_eq!(used(&snapshot.get()), None);
-    let fresh = tokio::time::timeout(Duration::from_secs(10), async {
+    let fresh = tokio::time::timeout(PATIENCE, async {
         let mut changes = snapshot.subscribe();
         loop {
             if let Some(used) = used(&changes.borrow_and_update()) {

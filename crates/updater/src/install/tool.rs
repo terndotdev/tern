@@ -105,6 +105,10 @@ fn stop(mut child: Child) {
         .spawn(move || child.wait());
 }
 
+/// How long a tool that ends gets in the tests, which only stops a test that hangs.
+#[cfg(test)]
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
@@ -120,29 +124,37 @@ mod tests {
     #[test]
     fn a_tool_that_stalls_is_stopped_and_reported() {
         let folder = tempfile::tempdir().unwrap();
-        let pid = folder.path().join("pid");
-        let started = Instant::now();
-        let error = run(
-            shell("echo $$ > \"$0\"; exec /bin/sleep 60").arg(&pid),
-            Duration::from_secs(1),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(20));
-        // Stopped and collected: no process, not even a zombie, has its ID.
-        let pid = fs::read_to_string(pid).unwrap();
-        let alive = Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!alive.success());
+        let written = folder.path().join("pid");
+        // A slow computer can stop the tool before it has said its ID, so it gets longer then.
+        let mut limit = Duration::from_millis(500);
+        let pid = loop {
+            let mut stalls = shell("echo $$ > \"$0\"; exec /bin/sleep 600");
+            let error = run(stalls.arg(&written), limit).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            match fs::read_to_string(&written) {
+                Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+                _ => limit *= 2,
+            }
+            assert!(limit < PATIENCE, "the tool did not start");
+        };
+        // Stopped and collected: no process, not even a zombie, has its ID. A slow computer may
+        // collect it a moment later, on the thread that waits for it.
+        let alive = || {
+            let mut kill = Command::new("/bin/kill");
+            kill.args(["-0", &pid]).stderr(Stdio::null());
+            kill.status().unwrap().success()
+        };
+        let deadline = Instant::now() + PATIENCE;
+        while alive() {
+            assert!(Instant::now() < deadline, "the tool goes on");
+            thread::sleep(POLL);
+        }
     }
 
     #[test]
     fn output_larger_than_a_pipe_holds_is_read_whole() {
         let script = "/usr/bin/head -c 300000 /dev/zero; /usr/bin/head -c 200000 /dev/zero >&2";
-        let output = run(&mut shell(script), Duration::from_secs(30)).unwrap();
+        let output = run(&mut shell(script), PATIENCE).unwrap();
         assert!(output.status.success());
         assert_eq!(
             (output.stdout.len(), output.stderr.len()),
@@ -152,8 +164,8 @@ mod tests {
 
     #[test]
     fn a_failing_tool_answers_and_a_killed_one_does_not() {
-        let output = run(&mut shell("exit 3"), Duration::from_secs(30)).unwrap();
+        let output = run(&mut shell("exit 3"), PATIENCE).unwrap();
         assert_eq!(output.status.code(), Some(3));
-        assert!(run(&mut shell("kill -9 $$"), Duration::from_secs(30)).is_err());
+        assert!(run(&mut shell("kill -9 $$"), PATIENCE).is_err());
     }
 }

@@ -107,7 +107,7 @@ async fn runs_sync_setup_script_and_observes_exit_code() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn quiet_fallback_ignores_events_from_other_terminals() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let flood = tokio::spawn(async move {
@@ -138,7 +138,7 @@ async fn quiet_fallback_ignores_events_from_other_terminals() {
     flood.abort();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completion_deadline_ignores_events_from_other_terminals() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let pattern = Regex::new("__TERN_SETUP_DONE___tok:(-?\\d+)").unwrap();

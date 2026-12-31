@@ -13,9 +13,8 @@ use tokio::sync::mpsc;
 
 use super::runtime::StopLimits;
 use super::*;
+use crate::PATIENCE as DEADLINE;
 
-/// A wait that takes this long fails its test.
-const DEADLINE: Duration = Duration::from_secs(60);
 /// The limit of a Stop on what the app-server does not do.
 const SHORT: Duration = Duration::from_millis(200);
 

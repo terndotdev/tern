@@ -306,7 +306,7 @@ async fn a_subagent_first_seen_as_completed_reads_its_transcript_off_the_worker(
     task(&mut harness, "tool_call", "completed", Value::Null).await;
     task(&mut harness, "tool_call_update", "completed", Value::Null).await;
     let events = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        crate::PATIENCE,
         until(&mut harness, |event| {
             event["subagent"]["result"] == "Transcript reply."
         }),

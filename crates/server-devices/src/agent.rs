@@ -567,7 +567,7 @@ printf '%s\n' "$0" "$@"
                     OsStr::new("argument with spaces"),
                 ],
                 ProcessLimits {
-                    timeout: Duration::from_secs(10),
+                    timeout: crate::PATIENCE,
                     max_output_bytes: 64 * 1024,
                 },
             )

@@ -41,8 +41,9 @@ impl PageFrame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
         let press = self.press.get_or_insert_with(|| Press {
-            since: Instant::now(),
+            since: now,
             waiting: Some(Vec::new()),
             held: true,
             clicks: 1,
@@ -148,7 +149,8 @@ impl PageFrame {
         let Some(waiting) = press.waiting.take() else {
             return;
         };
-        let (held, late) = (press.held, press.since.elapsed() > WAITS);
+        let waited = cx.background_executor().now() - press.since;
+        let (held, late) = (press.held, waited > WAITS);
         let focuses = press.focused == window.focused(cx);
         if late || !held {
             self.press = None;

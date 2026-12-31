@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use crate::testing::scratch_home;
+use crate::testing::{WAIT, scratch_home};
 use crate::viewers::Grid;
 
 use super::attach::{AttachGuard, apply_attach_snapshot_retention};
@@ -18,9 +18,6 @@ mod paste;
 #[cfg(windows)]
 mod windows;
 
-/// How long a shell may take to answer. Starting one is slow on a busy machine.
-const WAIT: Duration = Duration::from_secs(60);
-
 /// Terminals whose shells start in a scratch home in `dir`, away from the developer's startup
 /// files and history. The tests type POSIX commands, which Git Bash runs on Windows.
 fn manager_in(dir: &Path) -> Arc<TerminalManager> {
@@ -28,12 +25,13 @@ fn manager_in(dir: &Path) -> Arc<TerminalManager> {
     manager_with_shell(dir, shell)
 }
 
-/// [`manager_in`], with `shell` set as the user's.
+/// [`manager_in`], with `shell` set as the user's. A split paste gets as long as anything else in
+/// the tests until its next write.
 fn manager_with_shell(dir: &Path, shell: Option<String>) -> Arc<TerminalManager> {
     let mut environment = scratch_home(&dir.join("home"));
     environment.push(("TERN_TERMINAL_SHELL".to_owned(), shell));
-    TerminalManager::with_environment(dir.join("logs"), None, PortDiscovery::new(), environment)
-        .unwrap()
+    let ports = PortDiscovery::new();
+    TerminalManager::with_paste_timeout(dir.join("logs"), None, ports, environment, WAIT).unwrap()
 }
 
 /// The Bash that comes with Git for Windows, which is in a folder of its own.

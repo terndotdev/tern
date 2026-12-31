@@ -281,7 +281,8 @@ mod tests {
     use serde_json::json;
     use tern_protocol::preview_automation::ReportedTab;
 
-    const WAIT: Duration = Duration::from_secs(10);
+    /// How long an answer may take, which only stops a test that hangs.
+    const WAIT: Duration = Duration::from_secs(60);
 
     fn report(thread: Option<&str>, tabs: &[(&str, &str)]) -> ReportInput {
         ReportInput {

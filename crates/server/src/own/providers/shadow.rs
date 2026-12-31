@@ -86,6 +86,19 @@ async fn handle<T>(
     raw: Option<&str>,
     verify: impl Future<Output = Option<T>>,
 ) -> Answer {
+    let now_ms = || jiff::Timestamp::now().as_millisecond();
+    handle_on(own, session, method, raw, verify, now_ms).await
+}
+
+/// [`handle`] with the time read from `now_ms`, once `verify` is done.
+async fn handle_on<T>(
+    own: &Own,
+    session: &str,
+    method: &str,
+    raw: Option<&str>,
+    verify: impl Future<Output = Option<T>>,
+    now_ms: impl Fn() -> i64 + Send + 'static,
+) -> Answer {
     let create = match method {
         CODEX_SHADOW_SUPPORT
             if raw.is_none_or(|text| {
@@ -109,7 +122,7 @@ async fn handle<T>(
     let allowed = tokio::task::spawn_blocking(move || {
         access.row(&owner).ok().flatten().is_some_and(|row| {
             !row.revoked
-                && row.expires_at_ms > jiff::Timestamp::now().as_millisecond()
+                && row.expires_at_ms > now_ms()
                 && scopes::missing(&tag, None, &row.scopes).is_none()
         })
     })
@@ -141,6 +154,8 @@ mod tests {
     use super::*;
     use crate::auth::access::{Client, Issue};
     use serde_json::Value;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     const INPUT: &str =
         r#"{"displayName":"Work","idempotencyKey":"00000000-0000-4000-8000-000000000001"}"#;
@@ -243,7 +258,7 @@ mod tests {
                             subject: "fixture",
                             scopes: &["providers:manage".into()],
                             method: "bearer-access-token",
-                            ttl_ms: if revoke { 60000 } else { 300 },
+                            ttl_ms: 60_000,
                             renewal_window_ms: None,
                             proof_key: None,
                             client: &Client::default(),
@@ -257,15 +272,20 @@ mod tests {
                 }
                 let before = own.settings.current();
                 let mut changes = own.settings.subscribe();
-                let result = handle(&own, sid, CODEX_CREATE_SHADOW, Some(INPUT), async {
+                // The session is good until the verification is done.
+                let time = Arc::new(AtomicI64::new(issued.expires_at_ms - 1));
+                let clock = time.clone();
+                let verify = async {
                     if revoke {
                         assert!(own.access.revoke(sid, now()).unwrap());
                     } else {
-                        tokio::time::sleep(std::time::Duration::from_millis(310)).await;
+                        time.store(issued.expires_at_ms, Ordering::SeqCst);
                     }
                     Some(())
-                })
-                .await;
+                };
+                let now_ms = move || clock.load(Ordering::SeqCst);
+                let result =
+                    handle_on(&own, sid, CODEX_CREATE_SHADOW, Some(INPUT), verify, now_ms).await;
                 assert!(
                     matches!(result,Answer::Exit(Err(error)) if error==scopes::refusal("providers:manage"))
                 );

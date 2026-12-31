@@ -164,6 +164,17 @@ impl Background {
     /// `reportClientActivity`: the client's lease, renewed. `Err` when the report does not read
     /// as one.
     pub fn report(&self, session_id: &str, connection: u64, input: &Value) -> Result<(), String> {
+        self.report_at(session_id, connection, input, Timestamp::now())
+    }
+
+    /// [`Self::report`] at `now`, from which the lease runs.
+    pub(crate) fn report_at(
+        &self,
+        session_id: &str,
+        connection: u64,
+        input: &Value,
+        now: Timestamp,
+    ) -> Result<(), String> {
         let client_id = input["clientId"]
             .as_str()
             .map(str::trim)
@@ -188,7 +199,6 @@ impl Background {
                 |ttl| Duration::from_millis(ttl.max(0.0) as u64),
             )
             .clamp(MIN_TTL, MAX_TTL);
-        let now = Timestamp::now();
         let lease = Lease {
             visible: flag("visible")?,
             focused: flag("focused")?,
@@ -225,8 +235,7 @@ impl Background {
     /// `shouldRunScopeWork` for `key`: some live lease asks for it, from a client not on low
     /// power when the settings pause for that, and in the foreground unless the profile runs
     /// work in the background too.
-    pub fn should_run(&self, key: &str, settings: &Resolved) -> bool {
-        let now = Timestamp::now();
+    fn should_run(&self, key: &str, settings: &Resolved, now: Timestamp) -> bool {
         self.leases().values().any(|lease| {
             lease.expires_at > now
                 && lease.scopes.iter().any(|scope| scope == key)
@@ -237,8 +246,17 @@ impl Background {
 
     /// Whether some client asks for `instance_id`'s status: for every provider, or for this one.
     pub fn wants_provider_status(&self, instance_id: &str, settings: &Resolved) -> bool {
-        self.should_run("provider-status", settings)
-            || self.should_run(&format!("provider-status:{instance_id}"), settings)
+        self.wants_provider_status_at(instance_id, settings, Timestamp::now())
+    }
+
+    fn wants_provider_status_at(
+        &self,
+        instance_id: &str,
+        settings: &Resolved,
+        now: Timestamp,
+    ) -> bool {
+        self.should_run("provider-status", settings, now)
+            || self.should_run(&format!("provider-status:{instance_id}"), settings, now)
     }
 
     /// Whether any client holds a live lease, whatever it asks for.
@@ -267,20 +285,37 @@ mod tests {
     fn a_foreground_lease_asks_for_every_providers_status() {
         let background = Background::default();
         let balanced = resolve(&json!({}));
-        assert!(!background.wants_provider_status("codex", &balanced));
-        background.report("s", 1, &report(true)).unwrap();
-        assert!(background.wants_provider_status("codex", &balanced));
+        let now = Timestamp::now();
+        let wanted = |at| background.wants_provider_status_at("codex", &balanced, at);
+        assert!(!wanted(now));
+        background.report_at("s", 1, &report(true), now).unwrap();
+        assert!(wanted(now));
         background.remove_connection("s", 1);
-        assert!(!background.wants_provider_status("codex", &balanced));
+        assert!(!wanted(now));
+    }
+
+    #[test]
+    fn a_lease_not_renewed_ends_when_its_time_is_up() {
+        let background = Background::default();
+        let balanced = resolve(&json!({}));
+        let now = Timestamp::now();
+        background.report_at("s", 1, &report(true), now).unwrap();
+        let over = now + Duration::from_secs(45);
+        let wanted = |at| background.wants_provider_status_at("codex", &balanced, at);
+        assert!(wanted(over - Duration::from_nanos(1)));
+        assert!(!wanted(over));
     }
 
     #[test]
     fn a_hidden_client_asks_only_under_the_performance_profile() {
         let background = Background::default();
-        background.report("s", 1, &report(false)).unwrap();
-        assert!(!background.wants_provider_status("codex", &resolve(&json!({}))));
+        let now = Timestamp::now();
+        background.report_at("s", 1, &report(false), now).unwrap();
+        let wanted =
+            |settings: &Resolved| background.wants_provider_status_at("codex", settings, now);
+        assert!(!wanted(&resolve(&json!({}))));
         let performance = resolve(&json!({ "backgroundActivity": { "profile": "performance" } }));
-        assert!(background.wants_provider_status("codex", &performance));
+        assert!(wanted(&performance));
     }
 
     #[test]

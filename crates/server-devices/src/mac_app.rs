@@ -542,12 +542,13 @@ mod tests {
             .is_panic()
         );
         for task in pending {
+            let ended = tokio::time::timeout(crate::PATIENCE, task).await;
+            // Not only once the wait for the app's answer is over.
             assert!(
-                tokio::time::timeout(Duration::from_secs(1), task)
-                    .await
+                ended
                     .unwrap()
                     .unwrap()
-                    .is_err()
+                    .is_err_and(|why| !why.contains("did not answer"))
             );
         }
         assert!(bridge.share(1, Some(window(10))).is_err());

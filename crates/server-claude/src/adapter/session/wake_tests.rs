@@ -1,8 +1,6 @@
 //! Background work and wakes on a scripted SDK: what the provider thread lists while work runs,
 //! the continuation Claude's own turn asks for, and what that run shows.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Opened, Operation, SessionRuntime};
 use tern_server_provider::event::{OfferGuard, SessionEvent};
@@ -10,13 +8,13 @@ use tokio::sync::mpsc;
 
 use super::ClaudeSessionRuntime;
 use super::tests::harness;
-use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
+use super::turn_tests::{DEADLINE, of_type, prompt, success, turn_input, until_terminal};
 
 /// Events until a continuation offer, with the offer.
 async fn until_offer(events: &mut mpsc::Receiver<SessionEvent>) -> (Vec<Value>, Value, OfferGuard) {
     let mut seen = Vec::new();
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        let event = tokio::time::timeout(DEADLINE, events.recv())
             .await
             .expect("the offer comes")
             .expect("the session sends events");
@@ -110,7 +108,7 @@ async fn background_wait_changes_the_live_roster_between_turns() {
 }
 
 async fn next_roster(events: &mut mpsc::Receiver<SessionEvent>) -> Value {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(DEADLINE, async {
         loop {
             if let SessionEvent::Event { event, .. } = events.recv().await.unwrap()
                 && event["type"] == "provider_thread.updated"

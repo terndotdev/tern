@@ -20,14 +20,14 @@ async fn public_catalog_is_cached_for_another_process() {
     let downloaded = saved(now);
     let parsed = entry(&downloaded).unwrap();
     let fetched = Catalog::default()
-        .read_with(dir.path(), ready(Some((downloaded, parsed))))
+        .read_with(dir.path(), Instant::now, ready(Some((downloaded, parsed))))
         .await
         .pricing();
     assert_eq!(fetched.status, PRICING_FRESH);
     assert_eq!(fetched.known_models, 1);
 
     let read = Catalog::default()
-        .read_with(dir.path(), async {
+        .read_with(dir.path(), Instant::now, async {
             panic!("recent cache must avoid the download")
         })
         .await
@@ -44,9 +44,14 @@ async fn offline_reuses_a_stale_catalog_and_backs_off() {
     let old = saved(0);
     write_saved(&path, &old).unwrap();
     let catalog = Catalog::default();
+    let failed = Instant::now();
 
     let status = catalog
-        .read_with(dir.path(), ready(parse_download(b"{\"bad-model\": {}}")))
+        .read_with(
+            dir.path(),
+            || failed,
+            ready(parse_download(b"{\"bad-model\": {}}")),
+        )
         .await
         .pricing();
     assert_eq!(status.status, PRICING_CACHED);
@@ -57,18 +62,30 @@ async fn offline_reuses_a_stale_catalog_and_backs_off() {
     assert_eq!(status.known_models, 1);
     assert_eq!(status.source, SOURCE);
 
+    let try_again = failed + RETRY;
+    let just_before = try_again - Duration::from_nanos(1);
     catalog
-        .read_with(dir.path(), async {
+        .read_with(dir.path(), || just_before, async {
             panic!("immediate retry must back off")
         })
         .await;
     assert!(read_saved(&path).is_some());
+
+    let now = saved(Timestamp::now().as_millisecond());
+    let parsed = entry(&now).unwrap();
+    let status = catalog
+        .read_with(dir.path(), || try_again, ready(Some((now, parsed))))
+        .await
+        .pricing();
+    assert_eq!(status.status, PRICING_FRESH);
 }
 
 #[tokio::test]
 async fn a_cold_offline_start_uses_only_the_built_in_rates() {
     let dir = tempfile::tempdir().unwrap();
-    let snapshot = Catalog::default().read_with(dir.path(), ready(None)).await;
+    let snapshot = Catalog::default()
+        .read_with(dir.path(), Instant::now, ready(None))
+        .await;
     let pricing = snapshot.pricing();
     assert_eq!(pricing.status, PRICING_CACHED);
     assert_eq!(pricing.source, baseline::SOURCE);
@@ -82,7 +99,7 @@ async fn invalid_saved_catalog_and_invalid_download_use_the_built_in_rates() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(FILE), b"{\"document\":{}}").unwrap();
     let pricing = Catalog::default()
-        .read_with(dir.path(), ready(parse_download(b"null")))
+        .read_with(dir.path(), Instant::now, ready(parse_download(b"null")))
         .await
         .pricing();
     assert_eq!(pricing.status, PRICING_CACHED);
@@ -99,20 +116,22 @@ async fn provisional_pricing_does_not_wait_for_a_download_or_use_another_servers
     let now = Timestamp::now().as_millisecond();
     write_saved(&first.path().join(FILE), &saved(now)).unwrap();
     let pending = catalog.0.lock().await;
-    let cached = tokio::time::timeout(Duration::from_secs(5), catalog.saved(first.path()))
+    let cached = tokio::time::timeout(crate::PATIENCE, catalog.saved(first.path()))
         .await
         .expect("no download lock")
         .pricing();
     assert_eq!(cached.known_models, 1);
     drop(pending);
-    catalog.read_with(first.path(), ready(None)).await;
+    catalog
+        .read_with(first.path(), Instant::now, ready(None))
+        .await;
     assert_eq!(
         catalog.saved(second.path()).await.pricing().source,
         baseline::SOURCE
     );
     assert_eq!(
         catalog
-            .read_with(second.path(), ready(None))
+            .read_with(second.path(), Instant::now, ready(None))
             .await
             .pricing()
             .source,

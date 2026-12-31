@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio::sync::watch;
 
 use super::*;
-use crate::testing::{FakeDriver, host, ready};
+use crate::testing::{FakeDriver, PATIENCE, host, ready};
 
 /// An installer whose operations end when the test says.
 struct FakeInstaller {
@@ -175,7 +175,7 @@ async fn a_finished_install_reads_the_models_of_each_instance_on_the_managed_run
     installer
         .state
         .send_replace(json!({ "phase": "succeeded", "operationId": "op-1" }));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while refreshes.load(Ordering::SeqCst) < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

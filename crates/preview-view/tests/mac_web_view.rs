@@ -50,6 +50,9 @@ mod mac {
     use tern_preview_view::host::{MacWebView, Shows, page_delegate, page_view};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
+    /// How long WebKit may take for what must come, which only stops a test that hangs.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     type Test = (&'static str, fn() -> Result<(), &'static str>);
 
     pub const TESTS: [Test; 6] = [
@@ -153,7 +156,7 @@ mod mac {
         let waited = Instant::now();
         while pushed_down(&plain) == 0. {
             assert!(
-                waited.elapsed() < Duration::from_secs(10),
+                waited.elapsed() < PATIENCE,
                 "WebKit left a plain web view alone, so this checks nothing"
             );
             NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
@@ -183,7 +186,7 @@ mod mac {
         mut done: impl FnMut() -> Option<T>,
     ) -> Result<T, &'static str> {
         let waited = Instant::now();
-        while waited.elapsed() < Duration::from_secs(10) {
+        while waited.elapsed() < PATIENCE {
             if let Some(done) = done() {
                 return Ok(done);
             }

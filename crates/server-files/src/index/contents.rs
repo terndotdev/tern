@@ -10,7 +10,6 @@ use super::finder::{Index, IndexError, is_ignored_path};
 use super::text::{Utf16Line, cut_utf16, utf16_len_of_prefix, utf16_offset};
 use crate::git;
 
-const TIME_BUDGET: Duration = Duration::from_millis(250);
 const MAX_MATCHES_PER_FILE: usize = 100;
 const GIT_GREP_MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// fff's `lineContent` cap; matches past it are reported without ranges.
@@ -103,8 +102,9 @@ fn byte_ranges_to_utf16(line: &str, ranges: &[(u32, u32)]) -> Vec<Range> {
         .collect()
 }
 
-/// Upstream's `searchContents` on one index.
-pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
+/// Upstream's `searchContents` on one index. What is not found within `budget` is left out, and
+/// the answer says so.
+pub fn search(index: &Index, input: &Query<'_>, budget: Duration) -> Result<Value, IndexError> {
     if !index.is_content_index_ready()? {
         if let Some(result) = search_with_git(index, input) {
             return Ok(result);
@@ -125,7 +125,7 @@ pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
     } else {
         content_search_query(input, input.use_regex)
     };
-    let deadline = Instant::now() + TIME_BUDGET;
+    let deadline = Instant::now() + budget;
     // Cursors advance per file; whole-word filtering needs enough raw
     // candidates before advancing.
     let raw_page_size = if input.whole_word {
@@ -141,7 +141,7 @@ pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
             .saturating_duration_since(Instant::now())
             .as_secs_f64()
             * 1000.0;
-        let budget = (remaining.ceil() as u64).max(1);
+        let page_budget = (remaining.ceil() as u64).max(1);
         let page = grep(
             index,
             &search_query,
@@ -149,7 +149,7 @@ pub fn search(index: &Index, input: &Query<'_>) -> Result<Value, IndexError> {
             !input.case_sensitive && !regex_mode,
             raw_page_size,
             cursor,
-            budget,
+            page_budget,
         )
         .map_err(|reason| IndexError::SearchFailed { reason })?;
         // fff searches an invalid pattern as a literal, which would keep the

@@ -14,7 +14,7 @@ use tern_server_store::settings::Settings;
 use tern_server_wire::Answer;
 
 use super::{AndroidSdk, LocalHost, Processes};
-use crate::{DeviceHost, DeviceService, DeviceTool, Request};
+use crate::{DeviceHost, DeviceService, DeviceTool, PATIENCE, Request};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
 const NPM: &str = r#"#!/bin/sh
@@ -312,7 +312,7 @@ async fn local_device_rpc_installs_and_runs_only_the_fake_android_stack() {
         .unwrap();
     let response = client.request(request).await.unwrap();
     response.into_body().collect().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             if fixture
                 .record()
@@ -412,7 +412,7 @@ async fn process_runner_caps_output_and_wait_time() {
             "output",
             &[],
             ProcessLimits {
-                timeout: Duration::from_secs(3),
+                timeout: PATIENCE,
                 max_output_bytes: 4,
             },
         )
@@ -450,7 +450,8 @@ if os.path.isfile(os.path.join(os.environ["HOME"],"fail")):
         ),
     )
     .unwrap();
-    let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+    // Well under the 30 seconds a hub gets to start.
+    let (a, b) = tokio::time::timeout(Duration::from_secs(20), async {
         tokio::join!(host.ensure_ready(&|_, _| {}), host.ensure_ready(&|_, _| {}))
     })
     .await
@@ -499,7 +500,7 @@ sys.exit(1)
             .unwrap();
     });
     assert!(
-        tokio::time::timeout(Duration::from_secs(5), host.agent_binding("second"))
+        tokio::time::timeout(PATIENCE, host.agent_binding("second"))
             .await
             .unwrap()
             .unwrap()

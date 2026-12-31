@@ -1,10 +1,9 @@
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde_json::json;
 
 use super::*;
-use crate::testing::{FakeDriver, host, ready};
+use crate::testing::{FakeDriver, PATIENCE, host, ready};
 
 /// A sign-in that waits until it is cancelled, and whose sign-out command is `/logout`.
 struct Waiting;
@@ -100,7 +99,7 @@ async fn a_sign_in_stops_the_sessions_of_every_instance_sharing_it_and_holds_the
         .start(&json!({ "instanceId": "codex" }), "alice")
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while released.0.lock().unwrap().is_empty() {
             tokio::task::yield_now().await;
         }

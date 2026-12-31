@@ -327,7 +327,7 @@ async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the
     let cwd = dir.path().display().to_string();
     let heard = |call: &Value| registry.calls().contains(call);
     let event = json!({ "event": "agy", "tag": "AvailableCommandsUpdated" });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while !heard(&event) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -347,7 +347,7 @@ async fn a_managed_instance_runs_what_the_registry_prepares_and_tells_it_how_the
     harness.runtime.session.close().await;
     drop(harness);
     let release = json!({ "release": "lease-1" });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while !heard(&release) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -416,7 +416,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
         "agy",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}.args'\nenv > '{record}.env'\n\
-             printf '%s%s\\n' '{ANTIGRAVITY_AUTH_STDOUT_PREFIX}' '{LINK}' >&2\nexec sleep 30\n",
+             printf '%s%s\\n' '{ANTIGRAVITY_AUTH_STDOUT_PREFIX}' '{LINK}' >&2\nexec sleep 600\n",
             record = record.display(),
         ),
     )
@@ -434,7 +434,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
     let adapter = AcpAdapter::new(host, sink);
     let opening = adapter.open_session("agy", open_input(dir.path()));
-    let Err(error) = tokio::time::timeout(Duration::from_secs(20), opening)
+    let Err(error) = tokio::time::timeout(crate::PATIENCE, opening)
         .await
         .expect("the open ends")
     else {
@@ -524,7 +524,7 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
         .await
         .unwrap();
     let request = tokio::time::timeout(
-        Duration::from_secs(5),
+        crate::PATIENCE,
         opening.agent.expect("session/set_config_option"),
     )
     .await
@@ -538,7 +538,7 @@ async fn an_antigravity_session_uses_the_model_option_announced_during_open() {
         .answer(&request, json!({ "configOptions": [model] }))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), opening.opened())
+    tokio::time::timeout(crate::PATIENCE, opening.opened())
         .await
         .unwrap();
 }
@@ -562,7 +562,7 @@ async fn the_users_agy_without_a_sign_in_fails_the_open_without_starting_a_googl
         .await
         .unwrap();
     // An `authenticate` sent now would wait for an answer that never comes.
-    let failure = tokio::time::timeout(Duration::from_secs(10), opening.failure())
+    let failure = tokio::time::timeout(crate::PATIENCE, opening.failure())
         .await
         .expect("the open fails at once, without asking agy to sign in");
     assert!(matches!(
@@ -731,7 +731,7 @@ async fn a_read_tern_served_completes_its_tool_call() {
     let answer = harness.agent.next().await.unwrap();
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["result"]["content"], "hello");
-    let completed = tokio::time::timeout(Duration::from_secs(10), async {
+    let completed = tokio::time::timeout(crate::PATIENCE, async {
         loop {
             let item = harness.next("turn_item.updated").await;
             if item["turnItem"]["nativeItemRef"]["nativeId"] == "call_read"
@@ -797,7 +797,7 @@ async fn a_pending_edit_is_placed_at_its_line_in_the_file_it_changes() {
         )
         .await
         .unwrap();
-    let edit = tokio::time::timeout(Duration::from_secs(10), async {
+    let edit = tokio::time::timeout(crate::PATIENCE, async {
         loop {
             let item = harness.next("turn_item.updated").await;
             if item["turnItem"]["nativeItemRef"]["nativeId"] == "edit-1" {
@@ -823,7 +823,7 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
             "#!/bin/sh\necho started >> '{starts}'\nread line\n\
              id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n\
              printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":2,\"info\":{{\"name\":\"v2\"}},\"capabilities\":{{}}}}}}\\n' \"$id\"\n\
-             exec sleep 30\n",
+             exec sleep 600\n",
             starts = starts.display(),
         ),
     )
@@ -857,7 +857,7 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
     let opened = |adapter: &Arc<AcpAdapter>| {
         let opening = adapter.open_session("v2", input());
         async move {
-            tokio::time::timeout(Duration::from_secs(20), opening)
+            tokio::time::timeout(crate::PATIENCE, opening)
                 .await
                 .expect("the open ends")
         }

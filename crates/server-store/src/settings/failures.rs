@@ -49,12 +49,9 @@ async fn poisoned_commit_stops_writes_and_reloads_before_any_side_effect() {
         .unwrap_err();
     assert!(error["cause"].as_str().unwrap().contains("Restart"));
     assert!(settings.try_reload().is_err());
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        settings.clear_project_overrides("demo"),
-    )
-    .await
-    .unwrap();
+    tokio::time::timeout(crate::PATIENCE, settings.clear_project_overrides("demo"))
+        .await
+        .unwrap();
     assert!(settings.writing.try_lock().is_ok());
     assert_eq!(settings.current(), saved);
     assert!(matches!(
@@ -99,7 +96,7 @@ async fn failed_file_write_restores_secrets_and_releases_the_writer() {
     assert_eq!(reopened.github_session().as_deref(), Some("fake-old"));
     assert!(
         tokio::time::timeout(
-            Duration::from_secs(2),
+            crate::PATIENCE,
             settings.replace_github_session(Some("fake-old"), None)
         )
         .await

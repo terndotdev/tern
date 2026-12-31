@@ -254,7 +254,6 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn only_the_deferred_tool_exposures_are_sent() {
@@ -284,7 +283,7 @@ mod tests {
             writer,
         ));
         let mut output = BufReader::new(output).lines();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(crate::PATIENCE, async {
             input.write_all(b"malformed\n").await.unwrap();
             let response = output.next_line().await.unwrap().unwrap();
             assert_eq!(

@@ -11,6 +11,7 @@ use tern_server_codex::provider::chatgpt::{REQUIRED_SCOPE, Record, Saved, Store}
 
 use super::*;
 use crate::driver::UsageAccess;
+use crate::testing::PATIENCE;
 
 const FAKE_CODEX: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
@@ -64,7 +65,11 @@ impl Fixture {
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let base = crate::testing::host(&root.join("base"), settings).unwrap();
-        let environment = crate::testing::environment(&bin, &home).unwrap();
+        let mut environment = crate::testing::environment(&bin, &home).unwrap();
+        // The fake starts several programs for each answer, which a busy computer can take
+        // longer over than a probe waits for Codex.
+        let limit = PATIENCE.as_millis().to_string();
+        environment.insert("TERN_CODEX_PROBE_TIMEOUT_MS".into(), limit);
         let host = Arc::new(Host {
             base_dir: base.base_dir.clone(),
             state_dir: base.state_dir.clone(),
@@ -557,15 +562,15 @@ async fn a_login_outside_tern_and_a_redeemed_reset_show_on_the_row() {
         json!({ "account": null, "requiresOpenaiAuth": true }),
     );
     std::fs::write(home.join("auth.json"), "{}").unwrap();
-    let mut signed_out = false;
-    for _ in 0..100 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if instance.snapshot().get()["auth"]["status"] == "unauthenticated" {
-            signed_out = true;
-            break;
+    let signed_out = async {
+        let mut changes = instance.snapshot().subscribe();
+        while changes.borrow_and_update()["auth"]["status"] != "unauthenticated" {
+            changes.changed().await.unwrap();
         }
-    }
-    assert!(signed_out, "{:#}", instance.snapshot().get());
+    };
+    tokio::time::timeout(PATIENCE, signed_out)
+        .await
+        .unwrap_or_else(|_| panic!("still signed in: {:#}", instance.snapshot().get()));
     instance.close();
 }
 
