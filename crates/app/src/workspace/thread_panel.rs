@@ -1,7 +1,7 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
-//! card and its features' crates draw its sections; the workspace keeps
-//! whether it is open and reads what each section shows.
+//! card and its features' crates draw its sections; the state knows whether
+//! it is open, and the workspace reads what each section shows.
 
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::shell::WorkflowOrigin;
@@ -14,10 +14,8 @@ use tern_thread_panel_view::resources as resources_view;
 use super::*;
 
 mod agents;
-mod resources;
 #[cfg(test)]
 mod tests;
-pub(super) use resources::Resources;
 
 /// The panel's card, which asks the window. Which thread is on screen is none of its
 /// business, so what it asks is never dropped.
@@ -208,7 +206,7 @@ impl Workspace {
                 let (rows, summary) = match section {
                     Section::Workspace => self.render_workspace_section(cx)?,
                     Section::Resources => {
-                        let sample = self.thread_resources.sample.as_ref()?;
+                        let sample = self.state.resources()?;
                         summary_tooltip = resources_view::shared_tooltip(sample, cx);
                         resources_view::section(sample, cx)?
                     }

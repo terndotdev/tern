@@ -80,6 +80,7 @@ impl Window {
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
+                | Request::Watch { .. }
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. } => {}
             }

@@ -7,6 +7,7 @@ use tern_l10n::Locale;
 use tern_providers::model_options::RememberedOptions;
 
 use super::clock::{Clock, Counts};
+use super::watches::PanelAround;
 
 /// How the window is as it opens.
 pub struct Launch {
@@ -50,6 +51,7 @@ pub(super) struct ForWindow {
     /// Whether the thread panel is open, pinned beside the conversation or as a popover
     /// under the top bar's button. It stays as it is from thread to thread.
     thread_panel_open: bool,
+    panel_around: PanelAround,
     /// The options the user last chose for each model, whichever server offers it, as the
     /// preferences keep them.
     model_options: RememberedOptions,
@@ -93,6 +95,7 @@ impl ForWindow {
             connect_form: Form::new(),
             restores_drawer: drawer_was_open,
             thread_panel_open,
+            panel_around: PanelAround::UNTOLD,
             model_options,
             opening_files: HashMap::new(),
             open_picker: None,
@@ -146,6 +149,14 @@ impl ForWindow {
 
     pub(super) fn thread_panel_open(&self) -> bool {
         self.thread_panel_open
+    }
+
+    pub(super) fn surround_panel(&mut self, around: PanelAround) {
+        self.panel_around = around;
+    }
+
+    pub(super) fn panel_around(&self) -> PanelAround {
+        self.panel_around
     }
 
     pub(super) fn remember_options(&mut self, options: RememberedOptions) {

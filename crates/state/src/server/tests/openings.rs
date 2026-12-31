@@ -86,6 +86,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
@@ -115,6 +116,7 @@ impl Window {
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
+                | Request::Watch { .. }
                 | Request::Stash(_)
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. }

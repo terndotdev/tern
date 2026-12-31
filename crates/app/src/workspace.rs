@@ -167,6 +167,7 @@ mod threads;
 mod title_bar;
 mod unsaved;
 mod usage;
+mod watches;
 mod workflows;
 
 use dialogs::*;
@@ -325,8 +326,6 @@ pub struct Workspace {
     starting_subagents: Vec<new_subagent::Starting>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    thread_resources: thread_panel::Resources,
-    host_pressure: performance::HostPressure,
     /// The settings, while they show in place of the sidebar and the thread.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// Where focus was before the settings opened, to go back to.
@@ -674,8 +673,6 @@ impl Workspace {
             focus_before_usage: None,
             usage_reset: None,
             sidebar_hidden: false,
-            thread_resources: Default::default(),
-            host_pressure: Default::default(),
             settings: None,
             focus_before_settings: None,
             shelves: Shelves::default(),
@@ -1563,7 +1560,6 @@ impl Render for Workspace {
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
-        self.follow_thread_resources(cx);
         self.follow_performance(cx);
         if show_workspace {
             self.restore_terminal_drawer(cx);

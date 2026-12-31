@@ -88,8 +88,9 @@ impl Workspace {
         let Open {
             connected,
             terminals,
+            watches,
         } = self.state.open();
-        self.runs.keep(&connected);
+        self.runs.keep(&connected, &watches);
         self.keep_terminal_views(terminals, cx);
         for (server, news) in news {
             self.tell_news(&server, &news, cx);
@@ -136,7 +137,7 @@ impl Workspace {
         )
     }
 
-    fn ask(&self, request: Request, cx: &mut Context<Self>) {
+    fn ask(&mut self, request: Request, cx: &mut Context<Self>) {
         match request {
             Request::Dispatch { server, command } => {
                 if let Some(backend) = self.runs.backend(server) {
@@ -200,6 +201,7 @@ impl Workspace {
                     backend.open_thread(thread);
                 }
             }
+            Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
             Request::CloseTerminal {
                 server,
                 thread,
@@ -346,6 +348,13 @@ impl Workspace {
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);
+        }
+        let around = self.panel_around(cx);
+        if around != self.state.panel_around() {
+            self.take_quietly(Input::PanelAround(around), cx);
+        }
+        if self.state.watches_lag() {
+            self.take_quietly(Input::UpdateEnded, cx);
         }
         let shown = self.state.shown();
         if shown != self.shown {
