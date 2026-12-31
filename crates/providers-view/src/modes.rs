@@ -10,19 +10,11 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_l10n::Locale;
-use tern_providers_interface::modes::{self, RuntimeMode};
+use tern_providers::controls::Runtime;
+use tern_providers_interface::modes;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
-
-/// How much the agent may do alone in a thread or a new one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Runtime {
-    /// The id of the mode it is in.
-    pub current: String,
-    /// The modes its provider supports.
-    pub offered: Vec<RuntimeMode>,
-}
 
 /// What the composer's control needs when a shortcut opens its menu too.
 pub struct Shortcut {

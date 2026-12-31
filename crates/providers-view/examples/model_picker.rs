@@ -6,100 +6,84 @@
 //! Pass `--google` to show two Google accounts and their badges in Favorites.
 //! Add `--signed-out` to start with a now signed-out Google account selected.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_protocol::server::{ModelFavorite, ServerConfig, ServerProvider};
+use tern_protocol::server::{ModelFavorite, ServerConfig};
 use tern_protocol::shell::ModelSelection;
-use tern_providers::model_picker as logic;
-use tern_providers::models::{self, ModelChoice, OptionValue};
+use tern_providers::model_picker::{self as logic, ModelPickerState};
+use tern_providers::models::{self, ModelChoice};
 use tern_providers::testing;
-use tern_providers_view::model_picker::{self, ModelPicker, ModelPickerHost, ModelPickerState};
-use tern_ui::text;
-
-struct FakeState {
-    providers: Vec<ServerProvider>,
-    models: Vec<ModelChoice>,
-    favorites: Vec<ModelFavorite>,
-    selection: Option<ModelSelection>,
-}
-
-struct FakeHost {
-    state: Rc<RefCell<FakeState>>,
-    example: WeakEntity<Example>,
-}
-
-impl ModelPickerHost for FakeHost {
-    fn state(&self, _: &App) -> ModelPickerState {
-        let state = self.state.borrow();
-        ModelPickerState {
-            enabled: true,
-            models: state.models.clone(),
-            providers: state.providers.clone(),
-            favorites: state.favorites.clone(),
-            selection: state.selection.clone(),
-        }
-    }
-
-    fn on_open_change(&self, _: bool, _: &mut Window, cx: &mut App) {
-        let _ = self.example.update(cx, |_, cx| cx.notify());
-    }
-
-    fn pick_model(&self, choice: &ModelChoice, cx: &mut App) {
-        {
-            let mut state = self.state.borrow_mut();
-            state.selection = Some(choice.selection());
-        }
-        let _ = self.example.update(cx, |_, cx| cx.notify());
-    }
-
-    fn toggle_favorite(&self, choice: &ModelChoice, favorite: bool, cx: &mut App) {
-        {
-            let mut state = self.state.borrow_mut();
-            state.favorites = logic::set_favorite(
-                &state.favorites,
-                &choice.instance_id,
-                &choice.slug,
-                favorite,
-            );
-        }
-        let _ = self.example.update(cx, |_, cx| cx.notify());
-    }
-
-    fn set_option(&self, id: &str, value: OptionValue, cx: &mut App) {
-        {
-            let mut state = self.state.borrow_mut();
-            if let Some(current) = state.selection.as_ref() {
-                state.selection = Some(models::with_option(current, id, value));
-            }
-        }
-        let _ = self.example.update(cx, |_, cx| cx.notify());
-    }
-}
+use tern_providers_view::model_picker::{self, Asks, ModelPicker, Pick, SetMode, SetOption, Star};
+use tern_ui::{Sends, text};
 
 struct Example {
     picker: Entity<ModelPicker>,
-    state: Rc<RefCell<FakeState>>,
+    shown: ModelPickerState,
+}
+
+impl Example {
+    /// Lets the picker send what `take` does.
+    fn sends<T: 'static>(
+        take: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take)
+    }
+
+    /// Goes on with what `change` makes of what the picker shows.
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut ModelPickerState),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.shown);
+        self.give(window, cx);
+    }
+
+    /// Gives the picker what it shows, and what its keys and buttons do.
+    fn give(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = Asks {
+            pick: Self::sends(
+                |this, Pick(choice), window, cx| {
+                    let picked = Some(choice.selection());
+                    this.change(|shown| shown.selection = picked, window, cx);
+                },
+                window,
+                cx,
+            ),
+            star: Self::sends(
+                |this, Star { choice, starred }, window, cx| {
+                    let (instance, slug) = (&choice.instance_id, &choice.slug);
+                    let stars = logic::set_favorite(&this.shown.favorites, instance, slug, starred);
+                    this.change(|shown| shown.favorites = stars.into(), window, cx);
+                },
+                window,
+                cx,
+            ),
+            set_option: Self::sends(
+                |this, SetOption { id, value }, window, cx| {
+                    let selection = this.shown.selection.as_ref();
+                    let next = selection.map(|current| models::with_option(current, &id, value));
+                    this.change(|shown| shown.selection = next, window, cx);
+                },
+                window,
+                cx,
+            ),
+            // It shows no runtime mode.
+            set_mode: Self::sends(|_, SetMode(_), _, _| {}, window, cx),
+            opened: None,
+        };
+        let shown = Some((self.shown.clone(), asks));
+        self.picker.update(cx, |picker, cx| picker.show(shown, cx));
+        cx.notify();
+    }
 }
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = {
-            let state = self.state.borrow();
-            ModelPickerState {
-                enabled: true,
-                models: state.models.clone(),
-                providers: state.providers.clone(),
-                favorites: state.favorites.clone(),
-                selection: state.selection.clone(),
-            }
-        };
-        let control = self
-            .picker
-            .read(cx)
-            .render_control(self.picker.clone(), &snapshot, cx);
+        let control = self.picker.read(cx).render_control(self.picker.clone(), cx);
         v_flex()
             .size_full()
             .p_6()
@@ -158,32 +142,21 @@ fn main() {
                 } else {
                     testing::model_picker_favorites()
                 };
-                let state = Rc::new(RefCell::new(FakeState {
-                    providers,
-                    models,
-                    favorites,
-                    selection,
-                }));
                 cx.new(|cx| {
-                    let host = FakeHost {
-                        state: Rc::clone(&state),
-                        example: cx.weak_entity(),
+                    let picker = cx.new(|cx| ModelPicker::new(Anchor::BottomRight, window, cx));
+                    let shown = ModelPickerState {
+                        providers: providers.into(),
+                        models: models.into(),
+                        favorites: favorites.into(),
+                        selection,
+                        ..ModelPickerState::default()
                     };
-                    let picker = cx.new(|cx| ModelPicker::new(host, window, cx));
-                    let snapshot = {
-                        let s = state.borrow();
-                        ModelPickerState {
-                            enabled: true,
-                            models: s.models.clone(),
-                            providers: s.providers.clone(),
-                            favorites: s.favorites.clone(),
-                            selection: s.selection.clone(),
-                        }
-                    };
-                    picker.update(cx, |picker, cx| {
-                        picker.set_open_with_state(!signed_out, &snapshot, window, cx);
+                    let mut example = Example { picker, shown };
+                    example.give(window, cx);
+                    example.picker.update(cx, |picker, cx| {
+                        picker.set_open(!signed_out, window, cx);
                     });
-                    Example { picker, state }
+                    example
                 })
             })
             .unwrap_or_else(|error| {

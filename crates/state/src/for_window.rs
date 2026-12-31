@@ -27,6 +27,17 @@ pub(super) struct ForWindow {
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
+    open_picker: Option<Picker>,
+}
+
+/// A picker that a shortcut opens and closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Model,
+    /// The runtime mode, which upstream calls permissions.
+    Mode,
+    /// Where a new thread works.
+    Workspace,
 }
 
 /// A file of a message that opens in a panel once its bytes are there.
@@ -53,6 +64,7 @@ impl ForWindow {
             restores_drawer: drawer_was_open,
             model_options,
             opening_files: HashMap::new(),
+            open_picker: None,
         }
     }
 
@@ -112,6 +124,19 @@ impl ForWindow {
     /// Who waits for the bytes of `attachment`, which are there now.
     pub(super) fn file_came(&mut self, attachment: &str) -> Option<OpeningFile> {
         self.opening_files.remove(attachment)
+    }
+
+    pub(super) fn picker_opened(&mut self, picker: Picker) {
+        self.open_picker = Some(picker);
+    }
+
+    /// Another may have opened by the time that one says it closed.
+    pub(super) fn picker_closed(&mut self, picker: Picker) {
+        self.open_picker.take_if(|open| *open == picker);
+    }
+
+    pub(super) fn open_picker(&self) -> Option<Picker> {
+        self.open_picker
     }
 
     pub(super) fn clock(&self) -> &Clock {

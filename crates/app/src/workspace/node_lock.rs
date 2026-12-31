@@ -73,8 +73,10 @@ impl Workspace {
             self.settings = None;
         }
         self.dragged_sidebar_width = None;
-        self.open_picker = None;
-        self.focus_before_picker = None;
+        if let Some(picker) = self.state.open_picker() {
+            self.take(Input::PickerClosed(picker), cx);
+        }
+        self.stage.pickers.focus_before = None;
         self.add_menu_open = false;
         self.thread_panel_hover.cancel();
         if !prefs::get(cx).thread_panel_pinned {

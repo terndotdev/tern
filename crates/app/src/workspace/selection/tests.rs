@@ -399,7 +399,8 @@ fn open_menu_in_scratch(cx: &mut TestAppContext) {
         }
         draw(cx);
         sent();
-        let open = |cx: &VisualTestContext| workspace.read_with(cx, |this, _| this.open_picker);
+        let open =
+            |cx: &VisualTestContext| workspace.read_with(cx, |this, _| this.state.open_picker());
         assert_eq!(open(cx), Some(Picker::Mode));
         pick_first_mode(cx);
         assert_eq!(open(cx), None);

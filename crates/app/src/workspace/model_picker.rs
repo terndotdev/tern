@@ -1,8 +1,11 @@
-//! Wires [`tern_providers_view::model_picker::ModelPicker`] to [`Workspace`].
+//! What the model pickers of the composers are given and what they ask. The picker is
+//! `tern_providers_view::model_picker`'s, and the stage holds one for each composer.
 
 use tern_composer::command::Setting;
-use tern_protocol::server::{FavoriteChange, ModelFavorite};
-use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPickerState};
+use tern_protocol::server::FavoriteChange;
+use tern_providers::controls::Controls;
+use tern_providers_view::model_picker::{Asks, Opened, Pick, SetMode, SetOption, Star};
+use tern_ui::Sends;
 
 use super::*;
 
@@ -10,113 +13,95 @@ mod account;
 #[cfg(test)]
 mod tests;
 
-struct WorkspaceModelPickerHost {
-    workspace: WeakEntity<Workspace>,
-    /// The conversation whose composer the picker is in.
-    pane: Pane,
-}
-
-impl ModelPickerHost for WorkspaceModelPickerHost {
-    fn state(&self, cx: &App) -> ModelPickerState {
-        let Some(entity) = self.workspace.upgrade() else {
-            return ModelPickerState::default();
-        };
-        entity.read(cx).model_picker_state(self.pane)
+impl Workspace {
+    /// What `target` runs on.
+    fn selection_of(&self, target: &Target) -> Option<ModelSelection> {
+        let (selection, _, _) = self.current_settings(target)?;
+        Some(selection)
     }
 
-    fn on_open_change(&self, open: bool, _: &mut Window, cx: &mut App) {
+    /// Lets a composer's model picker change `target`.
+    fn model_asks(&self, target: Target, is_main: bool, cx: &Context<Self>) -> Asks {
+        let pick = self.on_click(
+            |this, (target, Pick(choice)), _, cx| this.pick_model_of(target, &choice, cx),
+            cx,
+        );
+        let set_option = self.on_click(
+            |this, (target, SetOption { id, value }), _, cx| {
+                this.set_option_of(target, &id, value, cx);
+            },
+            cx,
+        );
         // The shortcut opens and closes the main view's.
-        if self.pane != Pane::Main {
+        let opened = is_main.then(|| {
+            self.sending(
+                |Opened(open)| match open {
+                    true => Input::PickerOpened(Picker::Model),
+                    false => Input::PickerClosed(Picker::Model),
+                },
+                |this, input, _, cx| this.take(input, cx),
+                cx,
+            )
+        });
+        let (of_pick, of_option) = (target.clone(), target.clone());
+        Asks {
+            pick: pick.with(move |pick| (of_pick.clone(), pick)),
+            star: self.stars(cx),
+            set_option: set_option.with(move |option| (of_option.clone(), option)),
+            set_mode: self.picks_setting(
+                target,
+                |SetMode(mode)| Setting::RuntimeMode(mode.into()),
+                cx,
+            ),
+            opened,
+        }
+    }
+
+    /// Lets a model picker star a model on the server on screen, wherever on it the window
+    /// is by then.
+    pub(super) fn stars(&self, cx: &Context<Self>) -> Sends<Star> {
+        let server = self.servers().active().map(state::Server::id);
+        self.sending(
+            move |star| (server, star),
+            |this, (server, Star { choice, starred }), _, cx| {
+                if server == this.servers().active().map(state::Server::id) {
+                    this.set_favorite_choice(&choice, starred, cx);
+                }
+            },
+            cx,
+        )
+    }
+
+    /// Gives the controls of the main composer what they show from now on.
+    pub(super) fn show_controls(&self, controls: Option<&Controls>, cx: &mut Context<Self>) {
+        let shown = controls.zip(self.settings_target());
+        let shown = shown
+            .map(|(controls, target)| (controls.model.clone(), self.model_asks(target, true, cx)));
+        let picker = &self.stage.pickers.model;
+        picker.update(cx, |picker, cx| picker.show(shown, cx));
+    }
+
+    /// Does so for the composer beside it, if they show something else by now.
+    pub(super) fn show_beside_controls(&mut self, cx: &mut Context<Self>) {
+        let shown = self.beside_target.clone().map(|target| {
+            let settings = self.current_settings(&target);
+            let is_new = match target {
+                Target::Draft(_) | Target::NewSubagent(_) => true,
+                Target::Thread(_) => false,
+            };
+            let controls = self.state.controls_of(settings.as_ref(), is_new);
+            (self.state.place(), target, controls)
+        });
+        if shown == self.stage.pickers.beside {
             return;
         }
-        let _ = self.workspace.update(cx, |this, cx| {
-            if open {
-                this.open_picker = Some(Picker::Model);
-            } else if this.open_picker == Some(Picker::Model) {
-                this.open_picker = None;
-            }
-            cx.notify();
+        let given = shown.as_ref().map(|(_, target, controls)| {
+            let asks = self.model_asks(target.clone(), false, cx);
+            (controls.model.clone(), asks)
         });
-    }
-
-    fn pick_model(&self, choice: &ModelChoice, cx: &mut App) {
-        let (choice, pane) = (choice.clone(), self.pane);
-        let _ = self.workspace.update(cx, |this, cx| {
-            this.pick_model_choice_in(pane, &choice, cx);
-        });
-    }
-
-    fn toggle_favorite(&self, choice: &ModelChoice, favorite: bool, cx: &mut App) {
-        let choice = choice.clone();
-        let _ = self.workspace.update(cx, |this, cx| {
-            this.set_favorite_choice(&choice, favorite, cx);
-        });
-    }
-
-    fn set_option(&self, id: &str, value: OptionValue, cx: &mut App) {
-        let (id, pane) = (id.to_owned(), self.pane);
-        let _ = self.workspace.update(cx, |this, cx| {
-            this.set_option_in(pane, &id, value, cx);
-        });
-    }
-
-    fn render_footer_trailing(&self, cx: &App) -> Option<AnyElement> {
-        let entity = self.workspace.upgrade()?;
-        entity
-            .read(cx)
-            .render_mode_menu_button(self.pane, &self.workspace, cx)
-    }
-}
-
-pub(super) fn new(
-    pane: Pane,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Entity<ModelPicker> {
-    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-    let host = WorkspaceModelPickerHost {
-        workspace: cx.weak_entity(),
-        pane,
-    };
-    cx.new(|cx| ModelPicker::new(host, window, cx))
-}
-
-impl Workspace {
-    /// The models the user starred on the active server.
-    pub(super) fn favorites(&self) -> &[ModelFavorite] {
-        self.servers()
-            .active()
-            .and_then(|server| server.config())
-            .and_then(|config| config.settings.favorites.as_deref())
-            .unwrap_or_default()
-    }
-
-    /// The model `pane`'s composer sends to, and its selection.
-    fn picked(&self, pane: Pane) -> Option<(Target, ModelSelection, Option<usize>)> {
-        let target = self.settings_target_in(pane)?;
-        let (selection, _, _) = self.current_settings(&target)?;
-        let index = self
-            .state
-            .models()
-            .iter()
-            .position(|choice| choice.is(&selection));
-        Some((target, selection, index))
-    }
-
-    /// Snapshot of the workspace state read by [`ModelPicker`].
-    pub(super) fn model_picker_state(&self, pane: Pane) -> ModelPickerState {
-        let target = self.settings_target_in(pane);
-        let selection = target
-            .as_ref()
-            .and_then(|target| self.current_settings(target))
-            .map(|(selection, _, _)| selection);
-        ModelPickerState {
-            enabled: target.is_some(),
-            models: self.state.models().to_vec(),
-            providers: self.providers().to_vec(),
-            favorites: self.favorites().to_vec(),
-            selection,
-        }
+        let picker = &self.stage.pickers.beside_model;
+        picker.update(cx, |picker, cx| picker.show(given, cx));
+        self.stage.pickers.beside = shown;
     }
 
     /// Opens or closes the model picker.
@@ -126,19 +111,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = self.model_picker_state(Pane::Main);
-        let changed = self.model_picker.update(cx, |picker, cx| {
-            picker.set_open_with_state(open, &state, window, cx)
-        });
-        if !changed {
-            return;
+        let picker = &self.stage.pickers.model;
+        let changed = picker.update(cx, |picker, cx| picker.set_open(open, window, cx));
+        if changed {
+            let now = match open {
+                true => Input::PickerOpened(Picker::Model),
+                false => Input::PickerClosed(Picker::Model),
+            };
+            self.take(now, cx);
         }
-        if open {
-            self.open_picker = Some(Picker::Model);
-        } else if self.open_picker == Some(Picker::Model) {
-            self.open_picker = None;
-        }
-        cx.notify();
     }
 
     /// Moves the thread or new thread to `choice`, with the options last chosen
@@ -154,9 +135,13 @@ impl Workspace {
         choice: &ModelChoice,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.settings_target_in(pane) else {
-            return;
-        };
+        if let Some(target) = self.settings_target_in(pane) {
+            self.pick_model_of(target, choice, cx);
+        }
+    }
+
+    /// Moves `target` to `choice`, once the user confirmed a change of account that takes.
+    fn pick_model_of(&mut self, target: Target, choice: &ModelChoice, cx: &mut Context<Self>) {
         if let Target::Thread(id) = &target
             && self.needs_account_check(id, choice, cx)
             && self.confirm_account_switch(id, choice, cx)
@@ -168,9 +153,7 @@ impl Workspace {
 
     fn apply_model_choice(&mut self, target: Target, choice: &ModelChoice, cx: &mut Context<Self>) {
         // The options last chosen for the model come back with it.
-        let current = self
-            .current_settings(&target)
-            .map(|(selection, _, _)| selection);
+        let current = self.selection_of(&target);
         let selection = prefs::get(cx)
             .model_options
             .selection(choice, current.as_ref());
@@ -203,11 +186,19 @@ impl Workspace {
     /// Sets option `id` of the main view's current model to `value`.
     #[cfg(test)]
     pub(super) fn set_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
-        self.set_option_in(Pane::Main, id, value, cx);
+        if let Some(target) = self.settings_target() {
+            self.set_option_of(target, id, value, cx);
+        }
     }
 
-    fn set_option_in(&mut self, pane: Pane, id: &str, value: OptionValue, cx: &mut Context<Self>) {
-        let Some((target, selection, _)) = self.picked(pane) else {
+    fn set_option_of(
+        &mut self,
+        target: Target,
+        id: &str,
+        value: OptionValue,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selection) = self.selection_of(&target) else {
             return;
         };
         let next = models::with_option(&selection, id, value);
@@ -218,27 +209,20 @@ impl Workspace {
     }
 
     pub(super) fn picker_jump(&mut self, n: usize, cx: &mut Context<Self>) {
-        let state = self.model_picker_state(Pane::Main);
-        let choice = self
-            .model_picker
-            .update(cx, |picker, cx| picker.jump_with_state(n, &state, cx));
+        let picker = &self.stage.pickers.model;
+        let choice = picker.update(cx, |picker, cx| picker.jump(n, cx));
         if let Some(choice) = choice {
             self.pick_model_choice(&choice, cx);
             cx.notify();
         }
     }
 
-    /// The model control in the composer, opening [`ModelPicker`].
-    pub(super) fn render_model_control(
-        &self,
-        pane: Pane,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let state = self.model_picker_state(pane);
+    /// The model control in the composer, opening the picker.
+    pub(super) fn render_model_control(&self, pane: Pane, cx: &App) -> Option<AnyElement> {
         let picker = match pane {
-            Pane::Main => &self.model_picker,
-            Pane::Beside => &self.side_model_picker,
+            Pane::Main => &self.stage.pickers.model,
+            Pane::Beside => &self.stage.pickers.beside_model,
         };
-        picker.read(cx).render_control(picker.clone(), &state, cx)
+        picker.read(cx).render_control(picker.clone(), cx)
     }
 }

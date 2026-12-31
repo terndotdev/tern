@@ -10,8 +10,9 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_providers::controls::Refresh;
 use tern_providers_interface::provider_status::{Notice, NoticeKind};
-use tern_providers_view::provider_notice::{self, Refresh};
+use tern_providers_view::provider_notice;
 use tern_ui::text;
 
 /// How long the fake check takes.

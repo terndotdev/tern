@@ -1,9 +1,9 @@
 use super::{
-    Backend, Command, Event, Input, Link, ModelPickerHost, ModelSelection, ServerKey, ThreadId,
-    Workspace, WorkspaceModelPickerHost, test_support,
+    Backend, Command, Event, Input, Link, ModelChoice, ModelSelection, ServerKey, ThreadId,
+    Workspace, test_support,
 };
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{Context, TestAppContext};
+use gpui_kit::{Context, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_core::Shell;
 use tern_protocol::thread::{ThreadProjection, ThreadStreamItem};
@@ -99,13 +99,12 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
             (models[0].clone(), models[1].clone(), models[2].clone())
         })
     });
-    let host = WorkspaceModelPickerHost {
-        workspace: workspace.downgrade(),
-        pane: super::Pane::Main,
+    let pick = |choice: &ModelChoice, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| this.pick_model_choice(choice, cx));
     };
-    cx.update(|_, cx| host.pick_model(&work, cx));
+    pick(&work, cx);
     assert!(sent().is_empty());
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             let mut wrong = projection("home");
             wrong.thread.id = ThreadId("b".into());
@@ -113,19 +112,21 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
             this.pick_model_choice(&work, cx);
             assert!(sent().is_empty());
             load(this, projection("home"), cx);
-            this.set_model_picker_open(true, window, cx);
         })
+    });
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.set_model_picker_open(true, window, cx))
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(crate::keymap::primary_key!("2"));
     cx.run_until_parked();
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
-    cx.update(|_, cx| assert!(!workspace.read(cx).model_picker.read(cx).is_open()));
+    cx.update(|_, cx| assert!(!workspace.read(cx).stage.pickers.model.read(cx).is_open()));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(sent().is_empty());
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
-    cx.update(|_, cx| host.pick_model(&work, cx));
+    pick(&work, cx);
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -199,9 +200,9 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
                 this.set_link(&key, Link::Connected, cx);
                 setup(this, cx);
                 load(this, projection("home"), cx);
-                this.picker_jump(2, cx);
             })
         });
+        cx.update(|_, cx| workspace.update(cx, |this, cx| this.picker_jump(2, cx)));
         cx.run_until_parked();
         assert!(
             cx.update(|window, cx| window.has_active_dialog(cx)),

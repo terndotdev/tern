@@ -19,16 +19,17 @@ use gpui_kit::{
 use tern_protocol::server::{AuthStatus, OptionDescriptor, OptionKind, ServerProvider};
 use tern_protocol::shell::ModelSelection;
 use tern_providers::accounts;
-use tern_providers::model_picker::{self, OptionLayout, Row, Tab};
+use tern_providers::model_picker::{self, ModelPickerState, OptionLayout, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 use super::{
-    CONTEXT, Column, ModelPicker, ModelPickerState, OptionRow, PickModel1, PickModel2, PickModel3,
-    PickModel4, PickModel5, PickModel6, PickModel7, PickModel8, PickModel9, option_is,
+    CONTEXT, Column, ModelPicker, OptionRow, PickModel1, PickModel2, PickModel3, PickModel4,
+    PickModel5, PickModel6, PickModel7, PickModel8, PickModel9, SetMode, option_is,
 };
+use crate::modes;
 use crate::text::{choice_name, option_name, t};
 use crate::usage::provider_icon;
 
@@ -54,10 +55,7 @@ pub(super) fn render_control(
     entity: gpui_kit::Entity<ModelPicker>,
     state: &ModelPickerState,
     cx: &App,
-) -> Option<AnyElement> {
-    if !state.enabled {
-        return None;
-    }
+) -> AnyElement {
     let mp = t(cx).model_picker;
     let theme = cx.theme();
     let muted = theme.muted_foreground;
@@ -81,10 +79,10 @@ pub(super) fn render_control(
                     models::short_name(&model.name, model.short_name.as_deref(), driver.as_deref())
                 },
             ),
-        (None, None) => picker
-            .host
-            .unselected_label(cx)
-            .map_or_else(|| mp.choose_a_model.to_owned(), |label| label.to_string()),
+        (None, None) => {
+            let label = state.unselected.clone();
+            label.unwrap_or_else(|| mp.choose_a_model.to_owned())
+        }
     };
     let (effort, fast, ultracode) = match (current, selection) {
         (Some(choice), Some(selection)) => trigger_traits(choice, selection, cx),
@@ -144,18 +142,18 @@ pub(super) fn render_control(
     let weak = entity.downgrade();
     let (opened, content) = (weak.clone(), weak);
     let popover = Popover::new("model-picker-popover")
-        .anchor(picker.host.anchor())
+        .anchor(picker.anchor)
         .p_0()
         .rounded(px(look::RADIUS_LG))
         .overflow_hidden()
         .open(picker.open)
         .track_focus(&picker.query.focus_handle(cx))
         .on_open_change(move |open, window, cx| {
-            let _ = opened.update(cx, |this, cx| this.set_open(*open, window, cx));
+            let _ = opened.update(cx, |this, cx| this.user_opens(*open, window, cx));
         })
         .trigger(trigger)
         .content(move |_, window, cx| render_picker(&content, window, cx));
-    Some(popover.into_any_element())
+    popover.into_any_element()
 }
 
 /// What the trigger shows after the model's name: the reasoning level's
@@ -238,7 +236,7 @@ fn render_picker(weak: &WeakEntity<ModelPicker>, window: &mut Window, cx: &mut A
         return div().into_any_element();
     };
     let picker = entity.read(cx);
-    let state = picker.host.state(cx);
+    let state = picker.state();
     let query = picker.query(cx);
     let searching = !query.trim().is_empty();
     let rows = picker.picker_rows(&state, cx);
@@ -326,7 +324,7 @@ fn render_picker(weak: &WeakEntity<ModelPicker>, window: &mut Window, cx: &mut A
         })
         .capture_action(move |_: &Escape, window, cx| {
             cx.stop_propagation();
-            let _ = escape.update(cx, |this, cx| this.set_open(false, window, cx));
+            let _ = escape.update(cx, |this, cx| this.user_opens(false, window, cx));
         })
         // Upstream's previous and next provider, Cmd-Shift-Up and Down, which
         // the search binds to selecting.
@@ -939,7 +937,7 @@ fn option_rows(
 }
 
 /// The bar under the columns: Standard and Fast, Ultracode, and on the
-/// right the permission mode (when the host supplies it). `None` when no model
+/// right the permission mode, where it can be picked here. `None` when no model
 /// has any of it.
 fn render_footer(
     picker: &ModelPicker,
@@ -947,7 +945,14 @@ fn render_footer(
     weak: &WeakEntity<ModelPicker>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let trailing = picker.host.render_footer_trailing(cx);
+    let trailing = picker
+        .asks()
+        .zip(state.runtime.clone())
+        .map(|(asks, runtime)| {
+            let set_mode = asks.set_mode.clone();
+            let pick = move |mode, cx: &mut App| set_mode.send(SetMode(mode), cx);
+            modes::picker_control(runtime, pick, cx)
+        });
     let has_controls = |choice: &ModelChoice| {
         let placed = model_picker::layout(&choice.options);
         placed.speed.is_some() || placed.ultracode.is_some()
