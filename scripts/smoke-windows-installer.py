@@ -92,24 +92,34 @@ end;
     shim.mkdir()
     marker = shim / "executed"
     (shim / "node.cmd").write_text('@echo ran > "%~dp0executed"\n', encoding="ascii")
+    # Both fnm folders hold a compatible version, the second under a default
+    # that is too old.
+    fnm_current, fnm_old = scratch / "fnm-current", scratch / "fnm-old"
+    for fnm, default in ((fnm_current, current), (fnm_old, old)):
+        shutil.copytree(default, fnm / "aliases/default")
+    shutil.copytree(current, fnm_old / "node-versions/v18.14.0/installation")
     # Put a compatible Node on the real PATH even in the missing case.
     env = dict(os.environ, PATH=str(current), TERN_PROBE_PATHEXT=".COM;.EXE;.BAT;.CMD",
                TERN_PROBE_PROGRAMFILES=str(scratch), TERN_PROBE_LOCALAPPDATA=str(scratch),
                TERN_PROBE_APPDATA=str(scratch), TERN_PROBE_NVM_SYMLINK="")
-    for path, manager, expected in (
-        ("", "", 21),
-        (f"{old};{current}", "", 21),
-        (f'relative;"{current}"', "", 20),
-        (f"{shim};{current}", "", 21),
-        ("", str(scratch), 20),
+    for path, manager, fnm, expected in (
+        ("", "", "", 21),
+        (f"{old};{current}", "", "", 21),
+        (f'relative;"{current}"', "", "", 20),
+        (f"{shim};{current}", "", "", 21),
+        ("", str(scratch), "", 20),
+        ("", "", str(fnm_current), 20),
+        ("", "", str(fnm_old), 20),
+        (str(old), "", str(fnm_current), 21),
     ):
         result = subprocess.run(
             [str(scratch / "probe.exe"), *SILENT, "/SP-"], cwd=scratch, timeout=TIMEOUT,
-            env=dict(env, TERN_PROBE_PATH=path, TERN_PROBE_NVM_HOME=manager),
+            env=dict(env, TERN_PROBE_PATH=path, TERN_PROBE_NVM_HOME=manager,
+                     TERN_PROBE_FNM_DIR=fnm),
         )
         if result.returncode != expected or marker.exists():
-            raise RuntimeError(f"Node detection failed for PATH={path}, NVM_HOME={manager}: "
-                               f"exit {result.returncode}, shim executed={marker.exists()}")
+            raise RuntimeError(f"Node detection failed for PATH={path}, NVM_HOME={manager}, "
+                               f"FNM_DIR={fnm}: exit {result.returncode}, shim executed={marker.exists()}")
 
 
 def failure_installer(compiler, bundle, scratch, key, name):

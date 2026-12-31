@@ -367,7 +367,8 @@ begin
 end;
 
 // Like tern-connections' node::candidates, try only the newest version per manager.
-function ManagedNode(Dir: String): String;
+// Inside is where a version's folder holds Node.
+function ManagedNode(Dir, Inside: String): String;
 var
   Entry: TFindRec;
   Name, Latest: String;
@@ -394,7 +395,24 @@ begin
     FindClose(Entry);
   end;
   if Latest <> '' then
-    Result := NodeIn(AddBackslash(Dir) + Latest, ['.exe']);
+    Result := NodeIn(AddBackslash(Dir) + Latest + Inside, ['.exe']);
+end;
+
+function RunsLocalServer(Version: Int64): Boolean;
+begin
+  Result := ComparePackedVersion(Version, PackVersionComponents(18, 14, 0, 0)) >= 0;
+end;
+
+// Like node::fnm_nodes, try fnm's default version first, unless it is too old.
+function FnmNode(Dir: String): String;
+var
+  Version: Int64;
+begin
+  Result := NodeIn(Dir + '\aliases\default', ['.exe']);
+  if (Result <> '') and GetPackedVersion(Result, Version) and not RunsLocalServer(Version) then
+    Result := '';
+  if Result = '' then
+    Result := ManagedNode(Dir + '\node-versions', '\installation');
 end;
 
 // Leave saved settings alone. Automatic selection takes the first
@@ -404,7 +422,7 @@ var
   Dirs, Extensions: TArrayOfString;
   I: Integer;
   AllowsExe: Boolean;
-  Programs, Local, Roaming, PathExt: String;
+  Programs, Local, Roaming, Home, Fnm, PathExt: String;
 begin
   PathExt := GetEnv('PATHEXT');
   if Trim(PathExt) = '' then
@@ -433,13 +451,25 @@ begin
   if Programs = '' then Programs := ExpandConstant('{commonpf64}');
   if Local = '' then Local := ExpandConstant('{localappdata}');
   if Roaming = '' then Roaming := ExpandConstant('{userappdata}');
+  Home := GetEnv('HOME');
+  if Home = '' then Home := GetEnv('USERPROFILE');
   Result := NodeIn(GetEnv('NVM_SYMLINK'), ['.exe']);
   if Result = '' then Result := NodeIn(Programs + '\nodejs', ['.exe']);
-  if Result = '' then Result := ManagedNode(Local + '\mise\installs\node');
-  if Result = '' then Result := ManagedNode(GetEnv('NVM_HOME'));
-  if Result = '' then Result := ManagedNode(Local + '\nvm');
-  if Result = '' then Result := ManagedNode(Roaming + '\nvm');
-  if Result = '' then Result := ManagedNode(Local + '\Volta\tools\image\node');
+  if Result = '' then Result := ManagedNode(Local + '\mise\installs\node', '');
+  if Result = '' then Result := ManagedNode(GetEnv('NVM_HOME'), '');
+  if Result = '' then Result := ManagedNode(Local + '\nvm', '');
+  if Result = '' then Result := ManagedNode(Roaming + '\nvm', '');
+  if Result = '' then Result := ManagedNode(Local + '\Volta\tools\image\node', '');
+  if Result <> '' then
+    exit;
+  Fnm := GetEnv('FNM_DIR');
+  if Fnm <> '' then
+    Result := FnmNode(Fnm)
+  else
+  begin
+    Result := FnmNode(Roaming + '\fnm');
+    if Result = '' then Result := FnmNode(Home + '\.fnm');
+  end;
 end;
 
 function HasCompatibleNode: Boolean;
@@ -452,8 +482,7 @@ begin
   Result := False;
   try
     Path := AutomaticNode;
-    Result := (Path <> '') and GetPackedVersion(Path, Version) and
-      (ComparePackedVersion(Version, PackVersionComponents(18, 14, 0, 0)) >= 0);
+    Result := (Path <> '') and GetPackedVersion(Path, Version) and RunsLocalServer(Version);
   except
     Log('Could not check the Node.js version.');
   end;
