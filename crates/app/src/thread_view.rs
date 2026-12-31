@@ -671,6 +671,12 @@ impl ThreadView {
         self.command_error.as_ref()
     }
 
+    /// Whether the server ended the open thread's stream.
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.conversation.closed.is_some()
+    }
+
     /// What the composer holds, once it draws it.
     #[cfg(test)]
     pub(crate) fn typed(&self, cx: &App) -> String {

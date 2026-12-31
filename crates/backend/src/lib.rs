@@ -296,6 +296,18 @@ pub enum RecordedGit {
     Call(RecordedCall),
 }
 
+/// What a backend made with [`Backend::record_conversations`] was asked.
+#[cfg(feature = "testing")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordedConversation {
+    /// To follow this thread in the main conversation, or none.
+    Open(Option<ThreadId>),
+    /// To follow this one in the conversation beside it, or none.
+    OpenSide(Option<ThreadId>),
+    /// To send the bytes of the attachment with this id.
+    LoadAttachment(String),
+}
+
 /// A call to a backend made with [`Backend::record_calls`], which its test
 /// answers as the server would.
 #[cfg(feature = "testing")]
@@ -654,6 +666,27 @@ impl Backend {
             });
             let calls = std::iter::from_fn(|| called.try_recv().ok());
             git.chain(calls.map(RecordedGit::Call)).collect()
+        })
+    }
+
+    /// A backend that records what the conversations ask of it, without opening a
+    /// connection.
+    #[cfg(feature = "testing")]
+    pub fn record_conversations() -> (Self, impl FnMut() -> Vec<RecordedConversation>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let backend = Self {
+            requests,
+            ..Self::unconnected()
+        };
+        (backend, move || {
+            std::iter::from_fn(|| received.try_recv().ok())
+                .filter_map(|request| match request {
+                    Request::Open(thread) => Some(RecordedConversation::Open(thread)),
+                    Request::OpenSide(thread) => Some(RecordedConversation::OpenSide(thread)),
+                    Request::LoadAttachment(id) => Some(RecordedConversation::LoadAttachment(id)),
+                    _ => None,
+                })
+                .collect()
         })
     }
 

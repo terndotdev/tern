@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl Workspace {
     /// The thread and the project of the new thread on screen.
     pub(super) fn whereabouts(&self) -> (Option<ThreadId>, Option<ProjectId>) {
