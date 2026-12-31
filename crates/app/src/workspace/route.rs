@@ -102,8 +102,13 @@ pub(super) fn route(
 
 fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, Left) {
     let whole = |event| Left::Backend(Box::new(event));
-    // The state keeps what waits for an answer for the server on screen alone.
-    let answered = |command, taken| on_screen.then_some(Input::CommandAnswered { command, taken });
+    let answered = |command, taken| {
+        Some(Input::CommandAnswered {
+            server,
+            command,
+            taken,
+        })
+    };
     match event {
         // The state has these to itself, as they are too large to have twice.
         Event::Shell(item) => {

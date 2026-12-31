@@ -98,6 +98,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Git(_)
         | Effect::Save(_)
         | Effect::Compose(_)
+        | Effect::ComposeOver(..)
         | Effect::DraftBack(_)
         | Effect::EditOvertaken(_)
         | Effect::AnswerOn(_)
@@ -121,6 +122,7 @@ impl Window {
 
     fn answer(&mut self, command: &CommandId, taken: bool) -> Out {
         self.take(Input::CommandAnswered {
+            server: self.state.servers().active().unwrap().id(),
             command: command.clone(),
             taken: taken.then_some(2),
         })

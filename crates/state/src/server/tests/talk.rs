@@ -70,6 +70,7 @@ impl Window {
 
     pub(super) fn refuse_talk(&mut self, command: &Command) -> Out {
         self.take(Input::CommandAnswered {
+            server: self.state.servers().active().unwrap().id(),
             command: command.id().clone(),
             taken: None,
         })

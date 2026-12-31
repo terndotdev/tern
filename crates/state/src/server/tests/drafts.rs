@@ -320,6 +320,61 @@ fn an_edit_ends_as_its_message_leaves_the_queue_or_the_user_leaves_the_thread() 
 }
 
 #[test]
+fn an_edit_that_was_refused_comes_back_over_what_is_there() {
+    let pane = Pane::Main;
+    let (mut window, home) = window_of_two();
+    // Saves an edit, and gives how its server answers it.
+    let save = |window: &mut Window, held: Draft<File>| {
+        let stream = window.stream(pane);
+        window.tells(stream, queue(&[("one", "One")]));
+        window.begin("one", held);
+        let mut out = window.ask_edit(EditAsk::Save("One, at length".into()));
+        let Some(Request::Dispatch { command, .. }) = out.requests.pop() else {
+            panic!("the edit goes");
+        };
+        move |taken| Input::CommandAnswered {
+            server: home,
+            command: command.id().clone(),
+            taken,
+        }
+    };
+    let answer = save(&mut window, text(""));
+    let out = window.take(answer(None));
+    let [Effect::ComposeOver(Pane::Main, back)] = &out.effects[..] else {
+        panic!("the composer gets it");
+    };
+    assert_eq!(back, "One, at length");
+    assert!(window.take(answer(None)).effects.is_empty(), "once");
+    let answer = save(&mut window, text(""));
+    assert!(window.take(answer(Some(1))).effects.is_empty());
+
+    // Over what the composer held before another edit.
+    let mine = with_file("Mine", "shot.png");
+    let over = Draft {
+        text: "One, at length\n\nMine".into(),
+        ..mine.clone()
+    };
+    let answer = save(&mut window, text(""));
+    window.begin("one", mine.clone());
+    assert!(window.take(answer(None)).effects.is_empty());
+    assert_eq!(composed(window.ask_edit(EditAsk::Cancel)), over);
+
+    // And where it was typed, whatever the user went to since.
+    let answer = save(&mut window, text(""));
+    assert_eq!(window.goes_with("b", mine.clone()), text(""));
+    assert!(window.take(answer(None)).effects.is_empty());
+    assert_eq!(window.goes_with("a", text("For b")), over);
+    let answer = save(&mut window, text(""));
+    let from = window.place(pane);
+    window.take(Input::ServerLeft);
+    window.turn(pane, from, text(""));
+    assert!(window.take(answer(None)).effects.is_empty());
+    window.take(Input::ServerShown(key(HOME)));
+    window.take(select("a"));
+    assert_eq!(window.turn(pane, None, text("")), text("One, at length"));
+}
+
+#[test]
 fn a_file_is_read_to_its_end_where_its_draft_waits() {
     let (mut window, _) = window_of_two();
     let stream = window.stream(Pane::Main);

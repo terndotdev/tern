@@ -253,9 +253,9 @@ pub enum Input {
         thread: ThreadId,
         origin: Origin,
     },
-    /// The server on screen took a command, as its rows' change with this number, or
-    /// refused it.
+    /// The server took a command, as its rows' change with this number, or refused it.
     CommandAnswered {
+        server: ServerId,
         command: CommandId,
         taken: Option<u64>,
     },
@@ -710,6 +710,8 @@ pub enum Effect {
     Save(SaveEffect),
     /// A composer holds something else now.
     Compose(Compose),
+    /// A composer holds this over what it holds.
+    ComposeOver(Pane, String),
     /// A draft came back to this composer, which can take it
     /// ([`TalkChange::BringBack`]).
     DraftBack(Pane),
@@ -1007,8 +1009,17 @@ impl State {
             Input::RegenerateTitle { thread, origin } => {
                 return self.regenerate_title(thread, origin);
             }
-            Input::CommandAnswered { command, taken } => {
+            Input::CommandAnswered {
+                server,
+                command,
+                taken,
+            } => {
                 let mut out = Out::nothing();
+                self.edit_answered(&command, taken.is_some(), &mut out);
+                // All else that waits for an answer is of the server on screen.
+                if self.servers.active().map(Server::id) != Some(server) {
+                    return out;
+                }
                 let deleted = self.awaited().deleted_by(&command).cloned();
                 if let Some(thread) = deleted.filter(|_| taken.is_some()) {
                     self.on_screen.side_chats_mut().deleted(&thread);
@@ -1016,7 +1027,8 @@ impl State {
                 let actions = self.on_screen.actions_mut();
                 match (taken, self.servers.active()) {
                     (Some(sequence), Some(server)) => {
-                        out.effects = actions.taken(&command, sequence, server.shell());
+                        let opens = actions.taken(&command, sequence, server.shell());
+                        out.effects.extend(opens);
                     }
                     (None, Some(_)) => out.refused = actions.refused(&command, now),
                     // Nothing waits where there is no server.

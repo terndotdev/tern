@@ -397,6 +397,7 @@ impl Window {
                 | Effect::Git(_)
                 | Effect::Save(_)
                 | Effect::Compose(_)
+                | Effect::ComposeOver(..)
                 | Effect::DraftBack(_)
                 | Effect::EditOvertaken(_)
                 | Effect::AnswerOn(_)

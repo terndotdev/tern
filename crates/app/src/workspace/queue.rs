@@ -512,6 +512,10 @@ impl Workspace {
                 let view = conversations.of(pane);
                 view.update(cx, |view, cx| view.compose(text, files, cx));
             }
+            Effect::ComposeOver(pane, text) => {
+                let view = self.stage.conversations.of(pane);
+                view.update(cx, |view, cx| view.compose_over(text, cx));
+            }
             Effect::DraftBack(pane) => {
                 let room = self.stage.conversations.of(pane).read(cx).has_room(cx);
                 self.take(Input::Talk(TalkChange::BringBack { pane, room }), cx);
