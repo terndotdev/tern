@@ -243,13 +243,26 @@ fn an_install_ends_as_its_own_server_lists_claude_code() {
     let input = found(&window, home);
     assert_eq!(window.did(input).closed, [name]);
     assert!(window.state.open().setup_terminals.is_empty());
+}
 
-    // With no server left to look, it ends.
-    window.config(beside, looked(false));
+#[test]
+fn an_install_ends_as_its_server_is_removed_but_not_as_that_is_paired_again() {
+    let mut window = Window::new();
+    window.without_claude(HOME);
+    window.without_claude(BESIDE);
     window.install();
+    let (terminal, _) = window.installer();
+    window.without_claude(HOME);
+    assert_eq!(window.installer().0, terminal);
     window.take(Input::ServerDropped(key(BESIDE)));
-    window.setup(ClaudeSetupChange::LookAgain);
+    assert_eq!(window.installer().0, terminal);
+    window.take(Input::ServerDropped(key(HOME)));
     assert!(window.state.open().setup_terminals.is_empty());
+
+    // So the user can install it on another one.
+    window.without_claude(BESIDE);
+    window.install();
+    assert_eq!(window.installing(), Some(Phase::Running));
 }
 
 /// The server at this address gives these messages back.
