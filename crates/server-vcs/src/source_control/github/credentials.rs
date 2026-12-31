@@ -414,6 +414,7 @@ mod tests {
         assert!(token_for("other.example").is_none());
     }
 
+    // Not on Windows: it has no login shell, and gives every program the same PATH.
     #[cfg(unix)]
     #[tokio::test]
     async fn finds_gh_through_the_login_shell_when_the_launcher_path_has_none() {
@@ -489,26 +490,19 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_reference_is_read_from_1password_once() {
         use std::fs;
-        use std::os::unix::fs::PermissionsExt;
 
         let scratch = tempfile::tempdir().unwrap();
         let bin = scratch.path().join("bin");
         fs::create_dir(&bin).unwrap();
         let calls = scratch.path().join("calls");
-        let op = bin.join("op");
-        fs::write(
-            &op,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nprintf 'ghp_from1password'\n",
-                calls.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).unwrap();
+        let op = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nprintf 'ghp_from1password'\n",
+            calls.display()
+        );
+        tern_server_stand_ins::write(&bin, "op", &op).unwrap();
         let config = scratch.path().join("settings.json");
         fs::write(&config, json!({
             "secretProviders": {"work": {"kind": "one_password", "label": "Work", "config": {"account": "me"}}},

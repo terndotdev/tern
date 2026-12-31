@@ -10433,6 +10433,7 @@ dependencies = [
  "tern-server-paths",
  "tern-server-projection",
  "tern-server-projection-model",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
