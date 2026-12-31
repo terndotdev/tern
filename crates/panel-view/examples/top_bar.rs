@@ -10,11 +10,12 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Theme, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
-use tern_core::panel::launcher::{self, Offer, Place as LauncherPlace, Surface};
+use tern_core::panel::launcher::{self, Place as LauncherPlace, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolLayout, ToolTab};
 use tern_panel_view::launcher::{Launcher, Open, Style};
-use tern_panel_view::tabs::{self, Face, TabScroll};
-use tern_panel_view::top_bar::{self, Host, Panel, Place, Project, Sidebar, Terminal, Tools};
+use tern_panel_view::tabs::{self, AddMenu, Face, Strip, TabScroll};
+use tern_panel_view::top_bar::{self, Panel, PanelTabs, Place, Project, Sidebar, Tool, Tools};
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -40,7 +41,6 @@ struct Example {
     scroll: TabScroll,
     add_menu: Entity<Launcher>,
     add_menu_open: bool,
-    focus: FocusHandle,
 }
 
 /// The names the app takes from the features that own each surface.
@@ -83,13 +83,12 @@ impl Example {
             scroll: TabScroll::default(),
             add_menu,
             add_menu_open: false,
-            focus: cx.focus_handle(),
         }
     }
 
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.shows == Shows::Page {
-            return top_bar::over_page::<Self>(px(SIDEBAR), None, cx);
+            return top_bar::over_page(px(SIDEBAR), None, |_| true, cx);
         }
         let new_thread = self.shows == Shows::NewThread;
         let theme = cx.theme();
@@ -119,7 +118,14 @@ impl Example {
                 controls: None,
             },
             panel: Panel {
-                tabs_width: self.tabs.is_shown().then(|| px(PANEL)),
+                tabs: self.tabs.is_shown().then(|| PanelTabs {
+                    width: px(PANEL),
+                    strip: self.strip(window, cx),
+                    layout_buttons: Some(
+                        look::icon_button("example-maximize", Lucide::Maximize, "Maximize")
+                            .into_any_element(),
+                    ),
+                }),
                 at_bottom: false,
                 open: self.tabs.is_shown(),
                 disabled: self.tabs.is_empty(),
@@ -132,36 +138,102 @@ impl Example {
                 )
                 .size(px(top_bar::BAR_BUTTON))
                 .into_any_element(),
-                terminal: Terminal {
+                terminal: Tool {
                     tooltip: "Terminal",
+                    action: Box::new(ShowTerminal),
                     open: self.terminal,
                     disabled: new_thread,
                 },
-                changes: "Changes",
+                changes: Tool {
+                    tooltip: "Changes",
+                    action: Box::new(ShowChanges),
+                    open: self.tabs.is_active(&PanelTab::Tool(ToolTab::Changes)),
+                    disabled: false,
+                },
             }),
             locked: false,
+            may_close: |_| true,
+            asks: top_bar::Asks::new(
+                self.does(window, cx, |this, top_bar::ToggleSidebar, _| {
+                    this.sidebar = !this.sidebar
+                }),
+                self.does(window, cx, |this, top_bar::ToggleTerminal, _| {
+                    this.terminal = !this.terminal
+                }),
+                self.does(window, cx, |this, top_bar::ToggleChanges, _| {
+                    let changes = PanelTab::Tool(ToolTab::Changes);
+                    if this.tabs.is_active(&changes) {
+                        this.tabs.close(&changes);
+                    } else {
+                        this.tabs.open(changes, &ToolLayout::default());
+                    }
+                }),
+                self.does(window, cx, |this, top_bar::TogglePanel, _| {
+                    this.tabs.toggle_collapsed()
+                }),
+            ),
         };
-        top_bar::top_bar(self, shown, window, cx)
+        top_bar::top_bar(shown, window, cx)
     }
 }
 
-impl tabs::Host for Example {
-    fn panel_tabs(&self) -> &Tabs {
-        &self.tabs
+impl Example {
+    /// Lets the bar ask for what `run` does.
+    fn does<T: 'static>(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+        run: fn(&mut Self, T, &mut App),
+    ) -> Sends<T> {
+        Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            move |asked| (run, asked),
+            |this: &mut Self, (run, asked), _, cx| {
+                run(this, asked, cx);
+                cx.notify();
+            },
+        )
     }
 
-    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        self.tabs.activate(tab);
-        cx.notify();
-    }
-
-    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        self.tabs.close(tab);
-        cx.notify();
-    }
-
-    fn tab_scroll(&self) -> TabScroll {
-        self.scroll.clone()
+    fn strip(&self, window: &Window, cx: &Context<Self>) -> Strip {
+        let place = LauncherPlace {
+            thread: true,
+            side_chat: false,
+            folder: true,
+            git_repo: Some(true),
+            pull_request: true,
+            this_mac: true,
+            mac_apps: false,
+            browser: false,
+        };
+        let tabs = self.tabs.tabs().iter();
+        Strip {
+            tabs: tabs
+                .map(|tab| (tab.clone(), self.tab_face(tab, cx)))
+                .collect(),
+            active: self.tabs.active().cloned(),
+            scroll: self.scroll.clone(),
+            add: AddMenu {
+                offers: launcher::offers(&place, &ToolLayout::default()),
+                launcher: self.add_menu.clone(),
+                open: self.add_menu_open,
+            },
+            asks: tabs::Asks::new(
+                self.does(window, cx, |this, tab, _| {
+                    this.tabs.activate(&tab);
+                }),
+                self.does(window, cx, |this, tab, _| {
+                    this.tabs.close(&tab);
+                }),
+                self.does(window, cx, |this, open, cx| {
+                    this.add_menu_open = open;
+                    if open {
+                        this.add_menu.update(cx, |menu, _| menu.reset());
+                    }
+                }),
+            ),
+        }
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
@@ -177,79 +249,6 @@ impl tabs::Host for Example {
             status: None,
             logo: None,
         }
-    }
-
-    fn launcher_offers(&self, _: &App) -> Vec<Offer> {
-        let place = LauncherPlace {
-            thread: true,
-            side_chat: false,
-            folder: true,
-            git_repo: Some(true),
-            pull_request: true,
-            this_mac: true,
-            mac_apps: false,
-            browser: false,
-        };
-        launcher::offers(&place, &ToolLayout::default())
-    }
-
-    fn add_menu(&self) -> &Entity<Launcher> {
-        &self.add_menu
-    }
-
-    fn add_menu_open(&self) -> bool {
-        self.add_menu_open
-    }
-
-    fn set_add_menu_open(&mut self, open: bool) {
-        self.add_menu_open = open;
-    }
-
-    fn layout_buttons(&self, _: &mut Context<Self>) -> AnyElement {
-        look::icon_button("example-maximize", Lucide::Maximize, "Maximize").into_any_element()
-    }
-
-    fn panel_focus(&self) -> &FocusHandle {
-        &self.focus
-    }
-}
-
-impl Host for Example {
-    fn terminal_action() -> Box<dyn Action> {
-        Box::new(ShowTerminal)
-    }
-
-    fn changes_action() -> Box<dyn Action> {
-        Box::new(ShowChanges)
-    }
-
-    fn may_close(_: &mut App) -> bool {
-        true
-    }
-
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
-        cx.notify();
-    }
-
-    fn toggle_terminal(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.terminal = !self.terminal;
-        cx.notify();
-    }
-
-    fn toggle_changes(&mut self, cx: &mut Context<Self>) {
-        let changes = PanelTab::Tool(ToolTab::Changes);
-        if self.tabs.is_active(&changes) {
-            self.tabs.close(&changes);
-        } else {
-            self.tabs.open(changes, &ToolLayout::default());
-        }
-        cx.notify();
-    }
-
-    fn toggle_right_panel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.toggle_collapsed();
-        cx.notify();
     }
 }
 

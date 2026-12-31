@@ -4,17 +4,17 @@
 //! beside the conversation, the bar holds its tabs too, as upstream's right
 //! panel tab bar sits in the top bar's row.
 //!
-//! The workspace says what the bar shows in a [`TopBar`] and does what its
-//! buttons ask through [`Host`].
+//! The app says what the bar shows in a [`TopBar`] and does what its buttons ask by
+//! [`Asks`].
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_core::panel::{PanelTab, ToolTab};
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide, TOP_BAR_HEIGHT};
 
-use crate::tabs;
+use crate::tabs::{self, Strip};
 use crate::text::t;
 
 /// Where the bar's content starts in full screen, from the window's left
@@ -43,6 +43,46 @@ pub struct TopBar {
     pub tools: Option<Tools>,
     /// Whether the workspace tools are locked on the start screen.
     pub locked: bool,
+    pub may_close: MayClose,
+    pub asks: Asks,
+}
+
+/// Whether the window may close now, when the bar's own close button asks. The app
+/// closes it later itself when it may not. The answer cannot wait for the update to end,
+/// so this is no [`Sends`].
+pub type MayClose = fn(&mut App) -> bool;
+
+/// The user shows or hides the sidebar.
+pub struct ToggleSidebar;
+/// The user shows or puts away the terminal drawer.
+pub struct ToggleTerminal;
+/// The user shows or puts away the Changes tab.
+pub struct ToggleChanges;
+/// The user puts the panel away or brings it back with its tabs.
+pub struct TogglePanel;
+
+/// What the bar asks of the app, besides the panel's tabs.
+pub struct Asks {
+    sidebar: Sends<ToggleSidebar>,
+    terminal: Sends<ToggleTerminal>,
+    changes: Sends<ToggleChanges>,
+    panel: Sends<TogglePanel>,
+}
+
+impl Asks {
+    pub fn new(
+        sidebar: Sends<ToggleSidebar>,
+        terminal: Sends<ToggleTerminal>,
+        changes: Sends<ToggleChanges>,
+        panel: Sends<TogglePanel>,
+    ) -> Self {
+        Self {
+            sidebar,
+            terminal,
+            changes,
+            panel,
+        }
+    }
 }
 
 /// The sidebar below the bar's left part.
@@ -76,8 +116,8 @@ pub struct Project {
 
 /// The panel beside the conversation or below it.
 pub struct Panel {
-    /// How wide the bar's part over it is, while the bar holds its tabs.
-    pub tabs_width: Option<Pixels>,
+    /// The bar's part over it, while the bar holds its tabs.
+    pub tabs: Option<PanelTabs>,
     /// Whether it is docked below the conversation.
     pub at_bottom: bool,
     pub open: bool,
@@ -85,46 +125,40 @@ pub struct Panel {
     pub disabled: bool,
 }
 
+/// The panel's tabs in the bar.
+pub struct PanelTabs {
+    /// How wide the panel is.
+    pub width: Pixels,
+    pub strip: Strip,
+    /// The buttons after the strip that move the panel and change its size.
+    pub layout_buttons: Option<AnyElement>,
+}
+
 /// The buttons that show and hide the thread's tools.
 pub struct Tools {
     /// The thread panel's button, with its popover.
     pub thread_panel: AnyElement,
-    pub terminal: Terminal,
-    /// The tooltip of the Changes tab's button.
-    pub changes: &'static str,
+    /// The terminal drawer's button.
+    pub terminal: Tool,
+    /// The Changes tab's button.
+    pub changes: Tool,
 }
 
-/// The terminal drawer's button.
-pub struct Terminal {
+pub struct Tool {
     pub tooltip: &'static str,
+    /// The action whose shortcut the tooltip shows.
+    pub action: Box<dyn Action>,
     pub open: bool,
     pub disabled: bool,
 }
 
-/// What the bar asks of the workspace, besides the panel's tabs.
-pub trait Host: tabs::Host {
-    /// The action whose shortcut the terminal button's tooltip shows.
-    fn terminal_action() -> Box<dyn Action>;
-    /// The action whose shortcut the Changes button's tooltip shows.
-    fn changes_action() -> Box<dyn Action>;
-    /// Whether the window may close now, when the bar's own close button
-    /// asks. The host closes it later itself when it may not.
-    fn may_close(cx: &mut App) -> bool;
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>);
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Shows or puts away the Changes tab.
-    fn toggle_changes(&mut self, cx: &mut Context<Self>);
-    /// Puts the panel away or brings it back with its tabs.
-    fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
-}
-
-fn bar<H: Host>() -> TitleBar {
+fn bar(may_close: MayClose) -> TitleBar {
     // The Linux close button otherwise removes the window without
     // asking the native close handler to flush pending file edits.
     TitleBar::new()
         .h(px(TOP_BAR_HEIGHT))
-        .on_close_window(|_, window, cx| {
-            if H::may_close(cx) {
+        .on_close_window(move |_, window, cx| {
+            if may_close(cx) {
                 window.remove_window();
             }
         })
@@ -140,8 +174,13 @@ fn left_part(shown: bool, cx: &App) -> Div {
 
 /// The bar over a page that has a column of its own below, `column` wide, and
 /// no thread, such as the settings page. Keep the application menu in place.
-pub fn over_page<H: Host>(column: Pixels, menu: Option<AnyElement>, cx: &App) -> AnyElement {
-    bar::<H>()
+pub fn over_page(
+    column: Pixels,
+    menu: Option<AnyElement>,
+    may_close: MayClose,
+    cx: &App,
+) -> AnyElement {
+    bar(may_close)
         .leading(column, left_part(true, cx).children(menu))
         .into_any_element()
 }
@@ -152,12 +191,7 @@ pub fn over_page<H: Host>(column: Pixels, menu: Option<AnyElement>, cx: &App) ->
 ///
 /// While the right panel shows, the bar's part over it holds the
 /// panel's tabs and the panel buttons.
-pub fn top_bar<H: Host>(
-    host: &H,
-    shown: TopBar,
-    window: &Window,
-    cx: &mut Context<H>,
-) -> AnyElement {
+pub fn top_bar(shown: TopBar, window: &Window, cx: &mut App) -> AnyElement {
     let TopBar {
         menu,
         sidebar,
@@ -165,7 +199,21 @@ pub fn top_bar<H: Host>(
         panel,
         tools,
         locked,
+        may_close,
+        asks,
     } = shown;
+    let Asks {
+        sidebar: toggle_sidebar,
+        terminal,
+        changes,
+        panel: toggle_panel,
+    } = asks;
+    let Panel {
+        tabs: panel_tabs,
+        at_bottom,
+        open,
+        disabled,
+    } = panel;
     // The bar's left part is as wide as the column below it, and
     // gpui-kit keeps the room for the traffic lights or the window
     // controls inside it. In full screen on macOS its first item moves to
@@ -179,11 +227,40 @@ pub fn top_bar<H: Host>(
     // The name and the breadcrumb rise together, so they share a
     // baseline.
     let rise = letter_rise(window, cx);
-    let has_tools = tools.is_some();
-    let panel_toggles = panel_toggles(host, &panel, tools, locked, cx);
+    let panel_icon = match (at_bottom, open) {
+        (false, false) => Lucide::PanelRightOpen,
+        (false, true) => Lucide::PanelRightClose,
+        (true, _) => Lucide::PanelBottom,
+    };
+    let panel_tooltip = if open {
+        t(cx).hide_right_panel
+    } else {
+        t(cx).show_right_panel
+    };
+    let panel_toggle = look::icon_button("toggle-right-panel", panel_icon, panel_tooltip)
+        .debug_selector(|| "toggle-right-panel".into())
+        .size(px(BAR_BUTTON))
+        .selected(open)
+        .disabled(disabled || locked)
+        .on_click(move |_, _, cx| toggle_panel.send(TogglePanel, cx));
+    let panel_toggles = h_flex()
+        .flex_none()
+        .gap_1()
+        .children(
+            tools
+                .map(|tools| tool_toggles(tools, terminal, changes, locked))
+                .into_iter()
+                .flatten(),
+        )
+        .child(panel_toggle);
     // Over the right panel, the bar's part as wide as the panel holds its
     // tabs, with the window controls that gpui-kit keeps at that end.
-    let (middle_toggles, panel_part) = if let Some(width) = panel.tabs_width {
+    let (middle_toggles, panel_part) = if let Some(PanelTabs {
+        width,
+        strip,
+        layout_buttons,
+    }) = panel_tabs
+    {
         let part = h_flex()
             // Win32 must hit the tabs and buttons before the caption behind them.
             .when(cfg!(windows), |this| this.occlude())
@@ -193,8 +270,8 @@ pub fn top_bar<H: Host>(
             .gap_1()
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(tabs::strip(host, cx))
-            .when(has_tools, |this| this.child(host.layout_buttons(cx)))
+            .child(tabs::strip(strip, cx))
+            .children(layout_buttons)
             .child(panel_toggles);
         (None, Some((width, part)))
     } else {
@@ -221,7 +298,7 @@ pub fn top_bar<H: Host>(
                 )
                 .ml(shift)
                 .disabled(locked)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                .on_click(move |_, _, cx| toggle_sidebar.send(ToggleSidebar, cx)),
             ),
         )
         .child(
@@ -244,7 +321,7 @@ pub fn top_bar<H: Host>(
     // a slash, then the thread's title, all 14px; then 28px ghost icon
     // buttons for what acts on it and for the panels. Only its text rises
     // to the name's baseline; the badge stays centered as an icon.
-    bar::<H>()
+    bar(may_close)
         .leading(sidebar.width, left)
         .child(
             h_flex().size_full().child(
@@ -314,63 +391,38 @@ pub fn top_bar<H: Host>(
         .into_any_element()
 }
 
-/// The top bar's panel buttons: the thread's tools, with the Changes tab as
-/// Cmd-D toggles it, and the right panel, put away or brought back with its
-/// tabs.
-fn panel_toggles<H: Host>(
-    host: &H,
-    panel: &Panel,
-    tools: Option<Tools>,
+/// The buttons of the thread's tools before the panel's own: the thread panel, the
+/// terminal drawer, and the Changes tab as Cmd-D toggles it.
+fn tool_toggles(
+    tools: Tools,
+    toggle_terminal: Sends<ToggleTerminal>,
+    toggle_changes: Sends<ToggleChanges>,
     locked: bool,
-    cx: &mut Context<H>,
-) -> Div {
-    let t = t(cx);
-    let changes = PanelTab::Tool(ToolTab::Changes);
-    let icon = match (panel.at_bottom, panel.open) {
-        (false, false) => Lucide::PanelRightOpen,
-        (false, true) => Lucide::PanelRightClose,
-        (true, _) => Lucide::PanelBottom,
+) -> [AnyElement; 3] {
+    let Tools {
+        thread_panel,
+        terminal,
+        changes,
+    } = tools;
+    let toggle = |id, icon, tool: Tool| {
+        Button::new(id)
+            .ghost()
+            .small()
+            .size(px(BAR_BUTTON))
+            .icon(icon)
+            .selected(tool.open)
+            .disabled(tool.disabled || locked)
+            .tooltip_with_action(tool.tooltip, &*tool.action, None)
     };
-    let tooltip = if panel.open {
-        t.hide_right_panel
-    } else {
-        t.show_right_panel
-    };
-    let toggle = look::icon_button("toggle-right-panel", icon, tooltip)
-        .debug_selector(|| "toggle-right-panel".into())
-        .size(px(BAR_BUTTON))
-        .selected(panel.open)
-        .disabled(panel.disabled || locked)
-        .on_click(cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)));
-    let buttons = h_flex().flex_none().gap_1();
-    let Some(tools) = tools else {
-        return buttons.child(toggle);
-    };
-    buttons
-        .child(tools.thread_panel)
-        .child(
-            Button::new("toggle-terminal")
-                .ghost()
-                .small()
-                .size(px(BAR_BUTTON))
-                .icon(Lucide::SquareTerminal)
-                .selected(tools.terminal.open)
-                .disabled(tools.terminal.disabled || locked)
-                .tooltip_with_action(tools.terminal.tooltip, &*H::terminal_action(), None)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
-        )
-        .child(
-            Button::new("toggle-changes")
-                .ghost()
-                .small()
-                .size(px(BAR_BUTTON))
-                .icon(Lucide::FileDiff)
-                .selected(!locked && host.panel_tabs().is_active(&changes))
-                .disabled(locked)
-                .tooltip_with_action(tools.changes, &*H::changes_action(), None)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx))),
-        )
-        .child(toggle)
+    [
+        thread_panel,
+        toggle("toggle-terminal", Lucide::SquareTerminal, terminal)
+            .on_click(move |_, _, cx| toggle_terminal.send(ToggleTerminal, cx))
+            .into_any_element(),
+        toggle("toggle-changes", Lucide::FileDiff, changes)
+            .on_click(move |_, _, cx| toggle_changes.send(ToggleChanges, cx))
+            .into_any_element(),
+    ]
 }
 
 /// How far the bar's text rises from the middle of its line, so that its

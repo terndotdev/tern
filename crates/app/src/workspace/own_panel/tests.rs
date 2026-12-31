@@ -4,7 +4,6 @@ use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
 use tern_core::Shell;
 use tern_core::panel::PanelTab;
-use tern_explorer_view::files_tab::Host as _;
 use tern_panel_view::placement::{PanelMode, Surface};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::ReadFileResult;
@@ -135,7 +134,7 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
 /// The views of the panel on screen, by what they are.
 fn views(this: &Workspace) -> Vec<EntityId> {
     let trees = this.views().unwrap().files_tabs.iter().map(|tab| {
-        let (tree, _) = this.files_tree(tab.id).unwrap();
+        let tree = tab.panel.clone();
         tree.entity_id()
     });
     let changes = this

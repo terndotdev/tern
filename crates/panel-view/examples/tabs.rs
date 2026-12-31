@@ -11,10 +11,11 @@
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
-use tern_core::panel::launcher::{self, Offer, Place, Surface};
+use tern_core::panel::launcher::{self, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolLayout, ToolTab};
 use tern_panel_view::launcher::{Launcher, Open, Style};
-use tern_panel_view::tabs::{self, ClosePanelTab, Face, TabScroll};
+use tern_panel_view::tabs::{self, AddMenu, Asks, ClosePanelTab, Face, Strip, TabScroll};
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -94,23 +95,64 @@ impl Example {
     }
 }
 
-impl tabs::Host for Example {
-    fn panel_tabs(&self) -> &Tabs {
-        &self.tabs
-    }
-
-    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        self.tabs.activate(tab);
-        cx.notify();
-    }
-
-    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        self.tabs.close(tab);
-        cx.notify();
-    }
-
-    fn tab_scroll(&self) -> TabScroll {
-        self.scroll.clone()
+impl Example {
+    /// The strip, whose clicks do at once what they ask.
+    fn strip(&self, window: &Window, cx: &mut Context<Self>) -> Strip {
+        let tabs = self.tabs.tabs().iter();
+        let place = Place {
+            thread: true,
+            side_chat: false,
+            folder: true,
+            git_repo: Some(true),
+            pull_request: false,
+            this_mac: true,
+            mac_apps: cfg!(target_os = "macos"),
+            browser: true,
+        };
+        let (this, window) = (cx.weak_entity(), window.window_handle());
+        let turn = Sends::new(
+            this.clone(),
+            window,
+            |tab| tab,
+            |this: &mut Self, tab, _, cx| {
+                this.tabs.activate(&tab);
+                cx.notify();
+            },
+        );
+        let close = Sends::new(
+            this.clone(),
+            window,
+            |tab| tab,
+            |this: &mut Self, tab, _, cx| {
+                this.tabs.close(&tab);
+                cx.notify();
+            },
+        );
+        let open_menu = Sends::new(
+            this,
+            window,
+            |open| open,
+            |this: &mut Self, open, _, cx| {
+                this.add_menu_open = open;
+                if open {
+                    this.add_menu.update(cx, |menu, _| menu.reset());
+                }
+                cx.notify();
+            },
+        );
+        Strip {
+            tabs: tabs
+                .map(|tab| (tab.clone(), self.tab_face(tab, cx)))
+                .collect(),
+            active: self.tabs.active().cloned(),
+            scroll: self.scroll.clone(),
+            add: AddMenu {
+                offers: launcher::offers(&place, &ToolLayout::default()),
+                launcher: self.add_menu.clone(),
+                open: self.add_menu_open,
+            },
+            asks: Asks::new(turn, close, open_menu),
+        }
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
@@ -139,44 +181,10 @@ impl tabs::Host for Example {
             logo: None,
         }
     }
-
-    fn launcher_offers(&self, _: &App) -> Vec<Offer> {
-        let place = Place {
-            thread: true,
-            side_chat: false,
-            folder: true,
-            git_repo: Some(true),
-            pull_request: false,
-            this_mac: true,
-            mac_apps: cfg!(target_os = "macos"),
-            browser: true,
-        };
-        launcher::offers(&place, &ToolLayout::default())
-    }
-
-    fn add_menu(&self) -> &Entity<Launcher> {
-        &self.add_menu
-    }
-
-    fn add_menu_open(&self) -> bool {
-        self.add_menu_open
-    }
-
-    fn set_add_menu_open(&mut self, open: bool) {
-        self.add_menu_open = open;
-    }
-
-    fn layout_buttons(&self, _: &mut Context<Self>) -> AnyElement {
-        look::icon_button("example-maximize", Lucide::Maximize, "Maximize").into_any_element()
-    }
-
-    fn panel_focus(&self) -> &FocusHandle {
-        &self.focus
-    }
 }
 
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let shows = match self.tabs.active() {
             Some(tab) => format!("Shows {tab:?}"),
@@ -191,7 +199,9 @@ impl Render for Example {
             .text_color(theme.muted_foreground)
             .child(shows)
             .into_any_element();
-        let panel = tabs::with_header(self, body, false, cx);
+        let buttons = look::icon_button("example-maximize", Lucide::Maximize, "Maximize");
+        let header = (self.strip(window, cx), buttons.into_any_element());
+        let panel = tabs::with_header(Some(header), &self.focus, body, cx);
         div()
             .size_full()
             .bg(cx.theme().background)

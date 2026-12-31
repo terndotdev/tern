@@ -17,7 +17,6 @@
 use std::rc::Rc;
 
 use tern_core::panel::PanelTab;
-use tern_panel_view::docks;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::terminal::AttachEvent;
 use tern_providers::claude_add::TERMINAL_THREAD;
@@ -510,7 +509,7 @@ impl Workspace {
             tabs: terminals.drawer_tabs(thread).into_iter().cloned().collect(),
             active: terminals.active(thread).map(str::to_owned),
             tools: side(prefs::get(cx).panels.tools.dock),
-            dock_buttons: docks::layout_buttons(self, Surface::Terminal, cx).into_any_element(),
+            dock_buttons: self.layout_buttons(Surface::Terminal, cx),
         };
         let asks = self.terminal_asks(cx);
         Some(surfaces::render_drawer(drawer, &asks, cx))

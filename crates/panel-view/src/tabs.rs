@@ -3,9 +3,8 @@
 //! that adds a surface, and the header row that holds the strip over the
 //! panel when the title bar does not.
 //!
-//! The workspace keeps the panel's tabs and what each shows, and reaches
-//! the strip through [`Host`]: the tabs, each one's name, closing one, what
-//! the "+" offers and the layout buttons after the strip.
+//! The app says what the strip shows in a [`Strip`], with each tab's name and what
+//! the "+" offers, and does what it asks by [`Asks`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,7 +15,8 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::panel::launcher::{self, Offer};
-use tern_core::panel::{PanelTab, Tabs, ToolTab};
+use tern_core::panel::{PanelTab, ToolTab};
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
@@ -57,31 +57,42 @@ pub struct Face {
     pub logo: Option<AnyElement>,
 }
 
-/// What the workspace gives the strip.
-pub trait Host: Sized + 'static {
-    /// The tabs of the panel on screen, and which shows.
-    fn panel_tabs(&self) -> &Tabs;
-    /// Brings `tab` forward.
-    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>);
-    /// Closes `tab`, as its close button asks.
-    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>);
-    /// Where the strip is scrolled to.
-    fn tab_scroll(&self) -> TabScroll;
-    /// What `tab` shows of itself.
-    fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face;
-    /// What the "+" offers here.
-    fn launcher_offers(&self, cx: &App) -> Vec<Offer>;
-    /// The launcher the "+" shows as its menu.
-    fn add_menu(&self) -> &Entity<Launcher>;
-    /// Whether the "+" menu is open.
-    fn add_menu_open(&self) -> bool;
-    fn set_add_menu_open(&mut self, open: bool);
-    /// The buttons after the strip that move the panel and change its size.
-    fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement;
-    /// Holds focus in the panel when nothing in its tab does, as after a
-    /// press on the tab or once the tab that had it closed, so the panel's
-    /// shortcuts still reach it.
-    fn panel_focus(&self) -> &FocusHandle;
+/// What the strip shows.
+pub struct Strip {
+    /// The panel's tabs in their order, each with what it shows of itself.
+    pub tabs: Vec<(PanelTab, Face)>,
+    /// The one that shows.
+    pub active: Option<PanelTab>,
+    pub scroll: TabScroll,
+    pub add: AddMenu,
+    pub asks: Asks,
+}
+
+/// The menu of the "+" after the tabs.
+pub struct AddMenu {
+    /// What can be added here.
+    pub offers: Vec<Offer>,
+    pub launcher: Entity<Launcher>,
+    pub open: bool,
+}
+
+/// What the strip asks of the app.
+pub struct Asks {
+    turn: Sends<PanelTab>,
+    close: Sends<PanelTab>,
+    open_menu: Sends<bool>,
+}
+
+impl Asks {
+    /// `turn` brings a tab forward, `close` closes one as its button asks, and
+    /// `open_menu` opens or closes the menu of the "+".
+    pub fn new(turn: Sends<PanelTab>, close: Sends<PanelTab>, open_menu: Sends<bool>) -> Self {
+        Self {
+            turn,
+            close,
+            open_menu,
+        }
+    }
 }
 
 /// Where the panel's tab strip is scrolled to, and what it last brought
@@ -96,23 +107,23 @@ pub struct TabScroll {
 }
 
 impl TabScroll {
-    /// Scrolls the strip to the tab that shows when another one comes to
-    /// show, as upstream's does. Otherwise it stays where the user scrolled
+    /// Scrolls the strip to `active`, the tab that shows and its `place`, when
+    /// another one comes to show, as upstream's does. Otherwise it stays where the user scrolled
     /// it.
-    fn follow(&self, tabs: &[PanelTab], active: Option<&PanelTab>) {
+    fn follow(&self, active: Option<&PanelTab>, place: Option<usize>) {
         if self.shown.borrow().as_ref() == active {
             return;
         }
         self.shown.replace(active.cloned());
-        if let Some(index) = tabs.iter().position(|tab| Some(tab) == active) {
+        if let Some(index) = place {
             self.handle.scroll_to_item(index);
         }
     }
 
     /// Goes over the strip, after it, and scrolls to the tab at `active`
     /// again when the strip's width or the tab's place or width changed, such
-    /// as by taking a file's name. `view` draws the strip.
-    fn watch(&self, active: Option<usize>, view: EntityId) -> impl IntoElement + use<> {
+    /// as by taking a file's name.
+    fn watch(&self, active: Option<usize>) -> impl IntoElement + use<> {
         let scroll = self.clone();
         canvas(
             move |_, window, cx| {
@@ -125,7 +136,8 @@ impl TabScroll {
                 let place = Some([strip.size.width, tab.left() - strip.left(), tab.size.width]);
                 if scroll.place.replace(place) != place {
                     scroll.handle.scroll_to_item(index);
-                    // A view takes no change while it is drawn.
+                    // The view that draws the strip takes no change while it is drawn.
+                    let view = window.current_view();
                     window.defer(cx, move |_, cx| cx.notify(view));
                 }
             },
@@ -137,53 +149,57 @@ impl TabScroll {
 }
 
 /// The panel with its header row over `content`: the strip and the layout
-/// buttons. With `in_title_bar` the title bar holds them instead, over the
+/// buttons. Without a `header` the title bar holds them instead, over the
 /// panel, as upstream's right panel tab bar sits in the top bar's row. The
 /// panel is in [`CONTEXT`].
-pub fn with_header<H: Host>(
-    host: &H,
+///
+/// `focus` holds focus in the panel when nothing in its tab does, as after a
+/// press on the tab or once the tab that had it closed, so the panel's
+/// shortcuts still reach it.
+pub fn with_header(
+    header: Option<(Strip, AnyElement)>,
+    focus: &FocusHandle,
     content: AnyElement,
-    in_title_bar: bool,
-    cx: &mut Context<H>,
+    cx: &mut App,
 ) -> AnyElement {
     v_flex()
         .key_context(CONTEXT)
-        .track_focus(host.panel_focus())
+        .track_focus(focus)
         .size_full()
-        .when(!in_title_bar, |this| {
-            this.child(
-                h_flex()
-                    .flex_none()
-                    .h(px(look::TAB_STRIP_HEIGHT))
-                    .px_2()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(strip(host, cx))
-                    .child(host.layout_buttons(cx)),
-            )
-        })
+        .children(header.map(|(tabs, layout_buttons)| {
+            h_flex()
+                .flex_none()
+                .h(px(look::TAB_STRIP_HEIGHT))
+                .px_2()
+                .gap_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(strip(tabs, cx))
+                .child(layout_buttons)
+        }))
         .child(div().flex_1().min_h_0().overflow_hidden().child(content))
         .into_any_element()
 }
 
 /// The panel's tabs, then upstream's "+" with the tools the panel can add,
 /// for the header row or the top bar over the panel.
-pub fn strip<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
-    let tabs = host.panel_tabs();
-    let scroll = host.tab_scroll();
-    let active = tabs.active().cloned();
-    scroll.follow(tabs.tabs(), active.as_ref());
+pub fn strip(shown: Strip, cx: &mut App) -> AnyElement {
+    let Strip {
+        tabs,
+        active,
+        scroll,
+        add,
+        asks,
+    } = shown;
+    let place = tabs
+        .iter()
+        .position(|(tab, _)| Some(tab) == active.as_ref());
+    scroll.follow(active.as_ref(), place);
     let rendered: Vec<AnyElement> = tabs
-        .tabs()
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(index, tab)| render_tab(host, index, tab, Some(tab) == active.as_ref(), cx))
+        .map(|(index, (tab, face))| render_tab(index, tab, face, place == Some(index), &asks, cx))
         .collect();
-    let shown = tabs
-        .tabs()
-        .iter()
-        .position(|tab| Some(tab) == active.as_ref());
     div()
         .relative()
         .flex_1()
@@ -197,38 +213,31 @@ pub fn strip<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
                 .overflow_x_scroll()
                 .track_scroll(&scroll.handle)
                 .children(rendered)
-                .children(add_tool(host, cx)),
+                .children(add_tool(add, asks.open_menu, cx)),
         )
-        .child(scroll.watch(shown, cx.entity_id()))
+        .child(scroll.watch(place))
         .into_any_element()
 }
 
 /// Upstream's "+" after the panel's tabs: the launcher as a menu, shown
 /// while anything in it can open.
-fn add_tool<H: Host>(host: &H, cx: &mut Context<H>) -> Option<AnyElement> {
-    let offers = host.launcher_offers(cx);
+fn add_tool(add: AddMenu, open_menu: Sends<bool>, cx: &mut App) -> Option<AnyElement> {
+    let AddMenu {
+        offers,
+        launcher: menu,
+        open,
+    } = add;
     if !launcher::any_available(&offers) {
         return None;
     }
-    host.add_menu()
-        .update(cx, |menu, _| menu.set_offers(offers));
-    let (menu, host_entity) = (host.add_menu().clone(), cx.weak_entity());
+    menu.update(cx, |menu, _| menu.set_offers(offers));
     Some(
         Popover::new("add-panel-surface")
             .anchor(Anchor::TopLeft)
             .p_1()
-            .open(host.add_menu_open())
-            .track_focus(&host.add_menu().focus_handle(cx))
-            .on_open_change(move |open, _, cx| {
-                // The view outlives its menus.
-                let _ = host_entity.update(cx, |this, cx| {
-                    this.set_add_menu_open(*open);
-                    if *open {
-                        this.add_menu().update(cx, |menu, _| menu.reset());
-                    }
-                    cx.notify();
-                });
-            })
+            .open(open)
+            .track_focus(&menu.focus_handle(cx))
+            .on_open_change(move |open, _, cx| open_menu.send(*open, cx))
             .trigger(
                 Button::new("add-panel-tool")
                     .ghost()
@@ -242,12 +251,13 @@ fn add_tool<H: Host>(host: &H, cx: &mut Context<H>) -> Option<AnyElement> {
     )
 }
 
-fn render_tab<H: Host>(
-    host: &H,
+fn render_tab(
     index: usize,
-    tab: &PanelTab,
+    tab: PanelTab,
+    face: Face,
     active: bool,
-    cx: &mut Context<H>,
+    asks: &Asks,
+    cx: &mut App,
 ) -> AnyElement {
     let Face {
         label,
@@ -255,18 +265,19 @@ fn render_tab<H: Host>(
         path,
         status,
         logo,
-    } = host.tab_face(tab, cx);
+    } = face;
     let named = status.map(|status| (label.clone(), status));
-    let icon = logo.unwrap_or_else(|| icon(tab, path.is_some()).size_3().into_any_element());
-    let (closing, shown) = (tab.clone(), tab.clone());
+    let icon = logo.unwrap_or_else(|| icon(&tab, path.is_some()).size_3().into_any_element());
+    let (turn, close) = (asks.turn.clone(), asks.close.clone());
+    let closing = tab.clone();
     let close = Button::new(("close-panel-tab", index))
         .ghost()
         .icon(Icon::new(IconName::Close).size_3())
         .tooltip(t(cx).close)
-        .on_click(cx.listener(move |this: &mut H, _, _, cx| {
+        .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            this.close_tab(&closing, cx);
-        }));
+            close.send(closing.clone(), cx);
+        });
     look::pill_tab_with(
         ("panel-tab", index),
         icon,
@@ -286,9 +297,7 @@ fn render_tab<H: Host>(
             )
         })
     })
-    .on_click(cx.listener(move |this: &mut H, _, _, cx| {
-        this.activate_tab(&shown, cx);
-    }))
+    .on_click(move |_, _, cx| turn.send(tab.clone(), cx))
     .into_any_element()
 }
 
@@ -335,8 +344,9 @@ mod tests {
     }
 
     impl Render for Strip {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.scroll.follow(&self.tabs, self.tabs.get(self.active));
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let shown = self.tabs.get(self.active);
+            self.scroll.follow(shown, Some(self.active));
             div()
                 .relative()
                 .w(px(200.))
@@ -353,7 +363,7 @@ mod tests {
                                 .map(|_| div().flex_none().w(self.tab_width).h(px(20.))),
                         ),
                 )
-                .child(self.scroll.watch(Some(self.active), cx.entity_id()))
+                .child(self.scroll.watch(Some(self.active)))
         }
     }
 

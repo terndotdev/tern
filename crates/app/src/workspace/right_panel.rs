@@ -4,13 +4,11 @@
 use tern_conversation_view::side_chat::Host as _;
 use tern_core::panel::close_key::{self, AfterClose};
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
-use tern_core::panel::{PanelTab, Tabs, ToolTab};
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
-use tern_explorer_view::files_tab;
-use tern_panel_view::docks;
 use tern_panel_view::placement::{PanelMode, Surface as DockSurface};
-use tern_panel_view::tabs::{self, Face, TabScroll};
+use tern_panel_view::tabs::{self, AddMenu, Face, Strip};
 use tern_scheduled_view::workflows::WorkflowsPage;
 
 use super::*;
@@ -445,7 +443,7 @@ impl Workspace {
                 // can have another of than the one that showed before.
                 let drawer = !self.covers_thread() && self.drawer_is_open();
                 self.arrange_docks(true, drawer, window, cx);
-                files_tab::render(self, *id, window, cx)?
+                self.render_files_tab(*id, window, cx)?
             }
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => return None,
@@ -606,33 +604,64 @@ impl Workspace {
         }
         cx.notify();
     }
-}
 
-/// The panel's tab strip, which `tern_panel_view::tabs` draws, on the
-/// panel on screen.
-impl tabs::Host for Workspace {
-    fn panel_tabs(&self) -> &Tabs {
-        self.panel().tabs()
+    /// The panel's tab strip, on the panel on screen.
+    pub(super) fn tab_strip(&self, cx: &Context<Self>) -> Strip {
+        let tabs = self.panel().tabs();
+        let faces = tabs.tabs().iter().map(|tab| {
+            let face = self.tab_face(tab, cx);
+            (tab.clone(), face)
+        });
+        let scroll = self.views().map(|views| views.scroll.clone());
+        let panels = &self.stage.panels;
+        Strip {
+            tabs: faces.collect(),
+            active: tabs.active().cloned(),
+            scroll: scroll.unwrap_or_default(),
+            add: AddMenu {
+                offers: self.launcher_offers(cx),
+                launcher: panels.add_menu.clone(),
+                open: panels.add_menu_open,
+            },
+            asks: tabs::Asks::new(
+                self.on_click(|this, tab, _, cx| this.turn_to_tab(tab, cx), cx),
+                self.on_click(|this, tab, _, cx| this.close_panel_tab(&tab, cx), cx),
+                self.on_click(|this, open, _, cx| this.open_add_menu(open, cx), cx),
+            ),
+        }
     }
 
-    fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        let turned = TabChange::Turned(tab.clone());
-        self.change_tabs(self.panel().slot(), turned, cx);
+    /// The panel with `content` under its header, which holds its tabs unless the title
+    /// bar does.
+    pub(super) fn panel_with_header(
+        &self,
+        content: AnyElement,
+        in_title_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = (!in_title_bar).then(|| {
+            let buttons = match self.listing {
+                Some(_) => Empty.into_any_element(),
+                None => self.layout_buttons(DockSurface::Tools, cx),
+            };
+            (self.tab_strip(cx), buttons)
+        });
+        tabs::with_header(header, &self.stage.panels.focus, content, cx)
+    }
+
+    fn turn_to_tab(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
+        self.change_tabs(self.panel().slot(), TabChange::Turned(tab), cx);
         self.sync_beside_view(cx);
         cx.notify();
     }
 
-    fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        self.close_panel_tab(tab, cx);
-    }
-
-    fn tab_scroll(&self) -> TabScroll {
-        self.views()
-            .map_or_else(TabScroll::default, |views| views.scroll.clone())
-    }
-
-    fn panel_focus(&self) -> &FocusHandle {
-        &self.stage.panels.focus
+    fn open_add_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        let panels = &mut self.stage.panels;
+        panels.add_menu_open = open;
+        if open {
+            panels.add_menu.update(cx, |menu, _| menu.reset());
+        }
+        cx.notify();
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
@@ -715,30 +744,6 @@ impl tabs::Host for Workspace {
             path,
             status,
             logo,
-        }
-    }
-
-    fn launcher_offers(&self, cx: &App) -> Vec<Offer> {
-        Workspace::launcher_offers(self, cx)
-    }
-
-    fn add_menu(&self) -> &Entity<tern_panel_view::launcher::Launcher> {
-        &self.stage.panels.add_menu
-    }
-
-    fn add_menu_open(&self) -> bool {
-        self.stage.panels.add_menu_open
-    }
-
-    fn set_add_menu_open(&mut self, open: bool) {
-        self.stage.panels.add_menu_open = open;
-    }
-
-    fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.listing.is_some() {
-            Empty.into_any_element()
-        } else {
-            docks::layout_buttons(self, DockSurface::Tools, cx).into_any_element()
         }
     }
 }

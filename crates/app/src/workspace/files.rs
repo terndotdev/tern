@@ -23,7 +23,7 @@ pub(super) use tern_explorer_view::files_tab::FilesPaneResize;
 pub(super) struct FilesTab {
     /// The number it took as it opened, which its [`PanelTab::Files`] names.
     pub(super) id: u64,
-    panel: Entity<FilesPanel>,
+    pub(super) panel: Entity<FilesPanel>,
     /// The file it shows beside its tree.
     pub(super) preview: Option<FilePanel>,
     /// The file it asked to open, by its path on the server and from the
@@ -437,14 +437,32 @@ impl Workspace {
                 .update(cx, |view, cx| view.add_file_mention(path, window, cx)),
         }
     }
-}
 
-impl files_tab::Host for Workspace {
-    fn files_tree(&self, id: u64) -> Option<(Entity<FilesPanel>, bool)> {
+    /// The Files tab `id` of the panel on screen, if it is open.
+    pub(super) fn render_files_tab(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let tab = self.files_tab(id)?;
-        Some((tab.panel.clone(), tab.preview.is_some()))
+        let tree = tab.panel.clone();
+        let file = match tree.read(cx).previewing() && tab.preview.is_some() {
+            true => Some(self.shown_file(id, window, cx)?),
+            false => None,
+        };
+        let room = self.stage.chrome.docks.tools_right_and_width();
+        let shown = files_tab::FilesTab {
+            id,
+            tree,
+            file,
+            room: room.map(|(_, width)| width),
+            dragged: self.stage.panels.files_pane_dragged,
+        };
+        Some(files_tab::render(shown, cx))
     }
 
+    /// The file that the Files tab `id` shows beside its tree, drawn now.
     fn shown_file(
         &mut self,
         id: u64,
@@ -462,18 +480,6 @@ impl files_tab::Host for Workspace {
             key_context: file_panel::CONTEXT,
             focus,
         })
-    }
-
-    fn files_tab_room(&self) -> Option<Pixels> {
-        self.stage
-            .chrome
-            .docks
-            .tools_right_and_width()
-            .map(|(_, width)| width)
-    }
-
-    fn files_pane_dragged(&self) -> bool {
-        self.stage.panels.files_pane_dragged
     }
 }
 
