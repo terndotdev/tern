@@ -564,9 +564,13 @@ impl Workspace {
         self.user_devices.forget(&thread.id, device);
         self.forget_device(thread, device, cx);
         // It goes with the next state, unless that came first. One the agent
-        // opens after that is a new one, and shows.
-        let still_open = devices::open_on(self.device_state(), &thread.id)
-            .any(|session| DeviceKey::of_session(session) == *device);
+        // opens after that is a new one, and shows. Its server says, which need
+        // not be the one on screen any more.
+        let said = self.run(&thread.server).map(|run| &run.old.device_state);
+        let still_open = said.is_some_and(|said| {
+            devices::open_on(said, &thread.id)
+                .any(|session| DeviceKey::of_session(session) == *device)
+        });
         let players = &mut self.floating.players;
         if still_open {
             players.put_away(thread.clone(), device.clone(), None, true);

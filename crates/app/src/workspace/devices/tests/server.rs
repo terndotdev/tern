@@ -9,6 +9,8 @@ use tern_protocol::device::DEVICE_CLOSE;
 use super::*;
 use crate::state::Link;
 
+const OTHER: &str = "wss://other.invalid";
+
 fn key(origin: &str) -> ServerKey {
     ServerKey(origin.into())
 }
@@ -168,4 +170,48 @@ fn close_in_scratch(cx: &mut TestAppContext) {
         this.put_away_device(&device("tablet"), true, cx);
     });
     assert!(calls().is_empty());
+}
+
+/// Has the window follow another server, which it goes to.
+fn go_to_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update(cx, |this, cx| {
+        let shell = tern_core::Shell {
+            threads: vec![thread("there")],
+            synchronized: true,
+            ..Default::default()
+        };
+        this.add_server(&key(OTHER), Backend::unconnected(), shell, cx);
+        this.switch_to(&key(OTHER), cx);
+    });
+}
+
+/// The device was back in the panel until the server said that it was gone: whether it was
+/// open still was looked up in the devices of the server on screen by then.
+#[test]
+fn a_device_turned_off_stays_closed_though_the_window_went_to_another_server() {
+    run("server::off_elsewhere_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn off_elsewhere_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    set_auto_float(false, cx);
+    let mut calls = listen(&workspace, cx);
+    select(&workspace, "a", cx);
+    let both = devices(&[("a", "phone"), ("a", "tablet")], &[]);
+    tell_devices(&workspace, both, cx);
+    workspace.update(cx, |this, cx| {
+        let phone = this.device_panel(&device("phone")).unwrap().clone();
+        this.power_off_device(phone, cx);
+    });
+    let call = calls().remove(0);
+    assert_eq!(call.input["shutdown"], true);
+
+    go_to_other(&workspace, cx);
+    call.answer(Ok(json!(null)));
+    cx.run_until_parked();
+    workspace.update(cx, |this, cx| this.switch_to(&key(SERVER), cx));
+    select(&workspace, "a", cx);
+    assert_eq!(places(&workspace, cx).tabs, tabs_of(&["tablet"]));
 }
