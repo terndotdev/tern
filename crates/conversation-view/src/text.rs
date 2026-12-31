@@ -98,6 +98,9 @@ pub struct Text {
     pub changed_on_disk: fn(&str) -> String,
     pub overwrite_file: &'static str,
     pub reload_file: &'static str,
+    /// The files, by their names, whose last edits were not written before the connection of
+    /// a removed server ended, and how to get them back.
+    pub not_saved_before_disconnect: fn(&[&str]) -> String,
     /// The tooltip of Reload, since the line does not say that it costs the
     /// edits.
     pub reload_file_help: &'static str,
@@ -354,6 +357,9 @@ impl Text {
     }
 }
 
+/// How many files a sentence names. Of more it says how many.
+const SHOWN_NAMES: usize = 3;
+
 pub static EN: Text = Text {
     copy_as_markdown: "Copy as Markdown",
     copy_selection: "Copy Selection",
@@ -411,6 +417,17 @@ pub static EN: Text = Text {
     save: "Save",
     dont_save: "Don't Save",
     changed_on_disk: |name| format!("{name} changed on disk after you edited it."),
+    not_saved_before_disconnect: |names| {
+        let files = match names.split_at_checked(SHOWN_NAMES) {
+            Some((shown, more @ [_, ..])) => {
+                format!("{} and {} more", shown.join(", "), more.len())
+            }
+            _ => names.join(", "),
+        };
+        format!(
+            "Not saved before the server disconnected: {files}\nBefore you quit tern, connect to the server again and open the file to save your edits."
+        )
+    },
     overwrite_file: "Overwrite",
     reload_file: "Reload",
     reload_file_help: "Discard your edits and show the file on disk",
@@ -690,6 +707,15 @@ pub static KO: Text = Text {
     save: "저장",
     dont_save: "저장 안 함",
     changed_on_disk: |name| format!("편집한 뒤에 디스크의 {name} 파일이 바뀌었어요."),
+    not_saved_before_disconnect: |names| {
+        let files = match names.split_at_checked(SHOWN_NAMES) {
+            Some((shown, more @ [_, ..])) => format!("{} 외 {}개", shown.join(", "), more.len()),
+            _ => names.join(", "),
+        };
+        format!(
+            "서버 연결이 끝나기 전에 저장하지 못했어요: {files}\ntern을 종료하기 전에 서버에 다시 연결하고 파일을 열면 저장할 수 있어요."
+        )
+    },
     overwrite_file: "덮어쓰기",
     reload_file: "다시 불러오기",
     reload_file_help: "내 편집을 버리고 디스크의 내용을 표시해요",
@@ -928,6 +954,36 @@ fn duration_ko(minutes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_were_not_saved_are_named_up_to_three() {
+        let one = ["one.rs"];
+        let four = ["a.rs", "b.rs", "c.rs", "d.rs"];
+        for (locale, one_says, three_say, four_say) in [
+            (
+                Locale::English,
+                "Not saved before the server disconnected: one.rs",
+                "Not saved before the server disconnected: a.rs, b.rs, c.rs",
+                "Not saved before the server disconnected: a.rs, b.rs, c.rs and 1 more",
+            ),
+            (
+                Locale::Korean,
+                "서버 연결이 끝나기 전에 저장하지 못했어요: one.rs",
+                "서버 연결이 끝나기 전에 저장하지 못했어요: a.rs, b.rs, c.rs",
+                "서버 연결이 끝나기 전에 저장하지 못했어요: a.rs, b.rs, c.rs 외 1개",
+            ),
+        ] {
+            let says = text(locale).not_saved_before_disconnect;
+            let cases = [
+                (&one[..], one_says),
+                (&four[..3], three_say),
+                (&four, four_say),
+            ];
+            for (names, expected) in cases {
+                assert_eq!(says(names).lines().next(), Some(expected));
+            }
+        }
+    }
 
     #[test]
     fn desktop_labels_follow_the_platform_in_both_languages() {

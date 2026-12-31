@@ -16,7 +16,7 @@ use tern_providers::model_options::RememberedOptions;
 use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
-use super::file_saves::Writer;
+use super::file_saves::{Finishing, Writer};
 use super::files::FileNotice;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
@@ -105,6 +105,8 @@ pub(super) struct ForWindow {
     auto_save: bool,
     /// The edits of files that are not written yet, whichever server they go to.
     file_saves: FileSaves<Writer>,
+    /// The connections that the writes of removed servers still go by.
+    finishing: Vec<Finishing>,
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
@@ -166,6 +168,7 @@ impl ForWindow {
             model_options,
             auto_save,
             file_saves: FileSaves::default(),
+            finishing: Vec::new(),
             opening_files: HashMap::new(),
             file_notice: None,
             open_picker: None,
@@ -197,6 +200,14 @@ impl ForWindow {
 
     pub(super) fn file_saves_mut(&mut self) -> &mut FileSaves<Writer> {
         &mut self.file_saves
+    }
+
+    pub(super) fn finishing(&self) -> &[Finishing] {
+        &self.finishing
+    }
+
+    pub(super) fn finishing_mut(&mut self) -> &mut Vec<Finishing> {
+        &mut self.finishing
     }
 
     pub(super) fn file_notice(&self) -> Option<&FileNotice> {

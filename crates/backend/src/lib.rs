@@ -367,6 +367,8 @@ enum Request {
     SearchThreads(String),
     /// A feature's call, sent on the connection.
     Call(Call),
+    /// The same for one that is taken and answered after [`Backend::finish`] too.
+    CallToEnd(Call),
     CallOn(Arc<()>, Call),
     /// A feature's stream, followed on this connection and each one after.
     Subscribe(Follow),
@@ -512,12 +514,41 @@ impl SetupCall {
     }
 }
 
+/// How far the window has let go of a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Followed,
+    /// Only what goes on to its end ([`Backend::call_to_end`]) is still under way.
+    Finishing,
+    Over,
+}
+
+/// Keeps the connection of a backend up for its last calls, after the window let go of
+/// all else of it: [`Backend::finish`]. The backend's thread stops as this drops.
+#[derive(Debug)]
+#[must_use = "the connection ends as this drops"]
+pub struct Finishing(Backend);
+
+impl Finishing {
+    /// To make the calls that follow on the last ones.
+    pub fn backend(&self) -> &Backend {
+        &self.0
+    }
+}
+
+impl Drop for Finishing {
+    fn drop(&mut self) {
+        self.0.stage.send_replace(Stage::Over);
+    }
+}
+
 /// The UI's handle to the backend thread. The thread stops once nobody takes
-/// its events.
+/// its events, unless something still [keeps](Finishing) the connection.
 #[derive(Debug, Clone)]
 pub struct Backend {
     requests: mpsc::UnboundedSender<Request>,
     sessions: watch::Receiver<Option<live::Advertised>>,
+    stage: watch::Sender<Stage>,
     /// Takes the calls in place of a connection.
     #[cfg(feature = "testing")]
     calls: Option<mpsc::UnboundedSender<RecordedCall>>,
@@ -567,15 +598,30 @@ impl Backend {
         let runtime = runtime?;
         let (requests, mut pending) = mpsc::unbounded_channel();
         let (live, sessions) = watch::channel(None);
+        let (stage, mut stages) = watch::channel(Stage::Followed);
         // Resolving a route can start a local server. Wait until both the
         // runtime and its worker exist before asking the UI to do that.
         let (ready, waiting) = oneshot::channel();
         spawn(Box::new(move || {
             runtime.block_on(async {
                 let Ok(mut route) = waiting.await else { return };
+                let mut over = stages.clone();
+                let over = async {
+                    events.closed().await;
+                    // It fails once no handle is left, and then nothing waits for the rest.
+                    let _ = over.wait_for(|stage| *stage != Stage::Finishing).await;
+                };
                 tokio::select! {
-                    () = events.closed() => {}
-                    () = run(&endpoint, &mut route, &events, &mut pending, &mut presence, live) => {}
+                    () = over => {}
+                    () = run(
+                        &endpoint,
+                        &mut route,
+                        &events,
+                        &mut pending,
+                        &mut presence,
+                        live,
+                        &mut stages,
+                    ) => {}
                 }
             });
         }))?;
@@ -585,6 +631,7 @@ impl Backend {
         Ok(Self {
             requests,
             sessions,
+            stage,
             #[cfg(feature = "testing")]
             calls: None,
         })
@@ -598,6 +645,7 @@ impl Backend {
         Self {
             requests,
             sessions: watch::channel(None).1,
+            stage: watch::Sender::new(Stage::Followed),
             calls: None,
         }
     }
@@ -612,6 +660,7 @@ impl Backend {
         let backend = Self {
             requests,
             sessions: watch::channel(None).1,
+            stage: watch::Sender::new(Stage::Followed),
             calls: None,
         };
         (backend, move || {
@@ -637,6 +686,7 @@ impl Backend {
         let backend = Self {
             requests,
             sessions: watch::channel(None).1,
+            stage: watch::Sender::new(Stage::Followed),
             calls: None,
         };
         (backend, move || {
@@ -658,6 +708,7 @@ impl Backend {
         let backend = Self {
             requests,
             sessions: watch::channel(None).1,
+            stage: watch::Sender::new(Stage::Followed),
             calls: Some(calls),
         };
         (backend, move || {
@@ -936,6 +987,60 @@ impl Backend {
         I: Serialize + Send + 'static,
         O: DeserializeOwned + Send + 'static,
     {
+        self.request(method, input, false)
+    }
+
+    /// The same for a call that goes on to its answer though the window lets go of the
+    /// server meanwhile ([`Self::finish`]), and that can be made then too. It is sent at
+    /// once, not as the answer is first waited for.
+    pub fn call_to_end<I, O>(
+        &self,
+        method: &'static str,
+        input: I,
+    ) -> impl Future<Output = Result<O, RpcError>> + Send + use<I, O>
+    where
+        I: Serialize + Send + 'static,
+        O: DeserializeOwned + Send + 'static,
+    {
+        let answer = self.request(method, input, true);
+        let mut stages = self.stage.subscribe();
+        async move {
+            let over = async {
+                if stages
+                    .wait_for(|stage| *stage == Stage::Over)
+                    .await
+                    .is_err()
+                {
+                    // No handle is left, but the call may still be answered.
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                answer = answer => answer.unwrap_or(Err(RpcError::Interrupted)),
+                () = over => Err(RpcError::Interrupted),
+            }
+        }
+    }
+
+    /// Has only what [`Self::call_to_end`] asked for go on, for as long as the result is
+    /// kept. All else ends as if the connection closed, and nothing else is taken any more.
+    /// Call it before the events are let go of, which would stop the backend.
+    pub fn finish(&self) -> Finishing {
+        self.stage.send_replace(Stage::Finishing);
+        Finishing(self.clone())
+    }
+
+    fn request<I, O>(
+        &self,
+        method: &'static str,
+        input: I,
+        to_end: bool,
+    ) -> oneshot::Receiver<Result<O, RpcError>>
+    where
+        I: Serialize + Send + 'static,
+        O: DeserializeOwned + Send + 'static,
+    {
         let (reply, answer) = oneshot::channel();
         #[cfg(feature = "testing")]
         if let Some(calls) = &self.calls {
@@ -954,10 +1059,17 @@ impl Backend {
         let call: Call = Box::new(move |connection| {
             let connection = connection.clone();
             tokio::spawn(async move {
-                let _ = reply.send(connection.call::<O>(method, input).await);
+                let result = match to_end {
+                    true => connection.call_to_end::<O>(method, input).await,
+                    false => connection.call::<O>(method, input).await,
+                };
+                let _ = reply.send(result);
             });
         });
-        let _ = self.requests.send(Request::Call(call));
+        let _ = self.requests.send(match to_end {
+            true => Request::CallToEnd(call),
+            false => Request::Call(call),
+        });
         answer
     }
 
@@ -1197,6 +1309,7 @@ async fn run(
     requests: &mut mpsc::UnboundedReceiver<Request>,
     presence: &mut watch::Receiver<Presence>,
     live: watch::Sender<Option<live::Advertised>>,
+    stages: &mut watch::Receiver<Stage>,
 ) {
     // Kept across connections, so a reconnect picks the threads up again.
     let mut open = None;
@@ -1212,6 +1325,10 @@ async fn run(
         let dialed = route::dial(route, endpoint).await;
         let reason = match Connection::connect(&dialed).await {
             Ok(connection) => {
+                if *stages.borrow() == Stage::Finishing {
+                    // The window let go of the server while there was no connection to it.
+                    return finish(&connection, requests).await;
+                }
                 let reporter = connection.clone();
                 let id = Arc::new(());
                 let session = session(
@@ -1230,6 +1347,10 @@ async fn run(
                     &mut setup,
                 );
                 let result = tokio::select! {
+                    () = let_go(stages) => {
+                        live.send_replace(None);
+                        return finish(&reporter, requests).await;
+                    }
                     reason = session => Some(reason),
                     never = report_presence(&reporter, presence) => match never {},
                     // The session drops with its streams, and the next one
@@ -1259,6 +1380,26 @@ async fn run(
         tokio::select! {
             () = tokio::time::sleep(RETRY_DELAY) => {}
             () = route::moved(route, endpoint, &dialed) => {}
+        }
+    }
+}
+
+/// Resolves once the window lets go of the server but for its last calls.
+async fn let_go(stages: &mut watch::Receiver<Stage>) {
+    let finishing = stages.wait_for(|stage| *stage == Stage::Finishing).await;
+    if finishing.is_err() {
+        // No handle is left to say so.
+        std::future::pending().await
+    }
+}
+
+/// Has only the calls that go on to their end go on over `connection`, once the window let
+/// go of all else.
+async fn finish(connection: &Connection, requests: &mut mpsc::UnboundedReceiver<Request>) {
+    connection.finish();
+    while let Some(request) = requests.recv().await {
+        if let Request::CallToEnd(call) = request {
+            call(connection);
         }
     }
 }
@@ -1426,7 +1567,7 @@ async fn session(
                 let _ = events.send(Event::Coordination(event));
             },
             Some(request) = requests.recv() => match request {
-                Request::Call(call) => call(&connection),
+                Request::Call(call) | Request::CallToEnd(call) => call(&connection),
                 Request::CallOn(expected, call) => {
                     if Arc::ptr_eq(id, &expected) {
                         call(&connection);
@@ -2562,6 +2703,9 @@ mod startup_tests {
         assert_eq!(features.get::<String>(), "kept");
     }
 }
+
+#[cfg(test)]
+mod finish_tests;
 
 #[cfg(test)]
 mod history_tests {
