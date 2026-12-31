@@ -1118,7 +1118,12 @@ impl SvgSource {
     /// why it cannot be.
     fn drawn(&self, window: &mut Window, cx: &mut App) -> Option<Result<Decoded, Unavailable>> {
         let bytes = self.bytes.clone();
-        let picture = drawing(self.key, window, cx, move || Some(bytes.to_vec()));
+        let picture = drawing(
+            self.key,
+            window,
+            cx,
+            |_| async move { Some(bytes.to_vec()) },
+        );
         match picture.decoded() {
             None if picture.failed => Some(Err(Unavailable::Broken)),
             drawn => drawn.map(Ok),
@@ -1148,15 +1153,18 @@ fn replace_text(editor: &Entity<EditorState>, text: String, window: &mut Window,
 /// The drawing of an SVG held by `key`, for the element being drawn. `svg`
 /// makes the SVG and it is drawn off the UI thread, so a large or broken one
 /// never holds up the window.
-pub(crate) fn drawing(
+pub(crate) fn drawing<S>(
     key: Key,
     window: &mut Window,
     cx: &mut App,
-    svg: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
-) -> Picture {
+    svg: impl FnOnce(&mut App) -> S,
+) -> Picture
+where
+    S: Future<Output = Option<Vec<u8>>> + Send + 'static,
+{
     pictures::draw(key, pictures::ALL, window, cx, |cx| {
-        let renderer = cx.svg_renderer();
-        cx.background_spawn(async move { draw(&renderer, &svg()?) })
+        let (renderer, svg) = (cx.svg_renderer(), svg(cx));
+        cx.background_spawn(async move { draw(&renderer, &svg.await?) })
     })
 }
 

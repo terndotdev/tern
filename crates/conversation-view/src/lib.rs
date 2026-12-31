@@ -28,6 +28,7 @@ mod desktop;
 pub mod file_panel;
 pub mod find;
 pub mod find_marks;
+mod fonts;
 pub mod images;
 pub mod limit_banner;
 pub mod mcp_servers;
