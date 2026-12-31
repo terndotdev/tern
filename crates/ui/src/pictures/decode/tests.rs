@@ -7,7 +7,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, ExtendedColorType, Frame, ImageEncoder as _, Rgba, RgbaImage};
 
-use super::{Fit, fitted, head, pixels, thinned, whole};
+use super::{Fit, decoded, fitted, head, pixels, thinned, whole};
 
 fn png(picture: &RgbaImage) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -118,6 +118,22 @@ fn a_vector_is_as_sharp_as_its_place() {
     // Across the whole window.
     let large = pixels(&icon, Fit::Whole, &renderer()).unwrap();
     assert_eq!(drawn_size(&large), (2560, 1280));
+}
+
+#[test]
+fn an_image_keeps_its_own_size_however_many_pixels_it_is_decoded_with() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 10"/>"#;
+    let svg = Image::from_bytes(ImageFormat::Svg, svg.to_vec());
+    let screenshot = Image::from_bytes(ImageFormat::Png, png(&busy(300, 200)));
+    for (image, own) in [(svg, size(33., 10.)), (screenshot, size(300., 200.))] {
+        for fit in [
+            Fit::Whole,
+            Fit::Inside(size(60., 60.)),
+            Fit::Cover(size(7., 7.)),
+        ] {
+            assert_eq!(decoded(&image, fit, &renderer()).unwrap().natural, own);
+        }
+    }
 }
 
 fn frames(count: u32) -> impl Iterator<Item = image::ImageResult<Frame>> {

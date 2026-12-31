@@ -346,9 +346,7 @@ pub fn cover(image: &Arc<Image>, place: Size<Pixels>) -> ImageSource {
         let asked = (least.width as u32, least.height as u32);
         draw(key, asked, window, cx, |cx| {
             let (image, svg) = (image.clone(), cx.svg_renderer());
-            cx.background_spawn(async move {
-                decode::pixels(&image, Fit::Cover(least), &svg).map(Decoded::new)
-            })
+            cx.background_spawn(async move { decode::decoded(&image, Fit::Cover(least), &svg) })
         })
         .source()
     }))

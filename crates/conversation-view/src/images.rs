@@ -234,6 +234,14 @@ fn head_of(image: &Image) -> Option<Head> {
     }
 }
 
+fn is_vector(image: &Image) -> bool {
+    image.format == ImageFormat::Svg
+}
+
+fn extent(size: gpui_kit::Size<f32>) -> Extent {
+    Extent::new(size.width, size.height)
+}
+
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
 fn image_of(bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = decode::head(Cursor::new(&bytes))?.format;
@@ -288,11 +296,11 @@ pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Tas
     let (read, svg) = (read(item, sent, cx)?, cx.svg_renderer());
     Some(cx.background_executor().spawn(async move {
         let image = read.await?;
-        let head = head_of(&image)?;
+        let whole = decode::decoded(&image, Fit::Whole, &svg)?;
         Some(Loaded {
-            pixels: decode::pixels(&image, Fit::Whole, &svg)?,
-            natural: Extent::new(head.natural.width, head.natural.height),
-            vector: head.vector,
+            pixels: whole.pixels,
+            natural: extent(whole.natural),
+            vector: is_vector(&image),
         })
     }))
 }
@@ -301,26 +309,22 @@ pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Tas
 /// the viewer to show in its place until it has read all of it, or when it
 /// cannot.
 pub(crate) fn stand_in(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Picture> {
-    let cover = |image: &Arc<Image>| {
-        let head = head_of(image)?;
-        let natural = Extent::new(head.natural.width, head.natural.height);
-        Some((pictures::cover_key(image), natural, head.vector))
-    };
-    let (key, natural, vector) = match &item.source {
-        Source::Image(image) => cover(image)?,
+    let cover = |image: &Arc<Image>| (pictures::cover_key(image), is_vector(image));
+    let (key, vector) = match &item.source {
+        Source::Image(image) => cover(image),
         Source::Sent(id) => match sent.borrow().get(id)? {
-            SentImage::Ready(image, _) => cover(image)?,
+            SentImage::Ready(image, _) => cover(image),
             SentImage::Loading | SentImage::Failed => return None,
         },
         Source::File(_) | Source::Web(_) => match known::get(item, cx)? {
-            Known::Sized { natural, vector } => (known::small(item, cx)?.0, natural, vector),
+            Known::Sized { vector, .. } => (known::small(item, cx)?.0, vector),
             Known::Measuring | Known::Failed => return None,
         },
     };
-    pictures::get(key, cx).pixels?;
+    let small = pictures::get(key, cx).decoded()?;
     Some(Picture {
         source: pictures::drawn_as_held(key),
-        natural,
+        natural: extent(small.natural),
         vector,
     })
 }

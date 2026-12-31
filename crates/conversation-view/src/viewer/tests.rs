@@ -7,7 +7,7 @@ use gpui_kit::component::Theme;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Background, Context, Entity, Hsla, Image, ImageFormat,
     ImageSource, IntoElement, ParentElement as _, Pixels, Point, Render, RenderImage, Styled as _,
-    Subscription, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
+    Subscription, TestAppContext, VisualTestContext, Window, div, point, px, rgb, size,
 };
 use tempfile::TempDir;
 use tern_conversation::image_viewer::Extent;
@@ -231,6 +231,35 @@ fn an_image_deleted_since_the_conversation_drew_it_still_shows(cx: &mut TestAppC
     std::fs::remove_file(item.local_file().unwrap()).unwrap();
     open(&view, std::slice::from_ref(&item), cx);
     assert_eq!(dimensions(&on_screen(&view, &item, cx)), (954, 596));
+}
+
+// An SVG showed in a square whatever its shape, with empty room at two sides.
+#[gpui_kit::test]
+fn an_svg_file_shows_in_its_own_shape_from_the_start(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (view, cx) = window(cx);
+    let path = folder.path().join("wide.svg");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="333" height="100"/>"#;
+    std::fs::write(&path, svg).unwrap();
+    let item = ViewerItem::file(path);
+    draw_small(&view, &item, cx);
+    let natural = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let viewer = view.viewer.as_ref().unwrap().0.read(cx);
+            viewer.picture(0, cx).unwrap().natural
+        })
+    };
+    cx.update(|window, cx| {
+        let items: Items = Rc::from([item.clone()]);
+        view.update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(natural(cx), Extent::new(333., 100.));
+    cx.run_until_parked();
+    assert_eq!(natural(cx), Extent::new(333., 100.));
+    assert_eq!(dimensions(&drawn(&view, 0, cx)), (2560, 769));
+    let small = cx.debug_bounds("thumbnail-picture").unwrap().size;
+    assert_eq!(small, size(px(238.), px(238.)));
 }
 
 #[gpui_kit::test]

@@ -15,6 +15,8 @@ use image::{
     Rgba, RgbaImage,
 };
 
+use super::Decoded;
+
 #[cfg(test)]
 mod tests;
 
@@ -32,14 +34,16 @@ const ANIMATION: usize = 256 << 20;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Head {
     pub format: ImageFormat,
-    /// Its size as it is drawn, turned as a photo says it was taken.
+    /// Its size as it is drawn, turned as a photo says it was taken. A vector's
+    /// is not in its header: [`decoded`] reads it with the pixels.
     pub natural: Size<f32>,
     /// Whether it is a vector, which draws sharp at any size.
     pub vector: bool,
 }
 
 impl Head {
-    /// A vector has no size of its own worth keeping; it fills the room.
+    /// A vector's size is not known until all of it is read, so this stands
+    /// for it. It fills the room there is for it, whatever its size.
     pub const VECTOR: Self = Self {
         format: ImageFormat::Svg,
         natural: Size {
@@ -141,10 +145,15 @@ fn scaled(size: Size<f32>, scale: f32) -> (u32, u32) {
     (side(size.width), side(size.height))
 }
 
-/// The pixels of `image`, as many as `fit` says. Of an animation, only the
-/// first frame: only a Markdown preview plays one ([`whole`]), and its frames
-/// together take many times the memory.
+/// The pixels of `image`, as many as `fit` says, as [`decoded`] reads them.
 pub fn pixels(image: &Image, fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+    decoded(image, fit, svg).map(|decoded| decoded.pixels)
+}
+
+/// `image` with as many pixels as `fit` says, and how large it is itself. Of
+/// an animation, only the first frame: only a Markdown preview plays one
+/// ([`whole`]), and its frames together take many times the memory.
+pub fn decoded(image: &Image, fit: Fit, svg: &SvgRenderer) -> Option<Decoded> {
     if image.format == ImageFormat::Svg {
         return vector(&image.bytes, fit, svg);
     }
@@ -157,8 +166,12 @@ pub fn pixels(image: &Image, fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderIm
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
     let see_through = picture.color().has_alpha();
+    let natural = size(picture.width() as f32, picture.height() as f32);
     let picture = shrunk(picture.into_rgba8(), fit, see_through);
-    Some(render_image(vec![Frame::new(picture)]))
+    Some(Decoded {
+        pixels: render_image(vec![Frame::new(picture)]),
+        natural,
+    })
 }
 
 /// `picture` with no more pixels than `fit` takes. Smoothed as it shrinks, so
@@ -191,7 +204,7 @@ fn shrunk(mut picture: RgbaImage, fit: Fit, see_through: bool) -> RgbaImage {
 
 /// The vector `bytes` hold, drawn as large as `fit` says, or sharp enough
 /// for a window.
-fn vector(bytes: &[u8], fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+fn vector(bytes: &[u8], fit: Fit, svg: &SvgRenderer) -> Option<Decoded> {
     // GPUI's parsed SVG keeps its size to itself, so it is read here.
     let own = usvg::Tree::from_data(bytes, &usvg::Options::default())
         .ok()?
@@ -205,7 +218,10 @@ fn vector(bytes: &[u8], fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderImage>>
     let (width, height) = scaled(natural, scale);
     let pixels = size(DevicePixels(width as i32), DevicePixels(height as i32));
     let parsed = svg.parse_svg(bytes).ok()?;
-    svg.render_parsed(&parsed, SvgSize::ExactSize(pixels)).ok()
+    let pixels = svg
+        .render_parsed(&parsed, SvgSize::ExactSize(pixels))
+        .ok()?;
+    Some(Decoded { pixels, natural })
 }
 
 /// `image` as a Markdown preview draws it: whole, since the text view lays

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::{App, AppContext as _, Global, Image, RenderImage, SvgRenderer, Task, Window, size};
+use gpui_kit::{App, AppContext as _, Global, Image, SvgRenderer, Task, Window, size};
 use tern_conversation::image_viewer::Extent;
 use tern_ui::pictures::decode::{self, Fit, Head};
 use tern_ui::pictures::{self, Decoded, Key, Picture};
@@ -48,14 +48,13 @@ pub(super) enum Form {
 
 impl Form {
     fn decode(self, image: &Image, asked: (u32, u32), svg: &SvgRenderer) -> Option<Decoded> {
-        let pixels: Arc<RenderImage> = match self {
+        match self {
             Form::Small => {
                 let most = size(asked.0 as f32, asked.1 as f32);
-                decode::pixels(image, Fit::Inside(most), svg)
+                decode::decoded(image, Fit::Inside(most), svg)
             }
-            Form::Whole => decode::whole(image, svg),
-        }?;
-        Some(Decoded::new(pixels))
+            Form::Whole => decode::whole(image, svg).map(Decoded::new),
+        }
     }
 }
 
