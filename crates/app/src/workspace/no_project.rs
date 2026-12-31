@@ -59,7 +59,7 @@ impl From<RpcError> for Refusal {
 /// Asks the server for its No project, which it makes unless it is there.
 fn ask(backend: &Backend) -> oneshot::Receiver<Result<ProjectId, Refusal>> {
     let (reply, answer) = oneshot::channel();
-    backend.with_connection(move |_: &mut (), connection, _| {
+    backend.with_connection(move |_: &mut (), connection| {
         let connection = connection.clone();
         tokio::spawn(async move {
             let made = connection

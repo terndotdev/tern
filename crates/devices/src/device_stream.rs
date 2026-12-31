@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc as sync_mpsc};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tern_backend::Events;
+use tern_backend::Sink;
 use tern_core::{Endpoint, transport};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -53,7 +53,12 @@ impl Drop for DeviceStream {
 
 impl DeviceStream {
     /// Starts following `device`. Call from within a Tokio runtime.
-    pub fn start(endpoint: &Endpoint, base_path: &str, device: String, events: Events) -> Self {
+    pub fn start(
+        endpoint: &Endpoint,
+        base_path: &str,
+        device: String,
+        events: Sink<DeviceEvent>,
+    ) -> Self {
         let urls = hub_urls(&endpoint.origin, base_path, &device);
         let token = endpoint.bearer_token.clone();
         let shared = Arc::new(Shared::default());
@@ -98,7 +103,7 @@ fn videos(
     token: String,
     shared: Arc<Shared>,
     plans: sync_mpsc::Receiver<Vec<Feed>>,
-    events: Events,
+    events: Sink<DeviceEvent>,
     device: String,
 ) {
     let mut plan = match plans.recv_timeout(FEEDS_WAIT) {
@@ -145,14 +150,14 @@ fn video(
     token: &str,
     own: &AtomicBool,
     shared: &Shared,
-    events: &Events,
+    events: &Sink<DeviceEvent>,
     device: &str,
 ) {
     let stopped = || own.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed);
     let agent: ureq::Agent = match transport::agent(url) {
         Ok(agent) => agent.build().into(),
         Err(error) => {
-            events.send(DeviceEvent::Status(device.to_owned(), error.to_string()));
+            let _ = events.send(DeviceEvent::Status(device.to_owned(), error.to_string()));
             return;
         }
     };
@@ -165,7 +170,7 @@ fn video(
         let mut response = match response {
             Ok(response) if response.status().is_success() => response,
             Ok(response) => {
-                events.send(DeviceEvent::Status(
+                let _ = events.send(DeviceEvent::Status(
                     device.to_owned(),
                     format!("The device stream answered {}.", response.status()),
                 ));
@@ -173,7 +178,7 @@ fn video(
                 continue;
             }
             Err(error) => {
-                events.send(DeviceEvent::Status(device.to_owned(), error.to_string()));
+                let _ = events.send(DeviceEvent::Status(device.to_owned(), error.to_string()));
                 std::thread::sleep(RETRY_DELAY);
                 continue;
             }
@@ -220,7 +225,9 @@ fn video(
                         None => Some(decoded),
                     },
                     stopped,
-                    |shown| events.send(DeviceEvent::Frame(device.to_owned(), shown)),
+                    |shown| {
+                        let _ = events.send(DeviceEvent::Frame(device.to_owned(), shown));
+                    },
                 );
             }
         }
@@ -234,7 +241,7 @@ async fn helper(
     token: String,
     shared: Arc<Shared>,
     planner: sync_mpsc::Sender<Vec<Feed>>,
-    events: Events,
+    events: Sink<DeviceEvent>,
     device: String,
     mut inputs: mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
@@ -266,10 +273,10 @@ async fn helper(
                                 plan = Some(feeds.clone());
                                 let _ = planner.send(feeds);
                             }
-                            events.send(DeviceEvent::Screen(device.clone(), screen));
+                            let _ = events.send(DeviceEvent::Screen(device.clone(), screen));
                         }
                         HelperMessage::Pasted(false) => {
-                            events.send(DeviceEvent::PasteFailed(device.clone()));
+                            let _ = events.send(DeviceEvent::PasteFailed(device.clone()));
                         }
                         HelperMessage::Pasted(true)
                         | HelperMessage::InputAdmitted

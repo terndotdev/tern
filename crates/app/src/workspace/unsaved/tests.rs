@@ -277,8 +277,7 @@ fn pair_again_in_scratch(cx: &mut TestAppContext) {
     // The new connection carries the edits still waiting.
     let backend = Backend::unconnected();
     workspace.update(cx, |this, cx| {
-        let (_, events) = tokio::sync::mpsc::unbounded_channel();
-        let started = Ok((backend.clone(), events));
+        let started = Ok((backend.clone(), tokio::sync::mpsc::unbounded_channel()));
         this.finish_start(ServerKey(SERVER.into()), "again".into(), started, cx);
         assert!(this.saves_through(&target(), &backend));
     });

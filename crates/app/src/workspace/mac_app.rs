@@ -19,9 +19,15 @@ impl Workspace {
 
     /// Follows the tab's requests from `backend` when it is this Mac's
     /// server.
-    pub(super) fn follow_mac_app(&self, key: &ServerKey, backend: &Backend, cx: &App) {
+    pub(super) fn follow_mac_app(
+        &self,
+        key: &ServerKey,
+        backend: &Backend,
+        events: Sink<MacAppEvent>,
+        cx: &App,
+    ) {
         if key.origin() == tern_connections_view::local::local_origin(cx) {
-            device_server::follow_mac_app_requests(backend);
+            device_server::follow_mac_app_requests(backend, events);
         }
     }
 
