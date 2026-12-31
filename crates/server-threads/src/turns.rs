@@ -701,6 +701,12 @@ impl Turns {
         }
     }
 
+    /// The threads of the terminals that run a shell started in a folder `is_in` says yes to.
+    pub(crate) fn terminals_in(&self, is_in: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let terminals = self.terminals.get();
+        terminals.map_or_else(Vec::new, |terminals| terminals.threads_in(is_in))
+    }
+
     /// Whether a terminal of the thread still runs a program (`hasActiveSubprocess`).
     pub(crate) async fn has_active_terminal(&self, thread_id: &str) -> bool {
         let Some(terminals) = self.terminals.get() else {

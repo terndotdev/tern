@@ -81,7 +81,7 @@ pub fn folder_for_thread(root: &Path, thread_id: &str, text: &str) -> io::Result
 
 /// The thread's recorded folder moved from `from` to `to`, as a `thread.metadata-updated`
 /// event. It keeps the thread's `updatedAt`, since nobody worked in the thread.
-fn repoint(
+pub(super) fn repoint(
     transaction: &Transaction<'_>,
     thread_id: &str,
     from: &str,

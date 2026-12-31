@@ -223,6 +223,15 @@ impl ClaudeInstance {
         &self.shared.settings
     }
 
+    /// The config folders of the Claude accounts the instance may run with, in use or not.
+    pub fn account_homes(&self) -> Vec<PathBuf> {
+        let homes = accounts::AccountHomes {
+            base_dir: &self.shared.host.base_dir,
+            instance: &self.shared.settings,
+        };
+        homes.all()
+    }
+
     /// Reads the limits of the account signed in to the Claude home `home_path`, or to the
     /// instance's own home without one, as a setting of it would run Claude there. `Err` says
     /// why it was not asked: the folder is not one of the accounts', or Claude is off.

@@ -445,6 +445,28 @@ impl Turns {
         }
     }
 
+    /// Stops the live sessions of `threads` that no turn uses, so each thread's next turn opens
+    /// one in the folder it works in by then. A session a turn uses goes on.
+    pub(crate) async fn release_idle_sessions(&self, threads: &HashSet<String>) {
+        let mut sessions = self.sessions.lock().await;
+        let idle: Vec<String> = sessions
+            .values()
+            .filter(|session| {
+                threads.contains(&session.thread_id) && !session.busy.load(Ordering::SeqCst)
+            })
+            .map(|session| session.id.clone())
+            .collect();
+        let released: Vec<_> = idle
+            .iter()
+            .filter_map(|id| Some((self.begin_close(id)?, id)))
+            .filter_map(|(closing, id)| Some((sessions.remove(id)?, closing)))
+            .collect();
+        drop(sessions);
+        for (session, _closing) in released {
+            self.release(&session.thread_id, &session).await;
+        }
+    }
+
     /// What `McpSignIn.resolve` finds: the thread's provider thread `provider_thread_id` and the
     /// live session holding it. `Err` says why there is none: the session ended, or (`true`)
     /// its runtime has no MCP sign-in.
