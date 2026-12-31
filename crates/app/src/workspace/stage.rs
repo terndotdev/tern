@@ -5,11 +5,13 @@ use tern_git::cli::Located;
 
 mod chrome;
 mod conversations;
+mod modals;
 mod pickers;
 mod terminals;
 
 pub(super) use chrome::Chrome;
 pub(super) use conversations::Conversations;
+pub(super) use modals::Modals;
 pub(super) use pickers::Pickers;
 pub(super) use terminals::Terminals;
 
@@ -21,4 +23,5 @@ pub(super) struct Stage {
     /// The `git` CLI of this computer. It is looked for on the disk as it is first
     /// needed, which the state does not do.
     pub(super) git_cli: Located,
+    pub(super) modals: Modals,
 }

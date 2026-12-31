@@ -5,8 +5,7 @@
 
 use std::rc::Rc;
 
-use tern_protocol::server::{GET_SETTINGS, ServerProvider, UPDATE_SETTINGS, UpdateSettingsInput};
-use tern_providers::provider_settings;
+use tern_protocol::server::{GET_SETTINGS, UPDATE_SETTINGS, UpdateSettingsInput};
 use tern_providers::usage_access::{self, Source, Subject};
 use tern_providers_view::limits::{self as view, Section};
 use tern_usage::limits::ResetStatus;
@@ -168,30 +167,6 @@ impl Workspace {
         }
     }
 
-    /// Older servers leave existing-CLI sign-in to the desktop. Servers
-    /// that sign agy in themselves watch their own store and profile.
-    fn local_google(&self) -> impl Iterator<Item = (&Backend, &ServerProvider)> {
-        self.servers()
-            .iter()
-            .filter(|(key, _)| local_server::is_loopback(key.origin()))
-            .filter_map(|(key, server)| Some((self.connected_backend(key)?, server.config()?)))
-            .flat_map(|(backend, config)| {
-                provider_settings::local_google(config)
-                    .filter(|provider| !provider_settings::signs_in_through_server(provider))
-                    .map(move |provider| (backend, provider))
-            })
-    }
-
-    /// The `agy` CLI on this Mac signed in or out, or to another Google
-    /// account: recheck each enabled local-CLI Google instance on this Mac so
-    /// its status and models update at once.
-    fn google_sign_in_changed(&mut self, cx: &mut Context<Self>) {
-        for (backend, provider) in self.local_google() {
-            backend.recheck_sign_in(provider.instance_id.clone());
-        }
-        cx.notify();
-    }
-
     /// Asks the active server to read every provider's limits again.
     pub(super) fn refresh_limits(&mut self, cx: &mut Context<Self>) {
         self.take(Input::Limits(LimitsChange::Refresh), cx);
@@ -306,33 +281,22 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
 
 /// Compatibility for older local servers with no existing-CLI sign-in support.
 pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
-    use tern_providers::google_accounts::{self, Cli, SignInWatch};
+    use tern_providers::google_accounts::{self, Cli};
     cx.spawn(async move |this, cx| {
         let Some(cli) = Cli::here() else {
             return;
         };
-        let mut watch = SignInWatch::default();
         loop {
             cx.background_executor().timer(google_accounts::POLL).await;
-            let active = this
-                .read_with(cx, |this, _| this.local_google().next().is_some())
-                .unwrap_or(false);
-            if !active {
+            let watches = this.read_with(cx, |this, _| this.state.watches_google());
+            if !watches.unwrap_or(false) {
                 continue;
             }
             let cli = cli.clone();
-            let (back, changed) = cx
-                .background_spawn(async move {
-                    let account = cli.identity().map(|identity| identity.id);
-                    let changed = watch.changed(account);
-                    (watch, changed)
-                })
-                .await;
-            watch = back;
+            let look = async move { cli.identity().map(|identity| identity.id) };
+            let account = cx.background_spawn(look).await;
             let alive = this.update(cx, |this, cx| {
-                if changed {
-                    this.google_sign_in_changed(cx);
-                }
+                this.take_again(Input::GoogleSeen(account), cx);
             });
             if alive.is_err() {
                 break;

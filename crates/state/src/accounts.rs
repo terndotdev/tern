@@ -21,7 +21,7 @@ use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_usage::{CheckFailure, Checks};
 
 use super::notice::Notice;
-use super::setup_terminals::{SetupTerminal, SetupTerminalId};
+use super::setup_terminals::SetupTerminal;
 use super::{Effect, Out, Request, Server, ServerId, State};
 
 mod adding;
@@ -60,8 +60,6 @@ pub enum AccountChange {
     },
     /// The folder of the account that is added names this one.
     AddedSignedIn(Answer<String>),
-    /// The shell of a terminal ended.
-    TerminalEnded(SetupTerminalId),
     /// The window words this of the switch that waits for the turns running, or nothing
     /// any more ([`State::going_back`]).
     GoingBackWorded(Option<Notice>),
@@ -349,9 +347,6 @@ impl State {
                 self.account_checked(&account, answer, (now, time), &mut out);
             }
             AccountChange::AddedSignedIn(answer) => self.added_signed_in(answer, now, &mut out),
-            AccountChange::TerminalEnded(terminal) => {
-                self.adding_terminal_ended(terminal, now, &mut out);
-            }
             AccountChange::GoingBackWorded(notice) => self.say_going_back(notice),
         }
         out

@@ -1,16 +1,29 @@
 //! The terminals in which an agent is set up on a server: signed in to, or installed. They
 //! are no thread's, so they are not among [`super::terminals`].
 
+use std::time::Instant;
+
 use tern_connections::servers::ServerKey;
 use tern_core::Unique;
 use tern_protocol::ids::ThreadId;
 use tern_providers::claude_add::TERMINAL_THREAD;
+use tern_providers::claude_install::InstallClaude;
 
+use super::claude_setup::Installing;
 use super::{Out, Request, Server, State};
 
 /// One such terminal, from when it opens until what it is for is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SetupTerminalId(Unique);
+
+/// What it says of its shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupSays {
+    /// A command runs in it now, or none does.
+    Running(bool),
+    /// The shell ended.
+    Ended,
+}
 
 /// What it starts with.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,7 +56,30 @@ impl SetupTerminal {
 
 impl State {
     fn setup_terminals(&self) -> impl Iterator<Item = &SetupTerminal> {
-        self.window.claude().adding_terminal().into_iter()
+        let adding = self.window.claude().adding_terminal();
+        let install = self.window.claude_install().map(Installing::terminal);
+        adding.into_iter().chain(install)
+    }
+
+    pub(super) fn setup_terminal_says(
+        &mut self,
+        terminal: SetupTerminalId,
+        says: SetupSays,
+        now: Instant,
+    ) -> Out {
+        let mut out = Out::nothing();
+        match says {
+            SetupSays::Running(running) => {
+                let step = |install: &mut InstallClaude| install.command_running(running);
+                self.step_install(Some(terminal), step, &mut out);
+            }
+            SetupSays::Ended => {
+                self.adding_terminal_ended(terminal, now, &mut out);
+                // What ran in it has ended too.
+                self.step_install(Some(terminal), InstallClaude::check_again, &mut out);
+            }
+        }
+        out
     }
 
     pub(super) fn open_setup_terminals(&self) -> Vec<SetupTerminalId> {

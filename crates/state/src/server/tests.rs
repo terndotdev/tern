@@ -17,6 +17,7 @@ use super::{Link, ProjectMoved, Server, ServerId};
 mod accounts;
 mod actions;
 mod attachments;
+mod claude_setup;
 mod controls;
 mod conversation;
 mod draft;

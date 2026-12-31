@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyView, App, Global, Window};
 use tern_backend::SetupCall;
+use tern_core::Unique;
 use tern_protocol::provider_setup::{AuthMethod, AuthSelectAccountInput, SavedAccount};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
@@ -41,6 +42,9 @@ pub struct ProvidersState {
     /// The instances a card's refresh is checking now, until the server
     /// answers.
     pub refreshing: std::collections::HashSet<String>,
+    /// Which one each instance is, by its id: another once it was removed and
+    /// made again, though it is the same in all.
+    pub registrations: HashMap<String, Unique>,
     /// The command that installs Claude Code on the server's system.
     pub claude_install_command: String,
     /// What a command the user is told to run is written for.
@@ -109,7 +113,8 @@ impl ProvidersShown {
         {
             let row = previous
                 .filter(|old| {
-                    old.saved.get(id) == state.saved.get(id)
+                    old.registrations.get(id) == state.registrations.get(id)
+                        && old.saved.get(id) == state.saved.get(id)
                         && driver(old, id) == driver(&state, id)
                 })
                 .and_then(|old| old.scope.rows.get(id))

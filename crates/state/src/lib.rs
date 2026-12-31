@@ -15,12 +15,14 @@
 
 mod accounts;
 mod actions;
+mod claude_setup;
 mod clock;
 mod connected;
 mod conversation;
 mod failure;
 mod for_window;
 mod git;
+mod google_sign_in;
 mod notice;
 mod on_link;
 mod on_screen;
@@ -38,6 +40,9 @@ pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
+pub use claude_setup::{
+    ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
+};
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
@@ -54,9 +59,10 @@ pub use openings::Made;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{
-    AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, Server, ServerId, is_of_projects,
+    AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
+    is_of_projects,
 };
-pub use setup_terminals::SetupTerminalId;
+pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -71,6 +77,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::claude_install::Phase;
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
@@ -242,6 +249,15 @@ pub enum Input {
         change: AccountChange,
         time: Timestamp,
     },
+    ClaudeSetup(ClaudeSetupChange),
+    /// A terminal in which an agent is set up says this of its shell.
+    SetupTerminal {
+        terminal: SetupTerminalId,
+        says: SetupSays,
+    },
+    /// The window saw this account of Google's `agy` signed in on this computer, by its id,
+    /// or none.
+    GoogleSeen(Option<String>),
     /// The workflow runs of the server that need the user, or `None` while it has
     /// not said. The window reads it from the runs for as long as they are not in
     /// the state, as it does the next two.
@@ -441,6 +457,10 @@ pub enum Request {
     },
     /// This one is for the disk of this computer or for a server on it.
     Accounts(AccountRequest),
+    ClaudeSetup {
+        server: ServerId,
+        request: ClaudeSetupRequest,
+    },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -491,6 +511,7 @@ pub enum Effect {
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
     Accounts(AccountEffect),
+    HeldBack(HeldBack),
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -511,6 +532,10 @@ pub struct Shown {
     pub accounts: ShownAccounts,
     /// How far adding a Claude account is.
     pub adding: Option<ShownAdding>,
+    /// How far the install of Claude Code on the server on screen is, and its terminal.
+    pub installing: Option<(Phase, SetupTerminalId)>,
+    /// The providers of the server on screen, which the settings read whole.
+    pub providers: Option<ProvidersAsOf>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -705,7 +730,10 @@ impl State {
                 self.servers.insert(key, Server::new(id, token));
             }
             Input::ServerDropped(key) => {
+                let mut out = Out::nothing();
                 self.servers.remove(&key);
+                self.give_back(key, Unsent::Disconnected, &mut out);
+                return out;
             }
             Input::ServerShown(key) => {
                 self.servers.activate(&key);
@@ -747,6 +775,7 @@ impl State {
                     server.take_config(*config, locale);
                 }
                 self.limits_came(id, now, time, &mut out);
+                self.settle_install(&mut out);
                 return out;
             }
             Input::Providers {
@@ -759,6 +788,7 @@ impl State {
                     server.take_providers(providers);
                 }
                 self.limits_came(id, now, time, &mut out);
+                self.settle_install(&mut out);
                 return out;
             }
             Input::Settings { server, settings } => {
@@ -768,6 +798,11 @@ impl State {
             }
             Input::Limits(change) => return self.change_limits(change, now),
             Input::Accounts { change, time } => return self.change_accounts(change, now, time),
+            Input::ClaudeSetup(change) => return self.change_claude_setup(change),
+            Input::SetupTerminal { terminal, says } => {
+                return self.setup_terminal_says(terminal, says, now);
+            }
+            Input::GoogleSeen(account) => return self.google_seen(account),
             Input::RunsWait { server, waiting } => {
                 return self.tell(server, |server| server.news_of_runs(waiting));
             }
@@ -788,9 +823,10 @@ impl State {
                 {
                     out.requests.push(Request::CheckProviders {
                         server: id,
-                        instance: Some(instance),
+                        instance: Some(instance.clone()),
                     });
                 }
+                self.settle_held(id, &instance, &mut out);
                 return out;
             }
             Input::CheckProvider { instance, input } => {
@@ -1188,6 +1224,8 @@ impl State {
             controls: self.controls().map(|controls| (self.place(), controls)),
             accounts: self.shown_accounts(),
             adding: self.shown_adding(),
+            installing: self.shown_install(),
+            providers: self.servers.active().map(Server::providers_as_of),
         }
     }
 

@@ -26,7 +26,7 @@ use tern_terminal::Sessions;
 
 use super::*;
 use crate::state::{
-    AccountChange, Refocus, SetupTerminalId, TerminalAct, TerminalAsk, TerminalChange, TerminalId,
+    Refocus, SetupSays, SetupTerminalId, TerminalAct, TerminalAsk, TerminalChange, TerminalId,
 };
 use tern_terminal_view::surfaces::{
     self, Asks, CloseInDrawer, Drawer, HideDrawer, PanelTerminal, Select, Side, StartInDrawer,
@@ -382,10 +382,13 @@ impl Workspace {
             });
             let events = cx.subscribe(&view, move |this, _, event, cx| match event {
                 TerminalEvent::Exited => {
-                    let ended = AccountChange::TerminalEnded(id);
-                    this.take(accounts::input(ended), cx);
+                    let says = SetupSays::Ended;
+                    this.take(Input::SetupTerminal { terminal: id, says }, cx);
                 }
-                TerminalEvent::CommandRunning(_) => {}
+                TerminalEvent::CommandRunning(running) => {
+                    let says = SetupSays::Running(*running);
+                    this.take(Input::SetupTerminal { terminal: id, says }, cx);
+                }
             });
             self.stage.terminals.setup.insert(id, view, events);
         }
@@ -433,10 +436,7 @@ impl Workspace {
         event: AttachEvent,
         cx: &mut Context<Self>,
     ) {
-        if let Some(view) = self
-            .setup_terminal_view(from, &thread, &terminal)
-            .or_else(|| self.claude_install_terminal(from, &thread, &terminal))
-        {
+        if let Some(view) = self.setup_terminal_view(from, &thread, &terminal) {
             view.update(cx, |view, cx| view.receive(event, cx));
             return;
         }

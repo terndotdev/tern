@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use jiff::Timestamp;
@@ -98,10 +98,12 @@ pub struct Server {
     worker_notifier: WorkerNotifier,
     /// How far the sign-in and the install of its provider instances are, by
     /// instance id.
-    provider_setup: HashMap<String, SetupState>,
+    provider_setup: Kept<HashMap<String, SetupState>>,
+    /// Its provider instances, by their id.
+    registrations: HashMap<String, Registration>,
     /// The provider instances it checks for a card, until it answers. A connection
     /// that drops takes the answer along, which ends the check too.
-    checked: HashMap<String, Asked<()>>,
+    checked: Kept<HashMap<String, Asked<()>>>,
     /// The terminals of its threads, which run on while the connection is down.
     terminals: Terminals,
     limits: Limits,
@@ -112,6 +114,26 @@ pub struct Server {
     followed: Followed,
     /// `Some` while [`Self::link`] is [`Link::Connected`].
     connected: Option<Connected>,
+}
+
+/// A provider instance as the user set it up. One that is removed and made again is another,
+/// though it is the same in all: what they were asked about the first says nothing of it.
+struct Registration {
+    id: Unique,
+    settings: Option<serde_json::Value>,
+    /// `None` while the server does not list it.
+    driver: Option<Option<String>>,
+}
+
+/// How the providers of a server are: another value whenever something may be another that
+/// the settings show of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvidersAsOf {
+    server: ServerId,
+    connection: Option<Unique>,
+    config: Unique,
+    setup: Unique,
+    checked: Unique,
 }
 
 /// What the window follows on a server while it is on screen. It is worked out
@@ -141,8 +163,9 @@ impl Server {
             notifier: Notifier::default(),
             workflow_notifier: WorkflowNotifier::default(),
             worker_notifier: WorkerNotifier::default(),
-            provider_setup: HashMap::new(),
-            checked: HashMap::new(),
+            provider_setup: Kept::default(),
+            registrations: HashMap::new(),
+            checked: Kept::default(),
             terminals: Terminals::new(),
             limits: Limits::new(),
             limited_runs: LimitedRuns::default(),
@@ -341,6 +364,7 @@ impl Server {
             connected.configure();
         }
         self.settings_revision = Unique::fresh();
+        self.note_registrations();
         self.note_limits();
         // The folder that tells the project may be new.
         self.name_no_project(locale);
@@ -351,22 +375,70 @@ impl Server {
         if let Some(config) = self.config.change() {
             config.providers = providers;
         }
+        self.note_registrations();
         self.note_limits();
     }
 
+    fn note_registrations(&mut self) {
+        let Some(config) = self.config.get() else {
+            return;
+        };
+        let saved = &config.settings.provider_instances;
+        let listed = config
+            .providers
+            .iter()
+            .map(|provider| &provider.instance_id);
+        let ids: HashSet<&String> = saved.keys().chain(listed).collect();
+        self.registrations.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let mut providers = config.providers.iter();
+            let provider = providers.find(|provider| provider.instance_id == *id);
+            let driver = provider.map(|provider| &provider.driver);
+            let known = self.registrations.get(id);
+            let is_same = known.is_some_and(|known| {
+                known.settings.as_ref() == saved.get(id) && known.driver.as_ref() == driver
+            });
+            if !is_same {
+                let registration = Registration {
+                    id: Unique::fresh(),
+                    settings: saved.get(id).cloned(),
+                    driver: driver.cloned(),
+                };
+                self.registrations.insert(id.clone(), registration);
+            }
+        }
+    }
+
+    /// Which registration each of its provider instances is, by the instance's id.
+    pub fn registrations(&self) -> impl Iterator<Item = (&String, Unique)> {
+        let registrations = self.registrations.iter();
+        registrations.map(|(instance, registration)| (instance, registration.id))
+    }
+
+    pub(super) fn providers_as_of(&self) -> ProvidersAsOf {
+        ProvidersAsOf {
+            server: self.id,
+            connection: self.connected.as_ref().map(Connected::id),
+            config: self.config.revision(),
+            setup: self.provider_setup.revision(),
+            checked: self.checked.revision(),
+        }
+    }
+
     pub fn provider_setup(&self) -> &HashMap<String, SetupState> {
-        &self.provider_setup
+        self.provider_setup.get()
     }
 
     /// The provider instances it checks for a card.
     pub fn checked(&self) -> impl Iterator<Item = &String> {
-        self.checked.keys()
+        self.checked.get().keys()
     }
 
     /// Whether a sign-in or an install of `instance` just succeeded. The server
     /// does not check the provider again then, as upstream's Codex setup notes.
     pub(super) fn take_setup(&mut self, instance: String, progress: Progress) -> bool {
         self.provider_setup
+            .change()
             .entry(instance)
             .or_default()
             .take(progress)
@@ -374,11 +446,11 @@ impl Server {
 
     /// `None` while `instance` is being checked already.
     pub(super) fn check(&mut self, instance: String) -> Option<Ticket<()>> {
-        if self.checked.contains_key(&instance) {
+        if self.checked.get().contains_key(&instance) {
             return None;
         }
         let (asked, ticket) = Asked::new();
-        self.checked.insert(instance, asked);
+        self.checked.change().insert(instance, asked);
         Some(ticket)
     }
 
@@ -389,8 +461,8 @@ impl Server {
         instance: &str,
         answer: Answer<()>,
     ) -> Option<Result<(), String>> {
-        let result = self.checked.get(instance)?.open(answer)?;
-        self.checked.remove(instance);
+        let result = self.checked.get().get(instance)?.open(answer)?;
+        self.checked.change().remove(instance);
         Some(result)
     }
 
@@ -451,6 +523,7 @@ impl Server {
         if let Some(config) = self.config.change() {
             config.settings = settings;
         }
+        self.note_registrations();
         self.check_access();
     }
 

@@ -14,6 +14,7 @@
 use tern_connections_view::{front, node_lock};
 
 use super::*;
+use crate::state::ClaudeSetupChange;
 
 #[cfg(test)]
 mod tests;
@@ -88,12 +89,11 @@ impl Workspace {
         // The start screen says it.
         let notice = front::no_node_notice(cx);
         self.unsay(&notice, cx);
-        let reason = t(cx).not_connected;
+        // The question that messages wait for closes with the other dialogs. They
+        // go back to their composers.
+        self.take(Input::ClaudeSetup(ClaudeSetupChange::Locked), cx);
         let keys: Vec<ServerKey> = self.servers().keys().cloned().collect();
         for key in keys {
-            // The question they wait for closes with the other dialogs. They
-            // go back to their composer.
-            self.drop_claude_sdk_waits(&key, reason.to_owned(), cx);
             toast::forget(DismissToasts::Server(key.0), cx);
         }
     }

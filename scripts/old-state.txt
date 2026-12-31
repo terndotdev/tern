@@ -63,11 +63,6 @@ Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
 Workspace.visit_query
-Workspace._claude_sign_in
-Workspace._google_sign_in
-Workspace.claude_install
-Workspace.claude_sdk_waits
-Workspace.claude_sdk_asking
 Workspace.node_lock
 Workspace.side_view
 Workspace._side_view_events

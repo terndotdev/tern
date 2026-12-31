@@ -168,7 +168,7 @@ impl State {
 
     /// The shell ended before the sign-in did, as when the user typed `exit`: the adding
     /// ends as if they had cancelled it.
-    pub(super) fn adding_terminal_ended(
+    pub(in super::super) fn adding_terminal_ended(
         &mut self,
         terminal: SetupTerminalId,
         now: Instant,
