@@ -36,6 +36,11 @@ impl Adding {
         self.terminal.as_ref()
     }
 
+    /// Whether the account is signed in to in this folder.
+    pub(super) fn is_in(&self, folder: &str) -> bool {
+        self.flow.folder() == Some(folder)
+    }
+
     pub(super) fn kept(&mut self) {
         self.flow.kept();
     }
