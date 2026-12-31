@@ -12,7 +12,7 @@ use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_core::command::{Attempt, stop_thread};
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
@@ -85,8 +85,6 @@ pub enum TalkChange {
     },
     /// The conversation says that this failed.
     Failed { pane: Pane, failure: TalkFailure },
-    /// The server on screen refused a command for this thread.
-    Refused(ThreadId),
     /// This message goes to a thread, so the approvals that wait there are declined first
     /// ([`Reply::Declines`](super::Reply::Declines)).
     Declines {
@@ -246,6 +244,15 @@ impl Talks {
         talks.find(|(_, talk)| talk.on_stream.id() == stream)
     }
 
+    /// The server refused `command`. The composer whose answer that was gets it back.
+    pub(super) fn refused(&mut self, command: &CommandId, out: &mut Out) {
+        for (pane, talk) in self.both_mut() {
+            if talk.on_stream.refused(command) {
+                out.effects.push(Effect::AnswerRefused(pane));
+            }
+        }
+    }
+
     pub(super) fn message_refused(&mut self, message: &MessageId) {
         for (_, talk) in self.both_mut() {
             talk.on_stream.answers_mut().0.message_refused(message);
@@ -365,14 +372,6 @@ impl State {
                 }
             }
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
-            TalkChange::Refused(thread) => {
-                for (pane, talk) in talks.both_mut() {
-                    if talk.thread() == Some(&thread) {
-                        talk.on_stream.refused();
-                        out.effects.push(Effect::AnswerRefused(pane));
-                    }
-                }
-            }
             TalkChange::Declines { thread, message } => {
                 let mut on = talks.both_mut().into_iter().map(|(_, talk)| talk);
                 let talk = on.find(|talk| talk.thread() == Some(&thread));
@@ -461,12 +460,13 @@ impl Talk {
     ) -> Option<Command> {
         match ask {
             TalkAsk::Stop => {
-                let thread = self.thread()?.clone();
-                if !self.on_stream.stop() {
+                if self.on_stream.stopping() {
                     return None;
                 }
+                let stop = stop_thread(self.thread()?.clone());
+                self.on_stream.stop(stop.id().clone());
                 self.failure = None;
-                Some(stop_thread(thread))
+                Some(stop)
             }
             TalkAsk::Send(command) => {
                 self.failure = None;

@@ -2,7 +2,7 @@
 //! starts over, or until the user goes on.
 
 use tern_conversation::facts::Facts;
-use tern_core::command::{Attempt, Refused};
+use tern_core::command::Attempt;
 use tern_core::panel::PanelTab;
 use tern_protocol::command::Command;
 use tern_protocol::ids::RunId;
@@ -68,8 +68,10 @@ impl Window {
     }
 
     pub(super) fn refuse_talk(&mut self, command: &Command) -> Out {
-        let thread = Refused::of(command).thread.unwrap();
-        self.take(Input::Talk(TalkChange::Refused(thread)))
+        self.take(Input::CommandAnswered {
+            command: command.id().clone(),
+            taken: None,
+        })
     }
 
     fn fail(&mut self, pane: Pane, failure: TalkFailure) {
@@ -104,6 +106,9 @@ fn a_stop_goes_once_to_its_own_thread_and_ends_with_the_run_or_the_refusal() {
         assert!(!window.talk_shown(pane).stopping);
 
         let stop = window.stop_talk(stream).unwrap();
+        // Another command for the same thread.
+        window.refuse_talk(&tern_core::command::delete_thread(id(thread)));
+        assert!(window.talk_shown(pane).stopping);
         window.refuse_talk(&stop);
         assert!(!window.talk_shown(pane).stopping);
     }

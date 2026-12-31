@@ -1,5 +1,6 @@
 use tern_conversation::facts::Facts;
 use tern_core::Unique;
+use tern_protocol::ids::CommandId;
 
 use super::answers::Answers;
 
@@ -13,8 +14,8 @@ pub(super) struct OnStream {
     id: StreamId,
     /// What the conversation said of itself last.
     facts: Facts,
-    /// Whether a stop went out and the run has not ended yet.
-    stopping: bool,
+    /// The stop that went out, until its run ended.
+    stopping: Option<CommandId>,
     answers: Answers,
 }
 
@@ -23,7 +24,7 @@ impl OnStream {
         Self {
             id: StreamId(Unique::fresh()),
             facts: Facts::none(),
-            stopping: false,
+            stopping: None,
             answers: Answers::none(),
         }
     }
@@ -48,7 +49,7 @@ impl OnStream {
             questions: _,
         } = &facts;
         if !working {
-            self.stopping = false;
+            self.stopping = None;
         }
         self.answers.hear(&facts);
         self.facts = facts;
@@ -63,18 +64,19 @@ impl OnStream {
         (&mut self.answers, &self.facts)
     }
 
-    /// Notes a stop, unless one is on its way.
-    pub(super) fn stop(&mut self) -> bool {
-        !std::mem::replace(&mut self.stopping, true)
+    /// Notes that `command` stops the run.
+    pub(super) fn stop(&mut self, command: CommandId) {
+        self.stopping = Some(command);
     }
 
     pub(super) fn stopping(&self) -> bool {
-        self.stopping
+        self.stopping.is_some()
     }
 
-    /// The server refused something of the thread, which may have been the stop or an answer.
-    pub(super) fn refused(&mut self) {
-        self.stopping = false;
-        self.answers.refused();
+    /// The server refused `command`, so what it was about can be done again. Tells whether
+    /// that is the answer to questions.
+    pub(super) fn refused(&mut self, command: &CommandId) -> bool {
+        self.stopping.take_if(|stop| stop == command);
+        self.answers.refused(&self.facts, command)
     }
 }

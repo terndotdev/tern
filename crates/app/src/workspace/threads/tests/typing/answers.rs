@@ -163,6 +163,54 @@ fn choice_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_refused_command_enables_only_the_buttons_that_it_was_about() {
+    run("answers::refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let told = Told {
+        approvals: vec![("one", true), ("two", true)],
+        ..asks(&[])
+    };
+    desk.hears("a", [snapshot("a", &told)]);
+    let request = |name: &str| RuntimeRequestId(name.into());
+    let respond = |desk: &mut Desk<'_>, name: &str| {
+        view.update(desk.cx, |view, cx| {
+            view.respond(request(name), ApprovalDecision::Accept, cx);
+        });
+        desk.cx.run_until_parked();
+        let sent = (desk.sent)().into_iter().map(|sent| match sent {
+            RecordedSaid::Dispatch { command, .. } => command,
+            other => panic!("only a command goes, not {other:?}"),
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let one = respond(&mut desk, "one").remove(0);
+    let two = respond(&mut desk, "two").remove(0);
+    view.update(desk.cx, |view, cx| view.stop(cx));
+    desk.cx.run_until_parked();
+    let waits = |desk: &mut Desk<'_>| {
+        view.read_with(desk.cx, |view, _| {
+            let responding = ["one", "two"].map(|name| view.responding(&request(name)));
+            (responding, view.stopping())
+        })
+    };
+    refuse(&mut desk, &tern_core::command::delete_thread(id("a")));
+    assert_eq!(waits(&mut desk), ([true, true], true));
+    refuse(&mut desk, &two);
+    assert_eq!(waits(&mut desk), ([true, false], true));
+    (desk.sent)();
+    assert!(respond(&mut desk, "one").is_empty(), "its answer went");
+    refuse(&mut desk, &one);
+    assert_eq!(waits(&mut desk), ([false, false], true));
+    assert_eq!(respond(&mut desk, "one").len(), 1);
+}
+
+#[test]
 fn no_picture_stays_once_nothing_holds_it_though_nothing_is_drawn() {
     run("answers::pictures_in_scratch");
 }

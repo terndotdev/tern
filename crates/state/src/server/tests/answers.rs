@@ -182,6 +182,9 @@ fn an_approval_is_answered_once_and_only_while_it_waits() {
             assert!(decision(again).is_none(), "{why}");
         }
 
+        // The refusal of another answer leaves this one on its way.
+        let other = decision(window.answers(pane, respond("two", ApprovalDecision::Accept)));
+        window.refuse_talk(&other.unwrap().2);
         let responding = |window: &Window| window.talk_shown(pane).responding;
         assert_eq!(responding(&window), [request("one")].into());
         window.refuse_talk(&accept);
