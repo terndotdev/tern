@@ -1,5 +1,7 @@
 //! WebKit website data for browser tabs and isolated page previews.
 
+mod folder;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +15,7 @@ use webkit6::{
 };
 
 use super::super::{BrowserData, Storage};
+use folder::Folder;
 
 pub(super) fn types(data: BrowserData) -> WebsiteDataTypes {
     use WebsiteDataTypes as Types;
@@ -94,10 +97,6 @@ pub(super) fn session(storage: Storage) -> Option<NetworkSession> {
                 Profile::Incognito => deny_downloads(NetworkSession::new_ephemeral()),
                 Profile::Original | Profile::Named(_) => {
                     let [data, cache] = folders(id)?;
-                    if matches!(id, Profile::Named(_)) {
-                        prepare(&data).ok()?;
-                        prepare(&cache).ok()?;
-                    }
                     shared_session(&data, &cache)?
                 }
             };
@@ -124,19 +123,6 @@ fn folders(id: Profile) -> Option<[std::path::PathBuf; 2]> {
 pub(super) fn remove(id: Profile) -> bool {
     matches!(id, Profile::Named(_))
         && folders(id).is_some_and(|paths| paths.iter().all(|path| erase(path).is_ok()))
-}
-
-/// A named store may be new. Do not let a link in place of its directory
-/// alias another profile, including the original one.
-fn prepare(path: &Path) -> std::io::Result<()> {
-    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    for directory in [parent, path] {
-        std::fs::create_dir_all(directory)?;
-        if !std::fs::symlink_metadata(directory)?.is_dir() {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-    }
-    Ok(())
 }
 
 /// Pin the parent, refusing a redirected tern folder. remove_dir_all itself
@@ -172,8 +158,10 @@ fn erase(path: &Path) -> std::io::Result<()> {
 
 fn shared_session(data: &Path, cache: &Path) -> Option<NetworkSession> {
     let cookies = data.join("cookies.sqlite");
-    std::fs::create_dir_all(data).ok()?;
-    std::fs::create_dir_all(cache).ok()?;
+    let data_folder = Folder::prepare(data).ok()?;
+    let cache_folder = Folder::prepare(cache).ok()?;
+    data_folder.check().ok()?;
+    cache_folder.check().ok()?;
     let session = NetworkSession::new(Some(data.to_str()?), Some(cache.to_str()?));
     // WebKit keeps cookies in memory until explicitly given a cookie store.
     session
@@ -202,14 +190,14 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &parent).unwrap();
         let profile = parent.join("profile");
         assert!(erase(&profile).is_err());
-        assert!(prepare(&profile).is_err());
+        assert!(Folder::prepare(&profile).is_err());
         std::fs::remove_file(&parent).unwrap();
         std::fs::create_dir(&parent).unwrap();
         std::os::unix::fs::symlink(&outside, &profile).unwrap();
-        assert!(prepare(&profile).is_err());
+        assert!(Folder::prepare(&profile).is_err());
         assert!(erase(&profile).is_err());
         std::fs::remove_file(&profile).unwrap();
-        prepare(&profile).unwrap();
+        Folder::prepare(&profile).unwrap();
         std::os::unix::fs::symlink(&outside, profile.join("link")).unwrap();
         erase(&profile).unwrap();
         erase(&profile).unwrap();
