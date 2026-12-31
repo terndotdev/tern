@@ -17,6 +17,7 @@ use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
+use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
@@ -31,7 +32,7 @@ use tern_sidebar_view::footer::Shown;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::{FormAnswer, FormAsks, RunAct, WorkflowsChange};
+use crate::state::WorkflowsChange;
 
 pub(super) mod agent_picker;
 #[cfg(test)]
@@ -107,7 +108,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_workflows(window, cx);
-        self.change_workflows(WorkflowsChange::OpenRun(Some(run)), cx);
+        self.change_workflows(WorkflowsChange::User(Doing::OpenRun(Some(run))), cx);
         self.show_workflows_anew(cx);
         // It may have been open, without the keys.
         if let Some(page) = self.open_workflows_page() {
@@ -295,8 +296,8 @@ impl WorkspaceHost {
     }
 
     /// Has the active server do this.
-    fn act(&self, act: RunAct, cx: &mut App) {
-        self.change(WorkflowsChange::Act(act), cx);
+    fn act(&self, act: Act, cx: &mut App) {
+        self.change(WorkflowsChange::User(Doing::Act(act)), cx);
     }
 }
 
@@ -390,23 +391,23 @@ impl Host for WorkspaceHost {
     }
 
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
-        self.change(WorkflowsChange::OpenRun(run), cx);
+        self.change(WorkflowsChange::User(Doing::OpenRun(run)), cx);
     }
 
     fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
-        self.change(WorkflowsChange::OpenWorkers(coordinator), cx);
+        self.change(WorkflowsChange::User(Doing::OpenWorkers(coordinator)), cx);
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
-        self.change(WorkflowsChange::PickStep(step), cx);
+        self.change(WorkflowsChange::User(Doing::PickStep(step)), cx);
     }
 
     fn reload(&self, cx: &mut App) {
-        self.change(WorkflowsChange::Reload, cx);
+        self.change(WorkflowsChange::User(Doing::Reload), cx);
     }
 
     fn load_older(&self, cx: &mut App) {
-        self.change(WorkflowsChange::LoadOlder, cx);
+        self.change(WorkflowsChange::User(Doing::LoadOlder), cx);
     }
 
     fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App) {
@@ -436,39 +437,42 @@ impl Host for WorkspaceHost {
 
     fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
         let question = question.clone();
-        self.change(WorkflowsChange::WriteReason { question, reason }, cx);
+        self.change(
+            WorkflowsChange::User(Doing::WriteReason { question, reason }),
+            cx,
+        );
     }
 
     fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
         let (question, choice) = (question.clone(), choice.to_owned());
-        self.act(RunAct::Answer { question, choice }, cx);
+        self.act(Act::Answer { question, choice }, cx);
     }
 
     fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.act(RunAct::Resume(run.clone()), cx);
+        self.act(Act::Resume(run.clone()), cx);
     }
 
     fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.act(RunAct::Pause(run.clone()), cx);
+        self.act(Act::Pause(run.clone()), cx);
     }
 
     fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.act(RunAct::Cancel(run.clone()), cx);
+        self.act(Act::Cancel(run.clone()), cx);
     }
 
     fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
         let run = run.clone();
-        self.act(RunAct::Pin { run, pinned }, cx);
+        self.act(Act::Pin { run, pinned }, cx);
     }
 
     fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
         let (run, title) = (run.clone(), title.to_owned());
-        self.act(RunAct::Rename { run, title }, cx);
+        self.act(Act::Rename { run, title }, cx);
     }
 
     fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
         let run = run.clone();
-        self.act(RunAct::Delete { run, threads }, cx);
+        self.act(Act::Delete { run, threads }, cx);
     }
 
     fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
@@ -482,11 +486,11 @@ impl Host for WorkspaceHost {
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
-        self.change(WorkflowsChange::EditAgent(editing), cx);
+        self.change(WorkflowsChange::User(Doing::EditAgent(editing)), cx);
     }
 
     fn change_agents(&self, cx: &mut App) {
-        self.act(RunAct::ChangeAgents, cx);
+        self.act(Act::ChangeAgents, cx);
     }
 
     fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
@@ -508,19 +512,19 @@ impl Host for WorkspaceHost {
     }
 
     fn browse(&self, browsing: Browsing, cx: &mut App) {
-        self.change(WorkflowsChange::Browse(browsing), cx);
+        self.change(WorkflowsChange::User(Doing::Browse(browsing)), cx);
     }
 
     fn follow_definitions(&self, cx: &mut App) {
-        self.change(WorkflowsChange::FollowDefinitions, cx);
+        self.change(WorkflowsChange::User(Doing::FollowDefinitions), cx);
     }
 
     fn approve(&self, hash: &str, cx: &mut App) {
-        self.act(RunAct::Approve(hash.to_owned()), cx);
+        self.act(Act::Approve(hash.to_owned()), cx);
     }
 
     fn remove_definition(&self, name: &str, cx: &mut App) {
-        self.act(RunAct::RemoveDefinition(name.to_owned()), cx);
+        self.act(Act::RemoveDefinition(name.to_owned()), cx);
     }
 
     fn current_project(&self, cx: &App) -> Option<ProjectId> {
@@ -549,15 +553,15 @@ impl Host for WorkspaceHost {
 
     fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
         let trigger = trigger.clone();
-        self.act(RunAct::SwitchSchedule { trigger, on }, cx);
+        self.act(Act::SwitchSchedule { trigger, on }, cx);
     }
 
     fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
-        self.act(RunAct::DeleteSchedule(trigger.clone()), cx);
+        self.act(Act::DeleteSchedule(trigger.clone()), cx);
     }
 
     fn follow_schedules(&self, cx: &mut App) {
-        self.change(WorkflowsChange::FollowSchedules, cx);
+        self.change(WorkflowsChange::User(Doing::FollowSchedules), cx);
     }
 
     fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {

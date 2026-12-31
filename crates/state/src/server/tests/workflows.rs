@@ -15,13 +15,14 @@ use tern_scheduled::testing::{
     asking_graph, step_thread, workflow_definition, workflow_definitions, workflow_run,
     workflow_run_detail, workflow_runs,
 };
+use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::Unready;
 use tern_scheduled::workflows::server::{Answer, Answered, Question, Request as Ask};
 use tern_scheduled::workflows::state::CommandId;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Said};
 use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::super::super::{FormAnswer, FormAsks, PickedStep, RunAct, StepAgentPick};
+use super::super::super::{PickedStep, StepAgentPick};
 use super::*;
 
 fn run(id: &str) -> WorkflowRunId {
@@ -71,8 +72,8 @@ impl Window {
         self.workflows(WorkflowsChange::Came { server, event })
     }
 
-    fn have(&mut self, act: RunAct) -> Out {
-        self.workflows(WorkflowsChange::Act(act))
+    fn have(&mut self, act: Act) -> Out {
+        self.workflows(WorkflowsChange::User(Doing::Act(act)))
     }
 
     fn answered(
@@ -91,7 +92,7 @@ impl Window {
         let definitions = Box::new(workflow_definitions(self.time()));
         self.runs_came(server, WorkflowEvent::Definitions(definitions));
         let open = Browsing::Open("custom/fix-and-review".into());
-        let out = self.workflows(WorkflowsChange::Browse(open));
+        let out = self.workflows(WorkflowsChange::User(Doing::Browse(open)));
         let [(_, Ask::Ask(Question::Read { id, .. }))] = asked(out)[..] else {
             panic!("it is not read");
         };
@@ -248,7 +249,7 @@ fn what_a_worker_asks_is_told_of_any_server() {
 #[test]
 fn the_run_that_is_open_is_followed_until_the_page_or_the_server_is_left() {
     let (mut window, home, away) = window();
-    let open = |id: &str| WorkflowsChange::OpenRun(Some(run(id)));
+    let open = |id: &str| WorkflowsChange::User(Doing::OpenRun(Some(run(id))));
     let follows = |out, server, id: Option<&str>| {
         assert_eq!(asked(out), [(server, Ask::Open(id.map(run)))]);
     };
@@ -256,14 +257,14 @@ fn the_run_that_is_open_is_followed_until_the_page_or_the_server_is_left() {
     follows(window.workflows(open("run-1")), home, Some("run-1"));
     assert_eq!(window.open_run(), Some("run-1"));
     // The page has one thing open at a time.
-    let workers = WorkflowsChange::OpenWorkers(ThreadId("a".into()));
+    let workers = WorkflowsChange::User(Doing::OpenWorkers(ThreadId("a".into())));
     follows(window.workflows(workers), home, None);
     assert_eq!(window.open_run(), None);
 
     window.workflows(open("run-1"));
-    window.workflows(WorkflowsChange::Browse(Browsing::Open(
+    window.workflows(WorkflowsChange::User(Doing::Browse(Browsing::Open(
         "second-opinion".into(),
-    )));
+    ))));
     follows(window.take(Input::ServerLeft), home, None);
     window.take(Input::ServerShown(key(AWAY)));
     assert_eq!(window.open_run(), None);
@@ -277,10 +278,10 @@ fn the_run_that_is_open_is_followed_until_the_page_or_the_server_is_left() {
 #[test]
 fn a_click_is_sent_once_however_often_it_comes() {
     let question = || WorkflowQuestionId("question-1".into());
-    let acts: [fn() -> RunAct; 3] = [
-        || RunAct::Resume(run("run-3")),
-        || RunAct::Cancel(run("run-2")),
-        || RunAct::Pause(run("run-2")),
+    let acts: [fn() -> Act; 3] = [
+        || Act::Resume(run("run-3")),
+        || Act::Cancel(run("run-2")),
+        || Act::Pause(run("run-2")),
     ];
     for act in acts {
         let (mut window, home, _) = window();
@@ -298,14 +299,14 @@ fn a_click_is_sent_once_however_often_it_comes() {
     }
     let (mut window, home, _) = window();
     let hash = window.open_draft(home);
-    let answer = || RunAct::Answer {
+    let answer = || Act::Answer {
         question: question(),
         choice: "first".into(),
     };
     sent(window.have(answer()));
     assert_eq!(asked(window.have(answer())), []);
-    sent(window.have(RunAct::Approve(hash.clone())));
-    assert_eq!(asked(window.have(RunAct::Approve(hash))), []);
+    sent(window.have(Act::Approve(hash.clone())));
+    assert_eq!(asked(window.have(Act::Approve(hash))), []);
     // The form that starts a run names it, and sends that name again as it is pressed again.
     let start = || {
         let start = WorkflowStartInput {
@@ -337,7 +338,7 @@ fn what_came_to_nothing_is_for_the_window_to_say_wherever_the_user_is() {
             Some((server, command))
         })
     };
-    let (_, command, _) = sent(window.have(RunAct::Resume(run("run-3"))));
+    let (_, command, _) = sent(window.have(Act::Resume(run("run-3"))));
     window.take(Input::ServerLeft);
     window.take(Input::ServerShown(key(AWAY)));
     // The other server can have a command with the same number.
@@ -355,7 +356,7 @@ fn what_came_to_nothing_is_for_the_window_to_say_wherever_the_user_is() {
 
     window.take(Input::ServerLeft);
     window.take(Input::ServerShown(key(HOME)));
-    let (_, command, _) = sent(window.have(RunAct::Resume(run("run-3"))));
+    let (_, command, _) = sent(window.have(Act::Resume(run("run-3"))));
     let out = window.answered(home, command, Ok(Done::Resumed(true)));
     assert_eq!(fails(out), None);
 }
@@ -371,9 +372,9 @@ fn the_threads_of_a_run_go_only_once_the_server_deleted_it() {
     for result in [Ok(Done::Deleted), Err(Failure::Offline)] {
         let (mut window, home, _) = window();
         window.config(home, config.clone());
-        window.workflows(WorkflowsChange::OpenRun(Some(run(ended))));
+        window.workflows(WorkflowsChange::User(Doing::OpenRun(Some(run(ended)))));
         let threads = vec![ThreadId("one".into()), ThreadId("two".into())];
-        let out = window.have(RunAct::Delete {
+        let out = window.have(Act::Delete {
             run: run(ended),
             threads,
         });
@@ -507,7 +508,7 @@ fn an_open_workflow_is_read_as_soon_as_there_is_all_that_its_plan_is_asked_with(
     window.runs_came(home, WorkflowEvent::Definitions(Box::new(definitions)));
     window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
     let open = Browsing::Open("second-opinion".into());
-    let opened = window.workflows(WorkflowsChange::Browse(open));
+    let opened = window.workflows(WorkflowsChange::User(Doing::Browse(open)));
     assert_eq!(reads(opened), 0, "there is no project yet");
     let rows = window.shell_out(home, rows("idle"));
     assert_eq!(reads(rows), 1);
@@ -518,7 +519,10 @@ fn an_open_workflow_is_read_as_soon_as_there_is_all_that_its_plan_is_asked_with(
     // The same config brings the models that it was asked without before.
     let (mut window, home, _) = window_without_models();
     let open = Browsing::Open("second-opinion".into());
-    assert_eq!(reads(window.workflows(WorkflowsChange::Browse(open))), 0);
+    assert_eq!(
+        reads(window.workflows(WorkflowsChange::User(Doing::Browse(open)))),
+        0
+    );
     assert_eq!(reads(window.config_out(home, can_run())), 1);
 }
 
@@ -556,11 +560,11 @@ fn pick_step(window: &mut Window, server: ServerId, step: &str) {
     window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
     let id = run("run-11");
     if window.open_run().is_none() {
-        window.workflows(WorkflowsChange::OpenRun(Some(id.clone())));
+        window.workflows(WorkflowsChange::User(Doing::OpenRun(Some(id.clone()))));
         let detail = workflow_run_detail(&id, window.time()).unwrap();
         window.runs_came(server, WorkflowEvent::Run(Box::new(detail)));
     }
-    window.workflows(WorkflowsChange::PickStep(Some(step.into())));
+    window.workflows(WorkflowsChange::User(Doing::PickStep(Some(step.into()))));
 }
 
 #[test]
