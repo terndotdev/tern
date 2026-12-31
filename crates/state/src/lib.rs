@@ -403,10 +403,12 @@ impl State {
         }
     }
 
-    /// Takes one input in, first ending what is over by `now`. Nothing else
-    /// changes the state.
+    /// Takes one input in. Nothing else changes the state.
+    ///
+    /// What is over by `now` ends with [`Input::Woke`] alone, whose time stays in
+    /// [`Wakes`] until then. The window draws nothing for some inputs: one that ended
+    /// it would put the wake off, and what is on screen would stay as it was.
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
-        self.window.pass(now);
         let mut out = self.change(input, now);
         self.compare(&mut out);
         out
@@ -645,10 +647,9 @@ impl State {
             Input::FailureGone => self.on_screen.fail(None),
             Input::Activated(active) => self.window.activate(active),
             Input::Counts(counts) => self.window.count(counts),
-            // The second or the half minute has ended above, as it would have with
-            // any input.
             Input::Woke(time) => {
                 let mut out = Out::nothing();
+                self.window.pass(now);
                 self.on_screen.actions_mut().end_undos(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
@@ -1078,8 +1079,12 @@ mod tests {
         for counts in EACH {
             let (mut state, began) = state();
             assert_eq!(state.wakes().earliest(), began + second * 30);
-            // What begins to count within a second is drawn at its end, as all is.
-            state.apply(Input::Counts(counts), began + second * 4 + HALF_SECOND);
+            // The seconds that nothing counted ended unseen. Beginning to count draws
+            // once at once, and from then on at the end of each.
+            let counted = began + second * 4 + HALF_SECOND;
+            state.apply(Input::Counts(counts), counted);
+            assert!(state.wakes().earliest() <= counted, "{counts:?}");
+            state.apply(Input::Woke(TIME), counted);
             for seconds in 5..8 {
                 let end = began + second * seconds;
                 assert_eq!(state.wakes().earliest(), end, "{counts:?}");
@@ -1090,21 +1095,29 @@ mod tests {
         }
     }
 
+    // The window draws nothing for some inputs, so one that comes as a second is over
+    // must leave the wake that draws it.
     #[test]
-    fn the_clock_goes_on_while_other_inputs_come_each_half_second() {
+    fn other_inputs_neither_end_a_second_nor_put_its_wake_off() {
         let (mut state, began) = state();
         let [limits, _] = EACH;
         state.apply(Input::Counts(limits), began);
-        let mut ends = Vec::new();
+        let mut woke = Vec::new();
         for half_seconds in 1..=60 {
+            let now = began + HALF_SECOND * half_seconds;
             let end = state.wakes().earliest();
-            if ends.last() != Some(&end) {
-                ends.push(end);
+            state.apply(Input::Seen { query: None }, now);
+            assert_eq!(state.wakes().earliest(), end);
+            // Awake a little late, as a busy window is.
+            if end <= now {
+                state.apply(Input::Woke(TIME), now + HALF_SECOND / 10);
+                woke.push(end);
+                assert!(state.wakes().earliest() > now, "it wakes once for each");
             }
-            state.apply(Input::WentElsewhere, began + HALF_SECOND * half_seconds);
         }
         let seconds = (1..=30).map(|second| began + Duration::from_secs(second));
-        assert_eq!(ends, seconds.collect::<Vec<_>>());
+        assert_eq!(woke, seconds.collect::<Vec<_>>());
+        // The half minute ended in time among them.
         assert_eq!(state.shown().half_minutes, 1);
     }
 

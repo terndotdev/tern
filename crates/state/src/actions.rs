@@ -33,11 +33,7 @@ impl Actions {
         }
     }
 
-    /// Forgets what can no longer be undone by `now`. Only [`Input::Woke`] does, which
-    /// draws the window: ended by an input that draws nothing, the footer would go on
-    /// to name what a click no longer undoes, and the state would not wake for it.
-    ///
-    /// [`Input::Woke`]: super::Input::Woke
+    /// Forgets what can no longer be undone by `now`, as the window wakes and draws.
     pub(super) fn end_undos(&mut self, now: Instant) {
         if self.undo_ends.take_if(|ends| *ends <= now).is_some() {
             self.undos.clear();
