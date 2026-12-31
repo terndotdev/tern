@@ -7,7 +7,7 @@ use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
-use crate::state::{Input, TerminalAct, TerminalChange};
+use crate::state::{ClaudeSetupChange, Input, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -524,7 +524,11 @@ fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             // The install fails once the user went on to something else.
             this.select(Some(id("b")), cx);
-            this.drop_claude_sdk_waits(&server(SERVER), REFUSED.into(), cx);
+            let refused = ClaudeSetupChange::SdkRefused {
+                server: server(SERVER),
+                reason: REFUSED.into(),
+            };
+            this.take(Input::ClaudeSetup(refused), cx);
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
             this.select(Some(id("a")), cx);
             assert_eq!(main.read(cx).typed(cx), "From the thread");

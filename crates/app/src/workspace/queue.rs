@@ -11,8 +11,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    self, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, OpeningFile, Out,
-    Request, Shown,
+    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, OpeningFile, Out, Request,
+    Shown,
 };
 
 #[cfg(test)]
@@ -198,21 +198,7 @@ impl Workspace {
                     instance,
                     answer,
                 });
-                let door = self.door.clone();
-                cx.spawn(async move |this, cx| {
-                    let Some(input) = job.0.await else {
-                        return;
-                    };
-                    door.enter(&this, cx, |this, cx| {
-                        this.take(input, cx);
-                        let shown = this.servers().active().map(state::Server::id);
-                        if shown == Some(server) {
-                            this.show_providers(cx);
-                        }
-                    })
-                    .await;
-                })
-                .detach();
+                self.run_job(job, cx);
             }
             Request::CheckProviders { server, instance } => {
                 if let Some(backend) = self.runs.backend(server) {
@@ -232,6 +218,9 @@ impl Workspace {
             Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
             Request::Limits { server, request } => self.ask_limits(server, request, cx),
             Request::Accounts(request) => self.ask_of_accounts(request, cx),
+            Request::ClaudeSetup { server, request } => {
+                self.ask_claude_setup(server, request, cx);
+            }
             Request::CloseTerminal {
                 server,
                 thread,
@@ -347,6 +336,7 @@ impl Workspace {
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
+            Effect::HeldBack(held) => self.held_back(held, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),
@@ -396,6 +386,8 @@ impl Workspace {
                 controls,
                 accounts,
                 adding,
+                installing,
+                providers,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -414,6 +406,12 @@ impl Workspace {
             }
             if *accounts != self.shown.accounts || *adding != self.shown.adding {
                 self.show_accounts(cx);
+            }
+            if *installing != self.shown.installing {
+                self.show_claude_install(*installing, cx);
+            }
+            if *providers != self.shown.providers {
+                self.show_providers(cx);
             }
             self.shown = shown;
         }

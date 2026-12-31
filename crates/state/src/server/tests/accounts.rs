@@ -10,7 +10,7 @@ use tern_providers::claude_usage::CheckFailure;
 use super::super::super::accounts::Checked;
 use super::super::super::{
     AccountAsk, AccountChange, AccountEffect, AccountRequest, AccountStep, Looked, Reading, Save,
-    StepEnd, Stepped,
+    SetupSays, StepEnd, Stepped,
 };
 use super::*;
 
@@ -506,6 +506,10 @@ fn a_folder_nobody_waits_for_or_can_sign_in_to_goes() {
 #[test]
 fn only_the_end_of_the_sign_ins_own_shell_stops_it() {
     let (mut window, _) = window();
+    let ended = |terminal| Input::SetupTerminal {
+        terminal,
+        says: SetupSays::Ended,
+    };
     let _look = sign_in(&mut window);
     let [first] = window.state.open().setup_terminals[..] else {
         panic!("it has a terminal");
@@ -514,12 +518,12 @@ fn only_the_end_of_the_sign_ins_own_shell_stops_it() {
     let settle = window.wakes_within(SECOND).step();
     window.end_step(settle, |_| {}, Ok(Stepped::Done));
     let _look = sign_in(&mut window);
-    window.accounts(AccountChange::TerminalEnded(first));
+    window.goes(ended(first));
     assert_eq!(phase(&window), Some(Phase::SigningIn));
     let [second] = window.state.open().setup_terminals[..] else {
         panic!("it has a terminal");
     };
-    window.accounts(AccountChange::TerminalEnded(second));
+    window.goes(ended(second));
     assert_eq!(phase(&window), None);
 }
 

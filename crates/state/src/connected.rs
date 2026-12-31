@@ -1,11 +1,13 @@
 use std::time::Instant;
 
 use jiff::Timestamp;
+use tern_core::Unique;
 
 use super::server::Access;
 
 /// What lasts until the connection to a server drops.
 pub(super) struct Connected {
+    id: Unique,
     /// Whether the server said on it what it can run.
     configured: bool,
     held: Option<Held>,
@@ -25,11 +27,17 @@ struct Held {
 impl Connected {
     pub(super) fn new() -> Self {
         Self {
+            id: Unique::fresh(),
             configured: false,
             held: None,
             next_read: None,
             access: None,
         }
+    }
+
+    /// Which connection it is.
+    pub(super) fn id(&self) -> Unique {
+        self.id
     }
 
     pub(super) fn configure(&mut self) {

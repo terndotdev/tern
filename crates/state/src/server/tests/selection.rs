@@ -67,6 +67,7 @@ impl Window {
             | Request::FollowConversation { .. }
             | Request::Limits { .. }
             | Request::Accounts(_)
+            | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
@@ -179,6 +180,7 @@ impl Window {
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
                     | Effect::Accounts(_)
+                    | Effect::HeldBack(_)
                     | Effect::Refocus(_)
                     | Effect::Git(_)) => {
                         panic!("{other:?}")

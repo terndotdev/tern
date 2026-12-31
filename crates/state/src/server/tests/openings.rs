@@ -66,6 +66,7 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::OpenAfter(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
+        | Effect::HeldBack(_)
         | Effect::Refocus(_)
         | Effect::Git(_)) => panic!("{other:?}"),
     });
@@ -88,6 +89,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::FollowConversation { .. }
         | Request::Limits { .. }
         | Request::Accounts(_)
+        | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
@@ -120,6 +122,7 @@ impl Window {
                 | Request::FollowConversation { .. }
                 | Request::Limits { .. }
                 | Request::Accounts(_)
+                | Request::ClaudeSetup { .. }
                 | Request::Watch { .. }
                 | Request::Stash(_)
                 | Request::CloseTerminal { .. }

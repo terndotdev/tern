@@ -175,7 +175,7 @@ use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use run::{Run, Runs};
-use stage::{Chrome, Conversations, Pickers, Stage};
+use stage::{Chrome, Conversations, Modals, Pickers, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -374,15 +374,6 @@ pub struct Workspace {
     /// The palette query that picked the thread being opened, for the visit
     /// that tells the server it opened.
     visit_query: Option<String>,
-    /// Looks for a sign-in or sign-out with the Claude Code CLI.
-    _claude_sign_in: Task<()>,
-    _google_sign_in: Task<()>,
-    /// Claude Code being installed from its card.
-    claude_install: Option<claude_install::Installing>,
-    /// Messages to Claude Code waiting for its server's Claude Agent SDK.
-    claude_sdk_waits: tern_providers::claude_sdk::Waits<ServerKey, claude_sdk::Wait>,
-    /// The dialog asking to install the SDK, while it is open.
-    claude_sdk_asking: std::rc::Weak<()>,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
     /// The conversation of the side chat open beside the thread, in the
@@ -620,10 +611,14 @@ impl Workspace {
                 },
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
+                modals: Modals::new(),
             },
             door,
             node_lock: None,
-            runs: Runs::default(),
+            runs: Runs::new([
+                limits::watch_claude_sign_in(cx),
+                limits::watch_google_sign_in(cx),
+            ]),
             picked: Selection::default(),
             file_notice: None,
             beside_target: None,
@@ -685,11 +680,6 @@ impl Workspace {
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
-            _claude_sign_in: limits::watch_claude_sign_in(cx),
-            _google_sign_in: limits::watch_google_sign_in(cx),
-            claude_install: None,
-            claude_sdk_waits: Default::default(),
-            claude_sdk_asking: std::rc::Weak::new(),
             side_view,
             _side_view_events: side_view_events,
             side_chats: Default::default(),
@@ -721,6 +711,8 @@ impl Workspace {
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
+        // That they are being read is nothing new for `show`.
+        this.show_accounts(cx);
         this.show(cx);
         this
     }
@@ -1130,21 +1122,12 @@ impl Workspace {
             .map(|config| config.settings.clone());
         match settings {
             Some(settings) => {
-                self.apply_providers(cx);
                 self.show_settings(settings, cx);
             }
             None => {
                 cx.set_global(ServerSettingsShown(None));
                 crate::set_menus(cx);
             }
-        }
-        self.show_providers(cx);
-    }
-
-    /// Shows what the active server's providers are now.
-    fn apply_providers(&mut self, cx: &mut Context<Self>) {
-        if self.server_config().is_some() {
-            self.show_providers(cx);
         }
     }
 
@@ -1158,8 +1141,6 @@ impl Workspace {
         self.take(Input::ServerDropped(key.clone()), cx);
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
-        let reason = t(cx).not_connected.to_owned();
-        self.drop_claude_sdk_waits(key, reason, cx);
         alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
         self.sidebar_epoch += 1;
         if active {
@@ -1302,7 +1283,6 @@ impl Workspace {
     /// Keeps the server's settings where the menu bar reads them.
     fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
         cx.set_global(ServerSettingsShown(Some(settings)));
-        self.show_providers(cx);
         // Whether the server runs workflows is among them.
         self.draw_workflows(cx);
         crate::set_menus(cx);

@@ -73,6 +73,7 @@ impl Window {
             | Request::Git { .. }
             | Request::Limits { .. }
             | Request::Accounts(_)
+            | Request::ClaudeSetup { .. }
             | Request::Stash(_) => panic!("only streams follow from it"),
         });
         let asked = asked.collect();

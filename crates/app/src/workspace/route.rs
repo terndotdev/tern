@@ -33,8 +33,6 @@ pub(super) enum Left {
     Config,
     /// The providers are in the state.
     Providers,
-    /// How far the setup of this provider instance is, is in the state.
-    ProviderSetup(String),
     /// The state has all of it.
     Nothing,
     TerminalStream {
@@ -218,13 +216,12 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
 }
 
 fn provider_setup(server: ServerId, instance: String, progress: Progress) -> (Option<Input>, Left) {
-    let left = Left::ProviderSetup(instance.clone());
     let input = Input::ProviderSetup {
         server,
         instance,
         progress,
     };
-    (Some(input), left)
+    (Some(input), Left::Nothing)
 }
 
 /// `None` for a server that refused the session: the window drops it, and has to

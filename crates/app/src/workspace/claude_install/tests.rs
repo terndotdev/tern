@@ -43,7 +43,10 @@ fn phase(cx: &mut VisualTestContext) -> Option<Phase> {
 
 /// The name of the installer's terminal.
 fn terminal(workspace: &Workspace) -> String {
-    workspace.claude_install.as_ref().unwrap().id.clone()
+    let [id] = workspace.state.open().setup_terminals[..] else {
+        panic!("only the installer runs");
+    };
+    workspace.state.setup_terminal(id).unwrap().name.clone()
 }
 
 /// Has the shell of the installer's terminal end.

@@ -1,37 +1,24 @@
 //! Messages to Claude Code that wait for the Claude Agent SDK, showing as
-//! sent, while the user is asked to install it. Which wait, go or go back is
-//! [`tern_providers::claude_sdk`]'s; this holds what a conversation sends,
-//! asks, and sends it or gives it back with the reason.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+//! sent, while the user is asked to install it. Which wait, go or go back the
+//! state knows ([`State::turn_sdk`](crate::state::State::turn_sdk)); this says
+//! what a conversation sends, asks, and gives a message back with the reason.
 
-use tern_protocol::command::{LaunchThread, started_subagent_message, started_subagent_thread};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use tern_core::Job;
+use tern_protocol::command::{started_subagent_message, started_subagent_thread};
 
 use super::threads;
 use super::*;
+use crate::state::{
+    ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
+};
 use tern_backend::SetupCall;
 use tern_protocol::provider_setup::SetupInput;
-use tern_providers::claude_sdk::Settled;
 use tern_providers::provider_settings::{self, TurnSdk};
 use tern_providers_view::provider_settings::{claude_sdk_install_alert, server_text};
 use tern_providers_view::text::t as providers_text;
-
-/// A message waiting for the SDK.
-pub(super) struct Wait {
-    message: MessageId,
-    /// The thread it goes to, or starts.
-    thread: ThreadId,
-    send: Held,
-}
-
-/// What sending the message does once the SDK is there.
-enum Held {
-    /// A message to a thread, after the commands that go before it.
-    Send(Box<Command>, Vec<Outgoing>, Vec<Command>),
-    /// The first message of a new thread, with what it starts as it was
-    /// when sent: its project, settings and worktree, so a draft opened
-    /// elsewhere meanwhile does not take it.
-    Launch(Box<LaunchThread>, Vec<Outgoing>),
-}
 
 impl Workspace {
     /// Holds `event`, a message, when it goes to a Claude instance of the
@@ -60,7 +47,11 @@ impl Workspace {
                     instance,
                     message_id.clone(),
                     thread_id.clone(),
-                    Held::Send(Box::new(command.clone()), images.clone(), before.clone()),
+                    HeldSend::Message {
+                        command: Box::new(command.clone()),
+                        attachments: images.clone(),
+                        before: before.clone(),
+                    },
                 )
             }
             ThreadViewEvent::StartThread(text, images, thread, message) => {
@@ -78,7 +69,10 @@ impl Workspace {
                     instance_of(&launch.model_selection),
                     message.clone(),
                     thread.clone(),
-                    Held::Launch(Box::new(launch), images.clone()),
+                    HeldSend::Launch {
+                        launch: Box::new(launch),
+                        attachments: images.clone(),
+                    },
                 )
             }
             ThreadViewEvent::StartSubagent {
@@ -101,7 +95,11 @@ impl Workspace {
                     instance,
                     started_subagent_message(command),
                     started_subagent_thread(command),
-                    Held::Send(Box::new(start), Vec::new(), Vec::new()),
+                    HeldSend::Message {
+                        command: Box::new(start),
+                        attachments: Vec::new(),
+                        before: Vec::new(),
+                    },
                 )
             }
             _ => return false,
@@ -110,7 +108,7 @@ impl Workspace {
         else {
             return false;
         };
-        let sdk = self.turn_sdk(&server, &instance);
+        let sdk = self.state.turn_sdk(&server, &instance);
         if sdk == TurnSdk::Ready {
             return false;
         }
@@ -122,39 +120,22 @@ impl Workspace {
         {
             self.note_starting_subagent(parent, command);
         }
-        let wait = Wait {
-            message,
-            thread,
-            send,
+        let hold = ClaudeSetupChange::Hold {
+            server: server.clone(),
+            instance: instance.clone(),
+            message: Box::new(HeldMessage {
+                message,
+                thread,
+                send,
+            }),
         };
-        self.claude_sdk_waits
-            .hold(server.clone(), instance.clone(), sdk, wait);
+        self.take(Input::ClaudeSetup(hold), cx);
         // One question at a time covers every message waiting: the SDK is
         // the server's, whichever Claude instance asks.
-        if sdk == TurnSdk::Missing && self.claude_sdk_asking.upgrade().is_none() {
+        if sdk == TurnSdk::Missing && self.stage.modals.sdk_question.upgrade().is_none() {
             self.ask_to_install_claude_sdk(server, instance, window, cx);
         }
         true
-    }
-
-    /// Whether a turn on `instance` of `server` waits for the SDK.
-    fn turn_sdk(&self, server: &ServerKey, instance: &str) -> TurnSdk {
-        let Some(server) = self.servers().get(server) else {
-            return TurnSdk::Ready;
-        };
-        let provider = server.config().and_then(|config| {
-            config
-                .providers
-                .iter()
-                .find(|provider| provider.instance_id == instance)
-        });
-        let install = server
-            .provider_setup()
-            .get(instance)
-            .and_then(|setup| setup.install.as_ref());
-        provider.map_or(TurnSdk::Ready, |provider| {
-            provider_settings::turn_sdk(provider, install)
-        })
     }
 
     /// Asks whether to install the SDK for `instance` of `server`, saying
@@ -177,144 +158,103 @@ impl Workspace {
             self.server_name(&server)
                 .unwrap_or_else(|| server.origin().to_owned())
         });
-        let workspace = cx.weak_entity();
+        let answers = self.sending(
+            |answer: ClaudeSetupChange| Input::ClaudeSetup(answer),
+            |this, answer, _, cx| this.take(answer, cx),
+            cx,
+        );
         // Closing calls `on_close` after `on_ok` too, so it knows which.
-        let accepted = std::rc::Rc::new(std::cell::Cell::new(false));
+        let accepted = Rc::new(Cell::new(false));
         // Lives as long as the dialog does, however it goes, so a dialog
         // closed without an answer does not keep the next message from
         // asking.
-        let open = std::rc::Rc::new(());
-        self.claude_sdk_asking = std::rc::Rc::downgrade(&open);
+        let open = Rc::new(());
+        self.stage.modals.sdk_question = Rc::downgrade(&open);
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let _open = &open;
-            let (install, close) = (workspace.clone(), workspace.clone());
+            let (install, decline) = (answers.clone(), answers.clone());
             let (server, instance) = (server.clone(), instance.clone());
-            let closed_server = server.clone();
+            let declined = server.clone();
             let (accepted, closed) = (accepted.clone(), accepted.clone());
             claude_sdk_install_alert(alert, version.as_deref(), name.as_deref(), cx)
                 .on_ok(move |_, _, cx| {
                     accepted.set(true);
                     let (server, instance) = (server.clone(), instance.clone());
-                    let _ = install
-                        .update(cx, |this, cx| this.install_claude_sdk(server, instance, cx));
+                    install.send(ClaudeSetupChange::InstallSdk { server, instance }, cx);
                     true
                 })
                 .on_close(move |_, _, cx| {
-                    if closed.get() {
-                        return;
+                    if !closed.get() {
+                        decline.send(ClaudeSetupChange::DeclineSdk(declined.clone()), cx);
                     }
-                    let server = closed_server.clone();
-                    let _ = close.update(cx, |this, cx| {
-                        let reason = providers_text(cx).providers.claude_sdk_send_waits;
-                        this.drop_claude_sdk_waits(&server, reason.into(), cx)
-                    });
                 })
         });
     }
 
-    /// Asks `server` to install the SDK for `instance`. The messages wait
-    /// for its install state; one the server refuses gives them back.
-    fn install_claude_sdk(&mut self, server: ServerKey, instance: String, cx: &mut Context<Self>) {
-        let Some(backend) = self.run(&server).map(|run| run.backend.clone()) else {
-            let reason = t(cx).not_connected.to_owned();
-            self.drop_claude_sdk_waits(&server, reason, cx);
-            return;
-        };
-        let answer = backend.provider_setup(SetupCall::Install(SetupInput {
-            instance_id: instance.clone(),
-        }));
-        cx.spawn(async move |this, cx| {
-            let refused = match answer.await {
-                Ok(Ok(())) => return,
-                Ok(Err(reason)) => reason,
-                Err(_) => String::new(),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let reason = if refused.trim().is_empty() {
-                    providers_text(cx).providers.setup_failed.to_owned()
-                } else {
-                    refused
-                };
-                this.drop_claude_sdk_waits(&server, reason, cx)
-            });
-        })
-        .detach();
-    }
-
-    /// Sends or gives back the messages waiting for `instance` of `server`,
-    /// now that its install state changed: installed, they go; failed,
-    /// cancelled or gone unfinished, they go back with the reason.
-    pub(super) fn settle_claude_sdk_waits(
+    /// Does what the state asks `server` for the setup of Claude Code.
+    pub(super) fn ask_claude_setup(
         &mut self,
-        server: &ServerKey,
-        instance: &str,
+        server: ServerId,
+        request: ClaudeSetupRequest,
         cx: &mut Context<Self>,
     ) {
-        let Some(install) = self
-            .state
-            .servers()
-            .get(server)
-            .and_then(|state| state.provider_setup().get(instance))
-            .and_then(|setup| setup.install.as_ref())
-        else {
+        let Some(backend) = self.runs.backend(server) else {
             return;
         };
-        match self.claude_sdk_waits.settle(server, instance, install) {
-            Settled::Waiting => {}
-            Settled::Go(waits) => {
-                for wait in waits {
-                    self.send_after_claude_sdk(server, wait, cx);
-                }
-            }
-            Settled::Back(waits, said) => {
-                let reason = match said {
-                    Some(said) => server_text(&said, cx),
-                    None => providers_text(cx).providers.claude_sdk_send_waits.into(),
+        match request {
+            ClaudeSetupRequest::Look => self.look_for_claude(server, cx),
+            ClaudeSetupRequest::InstallSdk { instance } => {
+                let Some(key) = self.state.key_of(server).cloned() else {
+                    return;
                 };
-                for wait in waits {
-                    self.send_refused(
-                        server,
-                        &wait.message,
-                        &wait.thread,
-                        reason.clone().into(),
-                        cx,
-                    );
-                }
+                let answer = backend.provider_setup(SetupCall::Install(SetupInput {
+                    instance_id: instance,
+                }));
+                let refused = async move {
+                    let reason = match answer.await {
+                        // The messages wait for its install state.
+                        Ok(Ok(())) => return None,
+                        Ok(Err(reason)) => reason,
+                        Err(_) => String::new(),
+                    };
+                    let refused = ClaudeSetupChange::SdkRefused {
+                        server: key,
+                        reason,
+                    };
+                    Some(Input::ClaudeSetup(refused))
+                };
+                self.run_job(Job(Box::pin(refused)), cx);
             }
+            // As it would have gone.
+            ClaudeSetupRequest::Send(HeldSend::Message {
+                command,
+                attachments,
+                before,
+            }) => backend.dispatch_after(before, *command, attachments),
+            ClaudeSetupRequest::Send(HeldSend::Launch {
+                launch,
+                attachments,
+            }) => threads::send_launch(backend, *launch, attachments),
         }
     }
 
-    /// Gives back every message waiting on `server`: the user declined the
-    /// install, the server refused it, or the server is gone.
-    pub(super) fn drop_claude_sdk_waits(
-        &mut self,
-        server: &ServerKey,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) {
-        for wait in self.claude_sdk_waits.take_server(server) {
-            self.send_refused(
-                server,
-                &wait.message,
-                &wait.thread,
-                reason.clone().into(),
-                cx,
-            );
-        }
-    }
-
-    /// Sends a message that waited for the SDK, as it would have gone.
-    fn send_after_claude_sdk(&mut self, key: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
-        let Some(run) = self.run(key) else {
-            let reason = t(cx).not_connected.to_owned();
-            self.send_refused(key, &wait.message, &wait.thread, reason.into(), cx);
-            return;
+    /// Gives messages that waited for the SDK back to their composers, with the reason.
+    pub(super) fn held_back(&mut self, held: HeldBack, cx: &mut Context<Self>) {
+        let HeldBack {
+            server,
+            messages,
+            why,
+        } = held;
+        let pt = &providers_text(cx).providers;
+        let reason: String = match why {
+            Unsent::NoSdk => pt.claude_sdk_send_waits.into(),
+            Unsent::SdkFailed(said) => server_text(&said, cx),
+            Unsent::SdkRefused(reason) if reason.trim().is_empty() => pt.setup_failed.into(),
+            Unsent::SdkRefused(reason) => reason,
+            Unsent::Disconnected => t(cx).not_connected.into(),
         };
-        match wait.send {
-            Held::Send(command, images, before) => {
-                run.backend.dispatch_after(before, *command, images)
-            }
-            Held::Launch(launch, images) => threads::send_launch(&run.backend, *launch, images),
+        for (message, thread) in messages {
+            self.send_refused(&server, &message, &thread, reason.clone().into(), cx);
         }
     }
 }

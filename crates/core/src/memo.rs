@@ -25,6 +25,11 @@ impl<T> Kept<T> {
         &self.value
     }
 
+    /// Another one after each [`Self::change`].
+    pub fn revision(&self) -> Unique {
+        self.revision
+    }
+
     pub fn change(&mut self) -> &mut T {
         self.revision = Unique::fresh();
         &mut self.value

@@ -12,12 +12,7 @@ use tokio::sync::oneshot;
 
 impl Workspace {
     /// Shows the active server's providers on the settings page.
-    pub(super) fn show_providers(&mut self, cx: &mut Context<Self>) {
-        // Whether the active server is on this Mac decides what the
-        // accounts offer too.
-        self.show_accounts(cx);
-        self.settle_claude_install(cx);
-        self.show_claude_install(cx);
+    pub(super) fn show_providers(&self, cx: &mut Context<Self>) {
         let connected = self.is_connected();
         let (Some(key), Some(server), Some(run)) = (
             self.servers().active_key(),
@@ -45,6 +40,10 @@ impl Workspace {
             saved,
             setup: server.provider_setup().clone(),
             refreshing: server.checked().cloned().collect(),
+            registrations: server
+                .registrations()
+                .map(|(instance, registration)| (instance.clone(), registration))
+                .collect(),
             // Anthropic's command, whatever a debug build runs in its place.
             claude_install_command: tern_providers::claude_install::command(
                 config.and_then(|config| config.environment.as_ref()),
@@ -68,7 +67,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.take(Input::CheckProvider { instance, input }, cx);
-        self.show_providers(cx);
     }
 }
 
@@ -304,8 +302,9 @@ mod tests {
         cx.update(|_, cx| {
             let input = RefreshProvidersInput::default();
             workspace.update(cx, |this, cx| this.refresh_card("codex".into(), input, cx));
-            assert_eq!(checked(cx), ["codex"]);
         });
+        // The views hear of it as that update ends, before the server can answer.
+        cx.update(|_, cx| assert_eq!(checked(cx), ["codex"]));
         // The fake server drops the question, as a connection that ends does.
         cx.run_until_parked();
         cx.update(|_, cx| {
