@@ -417,11 +417,16 @@ impl Global for OnScreen {}
 
 /// Another server, which has the same runs, workflows and schedules.
 pub(super) fn other_server() -> Workflows {
+    on_server("there", testing::shaped_workflows(Timestamp::now()))
+}
+
+/// The runs of `other` as those of the server `environment`, with its workflows and schedules.
+fn on_server(environment: &str, mut other: Workflows) -> Workflows {
     let now = Timestamp::now();
     let config = serde_json::json!({
         "providers": [],
         "environment": {
-            "environmentId": "there",
+            "environmentId": environment,
             "capabilities": {
                 "workflows": true,
                 "workflowDefinitions": true,
@@ -429,7 +434,6 @@ pub(super) fn other_server() -> Workflows {
             },
         },
     });
-    let mut other = testing::shaped_workflows(now);
     other.config(&serde_json::from_value(config).unwrap());
     let definitions = Box::new(testing::workflow_definitions(now));
     other.receive(WorkflowEvent::Definitions(definitions));

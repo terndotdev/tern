@@ -377,17 +377,12 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.show_workflow_step(step(), window, cx);
         });
-        let (reason, choice) = ("It is simpler".into(), "first".into());
-        let writes = Doing::WriteReason {
-            question: question.clone(),
-            reason,
-        };
-        does(&workspace, writes, window, cx);
-        let answers = Act::Answer {
-            question: question.clone(),
-            choice,
-        };
-        does(&workspace, Doing::Act(answers), window, cx);
+        let write = |question, reason| Doing::WriteReason { question, reason };
+        let answer = |question, choice| Doing::Act(Act::Answer { question, choice });
+        let simpler = "It is simpler".into();
+        does(&workspace, write(question.clone(), simpler), window, cx);
+        let first = "first".into();
+        does(&workspace, answer(question.clone(), first), window, cx);
         workspace.update(cx, |this, cx| {
             assert!(
                 this.servers()
@@ -423,12 +418,8 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
     let [paused, other] = ["run-3", "run-2"].map(|run| WorkflowRunId(run.into()));
     let resume = |window: &mut Window, cx: &mut App| {
-        does(
-            &workspace,
-            Doing::Act(Act::Resume(paused.clone())),
-            window,
-            cx,
-        );
+        let resume = Doing::Act(Act::Resume(paused.clone()));
+        does(&workspace, resume, window, cx);
     };
     // How many notes are over the window, and what the page has to tell of.
     let told = |cx: &mut VisualTestContext| {
