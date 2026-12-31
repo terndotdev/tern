@@ -118,6 +118,8 @@ impl Server {
         self.check_access();
     }
 
+    /// Ends the question about access once what the user reviews of it is another. It goes
+    /// as that comes: a provider that is removed and made again must not bring it back.
     pub(super) fn check_access(&mut self) {
         if let (Some(connected), Some(config)) = (&mut self.connected, self.config.get()) {
             connected.access_mut().take_if(|access| {
