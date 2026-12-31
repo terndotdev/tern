@@ -58,6 +58,16 @@ CHANGES = {
     "bytes": ("**less**", "**more**"),
     "share": ("**less**", "**more**"),
 }
+# The tables that hold counts, which are the ones that warn, and the others, with the unit of
+# each.
+COUNTS = {
+    "Allocations": "allocations",
+    "Allocated bytes": "bytes",
+    "Statements": "statements",
+    "Steps": "steps",
+    "Answer bytes": "bytes",
+}
+OTHERS = {"Time": "ns", "Memory": "bytes", "Share": "share"}
 SYSTEMS = {"Darwin": "macOS"}
 # The shape of what --changes keeps.
 CHANGES_FORMAT = 1

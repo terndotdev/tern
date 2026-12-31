@@ -118,6 +118,8 @@ jobs:
             results/
             results.md
           if-no-files-found: error
+          # The longest GitHub keeps one. The history of `main` holds the numbers after that.
+          retention-days: 90
       # The numbers alone, which are all repo-benchmark-comment.yml reads. There is
       # no file when nothing could be compared, and the comment then says that this
       # system has no result.

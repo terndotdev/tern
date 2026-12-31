@@ -6,11 +6,12 @@ name: "CI: Benchmarks"
 # both by turns and reports the difference, on macOS, Linux and Windows or on one
 # of them. Each system has jobs of its own, and no two are compared.
 #
-# It runs by hand, and for a pull request with the `benchmark` label
-# (ci-benchmark-label.yml). It is not part of `check`. It builds and runs
-# whatever revision it is given, a pull request's from a fork too, so its token
-# only reads, no secret reaches it, and it saves no cache: one it saved on `main`
-# would be restored by the jobs that build what ships.
+# It runs by hand, for a pull request with the `benchmark` label
+# (ci-benchmark-label.yml), and once a day for `main` (ci-benchmark-history.yml).
+# It is not part of `check`. It builds and runs whatever revision it is given, a
+# pull request's from a fork too, so its token only reads, no secret reaches it, and
+# it saves no cache: one it saved on `main` would be restored by the jobs that build
+# what ships.
 on:
   workflow_dispatch:
     inputs:

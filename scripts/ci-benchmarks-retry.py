@@ -24,6 +24,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import github_api  # noqa: E402
 import missing_runner  # noqa: E402
 
 # As many as ci-benchmark-tries.yml has jobs for.
@@ -51,7 +52,7 @@ def main():
     system, number = env["SYSTEM"], int(env["TRY"])
     name = f"{env['CALL']} ({system}) / try {number}"
     try:
-        get = missing_runner.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
+        get = github_api.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
         missed = had_no_runner(get, env, name)
         doubt = "GitHub does not say that it had no runner for it"
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:

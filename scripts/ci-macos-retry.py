@@ -12,6 +12,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import github_api  # noqa: E402
 import missing_runner  # noqa: E402
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -128,7 +129,7 @@ def main():
         group = merge_group(env, json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text()))
         if group is None:
             return
-        get = missing_runner.reader(repo, env["GITHUB_TOKEN"])
+        get = github_api.reader(repo, env["GITHUB_TOKEN"])
         if mode == "snapshot":
             head = current_pull_head(get, env, group)
             if head:

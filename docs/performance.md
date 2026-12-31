@@ -2,7 +2,7 @@
 
 tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, or allocate more or less, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
 
-The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand or for a pull request with the [`benchmark` label](ci.md#the-benchmark-label). No other pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
+The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand, for a pull request with the [`benchmark` label](ci.md#the-benchmark-label), and once a day for [`main`](#the-history-of-main). No other pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
 
 ## Running a benchmark
 
@@ -234,6 +234,32 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 - Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `measure`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
 - Take the difference seriously only when it shows again in a second run of both.
 - For a [desktop benchmark](#desktop-benchmarks) the display and the GPU have to be the same too, for memory the `measure`, and for frames the `view`.
+
+## The history of `main`
+
+Once a day the [CI: Benchmark history workflow](ci.md#the-benchmark-history) runs every benchmark on `main` when it changed, and keeps the numbers of each system apart. `scripts/benchmark_history.py` decides what to measure and what a result means, and `README.md` in `refs/benchmarks/history` shows it.
+
+**What a day is compared with.** Two things, for two questions:
+
+- **The accepted release** stays the same until a person accepts another one, and is built and measured beside `main` on the same runner each day. It shows what came together over weeks, however slowly. The first was the latest release when the history began. To accept another, start the workflow with its tag as `baseline` and a `reason`, which the history keeps. Do so when a [version](#what-a-target-prints) of a benchmark went up, since the old release then has nothing to compare, or when a rise since then is meant to stay. A new release changes nothing by itself.
+- **The level of a count** is its last value that nothing speaks against, with its commit. It shows the day a count rose.
+
+**Counts are reported, times are not.** [What is allocated](#what-it-allocates) and [what the database does](#what-the-database-does) change only with the code, its input and the compiler. Two commits of 2026-12-29 and 30 gave the same 87 counts on Linux, and on Windows, where the runners had different processors.
+
+1. A count above its level, by more than it varies, is **suspected**. The level stays.
+2. The commit of the level and the new one are **measured again** on one runner of that system. When the count does not rise there, it was a blip, and nothing changes but a level that turns out to have been the odd one, and a rise that seemed to end with it. When the comparison has no result, the next day above the level is suspected again.
+3. A rise this **confirms** gets an issue, one for each workload and range of commits. Another system that shows it, and its end, are added there. The level is then the new count, so the next issue is about the next rise. Nothing is closed by itself.
+
+A failed run, a workload without a number, a rise that is not confirmed and a runner that is another one never move a level.
+
+**Times, memory and frames are for reference.** They are kept with their noise. One that is worse than in the release, beyond the noise, on three measured days in a row is listed under "Times and memory to look at", for a person. It opens no issue, on any system.
+
+**Series.** Numbers belong together while the toolchain (`rustc` and Node), the runner and the workload are the same. When one changes, a series starts, and the page says when and why.
+
+- A new toolchain or a new version of a workload has nothing before it, so its counts start from what they are. `rust-toolchain.toml` names no patch release, so a new one does this without a commit. A rise of that day shows only beside the release.
+- On another runner, another image such as `macos-27` or another architecture, both commits are measured again there before a count goes on from the new value. The version of an image, which moves about weekly, and the processor, which differs from run to run, start no series: every time is compared on one runner, and a count that one of them did change is put right when it is measured again.
+
+**What the ref holds.** `README.md` for a person, `state.json` with the levels, the rises and what is still to be checked, and `<system>/<month>.jsonl` with a line for each result: the day, the commit and its place on `main`, the release's commit, the run, the machine, and for each workload the list of `main`'s number for one pass, the release's or `null`, the noise, the assessment, the table it is in, a digest that changes with the workload, and how far apart `main`'s own samples are. A day without a result has a line with the reason. The samples behind them are in the run's artifacts for 90 days.
 
 ## Desktop benchmarks
 
