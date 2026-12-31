@@ -1,6 +1,7 @@
 //! `tern-server --own <dir>` serves its own base folder, or
 //! `tern-server auth pairing create --base-dir <dir>` mints a pairing code for it.
 
+use std::fs::File;
 use std::io::{ErrorKind, IsTerminal, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +15,7 @@ use tern_server_store::work::{Work, awaited};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+mod input;
 mod managed_codex_token;
 mod power;
 
@@ -252,18 +254,17 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 const DEVICE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
 /// Stops the process once the app that started it goes. The app holds the
-/// other end of standard input, so it closes when the app quits or crashes;
+/// other end of `input`, so it closes when the app quits or crashes;
 /// in case something else keeps the pipe open, it also stops once its parent
 /// is no longer the app.
 ///
 /// With `work`, each line that comes in asks for it, and is answered with one
 /// ([`tell`]).
-fn exit_with_parent(work: Option<Arc<Work>>) {
+fn exit_with_parent(mut input: File, work: Option<Arc<Work>>) {
     std::thread::spawn(move || {
         let mut buffer = [0; 64];
-        let mut stdin = std::io::stdin();
         loop {
-            match stdin.read(&mut buffer) {
+            match input.read(&mut buffer) {
                 Ok(read) if read > 0 => {
                     for _ in buffer[..read].iter().filter(|byte| **byte == b'\n') {
                         tell(work.as_deref());
@@ -420,8 +421,20 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| EnvFilter::new("tern_server=info")),
         )
         .init();
-    // As upstream's server does at start, before anything reads the environment.
+    let mut app_input = None;
     if matches!(args.mode, Mode::Own { .. }) {
+        // Before the login shell, the first program it starts.
+        match input::set_aside() {
+            Ok(input) => app_input = args.exit_with_stdin.then_some(input),
+            Err(error) => {
+                eprintln!(
+                    "Cannot keep standard input from the programs the server starts: {error}. \
+                     Check available system resources and retry."
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+        // As upstream's server does at start, before anything reads the environment.
         own::login_shell::hydrate();
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -437,7 +450,7 @@ fn main() -> ExitCode {
                 &args.listen,
                 args.listen_remote.as_deref(),
                 dir,
-                args.exit_with_stdin,
+                app_input,
                 Sessions {
                     dev: dev_session,
                     app: app_session,
@@ -697,7 +710,7 @@ async fn run_own(
     listen: &str,
     listen_remote: Option<&str>,
     dir: PathBuf,
-    exit_with_stdin: bool,
+    app_input: Option<File>,
     sessions: Sessions,
 ) -> ExitCode {
     // Caught before the listening line, which tells a parent it may stop the server.
@@ -766,8 +779,8 @@ async fn run_own(
     let Some((listener, listen)) = bind(listen, ready).await else {
         return ExitCode::FAILURE;
     };
-    if exit_with_stdin {
-        exit_with_parent(own.db.work().cloned());
+    if let Some(input) = app_input {
+        exit_with_parent(input, own.db.work().cloned());
     }
     if let Some(address) = remote.as_ref().and_then(|remote| remote.local_addr().ok()) {
         let mut stdout = std::io::stdout();
