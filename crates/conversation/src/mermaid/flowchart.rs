@@ -631,8 +631,13 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
         let mut ways: Vec<f64> = lanes.to_vec();
         let middle = (a.y + b.y) / 2.;
         ways.sort_by(|p, q| (p - middle).abs().total_cmp(&(q - middle).abs()));
-        let outer = [bottom + CLEARANCE, top - CLEARANCE];
-        ways.extend(outer.into_iter().filter(|y| y.is_finite()));
+        // With no node between, there is nothing to go around.
+        let outer = if top <= bottom {
+            vec![(bottom + CLEARANCE, 1.), (top - CLEARANCE, -1.)]
+        } else {
+            Vec::new()
+        };
+        ways.extend(outer.iter().map(|(y, _)| *y));
         let lane = |y: f64| {
             Candidate::new(
                 vec![
@@ -650,15 +655,11 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
         // The candidate taken when none keeps clear, as the outermost lane.
         let fallback = candidates.len().saturating_sub(1);
         // Beside the lanes when another route runs along one.
-        let spread = lanes
-            .iter()
-            .flat_map(|y| [y + SPREAD, y - SPREAD])
-            .chain(
-                [1., 2.]
-                    .into_iter()
-                    .flat_map(|k| [outer[0] + k * SPREAD, outer[1] - k * SPREAD]),
-            )
-            .filter(|y| y.is_finite());
+        let spread = lanes.iter().flat_map(|y| [y + SPREAD, y - SPREAD]).chain(
+            [1., 2.]
+                .into_iter()
+                .flat_map(|k| outer.iter().map(move |(y, out)| y + out * k * SPREAD)),
+        );
         candidates.extend(spread.map(lane));
         // Out into the gap after `from`, and along under or over `to` into
         // its side.
@@ -1380,6 +1381,31 @@ mod tests {
         let pointed = |id| path(id).is_some_and(|path| path.contains(style::END_ARROW_INSET));
         assert!(!dashed("L-A-B-0") && dashed("L-A-B-1") && !dashed("L-A-B-2"));
         assert!(pointed("L-A-B-0") && pointed("L-A-B-1") && !pointed("L-A-B-2"));
+    }
+
+    // An edge between neighbouring ranks had a way 1.8e308 pixels out, which
+    // it took when a node was in all the others: nothing could be seen of the
+    // diagram.
+    #[test]
+    fn every_way_of_an_edge_stays_by_the_nodes() {
+        let node = |left: f64, top: f64| Node {
+            left,
+            top,
+            right: left + 80.,
+            bottom: top + 40.,
+            east: Point::new(left + 80., top + 20.),
+            west: Point::new(left, top + 20.),
+            north: Point::new(left + 40., top),
+            south: Point::new(left + 40., top + 40.),
+        };
+        for (others, lanes) in [(vec![], vec![]), (vec![node(130., 80.)], vec![30.])] {
+            for candidate in
+                plan(&node(0., 0.), &node(130., 10.), false, &others, &lanes).candidates
+            {
+                let far = |p: &Point| p.x.abs() > 1000. || p.y.abs() > 1000.;
+                assert!(!candidate.points.iter().any(far), "{candidate:?}");
+            }
+        }
     }
 
     #[test]
