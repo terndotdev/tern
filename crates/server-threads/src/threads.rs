@@ -29,6 +29,7 @@ pub mod launch;
 pub mod legacy_worktrees;
 pub mod limit_recovery;
 pub mod metadata;
+pub mod project_folder;
 pub mod pull_requests;
 pub mod watches;
 pub use tern_server_store::purge;
@@ -1307,6 +1308,11 @@ impl Threads {
 
     pub fn db(&self) -> &Arc<Database> {
         &self.db
+    }
+
+    /// `userdata`, where the database lives.
+    pub fn state_dir(&self) -> &std::path::Path {
+        &self.state_dir
     }
 
     /// The settings as they are now.

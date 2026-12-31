@@ -57,6 +57,23 @@ fn config_dir(probe: &Probe) -> Option<&str> {
 }
 
 #[tokio::test]
+async fn every_accounts_folder_is_named_whichever_claude_runs_with() {
+    let claude = Fixture::with(json!({ "homePath": "~/in-use" }), |tern| {
+        let list = json!({ "defaultHome": "~/mine" }).to_string();
+        std::fs::write(tern.join(ACCOUNTS), list).unwrap();
+        std::fs::create_dir_all(tern.join(PROFILES).join("other")).unwrap();
+    })
+    .await;
+    let homes = claude.claude().account_homes();
+    for name in ["in-use", "mine", "other"] {
+        assert!(
+            homes.iter().any(|home| home.ends_with(name)),
+            "{name} in {homes:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_account_is_read_in_its_folder_and_left_to_finish() {
     let claude = Fixture::new(json!({})).await;
     claude

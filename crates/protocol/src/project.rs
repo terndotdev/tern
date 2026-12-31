@@ -144,6 +144,10 @@ pub struct ProjectEntry {
 /// Takes a [`ListEntriesInput`] and returns a [`ListEntriesResult`].
 pub const LIST_ENTRIES: &str = "projects.listEntries";
 
+/// What `failure` says in the error of a listing when the project's folder is
+/// not there.
+pub const ROOT_NOT_FOUND: &str = "workspace_root_not_found";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListEntriesInput {
@@ -231,8 +235,9 @@ pub struct MatchRange {
 /// because it is still reading the project's files for the first time.
 pub const SEARCH_INDEX_SCAN_TIMED_OUT: &str = "search_index_scan_timed_out";
 
-/// Takes a [`ProjectMutation`]. tern reads nothing from the reply: the change
-/// arrives on the shell stream.
+/// Takes a [`ProjectMutation`]. The change arrives on the shell stream, and tern
+/// reads the reply only to a [`ProjectMutation::ChangeFolder`]
+/// ([`ChangedFolder`]).
 pub const PROJECTS_MUTATE: &str = "projects.mutate";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -252,6 +257,21 @@ pub enum ProjectMutation {
         project_id: ProjectId,
         title: String,
     },
+    /// Points the project at the folder it was moved to. The files are moved
+    /// already: the server moves none. Only a server that says
+    /// `projectFolderChange` takes it (`crate::server::EnvironmentCapabilities`).
+    #[serde(rename = "project.update", rename_all = "camelCase")]
+    ChangeFolder {
+        command_id: CommandId,
+        project_id: ProjectId,
+        /// An absolute path on the server.
+        workspace_root: String,
+        /// Whether the user said that the folder is the right one although it
+        /// is another repository's, or none's
+        /// ([`FolderRefusal::OtherRepository`]). A field of tern's own.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        allow_other_repository: bool,
+    },
     #[serde(rename = "project.updateThreadDefaults", rename_all = "camelCase")]
     UpdateThreadDefaults {
         command_id: CommandId,
@@ -267,6 +287,103 @@ pub enum ProjectMutation {
         force: bool,
     },
 }
+
+/// What the server answers a [`ProjectMutation::ChangeFolder`] with: the
+/// project, and in a field of tern's own what did not come along.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedFolder {
+    /// `None` from a server that does not know how to change a folder.
+    #[serde(default)]
+    pub folder_change: Option<FolderChange>,
+}
+
+/// What a change of a project's folder left for the user to look at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderChange {
+    /// The threads' worktrees that Git does not find from the new folder.
+    #[serde(default)]
+    pub broken_worktrees: Vec<BrokenWorktree>,
+    /// Claude's memories of the project that were not copied to the new folder's.
+    #[serde(default)]
+    pub memories_left: Vec<MemoryLeft>,
+}
+
+impl FolderChange {
+    pub fn is_whole(&self) -> bool {
+        self.broken_worktrees.is_empty() && self.memories_left.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokenWorktree {
+    pub path: String,
+    /// What Git said, or `None` when it said nothing.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// A memory Claude Code keeps for the project's old folder, which stays there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryLeft {
+    pub from: String,
+    pub to: String,
+    /// Why copying it failed, or `None` when the new folder has a memory of its
+    /// own, which is never written over.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Why the server did not change a project's folder, from the `folderRefusal`
+/// of its error, a field of tern's own. Nothing changed then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "reason",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FolderRefusal {
+    /// Nothing is at `path`.
+    NotFound { path: String },
+    /// What is at `path` is no folder.
+    NotFolder { path: String },
+    /// It only holds a repository's worktrees and is no checkout itself.
+    HoldsWorktrees { path: String },
+    /// The project titled `project` has the folder.
+    Taken { project: String },
+    /// An agent works in the thread titled `thread`.
+    ThreadRunning { thread: String },
+    /// A step of the workflow run titled `run` is running.
+    StepRunning { run: String },
+    /// A terminal is open in the old folder, in the thread titled `thread`
+    /// when it is one's.
+    TerminalOpen {
+        #[serde(default)]
+        thread: Option<String>,
+    },
+    /// The project is a Git project, and the folder is not of its repository:
+    /// of another one, or of none unless `is_repository`. The user may say it
+    /// is right all the same (`allow_other_repository`).
+    OtherRepository { is_repository: bool },
+    /// One a newer server knows.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FolderRefusal {
+    /// The refusal in `error`, as the server encoded it.
+    pub fn from_server(error: &serde_json::Value) -> Option<Self> {
+        Self::deserialize(error.get("folderRefusal")?).ok()
+    }
+}
+
+/// The `code` of the failure of a turn that could not start because the
+/// project's folder is not there. The user can point the project at the folder
+/// it was moved to ([`ProjectMutation::ChangeFolder`]).
+pub const PROJECT_FOLDER_MISSING: &str = "project_folder_missing";
 
 /// Makes the server's No project and its folder unless they are there, and
 /// returns an [`EnsureScratchResult`]. Threads without a project belong to it,

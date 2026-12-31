@@ -194,6 +194,12 @@ impl Enrichment {
         })
     }
 
+    /// The identity of `workspace_root`, looked up now unless it is known. It runs Git, so call
+    /// it off the async threads.
+    pub fn look_up(&self, workspace_root: &str) -> Option<Identity> {
+        self.0.0.look_up(workspace_root)
+    }
+
     /// `invalidate`: the roots read as `null` until a lookup asked for after this finishes.
     pub fn invalidate<'a>(&self, workspace_roots: impl IntoIterator<Item = &'a str>) {
         let Some(mut caches) = self.0.0.lock() else {

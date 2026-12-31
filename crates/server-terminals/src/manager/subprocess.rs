@@ -77,6 +77,14 @@ impl TerminalManager {
             .collect()
     }
 
+    /// The threads of the terminals that run a shell started in a folder `is_in` says yes to.
+    pub fn threads_in(&self, is_in: impl Fn(&str) -> bool) -> Vec<String> {
+        self.running_processes(|session| is_in(&session.cwd))
+            .into_iter()
+            .map(|process| process.key.thread_id)
+            .collect()
+    }
+
     pub async fn has_active_subprocess(&self, thread_id: &str) -> bool {
         let running = self.running_processes(|s| s.thread_id == thread_id && !s.stop_on_settle);
         if running.is_empty() {

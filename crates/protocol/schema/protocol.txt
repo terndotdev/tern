@@ -40,7 +40,7 @@ method previewAutomation.respond takes preview_automation::RespondInput
 method previewAutomation.subscribeRequests gives preview_automation::RequestItem
 method projects.ensureScratch gives project::EnsureScratchResult
 method projects.listEntries takes project::ListEntriesInput gives project::ListEntriesResult
-method projects.mutate takes project::ProjectMutation
+method projects.mutate takes project::ProjectMutation gives project::ChangedFolder
 method projects.readFile takes project::ReadFileInput gives project::ReadFileResult
 method projects.searchContents takes project::SearchContentsInput gives project::SearchContentsResult
 method projects.searchEntries takes project::SearchEntriesInput gives project::SearchEntriesResult
@@ -161,6 +161,7 @@ text "not-allowed"
 text "offline"
 text "ok"
 text "partial"
+text "project_folder_missing"
 text "providerReported"
 text "rate-limited"
 text "scanFailed"
@@ -169,6 +170,7 @@ text "signed-out"
 text "tern-context://v1/"
 text "unavailable"
 text "unpriced"
+text "workspace_root_not_found"
 text "x-t3-orchestration-protocol"
 text "x-tern-orchestration-protocol"
 
@@ -1898,6 +1900,15 @@ type preview_automation::Viewport (read and written) = one of tagged by "_tag" {
     presetId: string
   }
 }
+type project::BrokenWorktree (read and written) = {
+  path: string
+  reason?: string | null (as read)
+  reason: string | null (as written)
+}
+type project::ChangedFolder (read and written) = {
+  folderChange?: project::FolderChange | null (as read)
+  folderChange: project::FolderChange | null (as written)
+}
 type project::ContentMatch (read) = {
   path: string
   lineNumber: u32
@@ -1911,6 +1922,40 @@ type project::EntryKind (read and written) = one of {
   "file"
   "directory"
 }
+type project::FolderChange (read and written) = {
+  brokenWorktrees?: array<project::BrokenWorktree> (as read)
+  brokenWorktrees: array<project::BrokenWorktree> (as written)
+  memoriesLeft?: array<project::MemoryLeft> (as read)
+  memoriesLeft: array<project::MemoryLeft> (as written)
+}
+type project::FolderRefusal (read and written) = one of tagged by "reason" {
+  "notFound" {
+    path: string
+  }
+  "notFolder" {
+    path: string
+  }
+  "holdsWorktrees" {
+    path: string
+  }
+  "taken" {
+    project: string
+  }
+  "threadRunning" {
+    thread: string
+  }
+  "stepRunning" {
+    run: string
+  }
+  "terminalOpen" {
+    thread?: string | null (as read)
+    thread: string | null (as written)
+  }
+  "otherRepository" {
+    isRepository: bool
+  }
+  "unknown" and any other
+}
 type project::ListEntriesInput (written) = {
   cwd: string
   directoryPath: string
@@ -1922,6 +1967,12 @@ type project::ListEntriesResult (read) = {
 type project::MatchRange (read) = {
   start: usize
   end: usize
+}
+type project::MemoryLeft (read and written) = {
+  from: string
+  to: string
+  error?: string | null (as read)
+  error: string | null (as written)
 }
 type project::ProjectEntry (read) = {
   path: string
@@ -1939,6 +1990,12 @@ type project::ProjectMutation (written) = one of tagged by "type" {
     commandId: ids::CommandId
     projectId: ids::ProjectId
     title: string
+  }
+  "project.update" {
+    commandId: ids::CommandId
+    projectId: ids::ProjectId
+    workspaceRoot: string
+    allowOtherRepository?: bool
   }
   "project.updateThreadDefaults" {
     commandId: ids::CommandId
@@ -2577,6 +2634,7 @@ type server::EnvironmentCapabilities (read) = {
   sideChats?: bool
   newThreadDefaults?: bool
   projectThreadDefaults?: bool
+  projectFolderChange?: bool
   usagePriceOverrides?: bool
   usageModelAliases?: bool
   customSkills?: bool
@@ -3331,6 +3389,7 @@ type thread::ProviderCapabilities (read) = {
 type thread::ProviderFailure (read) = {
   class: string
   message: string
+  code?: string | null
 }
 type thread::ProviderSession (read) = {
   id: ids::ProviderSessionId

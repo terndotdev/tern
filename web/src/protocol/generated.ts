@@ -28,6 +28,7 @@ export const PROTOCOL_TEXTS = [
   "offline",
   "ok",
   "partial",
+  "project_folder_missing",
   "providerReported",
   "rate-limited",
   "scanFailed",
@@ -36,6 +37,7 @@ export const PROTOCOL_TEXTS = [
   "tern-context://v1/",
   "unavailable",
   "unpriced",
+  "workspace_root_not_found",
   "x-t3-orchestration-protocol",
   "x-tern-orchestration-protocol",
 ] as const;
@@ -77,7 +79,7 @@ export type ProtocolMethods = {
   "previewAutomation.subscribeRequests": { input: void; result: preview_automation$RequestItem; };
   "projects.ensureScratch": { input: void; result: project$EnsureScratchResult; };
   "projects.listEntries": { input: project$ListEntriesInput; result: project$ListEntriesResult; };
-  "projects.mutate": { input: project$ProjectMutation; result: void; };
+  "projects.mutate": { input: project$ProjectMutation; result: project$ChangedFolder; };
   "projects.readFile": { input: project$ReadFileInput; result: project$ReadFileResult; };
   "projects.searchContents": { input: project$SearchContentsInput; result: project$SearchContentsResult; };
   "projects.searchEntries": { input: project$SearchEntriesInput; result: project$SearchEntriesResult; };
@@ -1125,6 +1127,8 @@ export type preview_automation$Viewport = { "_tag": "fill"; } | ({ "_tag": "free
   "presetId": string;
 }));
 
+export type project$BrokenWorktree = { "path": string; "reason": string | null; };
+export type project$ChangedFolder = { "folderChange": project$FolderChange | null; };
 export type project$ContentMatch = {
   "path": string;
   "lineNumber": number;
@@ -1133,9 +1137,19 @@ export type project$ContentMatch = {
 };
 export type project$EnsureScratchResult = { "projectId": ids$ProjectId; };
 export type project$EntryKind = "file" | "directory";
+export type project$FolderChange = {
+  "brokenWorktrees": Array<project$BrokenWorktree>;
+  "memoriesLeft": Array<project$MemoryLeft>;
+};
+export type project$FolderRefusal = ({ "reason": "notFound"; } & ({ "path": string; })) | ({ "reason": "notFolder"; } & ({ "path": string; })) | ({ "reason": "holdsWorktrees"; } & ({ "path": string; })) | ({ "reason": "taken"; } & ({ "project": string; })) | ({ "reason": "threadRunning"; } & ({ "thread": string; })) | ({ "reason": "stepRunning"; } & ({ "run": string; })) | ({ "reason": "terminalOpen"; } & ({ "thread": string | null; })) | ({ "reason": "otherRepository"; } & ({ "isRepository": boolean; })) | { "reason": "unknown"; };
 export type project$ListEntriesInput = { "cwd": string; "directoryPath": string; };
 export type project$ListEntriesResult = { "entries": Array<project$ProjectEntry>; "truncated": boolean; };
 export type project$MatchRange = { "start": number; "end": number; };
+export type project$MemoryLeft = {
+  "from": string;
+  "to": string;
+  "error": string | null;
+};
 export type project$ProjectEntry = {
   "path": string;
   "kind": project$EntryKind;
@@ -1150,6 +1164,11 @@ export type project$ProjectMutation = ({ "type": "project.create"; } & ({
   "commandId": ids$CommandId;
   "projectId": ids$ProjectId;
   "title": string;
+})) | ({ "type": "project.update"; } & ({
+  "commandId": ids$CommandId;
+  "projectId": ids$ProjectId;
+  "workspaceRoot": string;
+  "allowOtherRepository"?: boolean;
 })) | ({ "type": "project.updateThreadDefaults"; } & ({
   "commandId": ids$CommandId;
   "projectId": ids$ProjectId;
@@ -1526,6 +1545,7 @@ export type server$EnvironmentCapabilities = {
   "sideChats"?: boolean;
   "newThreadDefaults"?: boolean;
   "projectThreadDefaults"?: boolean;
+  "projectFolderChange"?: boolean;
   "usagePriceOverrides"?: boolean;
   "usageModelAliases"?: boolean;
   "customSkills"?: boolean;
@@ -2047,7 +2067,11 @@ export type thread$ProjectedTurnItem = {
 };
 export type thread$PromptSuggestion = { "runId": ids$RunId; "text": string; };
 export type thread$ProviderCapabilities = { "turns"?: thread$TurnCapabilities; };
-export type thread$ProviderFailure = { "class": string; "message": string; };
+export type thread$ProviderFailure = {
+  "class": string;
+  "message": string;
+  "code"?: string | null;
+};
 export type thread$ProviderSession = {
   "id": ids$ProviderSessionId;
   "status": string;

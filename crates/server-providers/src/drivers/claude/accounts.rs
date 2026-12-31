@@ -172,6 +172,23 @@ impl AccountHomes<'_> {
                     .any(|home| home == folder))
     }
 
+    /// Every folder an account may be in: the one the instance runs with, the one the user set for
+    /// it, and those tern made. Some may not be there.
+    pub fn all(&self) -> Vec<PathBuf> {
+        let tern = self.base_dir.parent();
+        let profiles = tern.and_then(|tern| std::fs::read_dir(tern.join(PROFILES)).ok());
+        std::iter::once(PathBuf::from(&self.instance.claude_home))
+            .chain(self.own_homes())
+            .chain(
+                profiles
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| entry.path()),
+            )
+            .collect()
+    }
+
     /// `path` with a leading `~` as the instance's home.
     fn expanded(&self, path: &str) -> PathBuf {
         expand_home_path(path, Path::new(&self.instance.home)).into()

@@ -1469,6 +1469,7 @@ mod tests {
         let failure = |class: &str| ProviderFailure {
             class: class.into(),
             message: "try later".into(),
+            code: None,
         };
         let rows = [row(TurnItemContent::Error {
             failure: failure("usage_limit"),

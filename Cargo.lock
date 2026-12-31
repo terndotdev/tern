@@ -10114,6 +10114,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tempfile",
+ "tern-protocol",
  "tern-server-assets",
  "tern-server-files",
  "tern-server-paths",
@@ -10124,6 +10125,7 @@ dependencies = [
  "tern-server-wire",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 

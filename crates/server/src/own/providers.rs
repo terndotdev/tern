@@ -243,6 +243,16 @@ impl Providers {
         self.started.get().map(|started| &started.registry)
     }
 
+    /// The config folders of the Claude accounts agents may run with, in use or not.
+    pub(crate) fn claude_homes(&self) -> Vec<std::path::PathBuf> {
+        let live = self.registry().map(|registry| registry.live());
+        live.into_iter()
+            .flatten()
+            .filter_map(|(_, _, instance)| Some(claude_instance(&instance)?.account_homes()))
+            .flatten()
+            .collect()
+    }
+
     pub(crate) fn started(&self) -> Option<&Started> {
         self.started.get()
     }
