@@ -27,7 +27,7 @@ use super::inspector::{Inspector, Panel};
 use super::menus::{self, Press};
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
-use super::{Go, Host, is_narrow, list, marks, names, side_by_side};
+use super::{Go, Link, is_narrow, list, marks, names, side_by_side};
 use text::t;
 
 pub(super) use detail::{can_delete, confirm_delete, starts};
@@ -37,7 +37,7 @@ pub(super) mod text;
 
 /// The library in the page, under its header.
 pub(super) struct LibraryPane {
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     /// The page's, where the keys go when a row goes that had them.
     focus: FocusHandle,
     entries: Rows<String>,
@@ -62,8 +62,12 @@ pub(super) struct LibraryPane {
 impl EventEmitter<Go> for LibraryPane {}
 
 impl LibraryPane {
+    pub(super) fn ask_by(&mut self, link: Rc<Link>) {
+        self.app = link;
+    }
+
     pub(super) fn new(
-        app: Rc<dyn Host>,
+        app: Rc<Link>,
         focus: FocusHandle,
         panel: Rc<Panel>,
         cx: &Context<Self>,
@@ -173,7 +177,7 @@ impl LibraryPane {
     }
 
     fn reload_button(&self, cx: &App) -> Button {
-        let ask = |app: &dyn Host, cx: &mut App| app.follow_definitions(cx);
+        let ask = |app: &Link, cx: &mut App| app.follow_definitions(cx);
         list::try_again("workflow-library-reload", &self.app, ask, cx)
     }
 

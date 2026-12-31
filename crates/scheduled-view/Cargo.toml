@@ -23,6 +23,7 @@ tern-protocol.workspace = true
 tern-providers-interface.workspace = true
 tern-scheduled.workspace = true
 tern-ui.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

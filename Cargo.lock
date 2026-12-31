@@ -9632,6 +9632,7 @@ dependencies = [
  "tern-providers-interface",
  "tern-scheduled",
  "tern-ui",
+ "tokio",
 ]
 
 [[package]]

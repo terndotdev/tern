@@ -18,7 +18,7 @@ use tern_ui::one_line::one_line;
 
 use crate::thread_panel::WorkflowsHost;
 use crate::workflows::text::t;
-use crate::workflows::{Host, ShownServer, marks, menus, names, workflow_title};
+use crate::workflows::{Link, marks, menus, names, workflow_title};
 
 /// How tall the bar is.
 pub const HEIGHT: f32 = 36.;
@@ -29,7 +29,7 @@ const ITEM: Rems = rems(1.625);
 /// The bar over `thread`, which works for `origin`, among the `threads` and
 /// `workflows` of its server. The menus of its threads go by the `app`.
 pub fn step_bar<H: WorkflowsHost>(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     workflows: &Workflows,
     origin: &WorkflowOrigin,
     thread: &ThreadId,
@@ -122,7 +122,7 @@ pub fn step_bar<H: WorkflowsHost>(
 /// right button puts the menu of one of them in the place of theirs: a menu over
 /// this one would go with it as soon as it is clicked.
 fn steps_menu<H: WorkflowsHost>(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     workflows: &Workflows,
     origin: &WorkflowOrigin,
     thread: &ThreadId,
@@ -144,7 +144,7 @@ fn steps_menu<H: WorkflowsHost>(
             (row.thread.id.clone(), name, state, menus::presses(row, cx))
         })
         .collect();
-    let server = ShownServer::of(app, workflows);
+    let server = app.clone();
     let (current, app) = (thread.clone(), app.clone());
     Some(
         Button::new("step-bar-steps")

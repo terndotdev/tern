@@ -1,6 +1,6 @@
 //! The Workflows page, in place of the conversation: a server's workflow
 //! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
-//! open. The workspace shows it and puts its functions in a [`Host`].
+//! open. The app shows it, gives it a [`Host`] to read and does what it asks for ([`PageAsk`]).
 //!
 //! The workflows there are to start runs from are in [`library`], and the
 //! schedules that start them by themselves in [`schedules`], on a server that
@@ -30,29 +30,23 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_core::Shell;
-use tern_protocol::ids::{
-    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
-};
-use tern_protocol::server::WorkflowAutonomy;
+use tern_protocol::ids::{ThreadId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::shell::WorkflowOrigin;
-use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::EntryId;
-use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
-use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Library};
-use tern_scheduled::workflows::state::{CommandId, OpenRun, Standing, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure};
+use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
+use tern_scheduled::workflows::{Command, Done};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
 pub use edits::rename;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
+pub use link::{Host, Link, ListPlace, PageAsk, Project, ServerChoice};
 use list::{Branch, Cover, LineId};
 use question::Decisions;
 pub use question::failure_note;
@@ -70,6 +64,7 @@ mod flow;
 mod inspector;
 mod launcher;
 mod library;
+mod link;
 mod list;
 pub(crate) mod marks;
 pub(crate) mod menus;
@@ -103,156 +98,6 @@ gpui_kit::actions!(
         CloseWorkflows
     ]
 );
-
-/// A server tern follows, as the page's menu names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerChoice {
-    /// Names it to [`Host::show_server`].
-    pub key: String,
-    pub name: SharedString,
-    /// Whether the page shows its workflows.
-    pub active: bool,
-}
-
-pub type Badge = Rc<dyn Fn(&App) -> AnyElement>;
-
-/// A project of the thread list, which lists some that belong together as one.
-pub struct Project {
-    /// Names it as the thread list does.
-    pub key: String,
-    pub name: SharedString,
-    /// Draws its mark.
-    pub badge: Option<Badge>,
-    /// The projects that it stands for. The first is the one new threads start
-    /// in.
-    pub ids: Vec<ProjectId>,
-}
-
-/// Where the page's list is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListPlace {
-    /// On the page, beside what is open: the app's sidebar has no place for it.
-    Page,
-    /// In the app's sidebar ([`WorkflowsPage::aside`]).
-    Sidebar,
-    /// Nowhere until the user shows the app's sidebar again, which it is hidden
-    /// with. What is open has the whole page.
-    Hidden,
-}
-
-/// What the page reads from the app and asks of it. The app draws the page
-/// again after each change. None of it runs while the page updates, so the
-/// app may reach the page.
-pub trait Host {
-    /// The active server's workflows. `None` without a server.
-    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
-    /// The active server's threads and their projects. `None` without a server.
-    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell>;
-    /// Whether that server runs on this computer, which has its folders.
-    fn is_local(&self, cx: &App) -> bool;
-    /// Whether the active server starts runs and goes on with them, which is
-    /// its setting ([`setting`]).
-    fn is_on(&self, cx: &App) -> bool;
-    /// What the active server's workflows do without a person, which are its
-    /// settings too. As little as there is where the server does not say.
-    fn autonomy(&self, cx: &App) -> WorkflowAutonomy;
-    /// Opens the settings where that is turned on.
-    fn open_setting(&self, window: &mut Window, cx: &mut App);
-    /// The servers tern follows, in their order.
-    fn servers(&self, cx: &App) -> Vec<ServerChoice>;
-    /// Makes a server the active one.
-    fn show_server(&self, key: &str, window: &mut Window, cx: &mut App);
-    /// Where the page's list is.
-    fn list_place(&self, cx: &App) -> ListPlace;
-    /// What of the list the user folded, which outlasts the page.
-    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds>;
-    /// Shows what is in `fold` of the list, or hides it.
-    fn fold(&self, fold: Fold, open: bool, cx: &mut App);
-    /// The projects of the active server as the thread list has them, in its
-    /// order.
-    fn projects(&self, cx: &App) -> Vec<Project>;
-    /// The thread on screen, or under the page.
-    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId>;
-    /// Shows the page again, where a thread that its list led to has its place.
-    fn show_page(&self, window: &mut Window, cx: &mut App);
-    /// The active server's coordinators with their workers. `None` without a
-    /// server.
-    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination>;
-    /// Opens a run and follows its steps, or leaves the run or the coordinator
-    /// that is open. The open run is asked for again.
-    fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App);
-    /// Opens a coordinator (`Coordination::open`) in place of what is open.
-    fn open_graph(&self, coordinator: ThreadId, cx: &mut App);
-    /// Picks a step of the open run, or none.
-    fn pick_step(&self, step: Option<String>, cx: &mut App);
-    /// Asks for the runs again after they failed to come, and for the
-    /// coordinators after these did.
-    fn reload(&self, cx: &mut App);
-    /// Asks for the next page of older runs.
-    fn load_older(&self, cx: &mut App);
-    /// Leaves the page for the thread a step works in, or one that a coordinator
-    /// has.
-    fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App);
-    /// Goes back to the view the page replaced.
-    fn close(&self, window: &mut Window, cx: &mut App);
-    /// Keeps what the user writes for a question
-    /// (`Workflows::write_reason`).
-    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App);
-    /// Sends an answer, unless it still needs a reason (`Workflows::answer`).
-    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App);
-    /// Has `run` go on (`Workflows::resume`).
-    fn resume(&self, run: &WorkflowRunId, cx: &mut App);
-    /// Has `run` start no further step (`Workflows::pause`).
-    fn pause(&self, run: &WorkflowRunId, cx: &mut App);
-    /// Ends `run` (`Workflows::cancel`).
-    fn cancel(&self, run: &WorkflowRunId, cx: &mut App);
-    /// Pins `run` or unpins it (`Workflows::pin`).
-    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App);
-    /// Calls `run` by `title` (`Workflows::rename`).
-    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App);
-    /// Deletes `run` (`Workflows::delete`), and `threads` of its steps once it
-    /// is gone.
-    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App);
-    /// Whether the app tells nothing of `run`.
-    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool;
-    /// Has the app tell nothing of `run`, or again.
-    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App);
-    /// Takes in what the user does about the agent of the picked step
-    /// (`Workflows::edit_agent`).
-    fn edit_agent(&self, editing: AgentEditing, cx: &mut App);
-    /// Gives the steps the agent the user picked (`Workflows::change_agents`).
-    fn change_agents(&self, cx: &mut App);
-    /// The app's model picker, as the button that opens it. It is on
-    /// `Workflows::picked_agent`, and disabled unless
-    /// `Workflows::can_pick_agent`.
-    fn agent_picker(&self, cx: &App) -> Option<AnyElement>;
-    /// Opens the model picker, or closes it.
-    fn open_agent_picker(&self, open: bool, window: &mut Window, cx: &mut App);
-    /// Puts a command that failed away.
-    fn dismiss(&self, command: CommandId, cx: &mut App);
-    /// Takes in what the user does in the library (`Workflows::browse`).
-    fn browse(&self, browsing: Browsing, cx: &mut App);
-    /// Asks for the definitions again.
-    fn follow_definitions(&self, cx: &mut App);
-    /// Approves the open definition, whose `hash` is on screen
-    /// (`Workflows::approve`).
-    fn approve(&self, hash: &str, cx: &mut App);
-    /// Deletes the definition `name` (`Workflows::remove_definition`).
-    fn remove_definition(&self, name: &str, cx: &mut App);
-    /// The project the user came to the page from, if one was open.
-    fn current_project(&self, cx: &App) -> Option<ProjectId>;
-    /// What `workflow` takes (`server::startable`).
-    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>>;
-    /// Turns the schedule `trigger` on or off (`Workflows::switch_schedule`).
-    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App);
-    /// Deletes the schedule `trigger` (`Workflows::delete_schedule`).
-    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App);
-    /// Asks for the schedules again after they failed to come.
-    fn follow_schedules(&self, cx: &mut App);
-    /// Sends `command` for a form, which shows what came of it
-    /// (`Workflows::finish_asked`).
-    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>>;
-}
 
 /// Where a part of the page leads to.
 #[derive(Debug, Clone)]
@@ -288,7 +133,7 @@ enum Section {
 
 /// The workflows page, which shows in place of the conversation.
 pub struct WorkflowsPage {
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     /// Holds focus on the page, so Esc and the arrows reach it.
     focus: FocusHandle,
     section: Section,
@@ -344,7 +189,7 @@ pub struct WorkflowsPage {
 }
 
 impl WorkflowsPage {
-    pub fn new(app: Rc<dyn Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Rc<Link>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // A row or a button that goes while it has focus would leave the
         // keys nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |page, window, cx| {
@@ -404,6 +249,18 @@ impl WorkflowsPage {
             bounds: Bounds::default(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Asks the app through `link` from here on, as another server is on screen.
+    pub fn ask_by(&mut self, link: &Rc<Link>, cx: &mut Context<Self>) {
+        self.app = link.clone();
+        self.library
+            .update(cx, |library, _| library.ask_by(link.clone()));
+        self.schedules
+            .update(cx, |schedules, _| schedules.ask_by(link.clone()));
+        self.decisions
+            .update(cx, |decisions, _| decisions.ask_by(link.clone()));
+        cx.notify();
     }
 
     /// Shows what the app opened anew: another server's runs, or a run from
@@ -574,12 +431,12 @@ impl WorkflowsPage {
     fn go(&mut self, go: &Go, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.bring = true;
-        self.open(go.clone(), window, cx);
+        self.open(go.clone(), cx);
     }
 
     /// Opens what `to` leads to. The page comes back for it where a thread has
     /// its place.
-    fn open(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, to: Go, cx: &mut Context<Self>) {
         self.section = match &to {
             Go::Run(_) | Go::Graph(_) => Section::Runs,
             Go::Library | Go::Workflow(_) => Section::Library,
@@ -591,28 +448,26 @@ impl WorkflowsPage {
                 .update(cx, |schedules, cx| schedules.open(trigger, cx));
         }
         cx.notify();
-        // The app reaches the page, which is busy with this.
         let app = self.app.clone();
-        window.defer(cx, move |window, cx| {
-            app.show_page(window, cx);
-            match to {
-                Go::Run(run) => app.open_run(Some(run), cx),
-                Go::Graph(coordinator) => app.open_graph(coordinator, cx),
-                // A file edited by hand shows no other way.
-                Go::Library => app.follow_definitions(cx),
-                Go::Workflow(workflow) => app.browse(Browsing::Open(workflow), cx),
-                Go::Schedule(_) => {}
-            }
-        });
+        app.show_page(cx);
+        match to {
+            Go::Run(run) => app.open_run(Some(run), cx),
+            Go::Graph(coordinator) => app.open_graph(coordinator, cx),
+            // A file edited by hand shows no other way.
+            Go::Library => app.follow_definitions(cx),
+            Go::Workflow(workflow) => app.browse(Browsing::Open(workflow), cx),
+            Go::Schedule(_) => {}
+        }
     }
 
     /// Opens the run that a thread works for at its step.
     fn open_step(&mut self, step: WorkflowOrigin, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.open(Go::Run(step.run_id), window, cx);
-        let (app, page) = (self.app.clone(), cx.weak_entity());
-        window.defer(cx, move |_, cx| {
-            app.pick_step(Some(step.step), cx);
+        self.open(Go::Run(step.run_id), cx);
+        self.app.pick_step(Some(step.step), cx);
+        // Once the app took the two, which it does after this.
+        let page = cx.weak_entity();
+        cx.defer(move |cx| {
             // The page can have gone.
             let _ = page.update(cx, Self::arrive);
         });
@@ -750,7 +605,7 @@ impl WorkflowsPage {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         if self.panel.shows() && self.is_picking_agent(cx) {
-            cx.defer(move |cx| app.edit_agent(AgentEditing::Leave, cx));
+            app.edit_agent(AgentEditing::Leave, cx);
             return;
         }
         if self.is_searching(cx) && self.search.focus_handle(cx).contains_focused(window, cx) {
@@ -763,7 +618,7 @@ impl WorkflowsPage {
         match section {
             Section::Library if self.library.read(cx).covers_list(cx) => {
                 self.focus.focus(window, cx);
-                cx.defer(move |cx| app.browse(Browsing::Leave, cx));
+                app.browse(Browsing::Leave, cx);
             }
             Section::Library => self.leave_section(window, cx),
             Section::Schedules if covers_list => {
@@ -773,10 +628,9 @@ impl WorkflowsPage {
             }
             Section::Runs if covers_list => {
                 self.focus.focus(window, cx);
-                cx.defer(move |cx| app.open_run(None, cx));
+                app.open_run(None, cx);
             }
-            // The app reaches the page, which is busy with the key.
-            _ => window.defer(cx, move |window, cx| app.close(window, cx)),
+            _ => app.close(cx),
         }
     }
 
@@ -972,55 +826,17 @@ pub(crate) fn workflow_title<'a>(workflows: &'a Workflows, workflow: &'a str, cx
 
 /// The machine of the server on screen, which a link to one of its threads
 /// names.
-fn environment_of(app: &dyn Host, cx: &App) -> Option<String> {
+fn environment_of(app: &Link, cx: &App) -> Option<String> {
     let environment = app.workflows(cx).and_then(Workflows::environment);
     environment.map(str::to_owned)
 }
 
-/// The server that was on screen as a menu or a question about something of it
-/// opened, which both can outlast. Another one can have a workflow of the same
-/// name, and a run or a schedule of the same id when one of the two took in a
-/// backup of the other.
-#[derive(Clone)]
-pub(crate) struct ShownServer {
-    app: Rc<dyn Host>,
-    environment: Option<String>,
-}
-
-impl ShownServer {
-    pub(crate) fn now(app: &Rc<dyn Host>, cx: &App) -> Self {
-        Self {
-            app: app.clone(),
-            environment: environment_of(&**app, cx),
-        }
-    }
-
-    /// The one that `workflows` are of, for what the app draws of them itself:
-    /// it cannot be asked while it draws.
-    pub(crate) fn of(app: &Rc<dyn Host>, workflows: &Workflows) -> Self {
-        Self {
-            app: app.clone(),
-            environment: workflows.environment().map(str::to_owned),
-        }
-    }
-
-    /// Whether it is still the one on screen.
-    pub(crate) fn is_shown(&self, cx: &App) -> bool {
-        environment_of(&*self.app, cx) == self.environment
-    }
-}
-
 /// `act` for a question that asks about something of the server on screen: it
 /// does nothing once another server is there.
-fn on_this_server(
-    app: Rc<dyn Host>,
-    act: impl Fn(&dyn Host, &mut App) + 'static,
-    cx: &App,
-) -> Rc<dyn Fn(&mut App)> {
-    let server = ShownServer::now(&app, cx);
+fn on_this_server(app: Rc<Link>, act: impl Fn(&Link, &mut App) + 'static) -> Rc<dyn Fn(&mut App)> {
     Rc::new(move |cx| {
-        if server.is_shown(cx) {
-            act(&*app, cx);
+        if app.is_shown(cx) {
+            act(&app, cx);
         }
     })
 }
@@ -1055,12 +871,9 @@ impl Render for WorkflowsPage {
         }
         let turns = self.follow_agent(app.workflows(cx));
         if !turns.is_empty() {
-            // The app reaches the page, which is being drawn.
-            window.defer(cx, move |window, cx| {
-                for open in turns {
-                    app.open_agent_picker(open, window, cx);
-                }
-            });
+            for open in turns {
+                app.open_agent_picker(open, cx);
+            }
         }
         let body = cx.processor(Self::render_body);
         v_flex()

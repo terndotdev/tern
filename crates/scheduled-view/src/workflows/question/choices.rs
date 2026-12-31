@@ -10,32 +10,30 @@ use gpui_kit::*;
 use tern_protocol::ids::WorkflowQuestionId;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowQuestion};
 use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::state::Workflows;
 use tern_ui::look;
 
 use super::Decisions;
 use crate::host;
-use crate::workflows::Host;
+use crate::workflows::Link;
 
 /// The choices that a digit picks, 1 to 9.
 const DIGITS: usize = 9;
 
 /// Sends `choice`, or goes to the reason that it needs first.
 fn choose(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     view: &WeakEntity<Decisions>,
     question: &WorkflowQuestionId,
     choice: &str,
-    window: &mut Window,
     cx: &mut App,
 ) {
+    let needs = |workflows: &Workflows| workflows.needs_reason(question, choice);
+    let waits = app.workflows(cx).is_some_and(needs);
     app.answer(question, choice, cx);
-    let waits = app.workflows(cx).is_some_and(|workflows| {
-        let draft = workflows.draft(question);
-        !workflows.is_deciding(question) && draft.and_then(|draft| draft.picked()) == Some(choice)
-    });
     if waits {
         // The view outlives what is in it.
-        let _ = view.update(cx, |view, cx| view.write(question, window, cx));
+        let _ = view.update(cx, |view, cx| view.write(question, cx));
     }
 }
 
@@ -66,7 +64,7 @@ impl Decisions {
                 let index = digit.and_then(|digit| digit.checked_sub(1));
                 if let Some(choice) = index.and_then(|index| choices.get(index)) {
                     cx.stop_propagation();
-                    choose(&app, &view, &id, choice, window, cx);
+                    choose(&app, &view, &id, choice, cx);
                 }
             })
     }
@@ -140,9 +138,7 @@ impl Decisions {
                 let (question, choice) = (question.question_id.clone(), choice.value.clone());
                 row.cursor_pointer()
                     .when(!picked, |row| row.hover(move |style| style.bg(hover)))
-                    .on_click(move |_, window, cx| {
-                        choose(&app, &view, &question, &choice, window, cx)
-                    })
+                    .on_click(move |_, _, cx| choose(&app, &view, &question, &choice, cx))
             })
             .child(h_flex().flex_none().h_5().child(radio(picked, cx)))
             .child(
