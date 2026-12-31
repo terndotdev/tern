@@ -123,13 +123,14 @@ impl Workspace {
         } = self.state.apply(input, cx.background_executor().now());
         let Open {
             connected,
+            finishing,
             terminals,
             setup_terminals,
             watches,
             awake,
             panels,
         } = self.state.open();
-        self.runs.keep(&connected, &watches, awake);
+        self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
@@ -378,7 +379,7 @@ impl Workspace {
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
-            Effect::Save(effect) => self.follow_save(effect),
+            Effect::Save(effect) => self.follow_save(effect, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),

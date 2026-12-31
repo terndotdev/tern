@@ -432,6 +432,9 @@ impl Out {
 pub struct Open {
     /// The servers the window follows, each over a connection of its own.
     pub connected: Vec<ServerId>,
+    /// Those the user removed while a file was being written. Of each the connection stays
+    /// for its writes, and nothing it says comes in any more.
+    pub finishing: Vec<ServerId>,
     /// The terminals that have a view, which keeps their screen while another
     /// thread or server shows. A shell is followed once its view is drawn.
     pub terminals: Vec<TerminalId>,
@@ -640,6 +643,8 @@ pub struct Wakes {
     accounts: Option<Instant>,
     /// As the user has paused for long enough for an edit to be written.
     save: Option<Instant>,
+    /// As the connection of a removed server goes though a write has not ended.
+    finishing: Option<Instant>,
     /// As the notice that a file could not open goes.
     file_notice: Option<Instant>,
 }
@@ -655,6 +660,7 @@ impl Wakes {
             limits,
             accounts,
             save,
+            finishing,
             file_notice,
         } = self;
         let others = [
@@ -665,6 +671,7 @@ impl Wakes {
             limits,
             accounts,
             save,
+            finishing,
             file_notice,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
@@ -719,6 +726,7 @@ impl State {
         self.look_at_stashes(out);
         self.follow_panel_terminals();
         self.follow_files(now, out);
+        self.follow_finishing(out);
         self.follow_draft(out);
     }
 
@@ -847,6 +855,9 @@ impl State {
             }
             Input::ServerDropped(key) => {
                 let mut out = Out::nothing();
+                if let Some(server) = self.servers.get(&key).map(Server::id) {
+                    self.finish_writes(server, now, &mut out);
+                }
                 self.servers.remove(&key);
                 self.drop_install(&key);
                 self.give_back(key, Unsent::Disconnected, &mut out);
@@ -1064,6 +1075,7 @@ impl State {
                 self.on_screen.actions_mut().end_undos(now);
                 self.on_screen.git_mut().end_report(now);
                 self.save_paused(now, &mut out);
+                self.end_late_writes(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, followed)) = self.keyed_mut(server)
@@ -1351,6 +1363,7 @@ impl State {
         let servers = || self.servers.iter().map(|(_, server)| server);
         Open {
             connected: servers().map(Server::id).collect(),
+            finishing: self.finishing().collect(),
             terminals: servers()
                 .flat_map(|server| server.shown_terminals().ids())
                 .collect(),
@@ -1409,6 +1422,7 @@ impl State {
                 .min(),
             accounts: self.window.claude().wakes(),
             save: self.file_saves().writers().filter_map(Writer::due).min(),
+            finishing: self.finishing_until(),
             file_notice: self.file_notice().map(FileNotice::until),
         }
     }
