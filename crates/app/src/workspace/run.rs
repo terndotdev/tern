@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use tern_backend::{Backend, Session};
 
 use super::*;
+use crate::claude_accounts::ListWrites;
 use crate::state::{self, AccessId, ServerId, WatchId};
 
 pub(super) struct Run {
@@ -35,42 +36,46 @@ impl Run {
 }
 
 #[derive(Default)]
-pub(super) struct Runs(HashMap<ServerId, Run>);
+pub(super) struct Runs {
+    servers: HashMap<ServerId, Run>,
+    /// Those of the Claude accounts, which are one list for all of them.
+    pub(super) account_writes: ListWrites,
+}
 
 impl Runs {
     pub(super) fn insert(&mut self, id: ServerId, run: Run) {
-        self.0.insert(id, run);
+        self.servers.insert(id, run);
     }
 
     pub(super) fn of(&self, server: &state::Server) -> Option<&Run> {
-        self.0.get(&server.id())
+        self.servers.get(&server.id())
     }
 
     pub(super) fn of_mut(&mut self, server: &state::Server) -> Option<&mut Run> {
-        self.0.get_mut(&server.id())
+        self.servers.get_mut(&server.id())
     }
 
     pub(super) fn backend(&self, server: ServerId) -> Option<&Backend> {
-        self.0.get(&server).map(|run| &run.backend)
+        self.servers.get(&server).map(|run| &run.backend)
     }
 
     /// Has `task` take in what `server` streams for `id` until nothing needs that.
     pub(super) fn watch(&mut self, server: ServerId, id: WatchId, task: Task<()>) {
-        if let Some(run) = self.0.get_mut(&server) {
+        if let Some(run) = self.servers.get_mut(&server) {
             run.watches.insert(id, task);
         }
     }
 
     /// Notes that the user is asked `question` for `session`, the connection to `server`.
     pub(super) fn ask_on(&mut self, server: ServerId, question: AccessId, session: Session) {
-        if let Some(run) = self.0.get_mut(&server) {
+        if let Some(run) = self.servers.get_mut(&server) {
             run.asked = Some((question, session));
         }
     }
 
     /// The connection that `question` was asked for, while it is the one to `server`.
     pub(super) fn asked_on(&self, server: ServerId, question: AccessId) -> Option<Session> {
-        let run = self.0.get(&server)?;
+        let run = self.servers.get(&server)?;
         let (asked, session) = run.asked.as_ref()?;
         let current = run.backend.session()?;
         (*asked == question && current.same_connection(session)).then_some(current)
@@ -78,8 +83,8 @@ impl Runs {
 
     /// Drops the connections and the streams nothing needs any more.
     pub(super) fn keep(&mut self, connected: &[ServerId], watches: &[WatchId]) {
-        self.0.retain(|id, _| connected.contains(id));
-        for run in self.0.values_mut() {
+        self.servers.retain(|id, _| connected.contains(id));
+        for run in self.servers.values_mut() {
             run.watches.retain(|id, _| watches.contains(id));
         }
     }

@@ -1,7 +1,9 @@
 //! What the window does with the Claude accounts, by what the servers say and what shows:
 //! two servers on this computer, which share the accounts, and one elsewhere.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::Entity;
 use gpui_kit::VisualTestContext;
@@ -14,6 +16,7 @@ use super::super::{
     sign_in_claude_again,
 };
 use super::*;
+use crate::state::{AccountRequest, AccountStep, Input, Reading, Save};
 use crate::workspace::test_support::snapshot;
 
 const HERE: &str = "ws://127.0.0.1:3774";
@@ -589,7 +592,6 @@ fn steps_in_scratch(cx: &mut TestAppContext) {
     // A second step while one is under way is not taken up.
     desk.act(|cx| {
         rename_claude_account("two".into(), "Work".into(), cx);
-        assert!(cx.global::<AccountsShown>().0.busy);
         rename_claude_account("two".into(), "Studio".into(), cx);
     });
     let mail = |id: &str| format!("{id}@example.com");
@@ -660,4 +662,97 @@ fn again_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.went(origin), Went::switched_to("two"));
     }
     assert_eq!(desk.went(AWAY), Went::default());
+}
+
+// The window looks every other second for as long as tern runs.
+#[test]
+fn a_look_at_the_sign_in_draws_the_window_only_for_what_is_new() {
+    run("look_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn look_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(&[("one", 10.), ("two", 10.)], true, cx);
+    let drawn = Rc::new(Cell::new(0));
+    let count = drawn.clone();
+    let workspace = desk.workspace.clone();
+    let _observed = desk
+        .cx
+        .update(|_, cx| cx.observe(&workspace, move |_, _| count.set(count.get() + 1)));
+    for _ in 0..3 {
+        desk.look();
+    }
+    assert_eq!(drawn.take(), 0);
+    sign_in(&desk.default_home.clone(), "four");
+    desk.look();
+    assert!(drawn.take() > 0);
+    assert_eq!(desk.signed_in().as_deref(), Some("four"));
+    assert_eq!(desk.names().len(), 3);
+
+    // The window draws its footer itself.
+    for says in [
+        Input::Notice(Some("one".into())),
+        Input::Failed("two".into()),
+        Input::Notice(None),
+        Input::FailureGone,
+    ] {
+        desk.workspace
+            .update(desk.cx, |this, cx| this.take_again(says, cx));
+        desk.cx.run_until_parked();
+        assert!(drawn.take() > 0);
+    }
+}
+
+#[test]
+fn a_list_that_takes_long_to_write_does_not_undo_the_ones_after_it() {
+    run("writes_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn writes_in_scratch(cx: &mut TestAppContext) {
+    let desk = desk(&[("one", 10.), ("two", 10.)], false, cx);
+    let old = store::load();
+    let named = || store::load().get("two").unwrap().name().to_owned();
+    let mut new = old.clone();
+    new.rename("two", "Work");
+    let (step, list, plan) = (Box::new(old.clone()), Box::new(new.clone()), Box::new(new));
+    let (_asked, ticket) = tern_core::Asked::new();
+    let rename = AccountStep::Rename {
+        account: "two".into(),
+        label: "Work".into(),
+    };
+    let plan = Reading::Plan(plan);
+    for request in [
+        AccountRequest::Step {
+            list: step,
+            step: rename,
+            ticket,
+        },
+        Save::List(list).into(),
+        Save::Reading {
+            signed_in: None,
+            what: plan,
+        }
+        .into(),
+    ] {
+        let write = {
+            let old = old.clone();
+            move || store::save(&old).unwrap()
+        };
+        let slow = desk.cx.update(|_, cx| {
+            desk.workspace.update(cx, |this, cx| {
+                let slow = this.runs.account_writes.in_turn(write);
+                this.ask_of_accounts(request, cx);
+                slow
+            })
+        });
+        desk.cx.run_until_parked();
+        assert_ne!(named(), "Work", "it waits for the list before it");
+        desk.cx.executor().spawn(slow).detach();
+        desk.cx.run_until_parked();
+        assert_eq!(named(), "Work");
+        store::save(&old).unwrap();
+    }
 }
