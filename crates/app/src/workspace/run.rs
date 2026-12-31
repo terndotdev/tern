@@ -136,16 +136,8 @@ impl Workspace {
         self.runs.of(self.servers().get(server)?)
     }
 
-    pub(super) fn run_mut(&mut self, server: &ServerKey) -> Option<&mut Run> {
-        self.runs.of_mut(self.state.servers().get(server)?)
-    }
-
     /// The run of the server on screen.
     pub(super) fn active_run(&self) -> Option<&Run> {
         self.runs.of(self.servers().active()?)
-    }
-
-    pub(super) fn active_run_mut(&mut self) -> Option<&mut Run> {
-        self.runs.of_mut(self.state.servers().active()?)
     }
 }

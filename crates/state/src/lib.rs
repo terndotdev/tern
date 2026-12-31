@@ -46,6 +46,7 @@ mod side_chats;
 mod subagents;
 mod terminals;
 mod watches;
+mod workflows;
 
 use std::time::Instant;
 
@@ -103,7 +104,8 @@ use tern_core::{Answer, Ticket, Unique, is_settled};
 use tern_devices::DeviceKey;
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
-use tern_notifications::workflows::{News, Waiting};
+use tern_notifications::mutes::Mutes;
+use tern_notifications::workflows::News;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceCloseInput;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
@@ -118,6 +120,7 @@ use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
+use tern_scheduled::workflows::state::CommandId as WorkflowCommandId;
 use tern_sidebar::archive::ShownArchive;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_thread};
@@ -126,6 +129,7 @@ use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
 pub use watches::{Said, Watch, WatchId};
+pub use workflows::{FormAnswer, FormAsks, RunAct, WorkflowsAsOf, WorkflowsChange};
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -292,23 +296,9 @@ pub enum Input {
     /// The window saw this account of Google's `agy` signed in on this computer, by its id,
     /// or none.
     GoogleSeen(Option<String>),
-    /// The workflow runs of the server that need the user, or `None` while it has
-    /// not said. The window reads it from the runs for as long as they are not in
-    /// the state, as it does the next two.
-    RunsWait {
-        server: ServerId,
-        waiting: Option<Vec<Waiting>>,
-    },
-    /// What the agents of those runs' steps ask.
-    StepsAsk {
-        server: ServerId,
-        asks: Option<Vec<tern_notifications::Ask>>,
-    },
-    /// What the workers of the server's coordinators ask.
-    WorkersAsk {
-        server: ServerId,
-        asks: Option<Vec<tern_notifications::Ask>>,
-    },
+    Workflows(WorkflowsChange),
+    /// These are the threads and the runs that the user muted by now.
+    Muted(Mutes),
     /// How far the setup of a provider instance of the server is.
     ProviderSetup {
         server: ServerId,
@@ -593,6 +583,11 @@ pub enum Request {
         server: ServerId,
         ticket: Ticket<ArchivedShellSnapshot>,
     },
+    /// The answers to what has one come as [`WorkflowsChange::Answered`].
+    Workflows {
+        server: ServerId,
+        request: tern_scheduled::workflows::server::Request,
+    },
     Git {
         server: ServerId,
         request: GitRequest,
@@ -671,9 +666,17 @@ pub enum Effect {
     DrawerClosed,
     Accounts(AccountEffect),
     HeldBack(HeldBack),
-    /// The page of the workflows closed, so nothing of what was open on it is followed. For
-    /// now the window lets go of that, as the workflows are not in the state.
-    WorkflowsLeft,
+    /// What the user had the server do by this command came to nothing. Unless what it was
+    /// about is on screen, which says so there, the window tells it and puts it away.
+    WorkflowActFailed {
+        server: ServerId,
+        command: WorkflowCommandId,
+    },
+    /// The form of the workflows' page with this number hears this, once.
+    FormAnswered {
+        form: Unique,
+        answer: Box<FormAnswer>,
+    },
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -707,6 +710,7 @@ pub struct Shown {
     pub trees: Option<Trees>,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
+    pub workflows: Option<WorkflowsAsOf>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -950,14 +954,18 @@ impl State {
                 return out;
             }
             Input::ServerFollowed { key, id, token } => {
+                let mut out = Out::nothing();
                 self.rebind_saves(&key, id);
+                self.end_forms_of(&key, &mut out);
                 self.servers.insert(key, Server::new(id, token));
+                return out;
             }
             Input::ServerDropped(key) => {
                 let mut out = Out::nothing();
                 if let Some(server) = self.servers.get(&key).map(Server::id) {
                     self.finish_writes(server, now, &mut out);
                 }
+                self.end_forms_of(&key, &mut out);
                 self.servers.remove(&key);
                 self.close_without_servers();
                 self.drop_install(&key);
@@ -977,6 +985,7 @@ impl State {
                 self.end_side_chat(SideChatEnd::Left, &mut out);
                 self.show_beside(Beside::Nothing, &mut out);
                 self.leave_page_behind();
+                self.let_go_of_workflows(&mut out);
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
@@ -996,11 +1005,16 @@ impl State {
                 time,
             } => {
                 let locale = self.window.locale();
-                let Some((key, server)) = self.keyed_mut(id) else {
+                let of_projects = is_of_projects(&item);
+                let Some(key) = self.key_of(id).cloned() else {
+                    return Out::nothing();
+                };
+                let Some(server) = self.servers.get_mut(&key) else {
                     return Out::nothing();
                 };
                 let mut out = server.take_shell(item, locale);
                 out.tell(&key, server.news_of_threads(now, time));
+                server.news_of_steps(&key, self.window.muted(), &mut out);
                 for moved in &out.moved {
                     let project = ServerProject::new(key.clone(), moved.project.clone());
                     self.on_screen.folder_changed(&project);
@@ -1013,6 +1027,9 @@ impl State {
                     out.effects = self.follow_rows();
                     self.subagents_listed();
                     self.note_stashes_may_show();
+                    if out.changed && of_projects {
+                        self.read_library_of(&key, &mut out);
+                    }
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
                 return out;
@@ -1024,8 +1041,9 @@ impl State {
             } => {
                 let mut out = Out::nothing();
                 let locale = self.window.locale();
-                if let Some(server) = self.server_mut(id) {
+                if let Some((key, server)) = self.keyed_mut(id) {
                     server.take_config(*config, locale);
+                    self.workflows_configured(&key, &mut out);
                 }
                 self.limits_came(id, now, time, &mut out);
                 self.settle_install(&mut out);
@@ -1056,14 +1074,11 @@ impl State {
                 return self.setup_terminal_says(terminal, says, now);
             }
             Input::GoogleSeen(account) => return self.google_seen(account),
-            Input::RunsWait { server, waiting } => {
-                return self.tell(server, |server| server.news_of_runs(waiting));
-            }
-            Input::StepsAsk { server, asks } => {
-                return self.tell(server, |server| server.news_of_steps(asks));
-            }
-            Input::WorkersAsk { server, asks } => {
-                return self.tell(server, |server| server.news_of_workers(asks));
+            Input::Workflows(change) => return self.change_workflows(change),
+            Input::Muted(muted) => {
+                let mut out = Out::nothing();
+                self.mute(muted, &mut out);
+                return out;
             }
             Input::ProviderSetup {
                 server: id,
@@ -1424,14 +1439,6 @@ impl State {
         Some((key, server))
     }
 
-    fn tell(&mut self, server: ServerId, news: impl FnOnce(&mut Server) -> News) -> Out {
-        let mut out = Out::nothing();
-        if let Some((key, server)) = self.keyed_mut(server) {
-            out.tell(&key, news(server));
-        }
-        out
-    }
-
     /// Which server this one following of it is of, while it lasts.
     pub fn key_of(&self, id: ServerId) -> Option<&ServerKey> {
         let mut servers = self.servers.iter();
@@ -1525,6 +1532,7 @@ impl State {
             trees: self.trees(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
+            workflows: self.workflows_as_of(),
         }
     }
 

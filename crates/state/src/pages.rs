@@ -8,7 +8,7 @@ use tern_scheduled::workflows::step_of;
 use tern_usage::limits::ResetStatus;
 
 use super::archive::Archive;
-use super::{Effect, Out, State};
+use super::{Out, State};
 
 /// A page that lies over the conversation, in the order they lie over one another. The
 /// archive, a listing and the workflows have the conversation's place, one at a time.
@@ -242,7 +242,7 @@ impl State {
     fn leave_workflows(&mut self, out: &mut Out) {
         let left = self.window.pages_mut().workflows.take();
         if left.is_some_and(|page| !page.behind) {
-            out.effects.push(Effect::WorkflowsLeft);
+            self.let_go_of_workflows(out);
         }
     }
 

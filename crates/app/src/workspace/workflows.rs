@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 
+use tern_core::Unique;
 use tern_notifications_view::mutes;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
@@ -15,21 +16,22 @@ use tern_protocol::ids::{
 use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
-use tern_scheduled::coordination::{self, Coordination};
+use tern_scheduled::coordination::Coordination;
 use tern_scheduled::workflows::launch::{Startable, Unready};
-use tern_scheduled::workflows::older::OlderPage;
 use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
-use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
-use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure, names, server, step_of};
+use tern_scheduled::workflows::state::library::Browsing;
+use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::{Command, Done, Failure, names, step_of};
 use tern_scheduled_view::workflows::{
     Host, ListPlace, Project, ServerChoice, WorkflowsPage, failure_note,
 };
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_sidebar_view::footer::Shown;
+use tokio::sync::oneshot;
 
 use super::*;
+use crate::state::{FormAnswer, FormAsks, RunAct, WorkflowsChange};
 
 pub(super) mod agent_picker;
 #[cfg(test)]
@@ -105,13 +107,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_workflows(window, cx);
-        self.follow_workflow_run(Some(run));
+        self.change_workflows(WorkflowsChange::OpenRun(Some(run)), cx);
         self.show_workflows_anew(cx);
         // It may have been open, without the keys.
         if let Some(page) = self.open_workflows_page() {
             page.focus_handle(cx).focus(window, cx);
         }
-        cx.notify();
     }
 
     /// Opens the run of the active server that `step` is of, with that step
@@ -123,144 +124,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_workflows(window, cx);
-        self.follow_workflow_run(Some(step.run_id));
-        if let Some(run) = self.active_run_mut() {
-            run.old.workflows.pick_step(Some(step.step));
-        }
+        self.change_workflows(WorkflowsChange::OpenStep(step), cx);
         self.show_workflows_anew(cx);
     }
 
-    /// Follows the steps of a run of the active server, or of none, in place of
-    /// what was open.
-    pub(super) fn follow_workflow_run(&mut self, run: Option<WorkflowRunId>) {
-        let Some(Run { backend, old, .. }) = self.active_run_mut() else {
-            return;
-        };
-        old.coordination.open(None);
-        if run.is_some() || old.workflows.open_run().is_some() {
-            server::open(&mut old.workflows, backend, run);
-        }
-    }
-
-    /// Lets go of what was open on the page.
-    pub(super) fn leave_workflows(&mut self) {
-        self.follow_workflow_run(None);
-        if let Some(run) = self.active_run_mut() {
-            // Nothing that is left is read.
-            drop(server::browse(
-                &mut run.old.workflows,
-                &run.backend,
-                Browsing::Leave,
-                None,
-            ));
-        }
-    }
-
-    /// Takes in what the user does in the active server's library.
-    fn browse_workflows(&mut self, browsing: Browsing, cx: &mut Context<Self>) {
-        let sample = self.workflow_sample();
-        let Some(run) = self.active_run_mut() else {
-            return;
-        };
-        let (workflows, backend) = (&mut run.old.workflows, &run.backend);
-        let reading = server::browse(workflows, backend, browsing, sample.as_ref());
-        self.take_reading(reading, cx);
-        self.draw_workflows(cx);
-    }
-
-    /// Reads the workflow that is open in the active server's library, unless
-    /// it was read. What to ask can depend on anything that the server sent.
-    pub(super) fn read_workflow(&mut self, cx: &mut Context<Self>) {
-        if !self.state.is_open(Layer::Workflows) {
-            return;
-        }
-        let sample = self.workflow_sample();
-        if let Some(run) = self.active_run_mut() {
-            let (workflows, backend) = (&mut run.old.workflows, &run.backend);
-            let reading = server::read(workflows, backend, sample.as_ref());
-            self.take_reading(reading, cx);
-        }
-    }
-
-    fn take_reading(
-        &mut self,
-        reading: Option<impl Future<Output = Reading> + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some(reading), Some(key)) = (reading, self.servers().active_key().cloned()) else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let reading = reading.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(run) = this.run_mut(&key) {
-                    run.old.workflows.take_read(reading);
-                    this.draw_workflows(cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// A project of the active server with the models that can run there, which
-    /// the plans of tern's own workflows are asked with.
-    fn workflow_sample(&self) -> Option<Sample> {
-        let projects = self.shell().projects.iter();
-        let project = projects
-            .filter(|project| project.archived_at.is_none())
-            .min_by_key(|project| self.is_no_project_here(project))?;
-        let models: Vec<_> = self
-            .state
-            .models()
-            .iter()
-            .map(ModelChoice::selection)
-            .collect();
-        (!models.is_empty()).then(|| Sample {
-            project: project.id.clone(),
-            models,
-        })
-    }
-
-    /// Asks the active server for the next page of the runs that ended.
-    fn load_older_workflow_runs(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.servers().active_key().cloned() else {
-            return;
-        };
-        if let Some(run) = self.run_mut(&key) {
-            let page = server::load_older(&mut run.old.workflows, &run.backend);
-            self.take_older_workflow_runs(key, page, cx);
-        }
-    }
-
-    /// Asks the server at `key` again for what a person made of the runs that
-    /// ended, as it sent its runs (`server::recheck`).
-    pub(super) fn recheck_workflows(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
-        if let Some(run) = self.run_mut(key) {
-            let page = server::recheck(&mut run.old.workflows, &run.backend);
-            self.take_older_workflow_runs(key.clone(), page, cx);
-        }
-    }
-
-    fn take_older_workflow_runs(
-        &mut self,
-        key: ServerKey,
-        page: Option<impl Future<Output = OlderPage> + 'static>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(page) = page else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let page = page.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(run) = this.run_mut(&key) {
-                    run.old.workflows.take_older(page);
-                    this.draw_workflows(cx);
-                }
-            });
-        })
-        .detach();
-        self.draw_workflows(cx);
+    pub(super) fn change_workflows(&mut self, change: WorkflowsChange, cx: &mut Context<Self>) {
+        self.take(Input::Workflows(change), cx);
     }
 
     /// What the page, and the menus of what the sidebar and the bar over a
@@ -270,92 +139,19 @@ impl Workspace {
         Rc::new(WorkspaceHost(cx.weak_entity()))
     }
 
-    /// Sends the command `decide` makes of the active server's workflows, if
-    /// any, and takes in the answer.
-    fn send_workflow_command(
+    /// Has the active server do what a form asks, or say what it wants to know.
+    /// The form waits for the answer until the server or the window is gone.
+    fn ask_for_form(
         &mut self,
-        decide: impl FnOnce(&mut Workflows) -> Option<Command>,
+        asks: FormAsks,
         cx: &mut Context<Self>,
-    ) {
-        self.send_workflow_command_then(decide, |_, _, _| {}, cx);
-    }
-
-    /// As [`Self::send_workflow_command`], and goes on with `then` on its server
-    /// once it is done.
-    fn send_workflow_command_then(
-        &mut self,
-        decide: impl FnOnce(&mut Workflows) -> Option<Command>,
-        then: impl FnOnce(&mut Self, &ServerKey, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(key) = self.servers().active_key().cloned() else {
-            return;
-        };
-        let Some(run) = self.run_mut(&key) else {
-            return;
-        };
-        let sent = decide(&mut run.old.workflows).and_then(|command| {
-            let sent = command.clone();
-            let answer = server::send(&mut run.old.workflows, &run.backend, command)?;
-            Some((sent, answer))
-        });
-        // What was decided shows also when nothing was sent, as a reason that
-        // is missing.
-        self.draw_workflows(cx);
-        let Some((sent, answer)) = sent else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            // The window can have closed meanwhile.
-            let _ = this.update(cx, |this, cx| {
-                if let Some(run) = this.run_mut(&key) {
-                    let done = run.old.workflows.finish(answer);
-                    if done.is_some() {
-                        then(this, &key, cx);
-                    }
-                    this.say_workflow_failure(&key, &sent, cx);
-                    this.tell_of_workflows(&key, cx);
-                    this.draw_workflows(cx);
-                    // The thread panel says how the thread's run stands.
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Deletes `run` of the active server, and `threads` of its steps once it is
-    /// gone. The page leaves it.
-    fn delete_workflow_run(
-        &mut self,
-        run: WorkflowRunId,
-        threads: Vec<ThreadId>,
-        cx: &mut Context<Self>,
-    ) {
-        let deleted = run.clone();
-        let then = move |this: &mut Self, key: &ServerKey, _: &mut Context<Self>| {
-            this.workflow_run_deleted(key, &deleted, threads)
-        };
-        self.send_workflow_command_then(|workflows| workflows.delete(&run), then, cx);
-    }
-
-    fn workflow_run_deleted(
-        &mut self,
-        key: &ServerKey,
-        deleted: &WorkflowRunId,
-        threads: Vec<ThreadId>,
-    ) {
-        let Some(run) = self.run(key) else {
-            return;
-        };
-        for thread in threads {
-            run.backend.dispatch(command::delete_thread(thread));
-        }
-        let open = run.old.workflows.open_run().map(OpenRun::id);
-        if open == Some(deleted) && self.servers().is_active(key) {
-            self.follow_workflow_run(None);
-        }
+    ) -> oneshot::Receiver<FormAnswer> {
+        let form = Unique::fresh();
+        let (answers, answer) = oneshot::channel();
+        // What has no answer to wait for is answered at once.
+        self.stage.pages.forms.insert(form, answers);
+        self.change_workflows(WorkflowsChange::Form { form, asks }, cx);
+        answer
     }
 
     /// Names `run` of the active server among every server's, as what is muted
@@ -370,68 +166,45 @@ impl Workspace {
     pub(super) fn toggle_run_mute(&mut self, run: &WorkflowRunId, cx: &mut Context<Self>) {
         if let Some(run) = self.scoped_run(run) {
             mutes::toggle(run.key(), cx);
-            self.tell_of_steps(&run.server, cx);
         }
     }
 
-    /// Says over the window that `command`, sent to the server at `key`, came to
-    /// nothing, if it did. Not when the page is on what it was about, which tells
-    /// of it there, nor there later once it was said.
-    fn say_workflow_failure(&mut self, key: &ServerKey, command: &Command, cx: &mut Context<Self>) {
-        let Some(run) = self.run(key) else {
+    /// Says over the window that `command` of `server` came to nothing. Not when the page is
+    /// on what it was about, which tells of it there, nor there later once it was said.
+    pub(super) fn say_workflow_failure(
+        &mut self,
+        server: ServerId,
+        command: CommandId,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.state.key_of(server);
+        let Some((key, of)) = key.and_then(|key| Some((key, self.servers().get(key)?))) else {
+            return;
+        };
+        let workflows = of.workflows();
+        let mut sent = workflows.commands().iter();
+        // What failed can be over by itself, as with what else was asked of a run that is gone.
+        let Some(sent) = sent.find(|sent| sent.id() == command) else {
             return;
         };
         let active = self.servers().is_active(key);
         let page = self.open_workflows_page();
         let page = page.filter(|_| active && self.shown() == Shown::Workflows);
-        if page.is_some_and(|page| page.read(cx).tells_of(command, &run.old.workflows, cx)) {
+        if page.is_some_and(|page| page.read(cx).tells_of(sent.command(), workflows, cx)) {
             return;
         }
         let name = (!active).then(|| self.server_name(key)).flatten();
-        let mut sent = run.old.workflows.commands().iter();
-        let said = sent
-            .find(|sent| sent.command() == command)
-            .and_then(|sent| Some((sent.id(), failure_note(sent, name.as_deref(), cx)?)));
-        let Some((id, note)) = said else {
+        let Some(note) = failure_note(sent, name.as_deref(), cx) else {
             return;
         };
-        if let Some(run) = self.run_mut(key) {
-            run.old.workflows.dismiss(id);
-        }
-        // The window goes with the workspace.
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let _ = self.door.window().update(cx, |_, window, cx| {
-            window.push_notification(note, cx);
+        self.change_workflows(WorkflowsChange::Dismiss { server, command }, cx);
+        // The answer came in through the window, which cannot be updated until that is over.
+        let window = self.door.window();
+        cx.defer(move |cx| {
+            // It may have closed meanwhile.
+            #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
         });
-    }
-
-    /// Sends `command` to the active server for a form, and answers with what
-    /// came of it.
-    fn carry_out_workflow_command(
-        &mut self,
-        command: Command,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Done, Failure>> {
-        let key = self.servers().active_key().cloned();
-        let sent = key.and_then(|key| {
-            let run = self.run_mut(&key)?;
-            let answer = server::send(&mut run.old.workflows, &run.backend, command)?;
-            Some((key, answer))
-        });
-        let Some((key, answer)) = sent else {
-            return Task::ready(Err(Failure::Offline));
-        };
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let done = this.update(cx, |this, cx| {
-                let run = this.run_mut(&key)?;
-                let done = run.old.workflows.finish_asked(answer);
-                this.draw_workflows(cx);
-                Some(done)
-            });
-            // The window or the server went meanwhile, with the command sent.
-            done.ok().flatten().unwrap_or(Err(Failure::Unanswered))
-        })
     }
 
     /// The page, which has the rename key for the open run.
@@ -466,10 +239,7 @@ impl Workspace {
         let page = self
             .open_workflows_page()
             .filter(|_| !self.state.is_open(Layer::Settings))?;
-        let (workflows, coordination) = match self.active_run() {
-            Some(run) => (Some(&run.old.workflows), Some(&run.old.coordination)),
-            None => (None, None),
-        };
+        let (workflows, coordination) = (self.state.workflows(), self.state.coordination());
         page.update(cx, |page, cx| {
             page.render_inspector(workflows, coordination, window, cx)
         })
@@ -489,7 +259,7 @@ impl Workspace {
         let thread = self.selected_thread()?;
         let step = step_of(thread)?;
         let is_here = self.environment() == Some(&step.environment_id);
-        is_here.then_some((&self.active_run()?.old.workflows, thread, step))
+        is_here.then_some((self.state.workflows()?, thread, step))
     }
 
     /// The thread panel's section for the workflow run the thread is a step
@@ -521,21 +291,19 @@ impl WorkspaceHost {
         let _ = self.0.update(cx, change);
     }
 
-    /// Changes the active server's workflows, then draws them.
-    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Run)) {
-        self.update(cx, |workspace, cx| {
-            if let Some(run) = workspace.active_run_mut() {
-                change(run);
-                workspace.draw_workflows(cx);
-            }
-        });
+    fn change(&self, change: WorkflowsChange, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.change_workflows(change, cx));
+    }
+
+    /// Has the active server do this.
+    fn act(&self, act: RunAct, cx: &mut App) {
+        self.change(WorkflowsChange::Act(act), cx);
     }
 }
 
 impl Host for WorkspaceHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
-        let run = self.0.upgrade()?.read(cx).active_run()?;
-        Some(&run.old.workflows)
+        self.0.upgrade()?.read(cx).state.workflows()
     }
 
     fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
@@ -619,43 +387,27 @@ impl Host for WorkspaceHost {
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
-        let run = self.0.upgrade()?.read(cx).active_run()?;
-        Some(&run.old.coordination)
+        self.0.upgrade()?.read(cx).state.coordination()
     }
 
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.follow_workflow_run(run);
-            workspace.draw_workflows(cx);
-            // The alerts about it have been seen.
-            cx.notify();
-        });
+        self.change(WorkflowsChange::OpenRun(run), cx);
     }
 
     fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.follow_workflow_run(None);
-            if let Some(run) = workspace.active_run_mut() {
-                run.old.coordination.open(Some(coordinator));
-                workspace.draw_workflows(cx);
-                cx.notify();
-            }
-        });
+        self.change(WorkflowsChange::OpenWorkers(coordinator), cx);
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
-        self.change(cx, |run| run.old.workflows.pick_step(step));
+        self.change(WorkflowsChange::PickStep(step), cx);
     }
 
     fn reload(&self, cx: &mut App) {
-        self.change(cx, |run| {
-            server::reload(&mut run.old.workflows, &run.backend);
-            coordination::reload(&mut run.old.coordination, &run.backend);
-        });
+        self.change(WorkflowsChange::Reload, cx);
     }
 
     fn load_older(&self, cx: &mut App) {
-        self.update(cx, Workspace::load_older_workflow_runs);
+        self.change(WorkflowsChange::LoadOlder, cx);
     }
 
     fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App) {
@@ -684,49 +436,40 @@ impl Host for WorkspaceHost {
     }
 
     fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
-        self.change(cx, |run| run.old.workflows.write_reason(question, reason));
+        let question = question.clone();
+        self.change(WorkflowsChange::WriteReason { question, reason }, cx);
     }
 
     fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.answer(question, choice), cx)
-        });
+        let (question, choice) = (question.clone(), choice.to_owned());
+        self.act(RunAct::Answer { question, choice }, cx);
     }
 
     fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.resume(run), cx)
-        });
+        self.act(RunAct::Resume(run.clone()), cx);
     }
 
     fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.pause(run), cx)
-        });
+        self.act(RunAct::Pause(run.clone()), cx);
     }
 
     fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.cancel(run), cx)
-        });
+        self.act(RunAct::Cancel(run.clone()), cx);
     }
 
     fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.pin(run, pinned), cx)
-        });
+        let run = run.clone();
+        self.act(RunAct::Pin { run, pinned }, cx);
     }
 
     fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.rename(run, title), cx)
-        });
+        let (run, title) = (run.clone(), title.to_owned());
+        self.act(RunAct::Rename { run, title }, cx);
     }
 
     fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.delete_workflow_run(run.clone(), threads, cx)
-        });
+        let run = run.clone();
+        self.act(RunAct::Delete { run, threads }, cx);
     }
 
     fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
@@ -740,13 +483,11 @@ impl Host for WorkspaceHost {
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
-        self.update(cx, |workspace, cx| workspace.edit_step_agent(editing, cx));
+        self.change(WorkflowsChange::EditAgent(editing), cx);
     }
 
     fn change_agents(&self, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.change_agents(), cx)
-        });
+        self.act(RunAct::ChangeAgents, cx);
     }
 
     fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
@@ -760,29 +501,27 @@ impl Host for WorkspaceHost {
     }
 
     fn dismiss(&self, command: CommandId, cx: &mut App) {
-        self.change(cx, |run| run.old.workflows.dismiss(command));
+        self.update(cx, |workspace, cx| {
+            if let Some(server) = workspace.servers().active().map(state::Server::id) {
+                workspace.change_workflows(WorkflowsChange::Dismiss { server, command }, cx);
+            }
+        });
     }
 
     fn browse(&self, browsing: Browsing, cx: &mut App) {
-        self.update(cx, |workspace, cx| workspace.browse_workflows(browsing, cx));
+        self.change(WorkflowsChange::Browse(browsing), cx);
     }
 
     fn follow_definitions(&self, cx: &mut App) {
-        self.change(cx, |run| {
-            server::follow_definitions(&mut run.old.workflows, &run.backend)
-        });
+        self.change(WorkflowsChange::FollowDefinitions, cx);
     }
 
     fn approve(&self, hash: &str, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.approve(hash), cx)
-        });
+        self.act(RunAct::Approve(hash.to_owned()), cx);
     }
 
     fn remove_definition(&self, name: &str, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.remove_definition(name), cx)
-        });
+        self.act(RunAct::RemoveDefinition(name.to_owned()), cx);
     }
 
     fn current_project(&self, cx: &App) -> Option<ProjectId> {
@@ -792,46 +531,50 @@ impl Host for WorkspaceHost {
     }
 
     fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
-        let asked = self.0.upgrade().and_then(|workspace| {
-            let workspace = workspace.read(cx);
-            let run = workspace.active_run()?;
-            let sample = workspace.workflow_sample();
-            let (workflows, backend) = (&run.old.workflows, &run.backend);
-            Some(server::startable(
-                workflows,
-                backend,
-                workflow,
-                sample.as_ref(),
-            ))
-        });
-        match asked {
-            Some(asked) => cx.spawn(async move |_| asked.await),
-            None => Task::ready(Err(Unready::Failed(Failure::Offline))),
-        }
+        let asks = FormAsks::WhatItTakes(workflow.to_owned());
+        let asked = self
+            .0
+            .update(cx, |workspace, cx| workspace.ask_for_form(asks, cx));
+        cx.spawn(async move |_| {
+            let answer = match asked {
+                Ok(answer) => answer.await.ok(),
+                Err(_) => None,
+            };
+            match answer {
+                Some(FormAnswer::Takes(result)) => result,
+                // The server went meanwhile.
+                Some(FormAnswer::Done(_)) | None => Err(Unready::Failed(Failure::Offline)),
+            }
+        })
     }
 
     fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.switch_schedule(trigger, on), cx)
-        });
+        let trigger = trigger.clone();
+        self.act(RunAct::SwitchSchedule { trigger, on }, cx);
     }
 
     fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
-        self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.delete_schedule(trigger), cx)
-        });
+        self.act(RunAct::DeleteSchedule(trigger.clone()), cx);
     }
 
     fn follow_schedules(&self, cx: &mut App) {
-        self.change(cx, |run| {
-            server::follow_triggers(&mut run.old.workflows, &run.backend)
-        });
+        self.change(WorkflowsChange::FollowSchedules, cx);
     }
 
     fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
-        let sent = self.0.update(cx, |workspace, cx| {
-            workspace.carry_out_workflow_command(command, cx)
-        });
-        sent.unwrap_or_else(|_| Task::ready(Err(Failure::Offline)))
+        let asks = FormAsks::Do(Box::new(command));
+        let sent = self
+            .0
+            .update(cx, |workspace, cx| workspace.ask_for_form(asks, cx));
+        cx.spawn(async move |_| {
+            let Ok(answer) = sent else {
+                return Err(Failure::Offline);
+            };
+            match answer.await {
+                Ok(FormAnswer::Done(result)) => result,
+                // The window or the server went meanwhile, with the command sent.
+                Ok(FormAnswer::Takes(_)) | Err(_) => Err(Failure::Unanswered),
+            }
+        })
     }
 }

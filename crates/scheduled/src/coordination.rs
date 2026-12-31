@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use tern_backend::{Backend, ConnectionStatus, CoordinationEvent};
+use tern_backend::ConnectionStatus;
+pub use tern_backend::CoordinationEvent;
 use tern_core::RpcError;
 use tern_protocol::coordination::{
     CoordinationAsk, CoordinationGraph, CoordinationItem, CoordinationStatus, CoordinationThread,
@@ -25,6 +26,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::server::ServerConfig;
 
 use crate::workflows::layout::{Flow, Metrics};
+use crate::workflows::server::Request;
 use crate::workflows::state::Standing;
 use crate::workflows::steps::StepState;
 use crate::workflows::{Failure, Group};
@@ -147,11 +149,12 @@ fn unread(error: &RpcError) -> Failure {
 }
 
 /// Asks for the threads again, after the server failed to send them.
-pub fn reload(coordination: &mut Coordination, backend: &Backend) {
-    if matches!(coordination.standing, Standing::Failed(_)) {
+pub fn reload(coordination: &mut Coordination) -> Option<Request> {
+    let failed = matches!(coordination.standing, Standing::Failed(_));
+    if failed {
         coordination.standing = Standing::Loading;
-        backend.follow_coordination();
     }
+    failed.then_some(Request::FollowCoordination)
 }
 
 /// A coordinator with its workers.

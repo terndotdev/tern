@@ -292,12 +292,20 @@ fn with_agents(mut detail: WorkflowRunDetail) -> WorkflowRunDetail {
 
 /// Takes in the open run as it is after `change`, which its server sends.
 pub fn change_workflow_run(workflows: &mut Workflows, change: impl FnOnce(&mut WorkflowRunDetail)) {
-    let held = workflows.open_run().and_then(|open| open.detail());
-    if let Some(mut detail) = held.cloned() {
-        detail.revision += 1;
-        change(&mut detail);
-        workflows.receive(WorkflowEvent::Run(Box::new(with_agents(detail))));
+    if let Some(changed) = changed_workflow_run(workflows, change) {
+        workflows.receive(changed);
     }
+}
+
+/// What the server sends as the open run is as `change` leaves it.
+pub fn changed_workflow_run(
+    workflows: &Workflows,
+    change: impl FnOnce(&mut WorkflowRunDetail),
+) -> Option<WorkflowEvent> {
+    let mut detail = workflows.open_run()?.detail()?.clone();
+    detail.revision += 1;
+    change(&mut detail);
+    Some(WorkflowEvent::Run(Box::new(with_agents(detail))))
 }
 
 /// Takes in the open run as an older server sends it, which changes the agent

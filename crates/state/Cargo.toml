@@ -34,6 +34,7 @@ tern-usage.workspace = true
 
 [dev-dependencies]
 tern-git = { workspace = true, features = ["testing"] }
+tern-scheduled = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

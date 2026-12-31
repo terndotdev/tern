@@ -5,13 +5,9 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_notifications::present::Focus;
-use tern_notifications::workflows::{News, Waiting, steps};
-use tern_notifications::{About, Alert, coordination};
-use tern_notifications_view::mutes;
-use tern_protocol::ids::WorkflowRunId;
-use tern_protocol::shell::WorkflowOrigin;
+use tern_notifications::workflows::News;
+use tern_notifications::{About, Alert};
 use tern_scheduled::coordination::Graph;
-use tern_scheduled::workflows::Filter;
 
 use super::*;
 
@@ -114,57 +110,6 @@ impl Workspace {
         }
     }
 
-    /// Looks at what the workflow runs of the server at `from`, and the agents of
-    /// their steps, need of the user since the last time.
-    pub(super) fn tell_of_workflows(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
-            return;
-        };
-        let workflows = &run.old.workflows;
-        let waiting = workflows.has_runs().then(|| {
-            let listed = workflows.list(Filter::NeedsYou).into_iter();
-            listed
-                .map(|listed| Waiting::new(listed.run, &listed.questions))
-                .collect()
-        });
-        let server = server.id();
-        self.take_quietly(Input::RunsWait { server, waiting }, cx);
-        self.tell_of_steps(from, cx);
-    }
-
-    /// Does so for the agents of the steps alone, which the server's threads
-    /// say, not its runs.
-    pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
-            return;
-        };
-        let workflows = &run.old.workflows;
-        // A run on another server is not this one's to tell of, nor to mute.
-        let run = |origin: &WorkflowOrigin| {
-            let environment = workflows.environment();
-            let is_here = environment.is_none_or(|here| here == origin.environment_id);
-            workflows.run(&origin.run_id).filter(|_| is_here)
-        };
-        let is_muted = |run: &WorkflowRunId| {
-            mutes::is_muted(&ServerRun::new(from.clone(), run.clone()).key(), cx)
-        };
-        let threads = workflows.has_runs().then_some(&server.shell().threads[..]);
-        let asks = threads.map(|threads| steps::asks(threads, run, is_muted));
-        let server = server.id();
-        self.take_quietly(Input::StepsAsk { server, asks }, cx);
-    }
-
-    /// Looks at what the workers of the server's coordinators at `from` ask of the
-    /// user since the last time.
-    pub(super) fn tell_of_workers(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
-            return;
-        };
-        let asks = run.old.coordination.threads().map(coordination::asks);
-        let server = server.id();
-        self.take_quietly(Input::WorkersAsk { server, asks }, cx);
-    }
-
     /// Shows what is new on the server at `from`, and puts away the alerts of what
     /// no longer needs the user.
     pub(super) fn tell_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
@@ -195,7 +140,7 @@ impl Workspace {
     /// The run that is open on the Workflows page, while that shows.
     pub(super) fn shown_workflow_run(&self) -> Option<ServerRun> {
         self.open_workflows_page()?;
-        let open = self.active_run()?.old.workflows.open_run()?;
+        let open = self.state.workflows()?.open_run()?;
         Some(ServerRun::new(
             self.servers().active_key()?.clone(),
             open.id().clone(),
@@ -205,15 +150,14 @@ impl Workspace {
     /// The coordinator that is open on the Workflows page, while that shows.
     fn shown_graph(&self) -> Option<Graph<'_>> {
         self.open_workflows_page()?;
-        self.active_run()?.old.coordination.open_graph()
+        self.state.coordination()?.open_graph()
     }
 
     /// Opens `run` on its server, if that still has it, and says whether it
     /// does.
     pub(super) fn open_notified_run(&mut self, run: ServerRun, cx: &mut Context<Self>) -> bool {
-        let listed = self
-            .run(&run.server)
-            .is_some_and(|its| its.old.workflows.run(&run.id).is_some());
+        let server = self.servers().get(&run.server);
+        let listed = server.is_some_and(|server| server.workflows().run(&run.id).is_some());
         if listed {
             let server = run.server.clone();
             self.switch_server(server, move |this, cx| this.show_workflow_run(run, cx), cx);
@@ -229,11 +173,9 @@ impl Workspace {
             // The window may have closed meanwhile.
             let _ = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |this, cx| {
-                    if this.servers().is_active(&run.server)
-                        && this
-                            .active_run()
-                            .is_some_and(|its| its.old.workflows.run(&run.id).is_some())
-                    {
+                    let runs = this.state.workflows();
+                    let lists = runs.is_some_and(|runs| runs.run(&run.id).is_some());
+                    if lists && this.servers().is_active(&run.server) {
                         this.open_workflow_run(run.id, window, cx);
                         this.opened_alert(cx);
                     }

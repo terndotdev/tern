@@ -25,6 +25,7 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::state::{
     DevicesChange, DraftChange, FileAsked, FileChange, GitChange, LimitsChange, TerminalChange,
+    WorkflowsChange,
 };
 
 /// What the old code gets of an event.
@@ -177,6 +178,15 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = command.and_then(|command| answered(command, None));
             (input, whole(event))
         }
+        // Any server's runs and workers can notify, as the page shows one's.
+        Event::Workflows(event) => {
+            let came = WorkflowsChange::Came { server, event };
+            (Some(Input::Workflows(came)), Left::Nothing)
+        }
+        Event::Coordination(event) => {
+            let came = WorkflowsChange::WorkersCame { server, event };
+            (Some(Input::Workflows(came)), Left::Nothing)
+        }
         // The state has these of the server on screen alone.
         Event::GitStatus {
             request,
@@ -245,9 +255,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::MediaBytes(..)
         | Event::MediaUrl(..)
         | Event::ScheduledTasks(_)
-        | Event::ScheduledTasksUnavailable
-        | Event::Workflows(_)
-        | Event::Coordination(_) => (None, whole(event)),
+        | Event::ScheduledTasksUnavailable => (None, whole(event)),
     }
 }
 

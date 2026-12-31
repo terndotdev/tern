@@ -23,8 +23,6 @@ Workspace.visit_query
 Workspace._unseen_changes
 
 Server.scheduled
-Server.workflows
-Server.coordination
 
 ThreadView.open
 ThreadView.side_pane

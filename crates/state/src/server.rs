@@ -21,6 +21,7 @@ use tern_terminal::Sessions;
 
 use super::connected::Connected;
 use super::terminals::{TerminalId, TerminalKey, Terminals};
+use super::workflows::OfWorkflows;
 use super::{Out, Request};
 
 mod limits;
@@ -115,6 +116,7 @@ pub struct Server {
     devices: Option<DeviceServiceState>,
     /// Its Claude runs that a usage limit stopped, as its threads last said.
     limited_runs: LimitedRuns,
+    workflows: OfWorkflows,
     /// What was last asked of it for as long as it is followed. The backend asks
     /// again by itself on the next connection.
     followed: Followed,
@@ -179,6 +181,7 @@ impl Server {
             limits: Limits::new(),
             devices: None,
             limited_runs: LimitedRuns::default(),
+            workflows: OfWorkflows::new(),
             followed: Followed {
                 setup: Vec::new(),
                 conversation: None,
@@ -269,6 +272,7 @@ impl Server {
     /// Whether that made the server reachable, or ended that it was.
     pub(super) fn set_link(&mut self, link: Link) -> bool {
         let was_connected = self.is_connected();
+        self.workflows.link(&link);
         self.link = link;
         if !self.is_connected() {
             self.connected = None;
@@ -306,6 +310,14 @@ impl Server {
             moved,
             ..Out::nothing()
         }
+    }
+
+    pub(super) fn of_workflows(&self) -> &OfWorkflows {
+        &self.workflows
+    }
+
+    pub(super) fn of_workflows_mut(&mut self) -> &mut OfWorkflows {
+        &mut self.workflows
     }
 
     pub fn devices(&self) -> Option<&DeviceServiceState> {
@@ -372,19 +384,20 @@ impl Server {
         self.connected.as_ref()?.wakes()
     }
 
-    pub(super) fn news_of_runs(&mut self, waiting: Option<Vec<Waiting>>) -> News {
+    pub(super) fn observe_runs(&mut self, waiting: Option<Vec<Waiting>>) -> News {
         self.workflow_notifier.observe(waiting)
     }
 
-    pub(super) fn news_of_steps(&mut self, asks: Option<Vec<Ask>>) -> News {
+    pub(super) fn observe_steps(&mut self, asks: Option<Vec<Ask>>) -> News {
         self.workflow_notifier.observe_steps(asks)
     }
 
-    pub(super) fn news_of_workers(&mut self, asks: Option<Vec<Ask>>) -> News {
+    pub(super) fn observe_workers(&mut self, asks: Option<Vec<Ask>>) -> News {
         self.worker_notifier.observe(asks)
     }
 
     pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {
+        self.workflows.configure(&config);
         *self.config.change() = Some(config);
         if let Some(connected) = &mut self.connected {
             connected.configure();

@@ -72,7 +72,8 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
-        | Effect::WorkflowsLeft
+        | Effect::WorkflowActFailed { .. }
+        | Effect::FormAnswered { .. }
         | Effect::Refocus(_)
         | Effect::Git(_)
         | Effect::Save(_)) => panic!("{other:?}"),
@@ -107,6 +108,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
         | Request::ReadArchive { .. }
+        | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
@@ -148,6 +150,7 @@ impl Window {
                 | Request::SearchFiles { .. }
                 | Request::StopSearch { .. }
                 | Request::ReadArchive { .. }
+                | Request::Workflows { .. }
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,

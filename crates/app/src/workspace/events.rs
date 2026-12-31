@@ -218,14 +218,12 @@ impl Workspace {
                 let unencrypted = status == ConnectionStatus::Unencrypted;
                 let usage_changed =
                     link_changed || unencrypted || status == ConnectionStatus::Unauthorized;
-                old.workflows.status(&status);
-                old.coordination.status(&status);
                 self.sidebar_epoch += 1;
-                if active {
-                    if link_changed && let Some(listing) = self.stage.pages.listing() {
-                        listing.refresh(cx);
-                    }
-                    self.draw_workflows(cx);
+                if active
+                    && link_changed
+                    && let Some(listing) = self.stage.pages.listing()
+                {
+                    listing.refresh(cx);
                 }
                 // The Usage page reads every server it sums, not only the
                 // active one.
@@ -256,27 +254,6 @@ impl Workspace {
                 old.scheduled = ScheduledState::Loaded(list);
                 if active {
                     self.show_scheduled(cx);
-                }
-                return;
-            }
-            Event::Workflows(event) => {
-                old.workflows.receive(event);
-                self.recheck_workflows(from, cx);
-                // Any server's runs can notify, as the page shows one's.
-                self.tell_of_workflows(from, cx);
-                if active {
-                    self.read_workflow(cx);
-                    self.draw_workflows(cx);
-                    // The thread panel says how the thread's run stands.
-                    cx.notify();
-                }
-                return;
-            }
-            Event::Coordination(event) => {
-                old.coordination.receive(event);
-                self.tell_of_workers(from, cx);
-                if active {
-                    self.draw_workflows(cx);
                 }
                 return;
             }
@@ -419,14 +396,14 @@ impl Workspace {
             | Event::GitProgress(_)
             | Event::GitActionEnded { .. }
             | Event::CheckedOut(_)
-            | Event::LimitsRefreshed(_) => return,
+            | Event::LimitsRefreshed(_)
+            | Event::Workflows(_)
+            | Event::Coordination(_) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::Settings(_)
             | Event::ScheduledTasks(_)
             | Event::ScheduledTasksUnavailable
-            | Event::Workflows(_)
-            | Event::Coordination(_)
             | Event::Entries { .. }
             | Event::SendFailed(..)
             | Event::CommandFailed(..) => {
@@ -467,8 +444,6 @@ impl Workspace {
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
         self.sidebar_epoch += 1;
-        // The threads that are listed have told by now.
-        self.tell_of_steps(from, cx);
         // A server off screen has some of these too, as it stops at the same limit.
         let of_accounts = |effect: &Effect| matches!(effect, Effect::Accounts(_));
         let (accounts, opens): (Vec<_>, Vec<_>) = effects.into_iter().partition(of_accounts);
@@ -479,11 +454,11 @@ impl Workspace {
             self.drop_players_of_gone_threads(from, present);
         }
         if active {
-            if changed && of_projects {
-                self.read_workflow(cx);
-                if let Some(page) = self.stage.pages.settings() {
-                    page.update(cx, SettingsPage::project_thread_defaults_changed);
-                }
+            if changed
+                && of_projects
+                && let Some(page) = self.stage.pages.settings()
+            {
+                page.update(cx, SettingsPage::project_thread_defaults_changed);
             }
             self.prune_picked();
             // Nothing above selects, so the state decided by where the window is.
@@ -511,23 +486,13 @@ impl Workspace {
 
     /// What follows once the state has a server's config.
     fn config_came(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.state.servers().get(from) else {
+        if self.servers().get(from).is_none() {
             return;
-        };
-        let (Some(config), Some(Run { old, .. })) = (server.config(), self.runs.of_mut(server))
-        else {
-            return;
-        };
-        old.workflows.config(config);
-        old.coordination.config(config);
-        self.tell_of_workflows(from, cx);
-        self.tell_of_workers(from, cx);
+        }
         self.sync_model_options(from);
         self.sidebar_epoch += 1;
         if self.servers().is_active(from) {
             self.apply_config(cx);
-            self.read_workflow(cx);
-            self.draw_workflows(cx);
         }
     }
 
