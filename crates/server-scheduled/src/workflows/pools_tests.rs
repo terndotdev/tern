@@ -90,6 +90,19 @@ async fn start(engine: &Arc<Engine>, workflow: &str, key: &str, step: &str) -> S
     id
 }
 
+/// Waits until agents were asked for `count` attempts at `step`. A step runs before its agent is
+/// asked, so without this two that start together can take each other's gate, or end before they
+/// were at work together.
+async fn until_called(fake: &Fake, step: &str, count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.called(step) < count {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 /// Where the run's step stands in line, once it does.
 async fn line(engine: &Engine, run: &str, step: &str) -> (String, u32) {
     until_step(engine, run, step, StepStatus::Queued).await;
@@ -180,10 +193,11 @@ fn agent_steps_go_in_the_order_they_asked_within_the_limit() {
                 .map(|_| gated(&fake, "work", done(json!("done"))))
                 .collect();
             let mut runs = Vec::new();
+            let working = usize::try_from(limit).unwrap();
             for key in ["a", "b", "c", "d"] {
                 runs.push(start(&engine, "solo", key, "work").await);
+                until_called(&fake, "work", runs.len().min(working)).await;
             }
-            let working = usize::try_from(limit).unwrap();
             for run in &runs[..working] {
                 until_step(&engine, run, "work", StepStatus::Running).await;
             }
@@ -200,6 +214,7 @@ fn agent_steps_go_in_the_order_they_asked_within_the_limit() {
                 until_step(&engine, &runs[at], "work", StepStatus::Completed).await;
                 if let Some(next) = runs.get(at + working) {
                     until_step(&engine, next, "work", StepStatus::Running).await;
+                    until_called(&fake, "work", at + working + 1).await;
                 }
             }
             engine.idle().await;
@@ -231,6 +246,7 @@ fn a_raised_limit_starts_the_steps_in_line_in_their_order_while_earlier_ones_wor
         for run in [&second, &third] {
             until_step(&engine, run, "work", StepStatus::Running).await;
         }
+        until_called(&fake, "work", 3).await;
         assert_eq!(line(&engine, &last, "work").await, agents(0));
         // Passed over, the paused run kept its turn.
         assert!(engine.resume(&paused).await.unwrap());
@@ -256,6 +272,7 @@ fn a_lowered_limit_stops_nothing_and_starts_nothing_until_there_is_room() {
         let mut runs = Vec::new();
         for key in ["a", "b", "c", "queued"] {
             runs.push(start(&engine, "solo", key, "work").await);
+            until_called(&fake, "work", runs.len().min(3)).await;
         }
         let queued = runs.pop().unwrap();
         engine.set_agent_limit(1);
