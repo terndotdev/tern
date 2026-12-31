@@ -15,6 +15,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_scheduled::testing::{subagent_thread, workflow_run, workflow_runs};
+use tern_scheduled::workflows::doing::{Act, Doing};
 use tern_scheduled::workflows::server::{Answer, Answered};
 use tern_scheduled::workflows::{Done, Failure};
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
@@ -24,7 +25,7 @@ use tern_sidebar_view::footer::{Host as _, Page, Shown};
 use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
-use crate::state::{RunAct, WorkflowsChange};
+use crate::state::WorkflowsChange;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
@@ -329,7 +330,7 @@ fn panel_in_scratch(cx: &mut TestAppContext) {
 
     // With no run open there is nothing for it, and the button does nothing.
     workspace.update(cx, |this, cx| {
-        this.change_workflows(WorkflowsChange::OpenRun(None), cx);
+        this.change_workflows(WorkflowsChange::User(Doing::OpenRun(None)), cx);
     });
     draw(cx);
     press_button(cx);
@@ -446,7 +447,7 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
     // Has the server do what the page asks.
     let delete = |this: &mut Workspace, id: &str, threads, cx: &mut Context<Workspace>| {
         let run = WorkflowRunId(id.into());
-        let delete = WorkflowsChange::Act(RunAct::Delete { run, threads });
+        let delete = WorkflowsChange::User(Doing::Act(Act::Delete { run, threads }));
         this.change_workflows(delete, cx);
         let server = this.servers().active().unwrap();
         let command = server.workflows().commands().last().unwrap().id();

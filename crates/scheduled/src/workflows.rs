@@ -18,6 +18,7 @@
 //!   is what starts them by itself.
 //! - [`sidebar`] is what the app's sidebar lists of the runs, with the threads
 //!   their steps work in.
+//! - [`doing`] is what the user does on the page, and [`shown`] what that is given.
 //! - [`server`] asks the server: for the run that is open, for the runs again
 //!   or for older ones, for a workflow, for a plan, and to carry out a
 //!   [`Command`].
@@ -38,11 +39,13 @@ use tern_protocol::workflow::{
 };
 
 pub mod activity;
+pub mod doing;
 pub mod launch;
 pub mod layout;
 pub mod names;
 pub mod older;
 pub mod server;
+pub mod shown;
 pub mod sidebar;
 pub mod state;
 pub mod steps;

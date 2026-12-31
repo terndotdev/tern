@@ -10,6 +10,7 @@ use tern_protocol::workflow::{WorkflowStep, WorkflowStepStatus};
 use tern_providers::models::OptionValue;
 use tern_scheduled::testing::{changed_workflow_run, workflow_run_detail};
 use tern_scheduled::workflows::Failure;
+use tern_scheduled::workflows::doing::Doing;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
 use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::Shown;
@@ -63,7 +64,7 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
             let run = workflow_run_detail(&WorkflowRunId(RUN.into()), Timestamp::now());
             let run = WorkflowEvent::Run(Box::new(run.unwrap()));
             this.receive(&key, Event::Workflows(run), cx);
-            let pick = WorkflowsChange::PickStep(Some("fix-2".into()));
+            let pick = WorkflowsChange::User(Doing::PickStep(Some("fix-2".into())));
             this.change_workflows(pick, cx);
         });
     });

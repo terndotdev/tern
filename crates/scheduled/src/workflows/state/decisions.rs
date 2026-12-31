@@ -203,6 +203,22 @@ impl Workflows {
         }
     }
 
+    /// The reason that is written for `question`, if it was for `choice`.
+    fn reason_for(&self, question: &WorkflowQuestionId, choice: &str) -> Option<&str> {
+        let draft = self.draft(question);
+        let draft = draft.filter(|draft| draft.picked() == Some(choice))?;
+        Some(draft.given()).filter(|given| !given.is_empty())
+    }
+
+    /// Whether [`Self::answer`] has the user write a reason first.
+    pub fn needs_reason(&self, question: &WorkflowQuestionId, choice: &str) -> bool {
+        let mut asked = self.questions();
+        let asked = asked.find(|asked| asked.question_id == *question);
+        let mut choices = asked.iter().flat_map(|asked| &asked.choices);
+        let needs = choices.any(|offered| offered.value == choice && offered.require_reason);
+        needs && !self.is_deciding(question) && self.reason_for(question, choice).is_none()
+    }
+
     /// The command that answers `question` with `choice`, and with the reason
     /// written for it when it needs one. `None` when the question is not open,
     /// and when the choice needs a reason and none was written for it: its
@@ -211,16 +227,9 @@ impl Workflows {
         let asked = self
             .questions()
             .find(|asked| asked.question_id == *question)?;
-        let needs_reason = asked
-            .choices
-            .iter()
-            .find(|offered| offered.value == choice)?
-            .require_reason;
-        let reason = self
-            .draft(question)
-            .filter(|draft| needs_reason && draft.picked() == Some(choice))
-            .map(Draft::given)
-            .filter(|given| !given.is_empty());
+        let needs_reason = asked.choices.iter().find(|it| it.value == choice)?;
+        let needs_reason = needs_reason.require_reason;
+        let reason = self.reason_for(question, choice).filter(|_| needs_reason);
         if needs_reason && reason.is_none() {
             let draft = self.drafts.entry(question.clone()).or_default();
             draft.picked = Some(choice.to_owned());

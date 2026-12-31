@@ -9,17 +9,18 @@ use tern_core::command::delete_thread;
 use tern_core::{Kept, Unique};
 use tern_notifications::workflows::{News, Waiting, steps};
 use tern_notifications::{coordination as workers, mutes::Mutes};
-use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_providers::models::ModelChoice;
 use tern_scheduled::coordination::{self, Coordination, CoordinationEvent};
-use tern_scheduled::workflows::launch::{Startable, Unready};
+use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
+use tern_scheduled::workflows::launch::Unready;
 use tern_scheduled::workflows::server::{self, Answer, Answered};
-use tern_scheduled::workflows::state::agents::AgentEditing;
+use tern_scheduled::workflows::shown::WorkflowsOf;
 use tern_scheduled::workflows::state::library::{Browsing, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
-use tern_scheduled::workflows::{Command, ConnectionStatus, Done, Failure, Filter, WorkflowEvent};
+use tern_scheduled::workflows::{ConnectionStatus, Done, Failure, Filter, WorkflowEvent};
 
 use super::{
     Effect, Layer, Link, Out, PickedStep, Request, Server, ServerId, State, StepAgentPick,
@@ -39,93 +40,24 @@ pub enum WorkflowsChange {
         event: CoordinationEvent,
     },
     /// What a [`Request::Workflows`] came to.
-    Answered {
-        server: ServerId,
-        answer: Answered,
-    },
-    /// The page has this run open, or none.
-    OpenRun(Option<WorkflowRunId>),
+    Answered { server: ServerId, answer: Answered },
+    /// The user does this on the page.
+    User(Doing),
     /// The page has the run of this step open, with the step picked.
     OpenStep(WorkflowOrigin),
-    /// The page has the workers of this coordinator open.
-    OpenWorkers(ThreadId),
-    PickStep(Option<String>),
-    /// Asks again for what the server failed to send.
-    Reload,
-    LoadOlder,
-    FollowDefinitions,
-    FollowSchedules,
-    /// What the user does in the library.
-    Browse(Browsing),
-    WriteReason {
-        question: WorkflowQuestionId,
-        reason: String,
-    },
-    EditAgent(AgentEditing),
     /// The user picks this in the model picker that was shown for this step.
     PickAgent {
         step: PickedStep,
         pick: StepAgentPick,
     },
-    Act(RunAct),
-    /// Puts away why this command came to nothing, which the user knows by now.
+    /// Puts away why this command of any server came to nothing, as the window told it.
     Dismiss {
         server: ServerId,
         command: CommandId,
     },
     /// A form of the page asks this, and hears what came of it by its number, once
     /// ([`Effect::FormAnswered`]).
-    Form {
-        form: Unique,
-        asks: FormAsks,
-    },
-}
-
-/// What the user has a server do.
-pub enum RunAct {
-    Answer {
-        question: WorkflowQuestionId,
-        choice: String,
-    },
-    Resume(WorkflowRunId),
-    Pause(WorkflowRunId),
-    Cancel(WorkflowRunId),
-    Pin {
-        run: WorkflowRunId,
-        pinned: bool,
-    },
-    Rename {
-        run: WorkflowRunId,
-        title: String,
-    },
-    /// These threads of its steps go with it, once it is gone.
-    Delete {
-        run: WorkflowRunId,
-        threads: Vec<ThreadId>,
-    },
-    /// Gives the steps the agent that was picked for them.
-    ChangeAgents,
-    /// By the hash of what the user read.
-    Approve(String),
-    RemoveDefinition(String),
-    SwitchSchedule {
-        trigger: WorkflowTriggerId,
-        on: bool,
-    },
-    DeleteSchedule(WorkflowTriggerId),
-}
-
-pub enum FormAsks {
-    /// What this workflow takes, for the user to fill in.
-    WhatItTakes(String),
-    Do(Box<Command>),
-}
-
-/// What a form hears.
-#[derive(Debug, PartialEq)]
-pub enum FormAnswer {
-    Takes(Result<Startable, Unready>),
-    Done(Result<Done, Failure>),
+    Form { form: Unique, asks: FormAsks },
 }
 
 /// What of a server the page shows. Another one is not the same though all of it is.
@@ -245,49 +177,12 @@ impl State {
             WorkflowsChange::Answered { server, answer } => {
                 self.workflows_answered(server, answer, &mut out);
             }
-            WorkflowsChange::OpenRun(run) => self.follow_run(run, &mut out),
+            WorkflowsChange::User(doing) => self.on_workflows(doing, &mut out),
             WorkflowsChange::OpenStep(step) => {
                 self.follow_run(Some(step.run_id), &mut out);
                 self.change_runs(|runs| runs.pick_step(Some(step.step)));
             }
-            WorkflowsChange::OpenWorkers(coordinator) => {
-                self.follow_run(None, &mut out);
-                if let Some(server) = self.servers.active_mut() {
-                    let workers = &mut server.of_workflows_mut().workers;
-                    workers.change().open(Some(coordinator));
-                }
-            }
-            WorkflowsChange::PickStep(step) => {
-                self.change_runs(|runs| runs.pick_step(step));
-            }
-            WorkflowsChange::Reload => {
-                self.ask_runs(server::reload, &mut out);
-                if let Some(server) = self.servers.active_mut() {
-                    let id = server.id();
-                    let workers = server.of_workflows_mut().workers.change();
-                    out.ask_workflows(id, coordination::reload(workers));
-                }
-            }
-            WorkflowsChange::LoadOlder => self.ask_runs(server::load_older, &mut out),
-            WorkflowsChange::FollowDefinitions => {
-                self.ask_runs(server::follow_definitions, &mut out);
-            }
-            WorkflowsChange::FollowSchedules => self.ask_runs(server::follow_triggers, &mut out),
-            WorkflowsChange::Browse(browsing) => {
-                let sample = self.workflow_sample();
-                self.ask_runs(
-                    |runs| server::browse(runs, browsing, sample.as_ref()),
-                    &mut out,
-                );
-            }
-            WorkflowsChange::WriteReason { question, reason } => {
-                self.change_runs(|runs| runs.write_reason(&question, reason));
-            }
-            WorkflowsChange::EditAgent(editing) => {
-                self.change_runs(|runs| runs.edit_agent(editing));
-            }
             WorkflowsChange::PickAgent { step, pick } => self.pick_step_agent(&step, pick),
-            WorkflowsChange::Act(act) => self.act_on_runs(act, &mut out),
             WorkflowsChange::Dismiss { server, command } => {
                 if let Some(server) = self.server_mut(server) {
                     let runs = server.of_workflows_mut().runs.change();
@@ -297,6 +192,42 @@ impl State {
             WorkflowsChange::Form { form, asks } => self.form_asks(form, asks, &mut out),
         }
         out
+    }
+
+    fn on_workflows(&mut self, doing: Doing, out: &mut Out) {
+        match doing {
+            Doing::OpenRun(run) => self.follow_run(run, out),
+            Doing::OpenWorkers(coordinator) => {
+                self.follow_run(None, out);
+                if let Some(server) = self.servers.active_mut() {
+                    let workers = &mut server.of_workflows_mut().workers;
+                    workers.change().open(Some(coordinator));
+                }
+            }
+            Doing::PickStep(step) => self.change_runs(|runs| runs.pick_step(step)),
+            Doing::Reload => {
+                self.ask_runs(server::reload, out);
+                if let Some(server) = self.servers.active_mut() {
+                    let id = server.id();
+                    let workers = server.of_workflows_mut().workers.change();
+                    out.ask_workflows(id, coordination::reload(workers));
+                }
+            }
+            Doing::LoadOlder => self.ask_runs(server::load_older, out),
+            Doing::FollowDefinitions => self.ask_runs(server::follow_definitions, out),
+            Doing::FollowSchedules => self.ask_runs(server::follow_triggers, out),
+            Doing::Browse(browsing) => {
+                let sample = self.workflow_sample();
+                let browse = |runs: &mut _| server::browse(runs, browsing, sample.as_ref());
+                self.ask_runs(browse, out);
+            }
+            Doing::WriteReason { question, reason } => {
+                self.change_runs(|runs| runs.write_reason(&question, reason));
+            }
+            Doing::EditAgent(editing) => self.change_runs(|runs| runs.edit_agent(editing)),
+            Doing::Act(act) => self.act_on_runs(act, out),
+            Doing::Dismiss(command) => self.change_runs(|runs| runs.dismiss(command)),
+        }
     }
 
     /// Changes the runs of the server on screen.
@@ -404,7 +335,7 @@ impl State {
         self.change_runs(|runs| runs.browse(Browsing::Leave));
     }
 
-    fn act_on_runs(&mut self, act: RunAct, out: &mut Out) {
+    fn act_on_runs(&mut self, act: Act, out: &mut Out) {
         let Some(server) = self.servers.active_mut() else {
             return;
         };
@@ -412,23 +343,13 @@ impl State {
         let of = server.of_workflows_mut();
         let runs = of.runs.change();
         let mut threads = Vec::new();
-        let command = match act {
-            RunAct::Answer { question, choice } => runs.answer(&question, &choice),
-            RunAct::Resume(run) => runs.resume(&run),
-            RunAct::Pause(run) => runs.pause(&run),
-            RunAct::Cancel(run) => runs.cancel(&run),
-            RunAct::Pin { run, pinned } => runs.pin(&run, pinned),
-            RunAct::Rename { run, title } => runs.rename(&run, &title),
-            RunAct::Delete { run, threads: its } => {
-                threads = its;
-                runs.delete(&run)
-            }
-            RunAct::ChangeAgents => runs.change_agents(),
-            RunAct::Approve(hash) => runs.approve(&hash),
-            RunAct::RemoveDefinition(name) => runs.remove_definition(&name),
-            RunAct::SwitchSchedule { trigger, on } => runs.switch_schedule(&trigger, on),
-            RunAct::DeleteSchedule(trigger) => runs.delete_schedule(&trigger),
-        };
+        if let Act::Delete {
+            threads: of_steps, ..
+        } = &act
+        {
+            threads.clone_from(of_steps);
+        }
+        let command = act.command(runs);
         let sent = command.and_then(|command| server::send(runs, command));
         if let Some((command, request)) = sent {
             if !threads.is_empty() {
@@ -443,6 +364,7 @@ impl State {
         let server = self.servers.active_mut();
         let of = server.map(|server| (server.id(), server.of_workflows_mut()));
         let refused = match (asks, of) {
+            (asks, None) => asks.offline(),
             (FormAsks::WhatItTakes(workflow), Some((id, of))) => {
                 match server::startable(of.runs.get(), form, &workflow, sample.as_ref()) {
                     Ok(request) => {
@@ -457,12 +379,9 @@ impl State {
                     of.sent.insert(command, form);
                     return out.ask_workflows(id, Some(request));
                 }
+                // One that acts on the same is on its way.
                 FormAnswer::Done(Err(Failure::Offline))
             }
-            (FormAsks::WhatItTakes(_), None) => {
-                FormAnswer::Takes(Err(Unready::Failed(Failure::Offline)))
-            }
-            (FormAsks::Do(_), None) => FormAnswer::Done(Err(Failure::Offline)),
         };
         let answer = Box::new(refused);
         out.effects.push(Effect::FormAnswered { form, answer });
@@ -582,6 +501,16 @@ impl State {
             server: server.id(),
             runs: of.runs.revision(),
             workers: of.workers.revision(),
+        })
+    }
+
+    /// Which server what the page shows is of. What was asked on it for another one, which
+    /// can still be on its way, counts no more.
+    pub fn workflows_of(&self) -> Option<WorkflowsOf> {
+        let server = self.servers.active()?;
+        Some(WorkflowsOf {
+            followed: server.id().followed(),
+            environment: server.workflows().environment().map(str::to_owned),
         })
     }
 }
