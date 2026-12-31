@@ -8,7 +8,7 @@ use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 
-use super::super::{Effect, Failure, Input, Out, State};
+use super::super::{Effect, Failure, Input, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod news;

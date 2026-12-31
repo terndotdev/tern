@@ -13,7 +13,6 @@ use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::coordination::Graph;
 use tern_scheduled::workflows::Filter;
 
-use super::queue::After;
 use super::*;
 
 #[cfg(test)]
@@ -133,7 +132,7 @@ impl Workspace {
                 .collect()
         });
         let server = server.id();
-        self.tell_only(Input::RunsWait { server, waiting }, cx);
+        self.take_quietly(Input::RunsWait { server, waiting }, cx);
         self.tell_of_steps(from, cx);
     }
 
@@ -156,7 +155,7 @@ impl Workspace {
         let threads = workflows.has_runs().then_some(&server.shell().threads[..]);
         let asks = threads.map(|threads| steps::asks(threads, run, is_muted));
         let server = server.id();
-        self.tell_only(Input::StepsAsk { server, asks }, cx);
+        self.take_quietly(Input::StepsAsk { server, asks }, cx);
     }
 
     /// Looks at what the workers of the server's coordinators at `from` ask of the
@@ -167,18 +166,7 @@ impl Workspace {
         };
         let asks = run.old.coordination.threads().map(coordination::asks);
         let server = server.id();
-        self.tell_only(Input::WorkersAsk { server, asks }, cx);
-    }
-
-    /// Takes in what only news can come of, so nothing is drawn again for it.
-    fn tell_only(&mut self, input: Input, cx: &mut Context<Self>) {
-        let After {
-            effects,
-            refused,
-            changed,
-            moved,
-        } = self.apply(input, cx);
-        debug_assert!(effects.is_empty() && refused.is_none() && !changed && moved.is_empty());
+        self.take_quietly(Input::WorkersAsk { server, asks }, cx);
     }
 
     /// Shows what is new on the server at `from`, and puts away the alerts of what

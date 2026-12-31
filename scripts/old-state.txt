@@ -23,8 +23,6 @@ Workspace.focus_before_workflows
 Workspace.usage
 Workspace.focus_before_usage
 Workspace.usage_reset
-Workspace.visits
-Workspace._pending_visit
 Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.file_focus

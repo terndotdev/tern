@@ -1,11 +1,24 @@
 //! Where the window is on the server on screen, and what goes with that.
 
+use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 
 use super::*;
 
+const SECOND: Duration = Duration::from_secs(1);
+
 fn id(id: &str) -> ThreadId {
     ThreadId(id.into())
+}
+
+/// The rows of [`rows`], whose thread the server says was last changed at
+/// `updated` and seen before that.
+fn changed(status: &str, updated: &str) -> Value {
+    let mut rows = rows(status);
+    let thread = &mut rows["snapshot"]["threads"][0];
+    thread["updatedAt"] = json!(updated);
+    thread["lastVisitedAt"] = json!("2026-12-01T11:00:00Z");
+    rows
 }
 
 /// A window on a server that lists the thread `a`.
@@ -14,7 +27,7 @@ fn window() -> (Window, ServerId) {
     let server = window.follow(HOME, "token");
     window.take(Input::ServerShown(key(HOME)));
     window.link(server, Link::Connected);
-    window.shell(server, rows("running"));
+    window.shell(server, changed("running", "2026-12-01T12:00:00Z"));
     (window, server)
 }
 
@@ -25,6 +38,29 @@ impl Window {
             [] => false,
             [Effect::Moved] => true,
             ref others => panic!("{others:?}"),
+        }
+    }
+
+    /// What the server hears as the user sees the thread on screen: whether they
+    /// opened it just now, and by which query.
+    fn sees(&mut self, query: Option<&str>) -> Option<(bool, Option<String>)> {
+        let query = query.map(str::to_owned);
+        let mut requests = self.take(Input::Seen { query }).requests;
+        match requests.pop()? {
+            Request::Dispatch { command, .. } => {
+                let Command::ThreadVisit {
+                    opened,
+                    search_query,
+                    ..
+                } = *command
+                else {
+                    panic!("only a visit goes");
+                };
+                Some((opened, search_query))
+            }
+            Request::CheckProvider { .. }
+            | Request::CheckProviders { .. }
+            | Request::FollowSetup { .. } => panic!("a visit is a command"),
         }
     }
 }
@@ -80,5 +116,82 @@ fn nothing_of_a_server_is_on_screen_once_it_is_left() {
         window.take(Input::ServerLeft);
         assert_eq!(window.state.selected(), None);
         assert_eq!(window.state.draft(), None);
+    }
+}
+
+#[test]
+fn the_server_hears_once_that_the_user_opened_the_thread() {
+    let (mut window, _) = window();
+    assert_eq!(window.sees(Some("words")), None);
+    window.take(Input::Select(Some(id("a"))));
+    assert_eq!(
+        window.sees(Some("words")),
+        Some((true, Some("words".into())))
+    );
+    assert_eq!(window.sees(Some("words")), None);
+    // Opened again, it is another visit.
+    window.take(Input::Select(None));
+    window.take(Input::Select(Some(id("a"))));
+    assert_eq!(window.sees(None), Some((true, None)));
+}
+
+/// A window whose user saw the thread `a`, and that waits to tell of its next
+/// change, in 6 seconds.
+fn waiting() -> (Window, ServerId) {
+    let (mut window, server) = window();
+    window.take(Input::Select(Some(id("a"))));
+    window.sees(None).unwrap();
+    window.now += 4 * SECOND;
+    window.shell(server, changed("running", "2026-12-01T12:00:01Z"));
+    assert_eq!(window.sees(None), None);
+    (window, server)
+}
+
+impl Window {
+    /// Goes on by `seconds` as a window does that sleeps until the state wants to
+    /// look again, and gives after how many of them a visit was due.
+    fn visits_due(&mut self, seconds: u32) -> Vec<u32> {
+        let mut due = Vec::new();
+        for second in 1..=seconds {
+            self.now += SECOND;
+            if self.state.wakes().earliest() > self.now {
+                continue;
+            }
+            for effect in self.take(Input::Woke(Timestamp::UNIX_EPOCH)).effects {
+                match effect {
+                    Effect::VisitDue => due.push(second),
+                    other @ (Effect::Moved | Effect::ThreadDeleted(_) | Effect::OpenAfter(_)) => {
+                        panic!("{other:?}")
+                    }
+                }
+            }
+        }
+        due
+    }
+}
+
+#[test]
+fn a_visit_that_was_held_back_is_due_once() {
+    let (mut window, _) = waiting();
+    assert!(window.visits_due(5).is_empty());
+    assert_eq!(window.visits_due(1), [1]);
+    assert_eq!(window.sees(None), Some((false, None)));
+    assert!(window.visits_due(20).is_empty());
+}
+
+#[test]
+fn a_visit_that_was_held_back_ends_as_it_is_sent_or_the_thread_left() {
+    let (mut window, server) = waiting();
+    // The end of the run is seen at once.
+    let mut ended = changed("completed", "2026-12-01T12:00:02Z");
+    ended["snapshot"]["threads"][0]["latestRunCompletedAt"] = json!("2026-12-01T12:00:02Z");
+    window.shell(server, ended);
+    assert_eq!(window.sees(None), Some((false, None)));
+    assert!(window.visits_due(20).is_empty());
+
+    for left in [Input::Select(None), Input::ServerLeft] {
+        let (mut window, _) = waiting();
+        window.take(left);
+        assert!(window.visits_due(20).is_empty());
     }
 }

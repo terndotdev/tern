@@ -51,7 +51,6 @@ use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::Undos;
-use tern_sidebar::visits::VisitTracker;
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
@@ -309,10 +308,6 @@ pub struct Workspace {
     /// The reset credit redeemed from the Usage page last, and what the
     /// server answered, while the page shows.
     usage_reset: Option<tern_usage::limits::ResetStatus>,
-    /// Tells the server the user sees the selected thread.
-    visits: VisitTracker,
-    /// A visit held back by the throttle.
-    _pending_visit: Option<Task<()>>,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -710,8 +705,6 @@ impl Workspace {
             close_tab_press: Default::default(),
             search,
             _search_changes: search_changes,
-            visits: VisitTracker::default(),
-            _pending_visit: None,
             archive: None,
             focus_before_archive: None,
             listing: None,

@@ -64,6 +64,13 @@ pub enum Input {
     },
     /// It goes to a new thread in this project of the server on screen.
     Draft(ProjectId),
+    /// The user sees the thread on screen as it is now: no page covers it and they
+    /// work in the window. For now the window says so, until the pages are in the
+    /// state.
+    Seen {
+        /// What found the thread in the palette, if they opened it there just now.
+        query: Option<String>,
+    },
     /// A command goes to the server on screen, for what the user did there.
     CommandSent(Box<Command>, Origin),
     /// The thread on screen is among those being settled, and gives way to the
@@ -227,6 +234,11 @@ pub struct Open {
 
 /// Something the state asks of a server.
 pub enum Request {
+    /// To do this. Its answer comes over the server's channel.
+    Dispatch {
+        server: ServerId,
+        command: Box<Command>,
+    },
     /// To check one provider instance, and to say so itself once that is done.
     CheckProvider {
         server: ServerId,
@@ -253,6 +265,8 @@ pub enum Effect {
     /// The window is on another thread, or on none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
+    /// A visit that was held back is due, if the user still sees the thread.
+    VisitDue,
     /// The server deleted this thread, so its side chat's tab closes.
     ThreadDeleted(ThreadId),
     /// The server settled the thread on screen, which gives way to the next one.
@@ -274,12 +288,14 @@ pub struct Wakes {
     clock: Instant,
     /// As a thread that waited for its work is told of.
     news: Option<Instant>,
+    /// As the server may hear again that the user saw the thread on screen.
+    visit: Option<Instant>,
 }
 
 impl Wakes {
     pub fn earliest(self) -> Instant {
-        let Self { clock, news } = self;
-        news.map_or(clock, |news| news.min(clock))
+        let Self { clock, news, visit } = self;
+        news.into_iter().chain(visit).fold(clock, Instant::min)
     }
 }
 
@@ -352,6 +368,11 @@ impl State {
                 return out;
             }
             Input::Draft(project) => self.on_screen.go(Place::Draft(Draft::new(project))),
+            Input::Seen { query } => {
+                let mut out = Out::nothing();
+                out.requests.extend(self.see(query, now));
+                return out;
+            }
             Input::CommandSent(command, origin) => self.on_screen.send(*command, origin),
             Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
             Input::CommandAnswered { command, taken } => {
@@ -494,6 +515,10 @@ impl State {
                         out.tell(&key, news);
                     }
                 }
+                let on = self.on_screen.place_mut().thread_mut();
+                if on.is_some_and(|on| on.end_wait(now)) {
+                    out.effects.push(Effect::VisitDue);
+                }
                 return out;
             }
         }
@@ -509,6 +534,18 @@ impl State {
             out.effects.push(Effect::Moved);
         }
         out
+    }
+
+    /// Tells the server that the user sees the thread on screen, if it lists that
+    /// and there is something new to tell.
+    fn see(&mut self, query: Option<String>, now: Instant) -> Option<Request> {
+        let server = self.servers.active()?;
+        let on = self.on_screen.place_mut().thread_mut()?;
+        let mut rows = server.shell().threads.iter();
+        let row = rows.find(|row| &row.id == on.id())?;
+        let command = Box::new(on.see(row, query, now)?);
+        let server = server.id();
+        Some(Request::Dispatch { server, command })
     }
 
     /// `None` for one the window no longer follows, whose last news came late.
@@ -564,6 +601,11 @@ impl State {
         Wakes {
             clock: self.window.clock().ends(working),
             news: news.min(),
+            visit: self
+                .on_screen
+                .place()
+                .thread()
+                .and_then(OnThread::visit_due),
         }
     }
 
@@ -856,7 +898,7 @@ mod tests {
                 .into_iter()
                 .map(|effect| match effect {
                     Effect::ThreadDeleted(thread) => thread,
-                    other @ (Effect::Moved | Effect::OpenAfter(_)) => {
+                    other @ (Effect::Moved | Effect::VisitDue | Effect::OpenAfter(_)) => {
                         panic!("{other:?}")
                     }
                 })

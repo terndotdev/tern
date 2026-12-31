@@ -1,8 +1,6 @@
 //! Where the window goes on the server on screen, and what of it follows. Where
 //! it is, the state knows.
 
-use tern_sidebar::visits::Visit;
-
 use super::*;
 
 impl Workspace {
@@ -46,8 +44,6 @@ impl Workspace {
     pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
         self.show_own_panel(cx);
         self.subagents_fold = Default::default();
-        self.visits = VisitTracker::default();
-        self._pending_visit = None;
         self.open_conversation(cx);
         self.track_visit(cx);
         self.sync_side_chats(cx);
@@ -83,28 +79,7 @@ impl Workspace {
         if !self.state.window_active() || !self.shows_conversation() {
             return;
         }
-        let Some(thread) = self.selected_thread().cloned() else {
-            return;
-        };
-        match self.visits.on_row(&thread, std::time::Instant::now()) {
-            Visit::Send { visited_at, opened } => {
-                self._pending_visit = None;
-                let query = if opened {
-                    self.visit_query.take()
-                } else {
-                    None
-                };
-                if let Some(backend) = self.backend() {
-                    backend.dispatch(sidebar_command::visit(thread.id, visited_at, opened, query));
-                }
-            }
-            Visit::Wait(delay) => {
-                self._pending_visit = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |this, cx| this.track_visit(cx));
-                }));
-            }
-            Visit::Nothing => {}
-        }
+        let query = self.visit_query.clone();
+        self.take_quietly(Input::Seen { query }, cx);
     }
 }
