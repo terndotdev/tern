@@ -421,7 +421,9 @@ impl DevicePanel {
     }
 
     /// Reads how the device looks from the Xcode the settings name, unless
-    /// it was read with that setting already.
+    /// it was read with that setting already. What was read of it before shows
+    /// at once, and what shows now stays until there is something to show
+    /// instead.
     fn read_art(&mut self, cx: &mut Context<Self>) {
         // Only a simulator's frame comes from Xcode.
         if self.platform != DevicePlatform::Ios {
@@ -434,15 +436,16 @@ impl DevicePanel {
         self.read_with = Some(chosen.clone());
         #[cfg(target_os = "macos")]
         {
+            use crate::device_art::cache;
+
+            if let Some(kept) = cache::kept(&self.device, &chosen, cx) {
+                self.art = kept;
+            }
             let device = self.device.clone();
-            let read = cx.background_executor().spawn(async move {
-                let developer_dir = crate::xcode::developer_dir(chosen.as_deref());
-                crate::device_art::load(&device, developer_dir.as_deref())
-            });
             self._reading = Some(cx.spawn(async move |this, cx| {
-                let art = read.await;
+                let art = cache::read(device, chosen, cx).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.art = Arc::new(art);
+                    this.art = art;
                     cx.notify();
                 });
             }));

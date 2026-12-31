@@ -18,6 +18,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui_kit::RenderImage;
 use objc2_core_foundation::{CFRetained, CFURL, CGFloat, CGPoint, CGRect, CGSize};
@@ -30,6 +31,8 @@ use tern_devices::device_frame::{
     Chrome, ChromeArt, FrameLayout, PROFILE_FACE_INSET, Rect, ShapeProfile, chrome,
 };
 
+pub mod cache;
+
 /// What tern knows of how a simulator looks.
 #[derive(Debug, Clone, Default)]
 pub struct DeviceArt {
@@ -38,6 +41,8 @@ pub struct DeviceArt {
     pub resources: Option<PathBuf>,
     /// The chromes its screens name that this Mac has.
     pub chromes: Vec<Arc<LoadedChrome>>,
+    /// The files that say all this, and when each was last changed.
+    files: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
 impl DeviceArt {
@@ -56,6 +61,36 @@ impl DeviceArt {
             .join(format!("{}.pdf", shape.mask.as_deref()?));
         path.is_file().then_some(path)
     }
+
+    /// What was read of a device whose screens are `shapes`.
+    #[cfg(test)]
+    pub(crate) fn of_shapes(shapes: Vec<ScreenShape>) -> Self {
+        Self {
+            shapes,
+            ..Self::default()
+        }
+    }
+
+    /// Whether reading it again would give the same: it has all that the
+    /// device's screens name, and Xcode has not changed the files it is from.
+    /// What was missing can be there since, as Xcode installs its frames only
+    /// once it is opened.
+    fn is_current(&self) -> bool {
+        let mut chromes = self
+            .shapes
+            .iter()
+            .filter_map(|shape| shape.chrome.as_deref());
+        !self.shapes.is_empty()
+            && chromes.all(|identifier| self.chrome(identifier).is_some())
+            && self
+                .files
+                .iter()
+                .all(|(path, changed)| *changed == last_changed(path))
+    }
+}
+
+fn last_changed(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 /// A chrome read from its bundle, with the size of each picture it needs.
@@ -114,8 +149,12 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
         return DeviceArt::default();
     };
     let resources = PathBuf::from(bundle).join("Contents/Resources");
-    let plist = |name: &str| {
+    let mut files = Vec::new();
+    // Dated before it is read, so a change meanwhile is noticed later.
+    let mut date = |path: &Path| files.push((path.to_owned(), last_changed(path)));
+    let mut plist = |name: &str| {
         let path = resources.join(format!("{name}.plist"));
+        date(&path);
         json(
             "plutil",
             &["-convert", "json", "-o", "-", &path.to_string_lossy()],
@@ -134,7 +173,7 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
             {
                 continue;
             }
-            if let Some(loaded) = load_chrome(developer_dir, identifier) {
+            if let Some(loaded) = load_chrome(developer_dir, identifier, &mut date) {
                 chromes.push(Arc::new(loaded));
             }
         }
@@ -143,12 +182,20 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
         shapes,
         resources: Some(resources),
         chromes,
+        files,
     }
 }
 
-fn load_chrome(developer_dir: &Path, identifier: &str) -> Option<LoadedChrome> {
+/// Reads the chrome `identifier`, and has `date` note the file it is from.
+fn load_chrome(
+    developer_dir: &Path,
+    identifier: &str,
+    date: &mut impl FnMut(&Path),
+) -> Option<LoadedChrome> {
     let resources = crate::xcode::chrome_resources(developer_dir, identifier)?;
-    let text = std::fs::read(resources.join("chrome.json")).ok()?;
+    let path = resources.join("chrome.json");
+    date(&path);
+    let text = std::fs::read(path).ok()?;
     let chrome = chrome(&serde_json::from_slice(&text).ok()?)?;
     let pdf_size = |name: &str| {
         let page = page(&resources.join(format!("{name}.pdf")))?;
