@@ -8,9 +8,10 @@ use tern_scheduled_view::host::{Host, ServerId, TaskChoices, TaskProject};
 
 impl Workspace {
     /// Shows the active server's scheduled tasks on the settings page.
-    pub(super) fn show_scheduled(&mut self, cx: &mut Context<Self>) {
-        let state = self.active_run().map(|run| run.old.scheduled.clone());
-        cx.set_global(ScheduledTasksShown(state));
+    pub(super) fn show_scheduled(&self, cx: &mut Context<Self>) {
+        let server = self.servers().active();
+        let tasks = server.map(|server| server.scheduled().clone());
+        cx.set_global(ScheduledTasksShown(tasks));
     }
 
     fn task_choices(&self) -> TaskChoices {

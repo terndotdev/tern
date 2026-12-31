@@ -338,7 +338,8 @@ impl State {
         self.read_library_of(key, out);
     }
 
-    /// Has the user hear of what is `muted` no longer, and of none that is now.
+    /// Notes what the user muted. What the agent of a step asks goes by its run, which can be
+    /// one of these.
     pub(super) fn mute(&mut self, muted: Mutes, out: &mut Out) {
         self.window.mute(muted);
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();

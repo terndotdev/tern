@@ -196,22 +196,6 @@ pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
 pub(crate) use workflows::are_on as workflows_are_on;
 
-/// What of a server has not moved to [`state::Server`] yet. It lasts as long as
-/// the server's [`Run`].
-struct Server {
-    /// The server's scheduled tasks.
-    scheduled: ScheduledState,
-}
-
-impl Server {
-    /// What a server holds that sent nothing yet.
-    fn new() -> Self {
-        Self {
-            scheduled: ScheduledState::Loading,
-        }
-    }
-}
-
 /// What a server that sent nothing yet holds.
 static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
     std::sync::LazyLock::new(Default::default);
@@ -949,7 +933,6 @@ impl Workspace {
     /// Shows what the active server sent.
     fn enter_server(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
-        self.show_scheduled(cx);
         self.sync_project_search(cx);
         self.search_messages(cx);
         self.show_workflows_anew(cx);

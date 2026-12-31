@@ -532,6 +532,7 @@ impl Workspace {
                 docker,
                 archive,
                 workflows,
+                scheduled,
             } = &shown;
             if *half_minutes != self.shown.half_minutes || *workflows != self.shown.workflows {
                 self.draw_workflows(cx);
@@ -574,6 +575,9 @@ impl Workspace {
                 && let (Some((_, archive)), Some(page)) = (archive, self.stage.pages.archive())
             {
                 page.update(cx, |page, cx| page.show(archive.clone(), cx));
+            }
+            if *scheduled != self.shown.scheduled {
+                self.show_scheduled(cx);
             }
             self.shown = shown;
         }

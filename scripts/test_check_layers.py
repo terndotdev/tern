@@ -217,10 +217,11 @@ class OldState(unittest.TestCase):
     def test_a_line_names_a_field_of_a_struct_that_moves(self):
         parse = check_layers.parse_old_state
         self.assertEqual(
-            parse("# Why.\n\nWorkspace.a\nServer.b # until #1571\n", "list"),
-            {"Workspace.a", "Server.b"},
+            parse("# Why.\n\nWorkspace.a\nThreadView.b # until #1571\n", "list"),
+            {"Workspace.a", "ThreadView.b"},
         )
-        for line in ("Workspace", "Workspace a", "Workspace.a.b", "Workspace.a b", "Desk.a"):
+        wrong = ("Workspace", "Workspace a", "Workspace.a.b", "Workspace.a b", "Desk.a", "Server.b")
+        for line in wrong:
             with self.subTest(line), self.assertRaises(SystemExit):
                 parse(line, "list")
 
@@ -528,7 +529,8 @@ class Base(unittest.TestCase):
         base = self.commit("Server.token\n", check_layers.OLD_STATE)
         self.assertIsNone(check_layers.base_old_state())
         self.git("update-ref", "refs/remotes/origin/main", base)
-        self.commit("Server.token\nServer.new\n", check_layers.OLD_STATE)
+        # The branch moves the last field of that struct.
+        self.commit("Workspace.selected\n", check_layers.OLD_STATE)
         self.assertEqual(check_layers.base_old_state(), {"Server.token"})
 
 
