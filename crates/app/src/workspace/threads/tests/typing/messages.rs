@@ -1,0 +1,352 @@
+//! Where a message is once it was sent, and once it did not go.
+
+use super::*;
+
+/// A composer the user sends from.
+type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<ThreadView>);
+
+const THREAD: Place = ("a thread", |desk| {
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    desk.main()
+});
+const NEW_THREAD: Place = ("a new thread", |desk| {
+    desk.update(|this, cx| this.new_thread(ProjectId("project".into()), cx));
+    desk.main()
+});
+const SUBAGENT: Place = ("a subagent", |desk| {
+    desk.update(|this, cx| {
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("child"), cx);
+    });
+    desk.beside()
+});
+const NEW_SUBAGENT: Place = ("a new subagent", |desk| {
+    let workspace = desk.workspace.clone();
+    desk.cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            this.open_new_subagent_tab(window, cx);
+        });
+    });
+    desk.beside()
+});
+
+/// What the user does while the message is on its way.
+type Leave = (&'static str, fn(&mut Workspace, &mut Context<Workspace>));
+
+const LEAVES: [Leave; 4] = [
+    ("stays", |_, _| {}),
+    ("goes to another thread", |this, cx| {
+        this.select(Some(id("b")), cx)
+    }),
+    ("goes to another server", |this, cx| {
+        this.switch_to(&server(OTHER), cx)
+    }),
+    ("deletes the thread", |this, cx| {
+        this.change_shell(|shell| shell.threads.retain(|row| row.id != id("a")), cx);
+    }),
+];
+
+/// As [`desk`], with a subagent of `a` and another server beside.
+fn desk_of_two(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = desk(cx);
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| shell.threads.push(test_support::thread("child")),
+            cx,
+        );
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    desk
+}
+
+/// Has the server at [`SERVER`] on screen again, with the thread `a`.
+fn back(desk: &mut Desk<'_>) {
+    desk.update(|this, cx| {
+        if !this.servers().is_active(&server(SERVER)) {
+            this.switch_to(&server(SERVER), cx);
+        }
+        this.change_shell(
+            |shell| {
+                if !shell.threads.iter().any(|row| row.id == id("a")) {
+                    shell.threads.push(test_support::thread("a"));
+                }
+            },
+            cx,
+        );
+    });
+}
+
+#[test]
+fn a_message_that_was_refused_is_back_where_it_was_typed_with_its_files() {
+    run("messages::refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    for (place, open) in [THREAD, NEW_THREAD, SUBAGENT, NEW_SUBAGENT] {
+        // A subagent starts from its text alone.
+        let names: &[&str] = match place {
+            "a new subagent" => &[],
+            _ => &["notes.md", "shot.png"],
+        };
+        for (leave, leaves) in LEAVES {
+            for since in ["", "Typed since"] {
+                let case = format!("{place}, {leave}, {since:?}");
+                let view = open(&mut desk);
+                desk.type_in(&view, "Look at this");
+                for name in names {
+                    desk.attach(&view, name);
+                }
+                desk.press(&view, false);
+                let said = desk.said_once();
+                assert_eq!(said.text, "Look at this", "{case}");
+                assert_eq!(said.files, names, "{case}");
+                assert_eq!(desk.shows(&view), (String::new(), files(&[])), "{case}");
+
+                desk.type_in(&view, since);
+                desk.update(leaves);
+                desk.refuse_from(&server(SERVER), &said);
+                back(&mut desk);
+                let view = open(&mut desk);
+                let expected = if since.is_empty() {
+                    ("Look at this".to_owned(), files(names))
+                } else {
+                    (since.to_owned(), files(&[]))
+                };
+                assert_eq!(desk.shows(&view), expected, "{case}");
+                assert_eq!(desk.said(), [], "nothing goes by itself: {case}");
+
+                // Empty for the next.
+                view.update(desk.cx, |view, _| drop(view.attachments().take()));
+                desk.type_in(&view, "");
+                desk.update(|this, cx| this.dismiss_error(cx));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_message_goes_once_however_often_it_is_sent() {
+    run("messages::once_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn once_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    for (place, open) in [THREAD, NEW_THREAD, SUBAGENT, NEW_SUBAGENT] {
+        let view = open(&mut desk);
+        desk.type_in(&view, "Once");
+        // Before anything of the first is taken in.
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                for _ in 0..2 {
+                    view.send_clicked(Modifiers::default(), window, cx);
+                }
+            });
+        });
+        assert_eq!(desk.said_once().text, "Once", "{place}");
+        desk.press(&view, false);
+        assert_eq!(desk.said(), [], "{place}");
+    }
+}
+
+#[test]
+fn nothing_goes_while_a_file_is_read() {
+    run("messages::read_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn read_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.type_in(&view, "With the notes");
+    let file = desk.begin_file(&view, "notes.md");
+    desk.press(&view, false);
+    assert_eq!(desk.said(), []);
+    assert_eq!(
+        desk.shows(&view),
+        ("With the notes".into(), files(&["notes.md"]))
+    );
+
+    // It is read to its end where the draft waits.
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    view.update(desk.cx, |view, _| {
+        let read = attachments::attach("notes.md", b"# Notes".to_vec());
+        view.put_away(&file).unwrap().complete(read, None);
+    });
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    desk.press(&view, false);
+    let said = desk.said_once();
+    assert_eq!(
+        (said.text.as_str(), said.files.len()),
+        ("With the notes", 1)
+    );
+}
+
+#[test]
+fn what_cannot_go_stays_in_the_composer_and_says_why() {
+    run("messages::cannot_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn cannot_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    // Nothing typed: nothing goes and nothing is said.
+    let view = desk.main();
+    for alternate in [false, true] {
+        for text in ["", " \n"] {
+            desk.type_in(&view, text);
+            desk.press(&view, alternate);
+            assert_eq!(desk.said(), []);
+            assert_eq!(desk.failure(&view), None);
+        }
+    }
+    desk.type_in(&view, "");
+
+    let view = (NEW_SUBAGENT.1)(&mut desk);
+    desk.type_in(&view, "Read the notes");
+    desk.attach(&view, "notes.md");
+    desk.press(&view, false);
+    assert_eq!(desk.said(), []);
+    assert_eq!(
+        desk.shows(&view),
+        ("Read the notes".into(), files(&["notes.md"]))
+    );
+    assert!(desk.failure(&view).is_some());
+
+    // A side chat starts none of its own.
+    let view = (SUBAGENT.1)(&mut desk);
+    desk.type_in(&view, "/side Is it so?");
+    desk.press(&view, false);
+    assert_eq!(desk.said(), []);
+    assert_eq!(desk.shows(&view).0, "/side Is it so?");
+    assert!(desk.failure(&view).is_some());
+}
+
+#[test]
+fn a_message_declines_the_approvals_that_can_be_answered_and_goes_after_them() {
+    run("messages::declines_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn declines_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let approvals = vec![("answered", true), ("waits", true), ("late", false)];
+    let told = Told {
+        runs: vec![("run", "running", "Go")],
+        approvals,
+        ..Told::default()
+    };
+    desk.hears("a", [snapshot("a", &told)]);
+    let request = |name: &str| RuntimeRequestId(name.into());
+    view.update(desk.cx, |view, cx| {
+        view.respond(request("answered"), ApprovalDecision::Accept, cx);
+        // Pressed again before the server took it.
+        view.respond(request("answered"), ApprovalDecision::Decline, cx);
+    });
+    desk.cx.run_until_parked();
+    let answers = (desk.sent)().into_iter().map(|sent| match sent {
+        RecordedSaid::Dispatch {
+            command:
+                Command::RuntimeRequestRespond {
+                    request_id,
+                    decision,
+                    ..
+                },
+            ..
+        } => (request_id, decision),
+        other => panic!("only an answer goes, not {other:?}"),
+    });
+    assert_eq!(
+        answers.collect::<Vec<_>>(),
+        [(request("answered"), Some(ApprovalDecision::Accept))]
+    );
+
+    desk.type_in(&view, "Do this instead");
+    desk.press(&view, false);
+    assert_eq!(desk.said_once().declines, [request("waits")]);
+    view.read_with(desk.cx, |view, _| {
+        assert!(view.responding(&request("waits")));
+        assert!(!view.responding(&request("late")));
+    });
+}
+
+#[test]
+fn an_edit_of_a_queued_message_gives_the_draft_back() {
+    run("messages::edit_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn edit_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let both = queue(&[("first", "One"), ("second", "Two")]);
+    desk.hears("a", [snapshot("a", &both)]);
+    let mine = ("Mine".to_owned(), files(&["notes.md"]));
+    let edits = |desk: &mut Desk<'_>| {
+        let sent = (desk.sent)().into_iter();
+        let edits = sent.filter_map(|sent| match sent {
+            RecordedSaid::Dispatch {
+                command: Command::QueuedRunEdit { run_id, text, .. },
+                ..
+            } => Some((run_id.0, text)),
+            _ => None,
+        });
+        edits.collect::<Vec<_>>()
+    };
+    desk.type_in(&view, "Mine");
+    desk.attach(&view, "notes.md");
+
+    // From one to the next, and saved.
+    begin_edit(&mut desk, &view, "first");
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    begin_edit(&mut desk, &view, "second");
+    desk.type_in(&view, "Two, too");
+    desk.press(&view, false);
+    assert_eq!(
+        edits(&mut desk),
+        [("second".to_owned(), "Two, too".to_owned())]
+    );
+    assert_eq!(desk.shows(&view), mine);
+
+    // `/side` is no edit, and stays to be changed.
+    begin_edit(&mut desk, &view, "first");
+    desk.type_in(&view, "/side Is it so?");
+    desk.press(&view, false);
+    assert_eq!(edits(&mut desk), []);
+    assert_eq!(desk.shows(&view).0, "/side Is it so?");
+    assert!(desk.failure(&view).is_some());
+    // Another thread takes the draft of this one with it.
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    assert_eq!(desk.shows(&view), mine);
+
+    // Its run starts: a text that was changed stays over the draft.
+    for (changed, expected) in [(None, "Mine"), (Some("One more"), "One more\n\nMine")] {
+        desk.hears("a", [snapshot("a", &both)]);
+        begin_edit(&mut desk, &view, "first");
+        if let Some(text) = changed {
+            desk.type_in(&view, text);
+        }
+        let started = Told {
+            runs: vec![("first", "running", "One"), ("second", "queued", "Two")],
+            ..Told::default()
+        };
+        desk.hears("a", [snapshot("a", &started)]);
+        assert_eq!(
+            desk.shows(&view),
+            (expected.to_owned(), files(&["notes.md"]))
+        );
+    }
+    assert_eq!(desk.said(), []);
+}
