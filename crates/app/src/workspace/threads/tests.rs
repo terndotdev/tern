@@ -9,6 +9,7 @@ use tern_core::command::{Refused, rename_thread};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRegeneration};
+use tern_sidebar::awaited::Origin;
 use tern_sidebar_view::menus::Host as _;
 
 use crate::workspace::Workspace;
@@ -68,10 +69,10 @@ fn ask(
     cx: &mut Context<Workspace>,
 ) -> (CommandId, Command) {
     assert!(offers(this, cx));
-    this.regenerate_title(ThreadId("a".into()), cx);
+    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
     assert!(!offers(this, cx));
     // A second click does not ask twice.
-    this.regenerate_title(ThreadId("a".into()), cx);
+    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
     let [command] = sent().try_into().expect("one request goes");
     let Command::ThreadRegenerateTitle { command_id, .. } = &command else {
         panic!("expected a title request, got {command:?}");

@@ -45,6 +45,7 @@ use tern_providers_interface::modes;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
 use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
+use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
@@ -944,7 +945,7 @@ impl Workspace {
         }
         match event {
             ThreadViewEvent::Dispatch(command) => {
-                this.send(command.clone(), cx);
+                this.send(command.clone(), Origin::Conversation, cx);
             }
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
@@ -2271,7 +2272,8 @@ impl From<&'static str> for Failure {
     }
 }
 
-/// Sends `command` through the workspace's backend.
+/// Sends `command` through the workspace's backend, for the sidebar and the
+/// archive.
 fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
     // The workspace outlives its sidebar and dialogs.
     let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));

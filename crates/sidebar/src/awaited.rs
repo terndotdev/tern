@@ -2,9 +2,9 @@
 //! their commands.
 //!
 //! The same action again does nothing until then, so a second press sends
-//! nothing. And the thread on screen gives way to the next once the server
-//! settled it, not before: one that it refused to settle stays where the user
-//! reads why.
+//! nothing. A refusal shows where the user acted ([`Origin`]). And the thread
+//! on screen gives way to the next once the server settled it, not before: one
+//! that it refused to settle still needs the user.
 
 use tern_core::Shell;
 use tern_protocol::command::Command;
@@ -12,6 +12,17 @@ use tern_protocol::ids::{CommandId, ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 
 use crate::{ShellSidebar as _, View};
+
+/// Where the user acted, which is where a refusal shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The sidebar: the menu of a row or of the picked ones, the undo of its
+    /// footer, and the archive.
+    Sidebar,
+    /// The conversation and what is around it: a shortcut, the palette or the
+    /// app's menu for the thread on screen, a notice, or a side chat's tab.
+    Conversation,
+}
 
 /// What an action asks for its thread. The same for two commands says that
 /// they differ in nothing but their ids.
@@ -32,7 +43,7 @@ enum Ask<'a> {
 }
 
 /// The thread that `command` acts on and what it asks for it, or `None` for a
-/// command that nothing here waits for.
+/// command that may be sent again before its answer.
 fn ask(command: &Command) -> Option<(&ThreadId, Ask<'_>)> {
     Some(match command {
         Command::ThreadSettle { thread_id, .. } => (thread_id, Ask::Settle),
@@ -67,6 +78,21 @@ fn ask(command: &Command) -> Option<(&ThreadId, Ask<'_>)> {
         ),
         _ => return None,
     })
+}
+
+/// Whether `command` is an action on a thread, and not on what goes on in its
+/// conversation, such as a message.
+fn acts_on_thread(command: &Command) -> bool {
+    ask(command).is_some()
+        || matches!(
+            command,
+            Command::ThreadRename { .. }
+                | Command::ThreadRegenerateTitle { .. }
+                | Command::ThreadPinReorder { .. }
+                | Command::ThreadActiveReorder { .. }
+                | Command::ThreadMarkUnread { .. }
+                | Command::ThreadVisit { .. }
+        )
 }
 
 /// The thread on screen on its way to Settled, alone or with others.
@@ -110,7 +136,7 @@ impl Leaving {
 #[derive(Debug)]
 pub struct Awaited {
     /// Oldest first.
-    sent: Vec<Command>,
+    sent: Vec<(Command, Origin)>,
     leaving: Option<Leaving>,
 }
 
@@ -131,20 +157,27 @@ impl Awaited {
             .sent
             .iter()
             .rev()
-            .find_map(|sent| ask(sent).filter(|(of, _)| *of == thread).zip(Some(sent)));
+            .find_map(|(sent, _)| ask(sent).filter(|(of, _)| *of == thread).zip(Some(sent)));
         let ((_, waiting), sent) = last?;
         (waiting == asked).then(|| sent.id())
     }
 
-    /// Notes that `command` goes to the server, if it is one to wait for.
-    pub fn send(&mut self, command: Command) {
+    /// Notes that `command` goes to the server for what the user did at
+    /// `origin`, if it is an action on a thread.
+    pub fn send(&mut self, command: Command, origin: Origin) {
         // Bringing the thread on screen back keeps it there.
         if let Command::ThreadUnsettle { thread_id, .. } = &command {
             self.leaving.take_if(|leaving| &leaving.row.id == thread_id);
         }
-        if ask(&command).is_some() {
-            self.sent.push(command);
+        if acts_on_thread(&command) {
+            self.sent.push((command, origin));
         }
+    }
+
+    /// Where the user did what `command` asks, while that waits.
+    pub fn origin_of(&self, command: &CommandId) -> Option<Origin> {
+        let mut sent = self.sent.iter();
+        sent.find_map(|(sent, origin)| (sent.id() == command).then_some(*origin))
     }
 
     /// Notes that the thread on screen gives way once it is settled.
@@ -186,7 +219,7 @@ impl Awaited {
     }
 
     fn deletes(&self) -> impl Iterator<Item = (&CommandId, &ThreadId)> {
-        self.sent.iter().filter_map(|command| match command {
+        self.sent.iter().filter_map(|(command, _)| match command {
             Command::ThreadDelete {
                 command_id,
                 thread_id,
@@ -198,7 +231,7 @@ impl Awaited {
 
     /// Takes in the server's answer to `command`: whether it was `taken`.
     pub fn answer(&mut self, command: &CommandId, taken: bool) {
-        self.sent.retain(|sent| sent.id() != command);
+        self.sent.retain(|(sent, _)| sent.id() != command);
         self.leaving.take_if(|leaving| &leaving.command == command);
         if let Some(leaving) = self.leaving.as_mut().filter(|_| !taken) {
             leaving.settles.retain(|(settle, _)| settle != command);
@@ -220,30 +253,37 @@ mod tests {
         let mut awaited = Awaited::none();
         let settle = command::settle_thread(id("a"));
         assert_eq!(awaited.repeated(&settle), None);
-        awaited.send(settle.clone());
+        awaited.send(settle.clone(), Origin::Sidebar);
         let again = command::settle_thread(id("a"));
         assert_eq!(awaited.repeated(&again), Some(settle.id()));
         assert_eq!(awaited.repeated(&command::settle_thread(id("b"))), None);
 
         // An undo in between makes it news.
         let undo = command::restore_unsettled(id("a"), None);
-        awaited.send(undo.clone());
+        awaited.send(undo.clone(), Origin::Sidebar);
         assert_eq!(awaited.repeated(&again), None);
         awaited.answer(undo.id(), true);
         awaited.answer(settle.id(), false);
         assert_eq!(awaited.repeated(&again), None);
 
         // So does another time to sleep until.
-        awaited.send(command::snooze_thread(id("a"), "x".into()));
         let snooze = |until: &str| command::snooze_thread(id("a"), until.into());
+        awaited.send(snooze("x"), Origin::Sidebar);
         assert!(awaited.repeated(&snooze("x")).is_some());
         assert_eq!(awaited.repeated(&snooze("y")), None);
     }
 
     #[test]
-    fn a_change_that_nothing_waits_for_is_sent_each_time() {
+    fn a_change_that_does_not_come_between_leaves_a_repeat_one() {
         let mut awaited = Awaited::none();
-        awaited.send(command::mark_unread(id("a")));
+        awaited.send(command::settle_thread(id("a")), Origin::Conversation);
+        let unread = command::mark_unread(id("a"));
+        awaited.send(unread.clone(), Origin::Sidebar);
         assert_eq!(awaited.repeated(&command::mark_unread(id("a"))), None);
+        assert!(awaited.repeated(&command::settle_thread(id("a"))).is_some());
+
+        assert_eq!(awaited.origin_of(unread.id()), Some(Origin::Sidebar));
+        awaited.answer(unread.id(), false);
+        assert_eq!(awaited.origin_of(unread.id()), None);
     }
 }

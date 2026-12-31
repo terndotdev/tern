@@ -7,6 +7,7 @@ use tern_conversation_view::side_chat::Host as _;
 use tern_core::command::delete_thread;
 use tern_core::panel::PanelTab;
 use tern_protocol::shell::SettledOverride;
+use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::undo::Action;
 use tern_sidebar_view::footer::{Host as _, Page};
@@ -72,10 +73,11 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
         sent
     }
 
-    /// Settles `threads` together, and gives the commands that went.
+    /// Settles `threads` together from the sidebar, and gives the commands that
+    /// went.
     fn settle(&mut self, threads: &[&str]) -> Vec<Command> {
         let threads = threads.iter().map(|thread| id(thread)).collect();
-        self.update(|this, _, cx| this.settle_all(threads, cx));
+        self.update(|this, _, cx| this.settle_all(threads, Origin::Sidebar, cx));
         self.sent()
     }
 
@@ -121,11 +123,13 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
         self.update(|this, _, _| this.selected.clone().map(|thread| thread.0))
     }
 
-    /// Whether the conversation says that something failed, and whether the
-    /// footer does.
+    /// Whether a conversation says above its composer that something failed, and
+    /// whether the footer does.
     fn says(&mut self) -> (bool, bool) {
         self.update(|this, _, cx| {
-            let conversation = this.thread_view.read(cx).failure().is_some();
+            let conversation = [&this.thread_view, &this.side_view]
+                .iter()
+                .any(|view| view.read(cx).failure().is_some());
             (conversation, this.error.is_some())
         })
     }
@@ -189,7 +193,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     let settles = desk.settle(&["a"]);
     desk.refuse(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("a"));
-    assert_eq!(desk.says(), (true, false));
+    assert_eq!(desk.says(), (false, true));
     assert_eq!(desk.notice(), None);
     let typed = desk.update(|this, _, cx| this.thread_view.read(cx).typed(cx));
     assert_eq!(typed, "Half a thought");
@@ -215,7 +219,7 @@ fn several_in_scratch(cx: &mut TestAppContext) {
     desk.take(&settles[2]);
     desk.refuse(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("a"));
-    assert_eq!(desk.says(), (true, false));
+    assert_eq!(desk.says(), (false, true));
     // The notice counts those that were settled, and undoes them alone.
     assert_eq!(desk.notice(), Some((Action::Settled, 2)));
     desk.update(|this, _, cx| this.undo_thread_action(cx));
@@ -233,7 +237,7 @@ fn several_in_scratch(cx: &mut TestAppContext) {
     // server has not answered yet is passed over.
     let settles = desk.settle(&["a", "b", "c"]);
     desk.refuse(&settles[2]);
-    assert_eq!(desk.says(), (true, true));
+    assert_eq!(desk.says(), (false, true));
     desk.take(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("c"));
 }
@@ -252,7 +256,6 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
         desk.update(|this, _, cx| this.select(Some(id("c")), cx));
         if refused {
             desk.refuse(&settles[0]);
-            // The conversation on screen is another's.
             assert_eq!(desk.says(), (false, true));
         } else {
             desk.take(&settles[0]);
@@ -273,6 +276,79 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     desk.take(&settles[0]);
     assert!(desk.update(|this, _, _| this.archive.is_some()));
     assert_eq!(desk.open().as_deref(), Some("a"));
+}
+
+/// Presses the shortcut that settles the thread on screen, and gives the
+/// command that went.
+fn press_settle<F: FnMut() -> Vec<Command>>(desk: &mut Desk<'_, F>) -> Command {
+    desk.update(|this, _, cx| this.toggle_settle(cx));
+    let [settle] = desk.sent().try_into().expect("it goes once");
+    settle
+}
+
+#[test]
+fn what_was_pressed_at_the_conversation_is_said_there() {
+    run("leaving::at_conversation_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn at_conversation_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let settle = press_settle(&mut desk);
+    desk.refuse(&settle);
+    assert_eq!(desk.says(), (true, false));
+    // It is of the thread the user leaves.
+    desk.update(|this, _, cx| this.select(Some(id("b")), cx));
+    assert_eq!(desk.says(), (false, false));
+
+    desk.update(|this, _, cx| this.toggle_pin(cx));
+    let [pin] = desk.sent().try_into().expect("the pin goes");
+    desk.refuse(&pin);
+    assert_eq!(desk.says(), (true, false));
+
+    // With a page in the conversation's place, the footer is what shows.
+    desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+    let settle = press_settle(&mut desk);
+    desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
+    desk.refuse(&settle);
+    assert_eq!(desk.says(), (false, true));
+}
+
+// Nobody could read the footer then.
+#[test]
+fn with_the_sidebar_put_away_the_conversation_on_screen_says_every_refusal() {
+    run("leaving::sidebar_hidden_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.update(|this, _, _| this.sidebar_hidden = true);
+    // Of the thread on screen, of one the user left meanwhile, and with none
+    // open, which leaves it to the footer for when the sidebar is back.
+    for (next, says) in [
+        (Some("a"), (true, false)),
+        (Some("c"), (true, false)),
+        (None, (false, true)),
+    ] {
+        desk.update(|this, _, cx| this.select(Some(id("b")), cx));
+        desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+        let settles = desk.settle(&["a"]);
+        desk.update(|this, _, cx| this.select(next.map(id), cx));
+        assert_eq!(desk.says(), (false, false), "{next:?}");
+        desk.refuse(&settles[0]);
+        assert_eq!(desk.says(), says, "{next:?}");
+    }
+
+    // Under a page, it is there once the user is back.
+    desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+    let settles = desk.settle(&["a"]);
+    desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
+    desk.refuse(&settles[0]);
+    desk.update(|this, window, cx| this.go_back(window, cx));
+    assert_eq!(desk.says(), (true, false));
 }
 
 #[test]
@@ -300,7 +376,7 @@ fn archiving_snoozing_and_deleting_leave_the_thread_only_once_done() {
 fn other_actions_in_scratch(cx: &mut TestAppContext) {
     type Make = fn() -> Command;
     // With whether the thread stays on screen once it is done.
-    let actions: [(Make, bool); 4] = [
+    let actions: [(Make, bool); 5] = [
         (|| sidebar_command::archive_thread(id("a")), false),
         (|| delete_thread(id("a")), false),
         (
@@ -308,6 +384,7 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
             true,
         ),
         (|| sidebar_command::pin_thread(id("a"), None), true),
+        (|| sidebar_command::unpin_thread(id("a")), true),
     ];
     let mut desk = desk(cx);
     for (make, stays) in actions {
@@ -325,7 +402,7 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(desk.open().as_deref(), Some("a"));
             if refused {
                 desk.refuse(&command);
-                assert_eq!(desk.says(), (true, false), "{command:?}");
+                assert_eq!(desk.says(), (false, true), "{command:?}");
                 assert_eq!(desk.notice(), None, "{command:?}");
             } else {
                 desk.take(&command);
@@ -384,9 +461,12 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         };
         let refused = delete(&mut desk);
         desk.refuse(&refused);
+        // The tab says it, and not the conversation beside it.
         desk.update(|this, _, cx| {
             assert!(this.panel.tabs.is_active(&tab));
             assert!(this.side_view.read(cx).failure().is_some());
+            assert!(this.thread_view.read(cx).failure().is_none());
+            assert!(this.error.is_none());
         });
 
         let taken = delete(&mut desk);

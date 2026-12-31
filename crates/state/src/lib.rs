@@ -21,7 +21,7 @@ use on_screen::OnScreen;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
-use tern_sidebar::awaited::{Awaited, Leaving};
+use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
 /// What reaches the window and changes what it knows.
 pub enum Input {
@@ -34,8 +34,8 @@ pub enum Input {
         siblings: Vec<u64>,
     },
     BrowserClosed(u64),
-    /// A command goes to the server on screen.
-    CommandSent(Box<Command>),
+    /// A command goes to the server on screen, for what the user did there.
+    CommandSent(Box<Command>, Origin),
     /// The thread on screen is among those being settled, and gives way to the
     /// next once the server settled it.
     SettlingOpen(Box<Leaving>),
@@ -79,7 +79,7 @@ impl State {
             Input::BrowserClosed(tab) => {
                 self.selected_profiles.remove(&tab);
             }
-            Input::CommandSent(command) => self.on_screen.send(*command),
+            Input::CommandSent(command, origin) => self.on_screen.send(*command, origin),
             Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
             Input::CommandAnswered { command, taken } => self.on_screen.answer(&command, taken),
             Input::WentElsewhere => self.on_screen.stay(),

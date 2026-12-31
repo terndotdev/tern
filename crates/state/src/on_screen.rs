@@ -1,6 +1,6 @@
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
-use tern_sidebar::awaited::{Awaited, Leaving};
+use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
@@ -15,8 +15,8 @@ impl OnScreen {
         }
     }
 
-    pub(super) fn send(&mut self, command: Command) {
-        self.awaited.send(command);
+    pub(super) fn send(&mut self, command: Command, origin: Origin) {
+        self.awaited.send(command, origin);
     }
 
     pub(super) fn leave(&mut self, leaving: Leaving) {

@@ -90,6 +90,6 @@ impl agents::Host for Workspace {
     }
 
     fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.send(command, cx);
+        self.send(command, Origin::Conversation, cx);
     }
 }
