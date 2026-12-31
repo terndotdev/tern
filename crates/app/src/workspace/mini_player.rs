@@ -60,7 +60,7 @@ impl Host for Workspace {
     }
 
     fn panel_source(&self) -> Option<Source> {
-        match self.panel.tabs.active()? {
+        match self.panel().tabs.active()? {
             tab @ PanelTab::Device { .. } => DeviceKey::of_tab(tab).map(Source::Device),
             PanelTab::MacApp => Some(Source::MacApp),
             PanelTab::Tool(_)
@@ -92,7 +92,7 @@ impl Host for Workspace {
             Some(Source::Device(device)) => self.show_device(&device, cx),
             Some(Source::MacApp) => {
                 self.floating.players.close(&thread);
-                self.panel
+                self.panel_mut()
                     .tabs
                     .open(PanelTab::MacApp, &prefs::get(cx).panel_tools);
             }
@@ -108,8 +108,8 @@ impl Host for Workspace {
         let shown = self.floating.players.get(&thread);
         match shown.map(|player| player.source.clone()) {
             // A panel put away with the device's tab lets go of that too.
-            Some(Source::Device(device)) if self.panel.tabs.contains(&device.tab()) => {
-                self.let_go(&device.tab(), cx);
+            Some(Source::Device(device)) if self.panel().tabs.contains(&device.tab()) => {
+                self.let_go(self.panel().slot, &device.tab(), cx);
             }
             Some(Source::Device(device)) => {
                 self.put_away_device(&device, true, cx);
@@ -117,7 +117,7 @@ impl Host for Workspace {
             }
             Some(Source::MacApp) => {
                 self.floating.players.close(&thread);
-                self.let_go(&PanelTab::MacApp, cx);
+                self.let_go(self.panel().slot, &PanelTab::MacApp, cx);
             }
             None => {}
         }
@@ -163,18 +163,21 @@ impl Workspace {
         }
         match &source {
             Source::MacApp => {
-                self.panel.tabs.close(&PanelTab::MacApp);
+                self.panel_mut().tabs.close(&PanelTab::MacApp);
             }
             // One that may restart is not there to float.
             Source::Device(device) if self.floating.is_waiting(&thread, device) => return,
             Source::Device(device) => {
-                self.panel.device_tabs.forget(device);
+                self.panel_mut().device_tabs.forget(device);
                 match self.floating.players.get(&thread).map(|card| &card.source) {
                     Some(Source::Device(before)) if before != device => {
-                        self.panel.tabs.replace(&device.tab(), before.tab());
+                        self.panels
+                            .shown_mut()
+                            .tabs
+                            .replace(&device.tab(), before.tab());
                     }
                     _ => {
-                        self.panel.tabs.close(&device.tab());
+                        self.panel_mut().tabs.close(&device.tab());
                     }
                 }
             }
@@ -234,7 +237,7 @@ impl Workspace {
         if let (Some(thread), Some(device)) = (self.thread_key(), self.last_device())
             && mini_player::floats_on_close(prefs::get(cx).auto_float, true)
         {
-            self.panel.device_tabs.keep(device.clone());
+            self.panel_mut().device_tabs.keep(device.clone());
             self.floating.players.offer(thread, device);
         }
     }
@@ -271,12 +274,7 @@ impl Workspace {
             // where they asked.
             let mut in_panel = self.user_devices.opened(&thread, &device);
             let owner = Owner::Thread(thread.clone());
-            let panel = if *self.panels.on_screen() == owner {
-                Some(&mut self.panel)
-            } else {
-                self.panels.put_away_mut(&owner)
-            };
-            if let Some(panel) = panel.filter(|_| active) {
+            if let Some(panel) = self.panels.of_mut(&owner).filter(|_| active) {
                 panel.device_tabs.know_again(&thread, state);
                 in_panel |= panel.device_tabs.is_wanted(&device);
             }

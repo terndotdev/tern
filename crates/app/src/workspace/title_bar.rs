@@ -106,7 +106,10 @@ impl Workspace {
         } else if let Some(page) = page {
             (Dock::Right, page.shows_inspector())
         } else {
-            (prefs::get(cx).panels.tools.dock, self.panel.tabs.is_shown())
+            (
+                prefs::get(cx).panels.tools.dock,
+                self.panel().tabs.is_shown(),
+            )
         };
         Panel {
             tabs_width,
@@ -114,7 +117,7 @@ impl Workspace {
             open,
             disabled: match page {
                 Some(page) => !page.has_inspector(),
-                None => listing && self.panel.tabs.is_empty(),
+                None => listing && self.panel().tabs.is_empty(),
             },
         }
     }

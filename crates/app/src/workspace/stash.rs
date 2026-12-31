@@ -18,7 +18,7 @@ use tern_git_view::stash as git_stash;
 use tern_git_view::stash_list::{self, Act, ChooseGit, Refresh, ShowChanges, StashChanges};
 
 use super::*;
-use crate::state::{GitChange, StashChange, StashEnded, StashPlace, StashRequest};
+use crate::state::{GitChange, Slot, StashChange, StashEnded, StashPlace, StashRequest};
 
 #[cfg(test)]
 mod tests;
@@ -52,7 +52,7 @@ impl Workspace {
     /// Shows the Source Control tab, or hides it when it shows.
     pub(super) fn toggle_source_control(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::SourceControl);
-        if self.panel.tabs.is_active(&tab) {
+        if self.panel().tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_source_control(cx);
@@ -61,26 +61,24 @@ impl Workspace {
 
     /// Shows the Source Control tab and reads the stashes again.
     pub(super) fn open_source_control(&mut self, cx: &mut Context<Self>) {
-        self.place_source_control(cx);
+        self.place_source_control(self.panel().slot, cx);
         self.change_stashes(StashChange::Opened, cx);
     }
 
-    fn place_source_control(&mut self, cx: &App) {
-        self.panel.tabs.open(
-            PanelTab::Tool(ToolTab::SourceControl),
-            &prefs::get(cx).panel_tools,
-        );
+    fn place_source_control(&mut self, slot: Slot, cx: &App) {
+        self.open_tab(slot, PanelTab::Tool(ToolTab::SourceControl), cx);
     }
 
-    /// The stash whose changes the Changes tab shows, by its commit.
+    /// The stash whose changes the Changes tab of the panel on screen shows, by its
+    /// commit.
     fn shown_stash(&self, cx: &App) -> Option<String> {
-        let (panel, _) = self.panel.changes.as_ref()?;
-        panel.read(cx).shown_stash().map(str::to_owned)
+        let panel = self.changes_panel()?.read(cx);
+        panel.shown_stash().map(str::to_owned)
     }
 
     /// Goes back from a stash's changes to the thread's.
     fn leave_stash(&self, cx: &mut Context<Self>) {
-        if let Some((panel, _)) = &self.panel.changes {
+        if let Some(panel) = self.changes_panel() {
             panel.update(cx, |panel, cx| panel.leave_stash(cx));
         }
     }
@@ -89,13 +87,14 @@ impl Workspace {
     /// state hears whether the stashes are looked at, by which it reads them.
     pub(super) fn sync_stashes(&mut self, cx: &mut Context<Self>) {
         // A thread that shows a stash keeps it until its folder changes.
-        if self.panel.stash_folder.is_some() && self.panel.stash_folder != self.thread_folder() {
-            self.panel.stash_folder = None;
+        let folder = &self.panel().stash_folder;
+        if folder.is_some() && *folder != self.thread_folder() {
+            self.panel_mut().stash_folder = None;
             self.leave_stash(cx);
         }
         let tab = PanelTab::Tool(ToolTab::SourceControl);
         let show = StashChange::Show {
-            tab: self.panel.tabs.contains(&tab),
+            tab: self.panel().tabs.contains(&tab),
             changes: self.shown_stash(cx).is_some(),
         };
         self.take_quietly(Input::Git(GitChange::Stashes(show)), cx);
@@ -153,7 +152,8 @@ impl Workspace {
         changes: &Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        for (panel, _) in self.all_panels().filter_map(|own| own.changes.as_ref()) {
+        let views = self.all_views();
+        for (panel, _) in views.filter_map(|views| views.changes.as_ref()) {
             panel.update(cx, |panel, cx| {
                 panel.receive_stash(oid, changes.clone(), cx)
             });
@@ -163,20 +163,22 @@ impl Workspace {
     /// Says how a command ended in the panel of the thread it ran in.
     pub(super) fn stash_ended(&mut self, ended: StashEnded, cx: &mut Context<Self>) {
         let StashEnded { thread, op, result } = ended;
-        self.on_panel_of(Owner::Thread(thread), cx, |this, cx| {
-            let shown = this.shown_stash(cx);
-            let followup = stash::followup(&op, &result, shown.as_deref());
-            if followup.leave_shown {
-                this.leave_stash(cx);
-            }
-            if followup.refresh_status
-                && let Some((panel, _)) = &this.panel.changes
-            {
-                panel.update(cx, |panel, cx| panel.reload(cx));
+        self.on_panel_of(Owner::Thread(thread), cx, |this, slot, cx| {
+            let views = this.stage.panels.views(slot);
+            if let Some((panel, _)) = views.and_then(|views| views.changes.as_ref()) {
+                panel.update(cx, |panel, cx| {
+                    let followup = stash::followup(&op, &result, panel.shown_stash());
+                    if followup.leave_shown {
+                        panel.leave_stash(cx);
+                    }
+                    if followup.refresh_status {
+                        panel.reload(cx);
+                    }
+                });
             }
             // The line saying how it went shows in the Source Control tab, even
             // when the command ran from the Changes tab.
-            this.place_source_control(cx);
+            this.place_source_control(slot, cx);
         });
     }
 
@@ -186,10 +188,10 @@ impl Workspace {
             return;
         };
         self.open_changes(None, cx);
-        let Some(panel) = self.panel.changes.as_ref().map(|(panel, _)| panel.clone()) else {
+        let Some(panel) = self.changes_panel().cloned() else {
             return;
         };
-        self.panel.stash_folder = self.thread_folder();
+        self.panel_mut().stash_folder = self.thread_folder();
         // They stay with the tab, wherever the window goes meanwhile.
         let wanted = picked.clone();
         let actions: StashActions = self.sending(

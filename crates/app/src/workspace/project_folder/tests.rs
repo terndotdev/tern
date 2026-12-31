@@ -69,13 +69,13 @@ fn moved_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(group(this, cx), ("folder:/old/place".to_owned(), true));
             for path in ["/old/place/a.rs", "/old/placement/b.rs"] {
                 let file = FilePanel::new(path.into(), None, String::new(), false);
-                this.open_file(path.into(), file, cx);
+                this.open_file(this.panel().slot, path.into(), file, cx);
             }
 
             update(this, 2, "/new/place", cx);
             assert_eq!(group(this, cx), ("folder:/new/place".to_owned(), true));
             let kept = PanelTab::File("/old/placement/b.rs".into());
-            assert_eq!(this.panel.tabs.tabs(), [kept]);
+            assert_eq!(this.panel().tabs.tabs(), [kept]);
 
             // Nothing is left that another project in the old folder would take over.
             let prefs = prefs::get(cx);
@@ -94,7 +94,7 @@ fn open_in_files_tab(
 ) -> impl FnOnce(&str, &mut App) + use<> {
     this.open_files_tab(window, cx);
     let (folder, name) = path.rsplit_once('/').unwrap();
-    let bare = this.panel.files_tabs.iter_mut();
+    let bare = this.views_mut().files_tabs.iter_mut();
     let mut bare = bare.filter(|tab| tab.preview.is_none());
     bare.next().unwrap().pending = Some((path.to_owned(), name.to_owned()));
 
@@ -102,7 +102,7 @@ fn open_in_files_tab(
     let saver = this.file_saver(cx);
     let file = FilePanel::new(path.to_owned(), None, String::new(), false);
     let file = file.editable(target.clone(), saver.clone());
-    this.open_file(path.to_owned(), file, cx);
+    this.open_file(this.panel().slot, path.to_owned(), file, cx);
     move |text, cx| saver(&target, text.to_owned(), cx)
 }
 
@@ -135,18 +135,18 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             update(this, 2, "/new/place", cx);
             // The tab of the file that was not edited is left with its tree.
-            let tabs = this.panel.tabs.tabs();
+            let tabs = this.panel().tabs.tabs();
             assert!(matches!(tabs, [first, PanelTab::Files(_)] if *first == alone(shown)));
-            assert!(this.panel.files.contains_key(shown));
-            let [tree] = this.panel.files_tabs.as_slice() else {
+            assert!(this.views().unwrap().files.contains_key(shown));
+            let [tree] = this.views().unwrap().files_tabs.as_slice() else {
                 panic!("one Files tab is left");
             };
             assert!(tree.preview.is_none());
 
             // A thread that is not on screen keeps its edited file as well.
             this.select(Some(ThreadId("a".into())), cx);
-            assert_eq!(this.panel.tabs.tabs(), [alone(away)]);
-            assert!(this.panel.files.contains_key(away));
+            assert_eq!(this.panel().tabs.tabs(), [alone(away)]);
+            assert!(this.views().unwrap().files.contains_key(away));
             assert_eq!(this.unsaved_shown(cx).len(), 2);
         });
     });
@@ -237,7 +237,7 @@ fn terminal_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.select(Some(thread.clone()), cx);
             this.open_terminal_in_panel(window, cx);
-            let Some(PanelTab::Terminal(id)) = this.panel.tabs.active() else {
+            let Some(PanelTab::Terminal(id)) = this.panel().tabs.active() else {
                 panic!("the terminal shows");
             };
             id.clone()

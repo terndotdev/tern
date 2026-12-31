@@ -145,26 +145,27 @@ impl Workspace {
             .map(|file| file.path().to_string())
             .filter(|path| paths::is_inside(path, folder))
             .collect();
-        for panel in std::iter::once(&mut self.panel).chain(self.panels.away_mut()) {
+        for (_, panel) in self.panels.iter_mut() {
+            let views = self.stage.panels.views_mut(panel.slot);
             let is_edited = |path: &str| edited.iter().any(|edited| edited == path);
             let gone = |path: &str| paths::is_inside(path, folder) && !is_edited(path);
             panel.tabs.close_where(|tab| match tab {
                 PanelTab::File(path) => gone(path),
                 _ => false,
             });
-            panel.files.retain(|path, _| !gone(path));
+            views.files.retain(|path, _| !gone(path));
 
             let shows_edited = |tab: &mut FilesTab| {
                 let file = tab.preview.as_ref();
                 file.is_some_and(|file| is_edited(&file.path()))
             };
-            for tab in panel.files_tabs.extract_if(.., shows_edited) {
+            for tab in views.files_tabs.extract_if(.., shows_edited) {
                 let Some(file) = tab.preview else { continue };
                 let path = file.path().to_string();
                 let alone = PanelTab::File(path.clone());
                 panel.tabs.replace(&PanelTab::Files(tab.id), alone);
                 // One text whichever tab it is typed in, so the one already there will do.
-                panel.files.entry(path).or_insert(file);
+                views.files.entry(path).or_insert(file);
             }
         }
         cx.notify();

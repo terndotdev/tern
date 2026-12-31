@@ -19,12 +19,15 @@ pub enum Owner {
 }
 
 /// A panel that can be put away and brought back.
-pub trait Keep: Default {
+pub trait Keep {
+    /// One with nothing in it.
+    fn new() -> Self;
+
     /// Whether it holds anything a new panel does not.
     fn holds_anything(&self) -> bool;
 }
 
-/// Where the panel that [`Panels::show`] brought on screen comes from.
+/// Where the panel of an owner comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Came {
     /// It was on screen already.
@@ -37,67 +40,97 @@ pub enum Came {
     Started(ProjectId),
 }
 
-/// The panels put away, by owner. The one on screen is the caller's.
+/// Every panel by its owner, one of them on screen and the others put away.
 #[derive(Debug)]
 pub struct Panels<P> {
     on_screen: Owner,
+    shown: P,
     away: HashMap<Owner, P>,
-    /// The threads that new threads were started as and that did not show
-    /// yet, with the project each was started in.
+    /// The threads that new threads were started as and that had no panel yet,
+    /// with the project each was started in.
     starting: Vec<(ThreadId, ProjectId)>,
 }
 
-impl<P> Default for Panels<P> {
-    fn default() -> Self {
+impl<P: Keep> Panels<P> {
+    /// Those of a server that is about to show, with none but the one on screen.
+    pub fn new() -> Self {
         Self {
             on_screen: Owner::Nothing,
+            shown: P::new(),
             away: HashMap::new(),
             starting: Vec::new(),
         }
     }
-}
 
-impl<P: Keep> Panels<P> {
     /// Whose panel is on screen.
     pub fn on_screen(&self) -> &Owner {
         &self.on_screen
     }
 
+    /// The panel on screen.
+    pub fn shown(&self) -> &P {
+        &self.shown
+    }
+
+    pub fn shown_mut(&mut self) -> &mut P {
+        &mut self.shown
+    }
+
     /// Puts the panel on screen away and brings `owner`'s in its place.
-    pub fn show(&mut self, owner: Owner, panel: &mut P) -> Came {
+    pub fn show(&mut self, owner: Owner) -> Came {
         if owner == self.on_screen {
             return Came::Stayed;
         }
-        let left = std::mem::replace(&mut self.on_screen, owner);
-        let put_away = std::mem::take(panel);
-        if put_away.holds_anything() {
-            self.away.insert(left, put_away);
+        let left = std::mem::replace(&mut self.on_screen, owner.clone());
+        // Away first, as the one that comes can be the one that leaves: a new
+        // thread's, once it is the thread's.
+        let shown = std::mem::replace(&mut self.shown, P::new());
+        self.away.insert(left, shown);
+        let (panel, came) = self.take(&owner);
+        self.shown = panel;
+        self.drop_empty();
+        came
+    }
+
+    /// Has `owner` have a panel, which stays put away unless it is on screen. One
+    /// that nothing came to is let go by [`Self::drop_empty`].
+    pub fn make(&mut self, owner: &Owner) -> Came {
+        if *owner == self.on_screen {
+            return Came::Stayed;
         }
-        let started = self.take_start();
-        if let Some(kept) = self.away.remove(&self.on_screen) {
-            *panel = kept;
-            return Came::Back;
+        let (panel, came) = self.take(owner);
+        self.away.insert(owner.clone(), panel);
+        came
+    }
+
+    /// Takes the panel of `owner`, which is not on screen, out of those put away.
+    fn take(&mut self, owner: &Owner) -> (P, Came) {
+        let started = self.take_start(owner);
+        if let Some(kept) = self.away.remove(owner).filter(P::holds_anything) {
+            return (kept, Came::Back);
         }
         let Some(project) = started else {
-            return Came::New;
+            return (P::new(), Came::New);
         };
-        if let Some(kept) = self.away.remove(&Owner::Draft(project.clone())) {
-            *panel = kept;
-        }
-        Came::Started(project)
+        let kept = self.away.remove(&Owner::Draft(project.clone()));
+        (kept.unwrap_or_else(P::new), Came::Started(project))
+    }
+
+    /// Drops the panels put away that hold nothing.
+    pub fn drop_empty(&mut self) {
+        self.away.retain(|_, panel| panel.holds_anything());
     }
 
     /// Notes that the new thread of `project` starts as `thread`, which
-    /// takes its panel along once it shows. One that does not start leaves
+    /// takes its panel along once it has one. A thread that does not start leaves
     /// the panel with the new thread.
     pub fn start(&mut self, project: ProjectId, thread: ThreadId) {
         self.starting.push((thread, project));
     }
 
-    /// The project the thread on screen was started in, the first time it
-    /// shows.
-    fn take_start(&mut self) -> Option<ProjectId> {
-        let Owner::Thread(thread) = &self.on_screen else {
+    /// The project `owner` was started in, the first time its panel is asked for.
+    fn take_start(&mut self, owner: &Owner) -> Option<ProjectId> {
+        let Owner::Thread(thread) = owner else {
             return None;
         };
         let at = self.starting.iter().position(|(id, _)| id == thread)?;
@@ -107,34 +140,39 @@ impl<P: Keep> Panels<P> {
         Some(project)
     }
 
-    /// The panels put away.
-    pub fn away(&self) -> impl Iterator<Item = &P> {
-        self.away.values()
+    /// Every panel with whose it is: the one on screen, then those put away.
+    pub fn iter(&self) -> impl Iterator<Item = (&Owner, &P)> {
+        std::iter::once((&self.on_screen, &self.shown)).chain(&self.away)
     }
 
-    /// The panels put away, with whose each is.
-    pub fn put_away(&self) -> impl Iterator<Item = (&Owner, &P)> {
-        self.away.iter()
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Owner, &mut P)> {
+        std::iter::once((&self.on_screen, &mut self.shown)).chain(&mut self.away)
     }
 
-    /// `owner`'s panel, if it is put away.
-    pub fn put_away_mut(&mut self, owner: &Owner) -> Option<&mut P> {
+    /// `owner`'s panel, on screen or not, if it has one.
+    pub fn of(&self, owner: &Owner) -> Option<&P> {
+        if *owner == self.on_screen {
+            return Some(&self.shown);
+        }
+        self.away.get(owner)
+    }
+
+    pub fn of_mut(&mut self, owner: &Owner) -> Option<&mut P> {
+        if *owner == self.on_screen {
+            return Some(&mut self.shown);
+        }
         self.away.get_mut(owner)
-    }
-
-    pub fn away_mut(&mut self) -> impl Iterator<Item = &mut P> {
-        self.away.values_mut()
     }
 
     /// Drops the panels put away whose owner `stays` does not keep.
     pub fn retain(&mut self, mut stays: impl FnMut(&Owner, &P) -> bool) {
         self.away.retain(|owner, panel| stays(owner, panel));
     }
+}
 
-    /// Drops every panel put away, as the server they are about goes.
-    pub fn clear(&mut self) {
-        self.away.clear();
-        self.starting.clear();
+impl<P: Keep> Default for Panels<P> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -142,10 +180,14 @@ impl<P: Keep> Panels<P> {
 mod tests {
     use super::*;
 
-    #[derive(Debug, Default, PartialEq)]
+    #[derive(Debug, PartialEq)]
     struct Panel(Vec<&'static str>);
 
     impl Keep for Panel {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
         fn holds_anything(&self) -> bool {
             !self.0.is_empty()
         }
@@ -159,59 +201,85 @@ mod tests {
         Owner::Draft(ProjectId(project.into()))
     }
 
+    fn put_away(panels: &Panels<Panel>) -> usize {
+        panels.iter().count() - 1
+    }
+
     #[test]
     fn each_owner_keeps_its_own_panel() {
-        let (mut panels, mut shown) = (Panels::default(), Panel::default());
-        assert_eq!(panels.show(thread("a"), &mut shown), Came::New);
-        shown.0.push("a.rs");
-        assert_eq!(panels.show(thread("b"), &mut shown), Came::New);
-        assert_eq!(shown, Panel::default());
-        assert_eq!(panels.show(draft("p"), &mut shown), Came::New);
-        assert_eq!(shown, Panel::default());
-        shown.0.push("draft.rs");
-        assert_eq!(panels.show(thread("a"), &mut shown), Came::Back);
-        assert_eq!(shown.0, ["a.rs"]);
-        assert_eq!(panels.show(thread("a"), &mut shown), Came::Stayed);
-        assert_eq!(panels.show(draft("p"), &mut shown), Came::Back);
-        assert_eq!(shown.0, ["draft.rs"]);
+        let mut panels = Panels::<Panel>::new();
+        assert_eq!(panels.show(thread("a")), Came::New);
+        panels.shown_mut().0.push("a.rs");
+        assert_eq!(panels.show(thread("b")), Came::New);
+        assert_eq!(*panels.shown(), Panel::new());
+        assert_eq!(panels.show(draft("p")), Came::New);
+        assert_eq!(*panels.shown(), Panel::new());
+        panels.shown_mut().0.push("draft.rs");
+        assert_eq!(panels.show(thread("a")), Came::Back);
+        assert_eq!(panels.shown().0, ["a.rs"]);
+        assert_eq!(panels.show(thread("a")), Came::Stayed);
+        assert_eq!(panels.show(draft("p")), Came::Back);
+        assert_eq!(panels.shown().0, ["draft.rs"]);
         // A panel that holds nothing is not kept.
-        panels.show(thread("b"), &mut shown);
-        panels.show(thread("a"), &mut shown);
-        assert_eq!(panels.away().count(), 1);
+        panels.show(thread("b"));
+        panels.show(thread("a"));
+        assert_eq!(put_away(&panels), 1);
     }
 
     #[test]
     fn a_started_thread_takes_the_new_threads_panel_along() {
-        let (mut panels, mut shown) = (Panels::default(), Panel::default());
+        let mut panels = Panels::<Panel>::new();
         let project = ProjectId("p".into());
-        panels.show(draft("p"), &mut shown);
-        shown.0.push("a.rs");
+        panels.show(draft("p"));
+        panels.shown_mut().0.push("a.rs");
         // The first try did not start, and the second one did.
         panels.start(project.clone(), ThreadId("failed".into()));
         panels.start(project.clone(), ThreadId("started".into()));
         // The user looks at another thread before it is listed.
-        panels.show(thread("other"), &mut shown);
-        assert_eq!(
-            panels.show(thread("started"), &mut shown),
-            Came::Started(project)
-        );
-        assert_eq!(shown.0, ["a.rs"]);
+        panels.show(thread("other"));
+        assert_eq!(panels.show(thread("started")), Came::Started(project));
+        assert_eq!(panels.shown().0, ["a.rs"]);
         // The project's next new thread starts with a panel of its own.
-        assert_eq!(panels.show(draft("p"), &mut shown), Came::New);
-        assert_eq!(shown, Panel::default());
+        assert_eq!(panels.show(draft("p")), Came::New);
+        assert_eq!(*panels.shown(), Panel::new());
+    }
+
+    #[test]
+    fn what_comes_to_a_thread_off_screen_waits_in_its_panel() {
+        let mut panels = Panels::<Panel>::new();
+        let project = ProjectId("p".into());
+        panels.show(draft("p"));
+        panels.shown_mut().0.push("a.rs");
+        panels.start(project.clone(), ThreadId("started".into()));
+        panels.show(thread("other"));
+        assert_eq!(panels.make(&thread("other")), Came::Stayed);
+
+        // It takes the panel of the new thread along though it did not show yet.
+        assert_eq!(panels.make(&thread("started")), Came::Started(project));
+        assert_eq!(panels.make(&thread("started")), Came::Back);
+        let panel = panels.of_mut(&thread("started")).unwrap();
+        panel.0.push("late.rs");
+        assert_eq!(*panels.on_screen(), thread("other"));
+        assert_eq!(panels.show(thread("started")), Came::Back);
+        assert_eq!(panels.shown().0, ["a.rs", "late.rs"]);
+
+        // One that nothing came to is no panel its thread left.
+        assert_eq!(panels.make(&thread("empty")), Came::New);
+        panels.drop_empty();
+        assert!(panels.of(&thread("empty")).is_none());
+        assert_eq!(panels.make(&thread("empty")), Came::New);
+        assert_eq!(panels.show(thread("empty")), Came::New);
     }
 
     #[test]
     fn a_panel_goes_with_its_owner() {
-        let (mut panels, mut shown) = (Panels::default(), Panel::default());
+        let mut panels = Panels::<Panel>::new();
         for id in ["a", "b", "c"] {
-            panels.show(thread(id), &mut shown);
-            shown.0.push("file");
+            panels.show(thread(id));
+            panels.shown_mut().0.push("file");
         }
         panels.retain(|owner, _| *owner != thread("a"));
-        assert_eq!(panels.show(thread("a"), &mut shown), Came::New);
-        assert_eq!(panels.show(thread("b"), &mut shown), Came::Back);
-        panels.clear();
-        assert_eq!(panels.show(thread("c"), &mut shown), Came::New);
+        assert_eq!(panels.show(thread("a")), Came::New);
+        assert_eq!(panels.show(thread("b")), Came::Back);
     }
 }

@@ -41,7 +41,7 @@ impl Workspace {
         let title = title.into();
         self.take(Input::SelectUnlisted { thread, title }, cx);
         if self.selected_thread().is_none() {
-            self.panel.opened_from = parent;
+            self.panel_mut().opened_from = parent;
         }
     }
 

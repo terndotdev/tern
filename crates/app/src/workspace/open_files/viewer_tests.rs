@@ -153,7 +153,7 @@ fn a_diagram_of_a_file_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         let path = format!("{FOLDER}/notes.md");
         let file = FilePanel::new(path.clone(), None, DIAGRAM.into(), false);
-        this.open_file(path, file.show_rendered(true), cx);
+        this.open_file(this.panel().slot, path, file.show_rendered(true), cx);
     });
     let focus = workspace.read_with(cx, |this, _| this.stage.panels.file_focus.clone());
     for mode in [PanelMode::Expanded, PanelMode::Maximized] {

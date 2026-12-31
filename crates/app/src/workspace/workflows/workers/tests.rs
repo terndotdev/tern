@@ -117,7 +117,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 fn titled(this: &Workspace) -> (Option<&str>, Option<&str>) {
     let title = this.state.unlisted_title();
-    let parent = this.panel.opened_from.as_ref();
+    let parent = this.panel().opened_from.as_ref();
     (title, parent.map(ThreadId::as_str))
 }
 

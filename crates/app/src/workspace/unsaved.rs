@@ -46,7 +46,7 @@ impl Workspace {
             return None;
         }
         let file = match tab {
-            PanelTab::File(path) => self.panel.files.get(path),
+            PanelTab::File(path) => self.views()?.files.get(path),
             PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
             _ => None,
         }?;

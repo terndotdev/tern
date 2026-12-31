@@ -13,7 +13,7 @@ mod terminals;
 pub(super) use chrome::Chrome;
 pub(super) use conversations::Conversations;
 pub(super) use modals::Modals;
-pub(super) use panels::Panels;
+pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
 pub(super) use terminals::Terminals;
 

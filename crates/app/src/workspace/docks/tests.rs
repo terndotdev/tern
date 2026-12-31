@@ -71,9 +71,9 @@ fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pa
             this.next_preview += 1;
             let id = this.next_preview;
             let kept = (id, panel, Subscription::new(|| {}));
-            this.panel.previews.push(kept);
+            this.views_mut().previews.push(kept);
             let tab = PanelTab::Preview(id);
-            this.panel.tabs.open(tab.clone(), &Default::default());
+            this.panel_mut().tabs.open(tab.clone(), &Default::default());
             cx.notify();
             tab
         })
@@ -95,7 +95,7 @@ fn open_file(
         workspace.update(cx, |this, cx| {
             if tree {
                 this.open_files_tab(window, cx);
-                let tab = this.panel.files_tabs.last_mut().unwrap();
+                let tab = this.views_mut().files_tabs.last_mut().unwrap();
                 tab.pending = Some((path.clone(), name.to_owned()));
             }
             this.read_for_panel(FOLDER.into(), path.clone(), None);
@@ -111,7 +111,7 @@ fn open_file(
                 }),
             };
             this.receive(&ServerKey(SERVER.into()), read, cx);
-            this.panel.tabs.active().unwrap().clone()
+            this.panel().tabs.active().unwrap().clone()
         })
     });
     draw(cx);
@@ -121,7 +121,7 @@ fn open_file(
 /// Goes to `tab`, which is open in the panel.
 fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
-        assert!(this.panel.tabs.activate(tab));
+        assert!(this.panel_mut().tabs.activate(tab));
         cx.notify();
     });
     draw(cx);
@@ -372,7 +372,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
         this.change_shell(|shell| shell.threads.push(thread("e")), cx);
         this.select(Some(ThreadId("a".into())), cx);
         let started = tern_core::panel::owners::Owner::Thread(ThreadId("e".into()));
-        this.on_panel_of(started, cx, |this, cx| this.open_changes(None, cx));
+        this.on_panel_of(started, cx, |this, slot, cx| this.place_changes(slot, cx));
     });
     show(&workspace, "e", cx);
     assert_eq!(width(&workspace, cx), px(440.));
@@ -532,8 +532,8 @@ fn kinds_in_scratch(cx: &mut TestAppContext) {
 
     // With nothing open to pick from the tools, it is as wide as the thread's.
     workspace.update(cx, |this, cx| {
-        this.panel.tabs.close_where(|_| true);
-        this.panel.tabs.toggle_collapsed();
+        this.panel_mut().tabs.close_where(|_| true);
+        this.panel_mut().tabs.toggle_collapsed();
         cx.notify();
     });
     draw(cx);
@@ -640,7 +640,7 @@ fn tree_in_scratch(cx: &mut TestAppContext) {
     go_to(&workspace, &browser, cx);
     let first = cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.panel.tabs.activate(&files);
+            this.panel_mut().tabs.activate(&files);
             cx.notify();
         });
         // What this frame finds out draws the next one, past this update.
@@ -685,7 +685,7 @@ fn pinned_card_in_scratch(cx: &mut TestAppContext) {
     for (tab, room) in [(&browser, px(0.)), (&file, with_card)] {
         let first = cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                this.panel.tabs.activate(tab);
+                this.panel_mut().tabs.activate(tab);
                 cx.notify();
             });
             // What this frame finds out draws the next one, past this update.

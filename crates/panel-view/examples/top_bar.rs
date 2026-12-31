@@ -160,8 +160,8 @@ impl tabs::Host for Example {
         cx.notify();
     }
 
-    fn tab_scroll(&self) -> &TabScroll {
-        &self.scroll
+    fn tab_scroll(&self) -> TabScroll {
+        self.scroll.clone()
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {

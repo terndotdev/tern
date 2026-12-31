@@ -32,7 +32,6 @@ Workspace.sidebar_tabs
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
-Workspace.panel
 Workspace.panels
 Workspace.panel_on_launch
 Workspace.panel_reads

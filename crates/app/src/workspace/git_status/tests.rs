@@ -579,7 +579,7 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     let changes = PanelTab::Tool(ToolTab::Changes);
     let shows_changes = |desk: &mut Desk| {
         let changes = changes.clone();
-        desk.read(move |this| this.panel.tabs.contains(&changes))
+        desk.read(move |this| this.panel().tabs.contains(&changes))
     };
 
     // The window goes to another thread before the click arrives.

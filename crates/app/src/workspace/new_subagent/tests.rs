@@ -79,7 +79,7 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(subagent_offer(this, cx), Some(None));
 
             this.open_surface(Surface::Subagent, window, cx);
-            assert_eq!(this.panel.tabs.tabs(), [PanelTab::NewSubagent]);
+            assert_eq!(this.panel().tabs.tabs(), [PanelTab::NewSubagent]);
             assert_eq!(
                 this.side_view.read(cx).subagent_draft_parent(),
                 Some(&id("a"))
@@ -136,13 +136,16 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             // Its tab turns into the subagent's once the shell lists it, even
             // while another thread is on screen.
             this.select(Some(id("b")), cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             let child = started_subagent_thread(&command);
             list(this, &child, "a", cx);
             this.sync_started_subagents(cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             this.select(Some(id("a")), cx);
-            assert_eq!(this.panel.tabs.tabs(), [PanelTab::Subagent(child.clone())]);
+            assert_eq!(
+                this.panel().tabs.tabs(),
+                [PanelTab::Subagent(child.clone())]
+            );
             assert_eq!(this.side_view.read(cx).open_thread(), Some(&child));
             assert_eq!(
                 this.settings_target_in(Pane::Beside),
@@ -187,7 +190,7 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
             this.subagent_refused(&started_subagent_message(&command));
             list(this, &started_subagent_thread(&command), "a", cx);
             this.sync_started_subagents(cx);
-            assert_eq!(this.panel.tabs.tabs(), [PanelTab::NewSubagent]);
+            assert_eq!(this.panel().tabs.tabs(), [PanelTab::NewSubagent]);
 
             // Closed, it lets go of the draft beside the thread.
             this.close_panel_tab(&PanelTab::NewSubagent, cx);
