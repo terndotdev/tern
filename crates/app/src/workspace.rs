@@ -1831,6 +1831,12 @@ impl Render for Workspace {
             .then(|| without_text(self.render_sidebar(window, cx)));
         let sidebar_edge = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar_edge(window, cx));
+        // What the panel opened in the image viewer shows over it, also where
+        // the panel has the conversation's place and so nothing draws it.
+        let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {
+            let thread_view = self.thread_view.read(cx);
+            (thread_view.render_viewer(), thread_view.render_menu())
+        });
         // A separate window opens on the main window's display.
         self.floating.display = window.display(cx).map(|display| display.id());
         let conversation = (show_workspace && conversation_visible).then(|| {
@@ -2082,6 +2088,10 @@ impl Render for Workspace {
             })
             .children(self.render_file_notice(cx))
             .children(self.listing_link_menu.as_ref().map(LinkMenu::render))
+            .map(|this| match viewer {
+                Some((viewer, menu)) => this.children(viewer).children(menu),
+                None => this,
+            })
             // Over everything else, as upstream's `AppRouteModal`.
             .children(
                 self.usage

@@ -872,11 +872,7 @@ impl Render for ThreadView {
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
             .children(rail)
-            .children(
-                self.viewer
-                    .as_ref()
-                    .map(|(viewer, _, _)| deferred(viewer.clone()).with_priority(viewer::PRIORITY)),
-            )
+            .children(self.render_viewer())
             .children(
                 self.pages
                     .viewer()

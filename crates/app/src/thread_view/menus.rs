@@ -45,7 +45,7 @@ impl message_menu::Host for ThreadView {
 
 impl ThreadView {
     /// The menu open over the conversation, if any.
-    pub(super) fn render_menu(&self) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn render_menu(&self) -> Option<impl IntoElement + use<>> {
         let (menu, position, _) = self.menu.as_ref()?;
         Some(
             deferred(

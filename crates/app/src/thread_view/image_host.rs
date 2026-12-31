@@ -106,6 +106,13 @@ impl ThreadView {
         self.attachment_bytes(server_file_key(path).to_string(), result, cx);
     }
 
+    /// The image viewer, if it is open. Where the conversation does not show,
+    /// as under a maximized panel that opened it, the workspace draws it.
+    pub(crate) fn render_viewer(&self) -> Option<impl IntoElement + use<>> {
+        let (viewer, _, _) = self.viewer.as_ref()?;
+        Some(deferred(viewer.clone()).with_priority(viewer::PRIORITY))
+    }
+
     /// Puts the viewer away, and the focus back where it was.
     pub(super) fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, _, restore)) = self.viewer.take() {
