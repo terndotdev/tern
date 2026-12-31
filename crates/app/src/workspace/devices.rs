@@ -50,6 +50,7 @@ impl Workspace {
                 tern_devices_view::device_panel::forget_turned_off(&state.devices, cx);
                 old.device_state = state;
                 old.device_state_loaded = true;
+                self.sync_device_setup(from, cx);
                 self.device_sessions_changed(from, cx);
                 if active {
                     self.follow_devices(cx);
@@ -289,7 +290,7 @@ impl Workspace {
         }
     }
 
-    /// Tells the list and the setup what the server has now.
+    /// Tells the list what the server on screen has now.
     pub(super) fn sync_devices(&mut self, cx: &mut Context<Self>) {
         let backend = self.backend().cloned();
         let state = self.loaded_device_state().cloned();
@@ -297,26 +298,42 @@ impl Workspace {
         if let Some(list) = self.device_list() {
             list.update(cx, |list, cx| list.set(backend, state.as_ref(), thread, cx));
         }
-        if let (Some(setup), Some(state)) = (self.device_setup.upgrade(), state) {
+    }
+
+    /// Tells the setup what the server at `from` says of its devices, if it is that one's.
+    /// The window may have gone to another server under it.
+    fn sync_device_setup(&self, from: &ServerKey, cx: &mut Context<Self>) {
+        let (Some((of, setup)), Some(server)) = (&self.device_setup, self.servers().get(from))
+        else {
+            return;
+        };
+        if let (Some(setup), Some(run)) = (setup.upgrade(), self.runs.of(server))
+            && *of == server.id()
+        {
+            let state = run.old.device_state.clone();
             setup.update(cx, |setup, cx| setup.set_state(state, cx));
         }
     }
 
     /// Opens the setup of the active server's devices.
     pub(super) fn open_device_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(backend), Some(state)) =
-            (self.backend().cloned(), self.loaded_device_state().cloned())
-        else {
+        let (Some(server), Some(backend), Some(state)) = (
+            self.servers().active().map(state::Server::id),
+            self.backend().cloned(),
+            self.loaded_device_state().cloned(),
+        ) else {
             return;
         };
         let setup = cx.new(|_| DeviceSetup::new(backend, state));
         setup.update(cx, |setup, cx| setup.probe(cx));
-        cx.subscribe_in(&setup, window, |this, _, _: &SetupDone, window, cx| {
+        cx.subscribe_in(&setup, window, move |this, _, _: &SetupDone, window, cx| {
             window.close_dialog(cx);
-            this.show_devices(cx);
+            if this.servers().active().map(state::Server::id) == Some(server) {
+                this.show_devices(cx);
+            }
         })
         .detach();
-        self.device_setup = setup.downgrade();
+        self.device_setup = Some((server, setup.downgrade()));
         tern_devices_view::device_setup::open_dialog(setup, window, cx);
     }
 
