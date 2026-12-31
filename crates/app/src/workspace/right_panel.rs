@@ -18,6 +18,8 @@ use crate::state::{PanelChange, Slot, StashChange, TabChange};
 
 #[cfg(test)]
 mod close_tab_tests;
+#[cfg(test)]
+mod strip_tests;
 
 impl Workspace {
     /// The file in the tab that shows, if a file shows.
