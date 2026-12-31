@@ -214,6 +214,13 @@ impl<A> Answering<A> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The files kept with the answers to `request`.
+    pub fn attached_to<'a>(&'a self, request: &'a RuntimeRequestId) -> impl Iterator<Item = &'a A> {
+        let kept = self.attached.iter();
+        kept.filter(move |((of, _), _)| of == request)
+            .flat_map(|(_, files)| files)
+    }
+
     /// The files kept with every answer.
     pub fn attached_files(&self) -> impl Iterator<Item = &A> {
         self.attached.values().flatten()
