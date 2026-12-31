@@ -120,7 +120,7 @@ export async function endSession(token: string) {
 			},
 		);
 	} catch {
-		// Signing out in this browser does not depend on the server.
+		// Signing out or pairing anew in this browser does not depend on the server.
 	}
 }
 

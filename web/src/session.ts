@@ -48,6 +48,41 @@ export function forgetSession(token: string | null) {
 	localStorage.removeItem(sessionKey);
 }
 
+/** Has the server end a session it granted but this browser did not keep. */
+function endUnused(token: string) {
+	if (readSession().token !== token) void endSession(token);
+}
+
+/**
+ * Trades `code` for a session and stores it. The server is then asked to end the session it
+ * replaces, which nobody could sign out of any more. Null when `signal` ended the pairing or
+ * another tab changed the stored session meanwhile: that one stays, and the new one is ended.
+ */
+export async function pairAnew(code: string, signal: AbortSignal) {
+	const previous = readSession();
+	if (previous.error) throw new ConnectionError(previous.error);
+	const grant = await pair(code, signal);
+	const stored = JSON.stringify(grant);
+	try {
+		// Another tab may have signed out before its storage event reaches us.
+		if (
+			signal.aborted ||
+			localStorage.getItem(sessionKey) !== previous.stored
+		) {
+			endUnused(grant.token);
+			return null;
+		}
+		localStorage.setItem(sessionKey, stored);
+		allowShellCache();
+	} catch {
+		endUnused(grant.token);
+		throw new ConnectionError("storageUnavailable");
+	}
+	if (previous.token && previous.token !== grant.token)
+		void endSession(previous.token);
+	return { ...grant, stored, error: null };
+}
+
 const signedOut = { stored: null, token: null, canOperate: false, error: null };
 
 export function useSession(linkCode: string | null) {
@@ -151,21 +186,11 @@ export function useSession(linkCode: string | null) {
 		setPairing(true);
 		setStatus("connecting");
 		try {
-			const previous = readSession();
-			if (previous.error) throw new ConnectionError(previous.error);
-			const grant = await pair(code, request.signal);
-			if (request.signal.aborted) return;
-			try {
-				// Another tab may have signed out before its storage event reaches us.
-				if (localStorage.getItem(sessionKey) !== previous.stored) return;
-				localStorage.setItem(sessionKey, JSON.stringify(grant));
-				allowShellCache();
-			} catch {
-				throw new ConnectionError("storageUnavailable");
-			}
+			const paired = await pairAnew(code, request.signal);
+			if (!paired) return;
 			transport.current?.stop();
 			setRows(undefined);
-			setSession({ ...grant, stored: JSON.stringify(grant), error: null });
+			setSession(paired);
 		} catch (error) {
 			if (request.signal.aborted) return;
 			setStatus(error instanceof ConnectionError ? error.issue : "refused");

@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ConnectionError, checkVersion } from "./auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
 import { ReconnectingRpc, RpcConnection } from "./rpc";
@@ -11,6 +11,11 @@ class TestSocket {
 	send = vi.fn();
 	close = vi.fn(() => this.onclose?.());
 }
+
+beforeEach(() => {
+	vi.stubGlobal("window", new EventTarget());
+	vi.stubGlobal("document", new EventTarget());
+});
 
 afterEach(() => {
 	vi.useRealTimers();
