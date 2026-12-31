@@ -51,7 +51,6 @@ use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
 use tern_sidebar::undo::Undos;
-use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
@@ -149,6 +148,7 @@ mod right_panel;
 mod route;
 mod run;
 mod scheduled;
+mod selection;
 pub(crate) mod server_settings;
 mod settings;
 mod side_chat;
@@ -264,15 +264,9 @@ pub struct Workspace {
     door: Door,
     /// What runs for each server it follows.
     runs: Runs,
-    /// A thread of the active server.
-    selected: Option<ThreadId>,
-    /// A child opened from Lineage can be omitted from the shell.
-    opened_subagent_title: Option<SharedString>,
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// With no thread selected, the project a new thread would start in.
-    draft: Option<ProjectId>,
     /// A thread the server started for us that the shell has not listed yet.
     /// It opens once it is listed.
     launched: Option<ThreadId>,
@@ -314,10 +308,6 @@ pub struct Workspace {
     /// The reset credit redeemed from the Usage page last, and what the
     /// server answered, while the page shows.
     usage_reset: Option<tern_usage::limits::ResetStatus>,
-    /// Tells the server the user sees the selected thread.
-    visits: VisitTracker,
-    /// A visit held back by the throttle.
-    _pending_visit: Option<Task<()>>,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -689,10 +679,7 @@ impl Workspace {
             door: Door::new(window, cx),
             node_lock: None,
             runs: Runs::default(),
-            selected: None,
-            opened_subagent_title: None,
             picked: Selection::default(),
-            draft: None,
             launched: None,
             no_project: None,
             notice: None,
@@ -718,8 +705,6 @@ impl Workspace {
             close_tab_press: Default::default(),
             search,
             _search_changes: search_changes,
-            visits: VisitTracker::default(),
-            _pending_visit: None,
             archive: None,
             focus_before_archive: None,
             listing: None,
@@ -915,7 +900,8 @@ impl Workspace {
     ) {
         let this = self;
         let side_pane = view == &this.side_view;
-        if let (ThreadViewEvent::StartThread(_, _, thread, _), Some(project)) = (event, &this.draft)
+        if let (ThreadViewEvent::StartThread(_, _, thread, _), Some(project)) =
+            (event, this.state.draft())
         {
             // What the new thread's panel holds goes with the thread.
             this.panels.start(project.clone(), thread.clone());
@@ -1185,7 +1171,6 @@ impl Workspace {
         self.side_chat_asked = None;
         self.select(None, cx);
         self.picked.clear();
-        self.draft = None;
         self.git.reset();
         self.reset_git();
         self.stashes = stash::ThreadStashes::default();
@@ -1324,57 +1309,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Opens a thread of any server, making its server the active one.
-    pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
-        let ServerThread { server, id } = thread;
-        self.switch_server(server, move |this, cx| this.select(Some(id), cx), cx);
-    }
-
     /// Opens a new thread in a project of any server, making its server the
     /// active one, as upstream starts a thread where its project is.
     pub(super) fn new_thread_on(&mut self, project: ServerProject, cx: &mut Context<Self>) {
         let ServerProject { server, id } = project;
         self.switch_server(server, move |this, cx| this.new_thread(id, cx), cx);
-    }
-
-    fn select(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
-        if thread.is_some() {
-            // A thread picked in the sidebar takes the page's place.
-            self.leave_page();
-        }
-        if self.selected == thread && self.draft.is_none() {
-            return;
-        }
-        self.take(Input::WentElsewhere, cx);
-        self.draft = None;
-        self.selected = thread.clone();
-        self.show_own_panel(cx);
-        self.opened_subagent_title = None;
-        self.subagents_fold = Default::default();
-        self.visits = VisitTracker::default();
-        self._pending_visit = None;
-        let folder = self.thread_folder();
-        self.thread_view.update(cx, |view, cx| {
-            view.open(thread.clone(), cx);
-            view.set_folder(folder, cx);
-        });
-        if let Some(backend) = self.backend() {
-            backend.open_thread(thread);
-        }
-        self.track_visit(cx);
-        self.sync_side_chats(cx);
-        self.leave_thread(cx);
-        self.follow_devices(cx);
-        self.sync_rewind(cx);
-        self.sync_shell_thread(cx);
-        self.sync_pull_request(cx);
-        self.sync_docker(cx);
-        self.sync_project_search(cx);
-        self.sync_files_tabs(cx);
-        self.sync_stashes(cx);
-        self.sync_git();
-        self.sync_panel_terminals();
-        cx.notify();
     }
 
     /// Opens the thread or the workflow run a clicked notification names, on
@@ -1487,38 +1426,6 @@ impl Workspace {
         let before = self.focus_before_settings.take();
         self.give_focus_back(before, window, cx);
         cx.notify();
-    }
-
-    /// Records on the server that the user sees the selected thread, as its
-    /// row changes.
-    fn track_visit(&mut self, cx: &mut Context<Self>) {
-        // A background shell update or a timer behind a page isn't a visit.
-        if !self.state.window_active() || !self.shows_conversation() {
-            return;
-        }
-        let Some(thread) = self.selected_thread().cloned() else {
-            return;
-        };
-        match self.visits.on_row(&thread, std::time::Instant::now()) {
-            Visit::Send { visited_at, opened } => {
-                self._pending_visit = None;
-                let query = if opened {
-                    self.visit_query.take()
-                } else {
-                    None
-                };
-                if let Some(backend) = self.backend() {
-                    backend.dispatch(sidebar_command::visit(thread.id, visited_at, opened, query));
-                }
-            }
-            Visit::Wait(delay) => {
-                self._pending_visit = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(delay).await;
-                    let _ = this.update(cx, |this, cx| this.track_visit(cx));
-                }));
-            }
-            Visit::Nothing => {}
-        }
     }
 
     /// Tells the thread view whether the selected thread's provider can
@@ -1685,11 +1592,7 @@ impl Workspace {
     }
 
     fn selected_thread(&self) -> Option<&ThreadShell> {
-        let selected = self.selected.as_ref()?;
-        self.shell()
-            .threads
-            .iter()
-            .find(|thread| &thread.id == selected)
+        self.state.selected_thread()
     }
 
     fn status_text(&self, cx: &App) -> SharedString {
@@ -1721,7 +1624,7 @@ impl Workspace {
                 .overflow_hidden()
                 .child(render_connect(self, cx));
         }
-        if let Some(project) = self.draft.as_ref().and_then(|draft| {
+        if let Some(project) = self.state.draft().and_then(|draft| {
             self.shell()
                 .projects
                 .iter()
@@ -1732,7 +1635,7 @@ impl Workspace {
                 .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
-        if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
+        if self.selected_thread().is_some() || self.state.unlisted_title().is_some() {
             let step_bar = self.render_step_bar(cx);
             // The pane starts at the window's top, over both bars.
             let above = match step_bar {

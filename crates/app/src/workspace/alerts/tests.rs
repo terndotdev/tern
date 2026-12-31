@@ -282,12 +282,12 @@ fn next_in_scratch(cx: &mut TestAppContext) {
     };
     send([ShellThreadStatus::Running; 2], None, cx);
     workspace.update(cx, |this, _| {
-        assert_eq!(this.selected, Some(ThreadId("a".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("a".into())));
         this.launched = Some(ThreadId("c".into()));
     });
     send([ShellThreadStatus::Completed; 2], Some("c"), cx);
     workspace.read_with(cx, |this, _| {
-        assert_eq!(this.selected, Some(ThreadId("c".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("c".into())));
     });
     assert!(!told("toast-wss://fake.invalid#a", cx));
     assert!(

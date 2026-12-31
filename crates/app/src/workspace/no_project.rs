@@ -129,7 +129,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| this.no_project_answered(made, cx));
         });
         self.no_project = Some(Opening {
-            from: (self.selected.clone(), self.draft.clone()),
+            from: (self.state.selected().cloned(), self.state.draft().cloned()),
             carries,
             project: None,
             _answer: answer,
@@ -163,7 +163,7 @@ impl Workspace {
         let Some(opening) = &self.no_project else {
             return;
         };
-        if opening.from != (self.selected.clone(), self.draft.clone()) {
+        if opening.from != (self.state.selected().cloned(), self.state.draft().cloned()) {
             self.no_project = None;
             return;
         }

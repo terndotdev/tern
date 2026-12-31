@@ -32,7 +32,7 @@ impl Workspace {
     /// one it has open already. A new one starts from the new thread
     /// defaults.
     pub(super) fn open_new_subagent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.selected.clone() else {
+        let Some(parent) = self.state.selected().cloned() else {
             return;
         };
         let opened = self
@@ -50,7 +50,7 @@ impl Workspace {
 
     /// Lets go of what a new subagent's tab picked, once it closed.
     pub(super) fn close_new_subagent_tab(&mut self) {
-        if let Some(parent) = &self.selected {
+        if let Some(parent) = self.state.selected() {
             self.subagent_overrides.remove(parent);
         }
     }

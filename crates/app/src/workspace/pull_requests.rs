@@ -107,7 +107,7 @@ impl Workspace {
     /// The project on screen: the new thread's, the selected thread's, or
     /// else the first.
     pub(super) fn project_here(&self) -> Option<&ProjectShell> {
-        let id = self.draft.clone().or_else(|| {
+        let id = self.state.draft().cloned().or_else(|| {
             self.selected_thread()
                 .map(|thread| thread.project_id.clone())
         });

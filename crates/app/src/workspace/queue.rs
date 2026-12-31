@@ -48,6 +48,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes in what changes nothing on screen, so nothing is drawn again for it.
+    pub(super) fn take_quietly(&mut self, input: Input, cx: &mut Context<Self>) {
+        let After {
+            effects,
+            refused,
+            changed,
+            moved,
+        } = self.apply(input, cx);
+        debug_assert!(effects.is_empty() && refused.is_none() && !changed && moved.is_empty());
+    }
+
     /// Changes the state by `input`, ends the connections it no longer needs, tells
     /// what is new and asks what it calls for. The news comes before all else, as
     /// whether it shows goes by what is on screen until then.
@@ -77,6 +88,11 @@ impl Workspace {
 
     fn ask(&self, request: Request, cx: &mut Context<Self>) {
         match request {
+            Request::Dispatch { server, command } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.dispatch(*command);
+                }
+            }
             Request::CheckProvider {
                 server,
                 instance,
@@ -133,6 +149,8 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            Effect::Moved => self.follow_selection(cx),
+            Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
         }
     }

@@ -4,7 +4,6 @@ use tern_core::Ticket;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::setup::Progress;
 
-use super::super::super::Request;
 use super::*;
 
 impl Window {
@@ -17,7 +16,9 @@ impl Window {
         });
         let mut asked = requests.requests.into_iter().map(|request| match request {
             Request::CheckProvider { server, ticket, .. } => (server, ticket),
-            Request::CheckProviders { .. } | Request::FollowSetup { .. } => {
+            Request::Dispatch { .. }
+            | Request::CheckProviders { .. }
+            | Request::FollowSetup { .. } => {
                 panic!("a card's refresh asks for its own check alone")
             }
         });
@@ -43,7 +44,9 @@ impl Window {
         let requests = self.take(input).requests.into_iter();
         let followed = requests.map(|request| match request {
             Request::FollowSetup { server, instances } => (server, instances),
-            Request::CheckProvider { .. } | Request::CheckProviders { .. } => {
+            Request::Dispatch { .. }
+            | Request::CheckProvider { .. }
+            | Request::CheckProviders { .. } => {
                 panic!("nobody asked for a check")
             }
         });

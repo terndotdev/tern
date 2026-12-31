@@ -274,7 +274,7 @@ fn button_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| {
         assert!(this.servers().is_active(&ServerKey(OTHER.into())));
         assert_eq!(this.shown(), Shown::Thread);
-        assert_eq!(this.selected, Some(ThreadId("step".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("step".into())));
         assert!(this.state.failure().is_none());
     });
     // The user sees what the alert was about, and what comes next there.

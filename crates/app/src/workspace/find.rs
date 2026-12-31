@@ -194,7 +194,7 @@ impl Workspace {
     /// Opens find over the open thread's conversation, and with no thread
     /// open searches the threads instead.
     fn find_in_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_some() && self.draft.is_none() {
+        if self.state.selected().is_some() {
             self.thread_view
                 .update(cx, |view, cx| view.open_find(window, cx));
         } else {

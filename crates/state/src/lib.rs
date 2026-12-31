@@ -18,6 +18,7 @@ mod connected;
 mod failure;
 mod for_window;
 mod on_screen;
+mod place;
 mod server;
 
 use std::time::Instant;
@@ -27,6 +28,7 @@ pub use failure::Failure;
 use for_window::ForWindow;
 use jiff::Timestamp;
 use on_screen::OnScreen;
+use place::{Draft, OnThread, Place};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
@@ -35,9 +37,9 @@ use tern_l10n::Locale;
 use tern_notifications::Ask;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::ids::{CommandId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
-use tern_protocol::shell::ShellStreamItem;
+use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
@@ -53,6 +55,22 @@ pub enum Input {
         siblings: Vec<u64>,
     },
     BrowserClosed(u64),
+    /// The window goes to this thread of the server on screen, or to none.
+    Select(Option<ThreadId>),
+    /// It goes to a thread that the lists may leave out, under this title.
+    SelectUnlisted {
+        thread: ThreadId,
+        title: String,
+    },
+    /// It goes to a new thread in this project of the server on screen.
+    Draft(ProjectId),
+    /// The user sees the thread on screen as it is now: no page covers it and they
+    /// work in the window. For now the window says so, until the pages are in the
+    /// state.
+    Seen {
+        /// What found the thread in the palette, if they opened it there just now.
+        query: Option<String>,
+    },
     /// A command goes to the server on screen, for what the user did there.
     CommandSent(Box<Command>, Origin),
     /// The thread on screen is among those being settled, and gives way to the
@@ -63,7 +81,7 @@ pub enum Input {
         command: CommandId,
         taken: bool,
     },
-    /// The user opened another thread, or a page over it.
+    /// The user opened a page over the thread on screen.
     WentElsewhere,
     /// The window follows the server at `key`, in place of what it followed there.
     ServerFollowed {
@@ -216,6 +234,11 @@ pub struct Open {
 
 /// Something the state asks of a server.
 pub enum Request {
+    /// To do this. Its answer comes over the server's channel.
+    Dispatch {
+        server: ServerId,
+        command: Box<Command>,
+    },
     /// To check one provider instance, and to say so itself once that is done.
     CheckProvider {
         server: ServerId,
@@ -239,6 +262,11 @@ pub enum Request {
 /// Something the window does once.
 #[derive(Debug)]
 pub enum Effect {
+    /// The window is on another thread, or on none. The conversation, the panel and
+    /// all else that shows what is of it follow.
+    Moved,
+    /// A visit that was held back is due, if the user still sees the thread.
+    VisitDue,
     /// The server deleted this thread, so its side chat's tab closes.
     ThreadDeleted(ThreadId),
     /// The server settled the thread on screen, which gives way to the next one.
@@ -260,12 +288,14 @@ pub struct Wakes {
     clock: Instant,
     /// As a thread that waited for its work is told of.
     news: Option<Instant>,
+    /// As the server may hear again that the user saw the thread on screen.
+    visit: Option<Instant>,
 }
 
 impl Wakes {
     pub fn earliest(self) -> Instant {
-        let Self { clock, news } = self;
-        news.map_or(clock, |news| news.min(clock))
+        let Self { clock, news, visit } = self;
+        news.into_iter().chain(visit).fold(clock, Instant::min)
     }
 }
 
@@ -328,6 +358,20 @@ impl State {
             }
             Input::BrowserClosed(tab) => {
                 self.selected_profiles.remove(&tab);
+            }
+            Input::Select(thread) => return self.select(thread),
+            Input::SelectUnlisted { thread, title } => {
+                let out = self.select(Some(thread));
+                if let Some(on) = self.on_screen.place_mut().thread_mut() {
+                    on.call(title);
+                }
+                return out;
+            }
+            Input::Draft(project) => self.on_screen.go(Place::Draft(Draft::new(project))),
+            Input::Seen { query } => {
+                let mut out = Out::nothing();
+                out.requests.extend(self.see(query, now));
+                return out;
             }
             Input::CommandSent(command, origin) => self.on_screen.send(*command, origin),
             Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
@@ -471,10 +515,37 @@ impl State {
                         out.tell(&key, news);
                     }
                 }
+                let on = self.on_screen.place_mut().thread_mut();
+                if on.is_some_and(|on| on.end_wait(now)) {
+                    out.effects.push(Effect::VisitDue);
+                }
                 return out;
             }
         }
         Out::nothing()
+    }
+
+    /// Goes to `thread`, unless the window is there.
+    fn select(&mut self, thread: Option<ThreadId>) -> Out {
+        let mut out = Out::nothing();
+        if !self.on_screen.place().is_at(thread.as_ref()) {
+            let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
+            self.on_screen.go(on.unwrap_or(Place::Nothing));
+            out.effects.push(Effect::Moved);
+        }
+        out
+    }
+
+    /// Tells the server that the user sees the thread on screen, if it lists that
+    /// and there is something new to tell.
+    fn see(&mut self, query: Option<String>, now: Instant) -> Option<Request> {
+        let server = self.servers.active()?;
+        let on = self.on_screen.place_mut().thread_mut()?;
+        let mut rows = server.shell().threads.iter();
+        let row = rows.find(|row| &row.id == on.id())?;
+        let command = Box::new(on.see(row, query, now)?);
+        let server = server.id();
+        Some(Request::Dispatch { server, command })
     }
 
     /// `None` for one the window no longer follows, whose last news came late.
@@ -530,7 +601,35 @@ impl State {
         Wakes {
             clock: self.window.clock().ends(working),
             news: news.min(),
+            visit: self
+                .on_screen
+                .place()
+                .thread()
+                .and_then(OnThread::visit_due),
         }
+    }
+
+    /// The thread on screen, of the server on screen.
+    pub fn selected(&self) -> Option<&ThreadId> {
+        self.on_screen.place().thread().map(OnThread::id)
+    }
+
+    /// Its row, while the server lists it.
+    pub fn selected_thread(&self) -> Option<&ThreadShell> {
+        let selected = self.selected()?;
+        let mut rows = self.servers.active()?.shell().threads.iter();
+        rows.find(|row| &row.id == selected)
+    }
+
+    /// The title of the thread on screen, if it was opened as one that the lists may
+    /// leave out.
+    pub fn unlisted_title(&self) -> Option<&str> {
+        self.on_screen.place().thread()?.unlisted_title()
+    }
+
+    /// The project the new thread on screen would start in.
+    pub fn draft(&self) -> Option<&ProjectId> {
+        self.on_screen.place().draft().map(Draft::project)
     }
 
     /// Whether the server on screen checks its providers for the notice above a
@@ -799,7 +898,9 @@ mod tests {
                 .into_iter()
                 .map(|effect| match effect {
                     Effect::ThreadDeleted(thread) => thread,
-                    Effect::OpenAfter(leaving) => panic!("{leaving:?}"),
+                    other @ (Effect::Moved | Effect::VisitDue | Effect::OpenAfter(_)) => {
+                        panic!("{other:?}")
+                    }
                 })
                 .collect();
             let expected = if taken { vec![id("side")] } else { vec![] };

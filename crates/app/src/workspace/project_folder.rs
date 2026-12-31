@@ -61,7 +61,7 @@ impl Workspace {
         let thread = self.selected_thread();
         let project = thread
             .map(|thread| thread.project_id.clone())
-            .or_else(|| self.draft.clone());
+            .or_else(|| self.state.draft().cloned());
         let server = self.servers().active_key().cloned();
         if let (Some(server), Some(project)) = (server, project) {
             self.change_project_folder(ServerProject::new(server, project), window, cx);

@@ -3,10 +3,12 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
+use super::place::Place;
 use super::{Effect, Failure, Out};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
+    place: Place,
     /// The actions on its threads that it has not answered yet.
     awaited: Awaited,
     /// What failed last. It is here also when it is no server's, as when a file
@@ -19,10 +21,26 @@ pub(super) struct OnScreen {
 impl OnScreen {
     pub(super) fn new() -> Self {
         Self {
+            place: Place::Nothing,
             awaited: Awaited::none(),
             failure: None,
             checks_providers: false,
         }
+    }
+
+    pub(super) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    pub(super) fn place_mut(&mut self) -> &mut Place {
+        &mut self.place
+    }
+
+    /// Goes to `place`, where the user stays: what would have opened after the
+    /// thread they left does not.
+    pub(super) fn go(&mut self, place: Place) {
+        self.stay();
+        self.place = place;
     }
 
     pub(super) fn send(&mut self, command: Command, origin: Origin) {

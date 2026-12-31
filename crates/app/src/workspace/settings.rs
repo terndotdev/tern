@@ -143,7 +143,7 @@ impl Workspace {
     /// shows or starts, if it shows one.
     pub(super) fn settings_target_in(&self, pane: Pane) -> Option<Target> {
         match pane {
-            Pane::Main => match (self.draft.clone(), self.selected.clone()) {
+            Pane::Main => match (self.state.draft().cloned(), self.state.selected().cloned()) {
                 (Some(project), _) => Some(Target::Draft(project)),
                 (None, Some(thread)) => Some(Target::Thread(thread)),
                 (None, None) => None,

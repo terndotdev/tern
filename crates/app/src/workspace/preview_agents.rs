@@ -132,7 +132,7 @@ impl Workspace {
                 .collect();
             let report = ReportInput {
                 active: window.is_window_active(),
-                thread_id: self.selected.clone(),
+                thread_id: self.state.selected().cloned(),
                 tabs,
             };
             (key, report)

@@ -38,7 +38,7 @@ impl Workspace {
         if toggle || modifiers.shift {
             let order: Vec<ThreadId> = self.listing(cx).threads().cloned().collect();
             // The open thread counts only while the sidebar lists it.
-            let open = self.selected.as_ref().filter(|open| order.contains(open));
+            let open = self.state.selected().filter(|open| order.contains(open));
             if toggle {
                 self.picked.toggle(&thread, open);
             } else {
@@ -81,7 +81,7 @@ impl sidebar_menus::Host for Workspace {
     type Server = ServerKey;
 
     fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu {
-        let session = (self.selected.as_ref() == Some(&thread.id))
+        let session = (self.state.selected() == Some(&thread.id))
             .then(|| self.thread_view.read(cx).provider_session_id())
             .flatten();
         ThreadMenu {

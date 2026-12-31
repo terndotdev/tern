@@ -64,7 +64,7 @@ impl Workspace {
     /// project has none until it starts: the No project's holds the folders
     /// of the other threads.
     pub(super) fn draft_root(&self) -> Option<String> {
-        let draft = self.draft.as_ref()?;
+        let draft = self.state.draft()?;
         self.shell()
             .projects
             .iter()
@@ -74,7 +74,7 @@ impl Workspace {
     }
 
     pub(super) fn apply_draft_workspace_default(&mut self) {
-        let Some(draft) = &self.draft else {
+        let Some(draft) = self.state.draft() else {
             return;
         };
         let project = self
@@ -95,7 +95,7 @@ impl Workspace {
     /// Whether the new thread on screen can choose its workspace and branch:
     /// its project is in a repository.
     pub(super) fn draft_offers_git(&self) -> bool {
-        self.draft.is_some() && (self.git.branch_open || self.git.draft.offers_git())
+        self.state.draft().is_some() && (self.git.branch_open || self.git.draft.offers_git())
     }
 
     /// Asks for the branches of the folder the new thread works in.
@@ -164,7 +164,7 @@ impl Workspace {
         if !self.draft_offers_git() {
             return;
         }
-        let Some(project) = self.draft.clone() else {
+        let Some(project) = self.state.draft().cloned() else {
             return;
         };
         let current = self.git.draft.worktree();
@@ -277,7 +277,7 @@ impl Workspace {
     /// branch controls. A started thread's machine, folder and branch are
     /// in the thread panel.
     pub(super) fn render_git_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.draft.as_ref()?;
+        self.state.draft()?;
         self.draft_offers_git()
             .then(|| branch_toolbar::render(self, cx))
     }
@@ -286,7 +286,7 @@ impl Workspace {
 impl branch_toolbar::Host for Workspace {
     fn branch_toolbar(&self, _: &App) -> branch_toolbar::Toolbar<'_> {
         let draft = &self.git.draft;
-        let previous = self.draft.as_ref().and_then(|project| {
+        let previous = self.state.draft().and_then(|project| {
             branches::previous_worktree(self.shell(), project, draft.worktree())
         });
         branch_toolbar::Toolbar {

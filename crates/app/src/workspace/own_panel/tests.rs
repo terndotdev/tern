@@ -113,7 +113,7 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
             select(this, "b", cx);
             arrive(this, "late.rs", cx);
             assert!(this.panel.tabs.is_empty());
-            assert_eq!(this.selected, Some(ThreadId("b".into())));
+            assert_eq!(this.state.selected(), Some(&ThreadId("b".into())));
             select(this, "a", cx);
             assert!(this.panel.tabs.is_active(&file_tab("late.rs")));
         });
@@ -178,7 +178,7 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             // The one on screen goes too, and a file it asked for opens
             // nowhere.
             this.receive(&server, removed(2, "b"), cx);
-            assert_eq!(this.selected, None);
+            assert_eq!(this.state.selected(), None);
             arrive(this, "late.rs", cx);
             assert!(this.panel.tabs.is_empty());
             assert_eq!(this.panels.away().count(), 0);

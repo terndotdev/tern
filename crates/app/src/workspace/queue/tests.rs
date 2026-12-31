@@ -288,7 +288,7 @@ fn both_parts_in_scratch(cx: &mut TestAppContext) {
         // What is left of the title's answer is the window's.
         assert_eq!(this.regenerating[0].taken_at, Some(7));
         // What the settle's answer leads to is the state's.
-        assert_eq!(this.selected, Some(id("b")));
+        assert_eq!(this.state.selected(), Some(&id("b")));
     });
 }
 

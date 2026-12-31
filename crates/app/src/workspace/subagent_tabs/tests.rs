@@ -41,7 +41,7 @@ fn subagent_tab_in_scratch(cx: &mut TestAppContext) {
             this.open_subagent_tab(id("one"), cx);
             this.open_subagent_tab(id("two"), cx);
             // The main view keeps the thread.
-            assert_eq!(this.selected, Some(id("a")));
+            assert_eq!(this.state.selected(), Some(&id("a")));
             assert_eq!(this.panel.tabs.tabs(), [subagent("one"), subagent("two")]);
             assert_eq!(beside(this, cx), Some(id("two")));
 

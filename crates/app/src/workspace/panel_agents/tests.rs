@@ -120,7 +120,7 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
             let opened = open(this, "b", terminal(None, false), window, cx).unwrap();
             let shown = PanelTab::Terminal(opened.terminal_id.unwrap());
             // The user stays where they are.
-            assert_eq!(this.selected, Some(id("a")));
+            assert_eq!(this.state.selected(), Some(&id("a")));
             assert!(this.panel.tabs.is_empty() && !this.panel.tabs.is_shown());
 
             this.select(Some(id("b")), cx);

@@ -99,11 +99,11 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(offer, cx));
     workspace.update(cx, |this, cx| {
         // The new thread on screen stays until the other can take its place.
-        assert_eq!(this.draft, Some(ProjectId("project".into())));
+        assert_eq!(this.state.draft(), Some(&ProjectId("project".into())));
         this.no_project_answered(Ok(no_project()), cx);
-        assert_eq!(this.draft, Some(ProjectId("project".into())));
+        assert_eq!(this.state.draft(), Some(&ProjectId("project".into())));
         list(this, cx);
-        assert_eq!(this.draft, Some(no_project()));
+        assert_eq!(this.state.draft(), Some(&no_project()));
         assert!(this.no_project.is_none());
         let chosen = this.draft_overrides.runtime_mode.as_deref();
         assert_eq!(chosen, Some("approval-required"));
@@ -125,7 +125,7 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
         // The next one needs no answer.
         this.select(Some(ThreadId("a".into())), cx);
         this.new_thread_without_project(false, cx);
-        assert_eq!(this.draft, Some(no_project()));
+        assert_eq!(this.state.draft(), Some(&no_project()));
         assert_eq!(this.draft_overrides, Default::default());
     });
 }
@@ -146,8 +146,8 @@ fn left_meanwhile_in_scratch(cx: &mut TestAppContext) {
         this.select(Some(ThreadId("b".into())), cx);
         this.no_project_answered(Ok(no_project()), cx);
         list(this, cx);
-        assert_eq!(this.selected, Some(ThreadId("b".into())));
-        assert_eq!(this.draft, None);
+        assert_eq!(this.state.selected(), Some(&ThreadId("b".into())));
+        assert_eq!(this.state.draft(), None);
     });
 }
 
@@ -183,7 +183,7 @@ fn empty_server_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         this.no_project_answered(Ok(no_project()), cx);
         list(this, cx);
-        assert_eq!(this.draft, Some(no_project()));
+        assert_eq!(this.state.draft(), Some(&no_project()));
         // Its No project alone does not make it a server with projects.
         this.select(None, cx);
         assert!(this.has_no_projects());

@@ -330,7 +330,7 @@ impl Workspace {
             return;
         };
         let turns = self.thread_view.read(cx).turn_changes();
-        let thread = self.selected.clone();
+        let thread = self.state.selected().cloned();
         panel.update(cx, |panel, cx| panel.set_turns(thread, turns, cx));
     }
 
@@ -505,7 +505,7 @@ impl Workspace {
 
     /// What the screen on view has, which decides what the launcher opens.
     fn launcher_place(&self) -> Place {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none());
+        let thread = self.selected_thread();
         Place {
             thread: thread.is_some(),
             side_chat: thread.is_some_and(|thread| thread.lineage.side_chat == Some(true)),

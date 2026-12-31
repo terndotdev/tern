@@ -27,9 +27,9 @@ impl Workspace {
     fn thread_panel_available(&self) -> bool {
         self.settings.is_none()
             && !self.page_shows()
-            && (self.draft.is_some()
+            && (self.state.draft().is_some()
                 || self.selected_thread().is_some()
-                || self.opened_subagent_title.is_some())
+                || self.state.unlisted_title().is_some())
     }
 
     /// Whether the conversation has room for the pinned card beside it.
@@ -164,11 +164,11 @@ impl Workspace {
             })
             .filter(|name| !name.is_empty());
         let (folder, worktree) = match self.selected_thread() {
-            Some(thread) if self.draft.is_none() => match &thread.worktree_path {
+            Some(thread) if self.state.draft().is_none() => match &thread.worktree_path {
                 Some(path) => (Some(path.clone()), !self.is_without_project(thread)),
                 None => (self.thread_folder(), false),
             },
-            _ if self.draft.is_some() => (self.draft_root(), false),
+            _ if self.state.draft().is_some() => (self.draft_root(), false),
             _ => (
                 self.project_here()
                     .map(|project| project.workspace_root.clone()),
@@ -180,7 +180,7 @@ impl Workspace {
 
     /// The branch, its pull request, the changes and the Git actions.
     fn render_git_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let thread = self.selected_thread()?;
         let checkout = self.checkout_for(thread, true);
         let status = self.git_status().filter(|status| status.is_repo);
         let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
@@ -198,7 +198,7 @@ impl Workspace {
     /// The scheduled tasks whose runs go to the thread, each saying where
     /// it stands. A click opens them in the settings.
     fn render_automations_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let thread = self.selected_thread()?;
         let ScheduledState::Loaded(list) = &self.active_run()?.old.scheduled else {
             return None;
         };
@@ -212,7 +212,7 @@ impl Workspace {
 
     /// The agent's newest task list, in the card's task list section.
     fn render_tasks_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
-        self.draft.is_none().then_some(())?;
+        self.state.draft().is_none().then_some(())?;
         let steps = self.thread_view.read(cx).task_list()?;
         tern_thread_panel_view::tasks::section(steps, cx)
     }

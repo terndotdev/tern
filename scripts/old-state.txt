@@ -3,10 +3,7 @@
 # on a field these structs gain, on a listed one that is gone and on one the base
 # branch does not list, so the list only shrinks.
 
-Workspace.selected
-Workspace.opened_subagent_title
 Workspace.picked
-Workspace.draft
 Workspace.launched
 Workspace.no_project
 Workspace.models
@@ -26,8 +23,6 @@ Workspace.focus_before_workflows
 Workspace.usage
 Workspace.focus_before_usage
 Workspace.usage_reset
-Workspace.visits
-Workspace._pending_visit
 Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.file_focus

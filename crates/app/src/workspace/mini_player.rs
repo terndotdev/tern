@@ -43,7 +43,7 @@ impl Host for Workspace {
     fn thread_key(&self) -> Option<ServerThread> {
         Some(ServerThread::new(
             self.servers().active_key()?.clone(),
-            self.selected.clone()?,
+            self.state.selected().cloned()?,
         ))
     }
 
@@ -208,7 +208,7 @@ impl Workspace {
 
     /// What [`Workspace::float_screen`] would float.
     pub(super) fn floatable(&self, cx: &App) -> Option<Source> {
-        self.selected.as_ref()?;
+        self.state.selected()?;
         let device = self.last_device().map(Source::Device);
         #[cfg(target_os = "macos")]
         let mac_app = self
@@ -309,8 +309,8 @@ impl Workspace {
         server: &ServerKey,
         present: &std::collections::HashSet<ThreadId>,
     ) {
-        let unlisted = self.opened_subagent_title.is_some().then_some(());
-        let unlisted = unlisted.and(self.selected.as_ref());
+        let unlisted = self.state.unlisted_title().is_some().then_some(());
+        let unlisted = unlisted.and(self.state.selected());
         self.floating.players.forget_threads(|thread| {
             &thread.server == server
                 && !present.contains(&thread.id)

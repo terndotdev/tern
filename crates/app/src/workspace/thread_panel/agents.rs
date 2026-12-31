@@ -13,7 +13,7 @@ impl Workspace {
     /// What the Agents section says of `child`, a subagent of the thread on
     /// screen.
     pub(in crate::workspace) fn subagent_summary(&self, child: &ThreadId, cx: &App) -> Summary {
-        let parent = self.selected.as_ref().filter(|_| self.draft.is_none());
+        let parent = self.state.selected();
         agents::summary(
             parent,
             child,
@@ -28,7 +28,7 @@ impl Workspace {
     /// changes by the second.
     pub(in crate::workspace) fn thread_panel_agent_clock(&self, cx: &App) -> bool {
         self.thread_panel_shows()
-            && self.draft.is_none()
+            && self.state.draft().is_none()
             && prefs::get(cx).thread_sections.is_visible(Section::Agents)
             && !prefs::get(cx).thread_sections.is_folded(Section::Agents)
             && self.subagents_fold.is_open(true)
@@ -45,8 +45,7 @@ impl Workspace {
         folded: bool,
         cx: &Context<Self>,
     ) -> Option<(AnyElement, Option<String>)> {
-        self.draft.is_none().then_some(())?;
-        let parent = self.selected.as_ref()?;
+        let parent = self.state.selected()?;
         let records = self.thread_view.read(cx).subagents();
         let providers = self.agent_providers();
         let handoffs = self.selected_thread().map_or_else(Vec::new, |thread| {

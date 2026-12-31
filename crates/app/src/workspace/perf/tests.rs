@@ -55,7 +55,7 @@ fn a_benchmark_opens_a_thread_and_goes_back_without_a_click() {
 fn asked_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let selected = |workspace: &Entity<Workspace>, cx: &VisualTestContext| {
-        workspace.read_with(cx, |this, _| this.selected.clone())
+        workspace.read_with(cx, |this, _| this.state.selected().cloned())
     };
     let thread = Some(ThreadId("b".into()));
     ask(&workspace, "open b", cx);
