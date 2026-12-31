@@ -37,7 +37,8 @@ pub async fn start(dir: &Path) -> TestResult<Server> {
     let local = serve_on_loopback(own.clone()).await?.port();
     let listener = own::remote::bind("127.0.0.1:0").await?;
     let remote = listener.local_addr()?.port();
-    tokio::spawn(own::remote::serve(listener, own.clone()));
+    let started = own.remote.serve(&own, listener).await;
+    started.map_err(|error| format!("serve remote clients: {error:?}"))?;
     // The first request waits until the environment is described.
     let described = async {
         while own.environment().is_none() {

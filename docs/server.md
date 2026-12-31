@@ -127,7 +127,24 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
   - Tickets: 120 at once and 120 more a minute.
   - A limited request gets 429 with `Retry-After`. At most 256 connections without an open socket are served at once, and one that stays silent for 30 seconds is closed.
   - Behind a proxy that adds no address, all clients count as one, so one of them can use up pairing for the others.
+  - They are kept as long as the server runs. Turning the listener off and on forgives nobody.
 - **Revoking** a session closes its sockets and device streams at once, and the addresses of files it got stop working with it ([Paired devices](#paired-devices)).
+
+### Turning the remote listener on and off
+
+The listener starts and stops while the server runs, so remote access needs no restart that would cut the turns agents are in (`crates/server/src/own/remote/listening.rs`, `control.rs`). `--listen-remote` starts it with the server, as before. The server does not remember the choice: without the flag it starts with the listener off. No screen calls these routes yet.
+
+| Route | Scope | Takes | Answers |
+| --- | --- | --- | --- |
+| `GET /api/remote-listener` | `access:read` | | `listening`, and `address` or null |
+| `POST /api/remote-listener/start` | `access:write` | `address`, such as `127.0.0.1:3781`, or port 0 for any that is free | The same, once it listens |
+| `POST /api/remote-listener/stop` | `access:write` | | The same, once it is off |
+
+- **Who may.** A session on the listener for this computer. The remote listener has none of these routes, and a session there never holds the scopes. They are the scopes that letting a device in takes, not `settings:write`, since both decide who may reach the server from outside.
+- **Stopping** closes the listener and every connection that came in through it: requests, answers and files on their way, sockets and device streams, and one that is just being accepted or upgraded. The connection itself is cut, below HTTP (`cut.rs`), so nothing it turned into can outlive the listener. Then the port is free again. Clients on this computer, turns, terminals and workflows go on, also those a remote client started. Paired devices stay paired and connect again once it is on.
+- **Starting** takes a loopback address only. Starting what already listens there changes nothing. While it listens on another address, the call is refused (409, `already_listening`): stop it first.
+- **A start that fails**, on a port something else has (409, `address_in_use`) or an address that is none (400), leaves things as they were. The answer says why in `detail`.
+- **Calls at once** are done one after the other. A client that hangs up in between does not leave one half done.
 
 ### Paired devices
 
