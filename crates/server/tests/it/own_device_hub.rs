@@ -656,6 +656,50 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     Ok(())
 }
 
+#[tokio::test]
+async fn stopping_the_remote_listener_ends_device_streams_and_sockets_that_came_through_it()
+-> TestResult {
+    let mut test = Harness::start().await?;
+    let local = test.origin.clone();
+    let start = async |own: &Arc<Own>| own.remote.start(own, "127.0.0.1:0").await;
+    let started = start(&test.own).await;
+    let remote = started.map_err(|error| format!("start the remote listener: {error:?}"))?;
+    let operator = issue(&test.own, &["orchestration:read", "orchestration:operate"])?;
+    let token = operator.token.as_str();
+    let stream = "/vendor/serve-sim/helper/emulator-5554/stream.mjpeg";
+    let socket = "/api/devices/ws?hostId=pool&device=emulator-5554";
+
+    let mut here = test.websocket(socket, token)?;
+    here.headers_mut().remove(header::ORIGIN);
+    let (mut here, _) = tokio_tungstenite::connect_async(here).await?;
+    test.origin = Url::parse(&format!("http://{remote}"))?;
+    let request = Request::builder()
+        .uri(format!("{}api/device-hub{stream}", test.origin))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(body(""))?;
+    let mut frames = test.client.request(request).await?.into_body();
+    assert!(frames.frame().await.is_some_and(|frame| frame.is_ok()));
+    let (mut outside, _) = tokio_tungstenite::connect_async(test.websocket(socket, token)?).await?;
+
+    tokio::time::timeout(Duration::from_secs(10), test.own.remote.stop()).await?;
+    let ended = async {
+        while let Some(Ok(_)) = frames.frame().await {}
+        while let Some(Ok(_)) = outside.next().await {}
+    };
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .map_err(|_| "a device stream outlived the listener it came through")?;
+    // The one opened on this computer goes on.
+    here.send(Message::text("still here")).await?;
+    let echo = tokio::time::timeout(Duration::from_secs(5), here.next()).await?;
+    assert_eq!(
+        echo.ok_or("the local socket ended")??,
+        Message::text("still here")
+    );
+    test.origin = local;
+    Ok(())
+}
+
 #[derive(Default)]
 struct FakeCommands {
     unexpected: Mutex<Option<String>>,

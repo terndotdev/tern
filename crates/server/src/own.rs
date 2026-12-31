@@ -110,6 +110,8 @@ pub struct Own {
     /// The home new worktrees go under and `~` in the settings names ([`worktrees_home`]).
     home: Option<PathBuf>,
     pub access: Arc<access::Access>,
+    /// The listener for clients on other computers, on or off.
+    pub remote: remote::Remote,
     /// What own mode says about itself, once it listens.
     environment: OnceLock<environment::Environment>,
     pub settings: Arc<Settings>,
@@ -427,6 +429,7 @@ impl Own {
             cwd,
             home,
             access,
+            remote: remote::Remote::default(),
             environment: OnceLock::new(),
             settings,
             db,
@@ -896,6 +899,9 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                         return Ok::<_, Infallible>(
                             devices::route(request, own, Reach::Local).await,
                         );
+                    }
+                    if remote::controls(path) {
+                        return Ok::<_, Infallible>(remote::control(request, own).await);
                     }
                     if path == mcp::PATH {
                         return Ok::<_, Infallible>(mcp::route(request, own).await);

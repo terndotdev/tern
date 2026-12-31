@@ -817,8 +817,11 @@ async fn run_own(
             Err(error) => eprintln!("cannot issue a development session: {error:?}"),
         }
     }
-    if let Some(remote) = remote {
-        tokio::spawn(own::remote::serve(remote, own.clone()));
+    if let Some(remote) = remote
+        && let Err(error) = own.remote.serve(&own, remote).await
+    {
+        // What runs by now is not given up for it: this computer's own clients are served.
+        tracing::error!(?error, "could not serve remote clients");
     }
     let serving = own.clone();
     let code = tokio::select! {

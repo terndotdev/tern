@@ -7,92 +7,49 @@
 //! [`tern_server_auth::remote`].
 //!
 //! It speaks plain HTTP on a loopback address, and whatever listens to the network in front of
-//! it ends TLS on this computer.
+//! it ends TLS on this computer. It starts and stops while the server runs ([`Remote`]).
 
-use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+mod control;
+mod cut;
+mod listening;
+
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 
 use tern_server_auth::remote::limits::{Limited, Limits};
 use tern_server_auth::remote::{Reach, same_origin, source};
 use tern_server_wire::Body;
 
+pub use control::{handles as controls, route as control};
+pub use listening::{Remote, StartError};
+
 use super::{Own, access, assets, devices, http, not_found, now_ms, plain, spawn_boxed};
 
-/// Connections served at once. A socket that opened no longer counts, so this many clients
-/// that have not shown a credential yet can wait on the server, and no more.
-const MAX_CONNECTIONS: usize = 256;
-/// How long a connection may take to send a request's headers, or stay idle between two.
-const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long to wait after a connection could not be accepted, such as with too many files open.
-const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
-
-/// Binds the listener. An address other computers can reach is refused, since a session
-/// would cross the network in plain text.
+/// Binds the listener `--listen-remote` names, and says what is wrong with that when it cannot.
 pub async fn bind(address: &str) -> Result<TcpListener, String> {
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host(address)
-        .await
-        .map_err(|error| format!("cannot listen for remote clients on {address}: {error}"))?
-        .collect();
-    if resolved.is_empty() || !resolved.iter().all(|address| address.ip().is_loopback()) {
-        return Err(format!(
-            "--listen-remote takes an address on this computer, such as 127.0.0.1:3781, not \
-             {address}. Put what ends TLS in front of it (docs/server.md, \"Servers on other \
-             computers\")."
-        ));
-    }
-    TcpListener::bind(resolved.as_slice())
-        .await
-        .map_err(|error| format!("cannot listen for remote clients on {address}: {error}"))
-}
-
-/// Serves remote clients on `listener` until it is dropped.
-pub async fn serve(listener: TcpListener, own: Arc<Own>) {
-    let limits = Arc::new(Limits::default());
-    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    loop {
-        // The semaphore is never closed.
-        let Ok(connection) = connections.clone().acquire_owned().await else {
-            return;
-        };
-        let (stream, peer) = match listener.accept().await {
-            Ok(accepted) => accepted,
-            Err(error) => {
-                tracing::warn!(%error, "could not accept a remote client");
-                tokio::time::sleep(ACCEPT_PAUSE).await;
-                continue;
+    let bound = match listening::resolve(address).await {
+        Ok(addresses) => listening::listen(&addresses).await,
+        Err(error) => Err(error),
+    };
+    bound.map_err(|error| {
+        let why = match error {
+            StartError::NotLoopback => {
+                return format!(
+                    "--listen-remote takes an address on this computer, such as 127.0.0.1:3781, not \
+                     {address}. Put what ends TLS in front of it (docs/server.md, \"Servers on other \
+                     computers\")."
+                );
             }
+            StartError::Invalid(why) | StartError::Taken(why) | StartError::Failed(why) => why,
+            StartError::Elsewhere(address) => format!("the server listens on {address}"),
         };
-        let (own, limits) = (own.clone(), limits.clone());
-        spawn_boxed(Box::pin(async move {
-            let _connection = connection;
-            let service = service_fn(move |request: Request<Incoming>| {
-                let (own, limits) = (own.clone(), limits.clone());
-                async move { Ok::<_, Infallible>(answer(request, own, &limits, peer.ip()).await) }
-            });
-            let served = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT)
-                .serve_connection(TokioIo::new(stream), service)
-                .with_upgrades()
-                .await;
-            if let Err(error) = served
-                && !error.is_incomplete_message()
-            {
-                tracing::debug!(%error, "a remote connection ended with an error");
-            }
-        }));
-    }
+        format!("cannot listen for remote clients on {address}: {why}")
+    })
 }
 
 async fn answer(
