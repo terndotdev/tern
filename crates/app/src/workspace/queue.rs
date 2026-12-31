@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
+use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
 use tern_thread_panel::sections::Section;
 use tern_ui::Sends;
@@ -367,6 +368,22 @@ impl Workspace {
                     backend.cancel_content_search();
                 }
             }
+            Request::ReadArchive { server, ticket } => {
+                let backend = self.runs.backend(server);
+                let answer = backend.map(|backend| {
+                    backend
+                        .call::<_, ArchivedShellSnapshot>(GET_ARCHIVED_SHELL, serde_json::json!({}))
+                });
+                let answer = async move {
+                    let answered = match answer {
+                        Some(answer) => answer.await.ok(),
+                        None => None,
+                    };
+                    let answered = answered.unwrap_or(Err(RpcError::Interrupted));
+                    answered.map_err(|error| error.to_string())
+                };
+                self.run_job(ticket.read(answer, Input::ArchiveRead), cx);
+            }
             Request::WriteFile(request) => self.write_file(request, cx),
             Request::CloseDevice { server, input } => {
                 if let Some(backend) = self.runs.backend(server) {
@@ -493,6 +510,7 @@ impl Workspace {
                 providers,
                 trees,
                 docker,
+                archive,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -530,6 +548,11 @@ impl Workspace {
             }
             if *docker != self.shown.docker {
                 self.show_docker(docker.as_ref(), cx);
+            }
+            if *archive != self.shown.archive
+                && let (Some((_, archive)), Some(page)) = (archive, self.stage.pages.archive())
+            {
+                page.update(cx, |page, cx| page.show(archive.clone(), cx));
             }
             self.shown = shown;
         }

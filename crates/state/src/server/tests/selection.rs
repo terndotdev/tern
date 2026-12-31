@@ -78,6 +78,7 @@ impl Window {
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
+            | Request::ReadArchive { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => panic!("a visit is a command"),

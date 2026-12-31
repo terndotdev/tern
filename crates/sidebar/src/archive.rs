@@ -1,7 +1,7 @@
 //! The archived threads, which the shell stream leaves out.
 
-use tern_protocol::ids::ProjectId;
-use tern_protocol::shell::{ArchivedShellSnapshot, ThreadShell};
+use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell, ThreadShell};
 
 /// The archived threads to list under `project`, most recently archived
 /// first. Subagents and side chats stay out, as in the thread list.
@@ -17,6 +17,50 @@ pub fn threads<'a>(
     // The timestamps are UTC in one fixed-width format, so text order is time order.
     threads.sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
     threads
+}
+
+/// What the archive's page draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownArchive {
+    /// The projects that have something in it, as it was read last. `None` before that.
+    pub projects: Option<Vec<ArchivedProject>>,
+    /// Why the last read failed. What was read before stays.
+    pub error: Option<String>,
+    /// Whether it is being read.
+    pub reads: bool,
+}
+
+/// A project's archived threads, the latest archived first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedProject {
+    pub title: String,
+    pub threads: Vec<ArchivedThread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedThread {
+    pub id: ThreadId,
+    pub title: String,
+}
+
+/// Those of `projects` with threads in `snapshot`, in their order.
+pub fn projects(
+    snapshot: &ArchivedShellSnapshot,
+    projects: &[ProjectShell],
+) -> Vec<ArchivedProject> {
+    let archived = projects.iter().map(|project| ArchivedProject {
+        title: project.title.clone(),
+        threads: threads(snapshot, &project.id)
+            .into_iter()
+            .map(|thread| ArchivedThread {
+                id: thread.id.clone(),
+                title: thread.title.clone(),
+            })
+            .collect(),
+    });
+    archived
+        .filter(|project| !project.threads.is_empty())
+        .collect()
 }
 
 #[cfg(test)]

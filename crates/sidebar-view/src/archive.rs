@@ -1,19 +1,15 @@
 //! The archive: a page in place of the conversation that lists the archived
-//! threads, to restore or delete them. The workspace shows it and puts its
-//! functions in a [`Host`].
-
-use std::rc::Rc;
+//! threads, to restore or delete them. The app gives it what it shows and does
+//! what it asks for ([`Asks`]).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_core::RpcError;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell, ThreadShell};
-use tern_sidebar::archive;
+use tern_sidebar::archive::{ArchivedProject, ArchivedThread, ShownArchive};
+use tern_ui::Sends;
 use tern_ui::look::{self, SkeletonShape::Line, SkeletonShape::Pill};
-use tokio::sync::oneshot;
 
 use crate::text::t;
 
@@ -28,132 +24,120 @@ gpui_kit::actions!(
     ]
 );
 
-/// What reading the archive answers: the archived threads, or why the read
-/// failed. The sender dropped means the connection went away.
-pub type Answer = oneshot::Receiver<Result<ArchivedShellSnapshot, RpcError>>;
+/// To take this thread out of the archive.
+pub struct Restore(pub ThreadId);
 
-/// What the page reads from the app and asks of it: the projects, the
-/// archived threads, restoring or deleting one, and going back.
-pub trait Host {
-    /// The active server's projects, in the order the page groups them.
-    fn projects<'a>(&self, cx: &'a App) -> &'a [ProjectShell];
-    /// Asks the active server for its archived threads, `None` when there
-    /// is no server to ask.
-    fn read(&self, cx: &App) -> Option<Answer>;
-    /// Takes `thread` out of the archive.
-    fn restore(&self, thread: ThreadId, cx: &mut App);
-    /// Asks whether to delete `thread`, titled `title`, and deletes it.
-    fn delete(&self, thread: ThreadId, title: SharedString, window: &mut Window, cx: &mut App);
-    /// Goes back to the view the page replaced.
-    fn close(&self, window: &mut Window, cx: &mut App);
+/// To delete this thread, once the user is sure.
+pub struct Delete {
+    pub thread: ThreadId,
+    pub title: String,
 }
 
-/// The archived threads as last read, or why the read failed.
-#[derive(Default)]
-struct Archived {
-    snapshot: Option<ArchivedShellSnapshot>,
-    error: Option<String>,
+/// To read the archive again.
+pub struct Retry;
+
+/// To go back to the view the page replaced.
+pub struct Close;
+
+/// What the page asks of the app.
+pub struct Asks {
+    restore: Sends<Restore>,
+    delete: Sends<Delete>,
+    retry: Sends<Retry>,
+    close: Sends<Close>,
 }
 
-impl Archived {
-    fn shows_skeleton(&self) -> bool {
-        self.snapshot.is_none() && self.error.is_none()
-    }
-
-    fn finish(&mut self, result: Result<ArchivedShellSnapshot, RpcError>) {
-        match result {
-            Ok(snapshot) => {
-                self.snapshot = Some(snapshot);
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error.to_string()),
+impl Asks {
+    pub fn new(
+        restore: Sends<Restore>,
+        delete: Sends<Delete>,
+        retry: Sends<Retry>,
+        close: Sends<Close>,
+    ) -> Self {
+        Self {
+            restore,
+            delete,
+            retry,
+            close,
         }
     }
 }
 
 /// The archive page, which shows in place of the conversation.
 pub struct ArchivePage {
-    /// What the page reads from the app.
-    app: Rc<dyn Host>,
+    shown: ShownArchive,
+    asks: Asks,
     /// Holds focus on the page, so Esc reaches it.
     focus: FocusHandle,
-    archived: Archived,
-    read: Option<Task<()>>,
 }
 
 impl ArchivePage {
-    /// A page that has yet to read the archive: [`Self::read`] starts it.
-    pub fn new(app: Rc<dyn Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(shown: ShownArchive, asks: Asks, cx: &mut Context<Self>) -> Self {
         Self {
-            app,
+            shown,
+            asks,
             focus: cx.focus_handle(),
-            archived: Archived::default(),
-            read: None,
         }
     }
 
-    /// Reads the archive from `answer`, keeping the last snapshot in place.
-    /// The app passes its own while it is busy, where asking it through
-    /// the [`Host`] would reach into it.
-    pub fn read(&mut self, answer: Option<Answer>, cx: &mut Context<Self>) {
-        let Some(answer) = answer else {
-            self.archived.finish(Err(RpcError::Interrupted));
-            return;
-        };
-        // Closing the page, leaving the server, or requesting a newer
-        // snapshot drops this task before it can apply an old response.
-        self.read = Some(cx.spawn(async move |this, cx| {
-            let result = answer.await.unwrap_or(Err(RpcError::Interrupted));
-            let _ = this.update(cx, |page, cx| {
-                page.archived.finish(result);
-                page.read = None;
-                cx.notify();
-            });
-        }));
+    pub fn show(&mut self, shown: ShownArchive, cx: &mut Context<Self>) {
+        self.shown = shown;
         cx.notify();
     }
 
-    fn archived_row(&self, thread: &ThreadShell, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let (restore_id, menu_id, title) = (
-            thread.id.clone(),
-            thread.id.clone(),
-            SharedString::from(thread.title.clone()),
+    fn render_project(&self, project: &ArchivedProject, cx: &App) -> AnyElement {
+        let ArchivedProject { title, threads } = project;
+        let title = div()
+            .px_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(title.clone());
+        let rows = threads.iter().map(|thread| self.render_row(thread, cx));
+        v_flex()
+            .gap_1()
+            .child(title)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_row(&self, thread: &ArchivedThread, cx: &App) -> AnyElement {
+        let ArchivedThread { id, title } = thread;
+        let (restores, menu_restores, deletes) = (
+            self.asks.restore.clone(),
+            self.asks.restore.clone(),
+            self.asks.delete.clone(),
         );
-        let (restore_app, menu_app) = (self.app.clone(), self.app.clone());
+        let (restored, in_menu) = (id.clone(), thread.clone());
         h_flex()
-            .id(SharedString::from(format!("archived-{}", thread.id)))
-            .debug_selector(|| format!("archived-{}", thread.id))
+            .id(SharedString::from(format!("archived-{id}")))
+            .debug_selector(|| format!("archived-{id}"))
             .gap_2()
             .px_2()
             .py_1()
             .rounded_md()
             .text_sm()
-            .hover(|style| style.bg(theme.accent))
+            .hover(|style| style.bg(cx.theme().accent))
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
             .child(
-                Button::new(SharedString::from(format!("restore-{restore_id}")))
+                Button::new(SharedString::from(format!("restore-{id}")))
                     .ghost()
                     .xsmall()
                     .label(t(cx).restore)
-                    .on_click(move |_, _, cx| restore_app.restore(restore_id.clone(), cx)),
+                    .on_click(move |_, _, cx| restores.send(Restore(restored.clone()), cx)),
             )
             .context_menu(move |menu, _, cx| {
                 let t = t(cx);
-                let (restore, delete) = (
-                    (menu_id.clone(), menu_app.clone()),
-                    (menu_id.clone(), title.clone(), menu_app.clone()),
-                );
+                let (restores, deletes) = (menu_restores.clone(), deletes.clone());
+                let (restored, deleted) = (in_menu.id.clone(), in_menu.clone());
                 menu.item(
                     PopupMenuItem::new(t.restore)
-                        .on_click(move |_, _, cx| restore.1.restore(restore.0.clone(), cx)),
+                        .on_click(move |_, _, cx| restores.send(Restore(restored.clone()), cx)),
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new(t.delete_ellipsis).on_click(move |_, window, cx| {
-                        delete
-                            .2
-                            .delete(delete.0.clone(), delete.1.clone(), window, cx)
+                    PopupMenuItem::new(t.delete_ellipsis).on_click(move |_, _, cx| {
+                        let ArchivedThread { id: thread, title } = deleted.clone();
+                        deletes.send(Delete { thread, title }, cx);
                     }),
                 )
             })
@@ -169,47 +153,31 @@ impl Focusable for ArchivePage {
 
 impl Render for ArchivePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let app = self.app.clone();
-        let groups: Vec<AnyElement> = app
-            .projects(cx)
-            .iter()
-            .filter_map(|project| {
-                let threads = archive::threads(self.archived.snapshot.as_ref()?, &project.id);
-                (!threads.is_empty()).then(|| {
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(project.title.clone()),
-                        )
-                        .children(
-                            threads
-                                .into_iter()
-                                .map(|thread| self.archived_row(thread, cx)),
-                        )
-                        .into_any_element()
-                })
-            })
-            .collect();
+        let ShownArchive {
+            projects,
+            error,
+            reads,
+        } = &self.shown;
         let (theme, t) = (cx.theme(), t(cx));
-        let note = if self.archived.shows_skeleton() {
-            Some(archive_skeleton(t.loading_archive, cx).into_any_element())
-        } else if self.archived.snapshot.is_some() && groups.is_empty() {
-            Some(
-                div()
+        let note = match projects {
+            None if error.is_none() => {
+                Some(archive_skeleton(t.loading_archive, cx).into_any_element())
+            }
+            Some(projects) if projects.is_empty() => {
+                let nothing = div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t.no_archived_threads)
-                    .into_any_element(),
-            )
-        } else {
-            None
+                    .child(t.no_archived_threads);
+                Some(nothing.into_any_element())
+            }
+            None | Some(_) => None,
         };
-        let error = self.archived.error.as_ref().map(|error| {
+        let projects = projects.iter().flatten();
+        let groups: Vec<_> = projects
+            .map(|project| self.render_project(project, cx))
+            .collect();
+        let error = error.as_ref().map(|error| {
+            let retry = self.asks.retry.clone();
             h_flex()
                 .gap_2()
                 .text_sm()
@@ -219,21 +187,15 @@ impl Render for ArchivePage {
                         .ghost()
                         .xsmall()
                         .label(t.retry_archive)
-                        .loading(self.read.is_some())
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            let answer = page.app.read(cx);
-                            page.read(answer, cx)
-                        })),
+                        .loading(*reads)
+                        .on_click(move |_, _, cx| retry.send(Retry, cx)),
                 )
         });
+        let close = self.asks.close.clone();
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|page, _: &CloseArchive, window, cx| {
-                    page.app.clone().close(window, cx)
-                }),
-            )
+            .on_action(move |_: &CloseArchive, _, cx| close.send(Close, cx))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -290,23 +252,4 @@ fn archive_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
                 .child(look::skeleton(Line, cx).w(relative(width)).h_3())
                 .child(look::skeleton(Pill, cx).w_12().h_4().flex_none())
         }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Archived, ArchivedShellSnapshot, RpcError};
-
-    #[test]
-    fn archive_only_shows_a_skeleton_before_the_first_answer() {
-        let mut archived = Archived::default();
-        assert!(archived.shows_skeleton());
-        archived.finish(Err(RpcError::Interrupted));
-        assert!(!archived.shows_skeleton());
-        archived.finish(Ok(ArchivedShellSnapshot::default()));
-        assert!(!archived.shows_skeleton());
-        assert!(archived.snapshot.as_ref().unwrap().threads.is_empty());
-        archived.finish(Err(RpcError::Interrupted));
-        assert!(!archived.shows_skeleton());
-        assert!(archived.snapshot.is_some());
-    }
 }

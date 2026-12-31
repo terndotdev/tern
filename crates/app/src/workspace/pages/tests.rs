@@ -16,7 +16,7 @@ use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use crate::keymap;
-use crate::state::{Layer, ListingKind};
+use crate::state::{Layer, ListingKind, PageChange};
 use crate::workspace::dialogs::delete_dialog;
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::workspace::{Links, Workspace, install_listings, install_usage};
@@ -544,7 +544,7 @@ fn late_archive_in_scratch(cx: &mut TestAppContext) {
     };
     desk.begin(&[Archive]);
     let first = calls().pop().unwrap();
-    desk.act(|this, _, cx| this.read_archive(cx));
+    desk.act(|this, _, cx| this.change_pages(PageChange::ReadArchive, cx));
     let second = calls().pop().unwrap();
     first.answer(Ok(archived("first")));
     draw(desk.cx);

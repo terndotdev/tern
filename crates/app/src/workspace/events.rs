@@ -485,11 +485,6 @@ impl Workspace {
                     page.update(cx, SettingsPage::project_thread_defaults_changed);
                 }
             }
-            // An unarchive or a delete shows here first. The archive
-            // has no stream of its own, so read it again.
-            if changed {
-                self.read_archive(cx);
-            }
             self.prune_picked();
             // Nothing above selects, so the state decided by where the window is.
             debug_assert!(decided_at == Some(self.whereabouts()));

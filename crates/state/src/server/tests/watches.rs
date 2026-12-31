@@ -82,7 +82,8 @@ impl Window {
             | Request::WriteFile(_)
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
-            | Request::StopSearch { .. } => panic!("only streams follow from it"),
+            | Request::StopSearch { .. }
+            | Request::ReadArchive { .. } => panic!("only streams follow from it"),
         });
         let asked = asked.collect();
         assert!(!self.state.watches_lag(), "it is not asked again");

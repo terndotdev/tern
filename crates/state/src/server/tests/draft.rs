@@ -53,7 +53,8 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::CloseDevice { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
-            | Request::StopSearch { .. } => None,
+            | Request::StopSearch { .. }
+            | Request::ReadArchive { .. } => None,
         });
     requests.collect()
 }
