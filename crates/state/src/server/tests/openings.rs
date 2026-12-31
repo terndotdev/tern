@@ -65,6 +65,7 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::AskForSdk { .. }
+        | Effect::LookFor(..)
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue

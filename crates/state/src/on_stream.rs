@@ -41,6 +41,8 @@ impl OnStream {
     /// something that is over.
     pub(super) fn hear(&mut self, facts: Facts) {
         let Facts {
+            // What it lacks is looked for as this changes, by the state.
+            loaded: _,
             working,
             // Read from the facts as it is needed.
             completed: _,

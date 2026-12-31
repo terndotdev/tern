@@ -381,6 +381,7 @@ impl Window {
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
                 | Effect::AskForSdk { .. }
+                | Effect::LookFor(..)
                 | Effect::VisitDue
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
