@@ -357,12 +357,14 @@ fn texts(group: &Group, opacity: f32, found: &mut Vec<Text>) {
     }
 }
 
-/// `svg` with the letters of its text see-through, but not what is drawn
-/// around them.
+/// `svg` with no text in it. Text that is only see-through would not do: a
+/// font with colors of its own, as one of emoji, draws digits all the same.
 fn without_text(svg: &str) -> String {
-    let sheet = "text, tspan { fill-opacity: 0 !important; }\n</style>";
-    let left = svg.replacen("</style>", sheet, 1);
-    assert_ne!(left, svg, "it has a style sheet");
+    let mut parts = svg.split("<text");
+    let mut left = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        left.push_str(part.split_once("</text>").map_or("", |(_, after)| after));
+    }
     left
 }
 
@@ -478,32 +480,33 @@ fn colors(mode: ThemeMode, own: bool, cx: &mut TestAppContext) -> (Palette, SvgR
     })
 }
 
-/// The fonts of the computer the test runs on. Where none has a name that
-/// stands for sans serif or serif, as on CI's Linux, any other does: without
-/// one, no text would be drawn at all.
-fn load_fonts(fonts: &mut Database) {
+/// The fonts of the computer the test runs on, with one that stands for sans
+/// serif, whatever its name, or `None` where there is none with letters.
+fn fonts() -> Option<Database> {
+    let mut fonts = Database::new();
     fonts.load_system_fonts();
-    let query = Query {
-        families: &[Family::SansSerif, Family::Serif],
+    let sans_serif = Query {
+        families: &[Family::SansSerif],
         ..Query::default()
     };
-    if fonts.query(&query).is_some() {
-        return;
+    if fonts.query(&sans_serif).is_none() {
+        let name = fonts
+            .faces()
+            .filter_map(|face| Some(face.families.first()?.0.clone()))
+            .find(|name| !name.contains("Emoji"))?;
+        fonts.set_sans_serif_family(name.as_str());
+        fonts.set_serif_family(name);
     }
-    let any = fonts
-        .faces()
-        .find_map(|face| face.families.first().cloned());
-    let Some((any, _)) = any else {
-        panic!("the computer has a font");
-    };
-    fonts.set_sans_serif_family(any.as_str());
-    fonts.set_serif_family(any);
+    Some(fonts)
 }
 
 fn assert_readable(mode: ThemeMode, own: bool, cx: &mut TestAppContext) {
     let (palette, renderer) = colors(mode, own, cx);
+    // Without a font, nothing says how large a text is. The colors are the same
+    // on every system, so one with a font finds what is wrong with them.
+    let Some(fonts) = fonts() else { return };
     let mut options = usvg::Options::default();
-    load_fonts(options.fontdb_mut());
+    *options.fontdb_mut() = fonts;
     let mut faint = Vec::new();
     for (kind, source) in KINDS {
         let texts = read(source, &palette, &renderer, &options);
