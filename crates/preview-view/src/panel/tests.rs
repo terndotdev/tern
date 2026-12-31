@@ -37,6 +37,14 @@ fn fixture(
     (panel, calls, cx)
 }
 
+/// How long a test waits for what must come, which only stops one that hangs.
+pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A deadline no agent's action meets. It only stops one that hangs.
+pub(super) fn deadline() -> Instant {
+    Instant::now() + PATIENCE
+}
+
 fn target() -> Target {
     Target::Web("http://localhost:1/".into())
 }
@@ -88,7 +96,7 @@ fn open_and_navigation_report_an_engine_that_is_already_unavailable(cx: &mut Tes
     ] {
         let (panel, calls, cx) = fixture(cx, Some(event));
         panel.update_in(cx, |panel, window, cx| {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = deadline();
             for (address, until) in [(None, Readiness::Load), (Some(target()), Readiness::None)] {
                 let task = panel.agent_navigate(address, until, deadline, window, cx);
                 assert_eq!(
@@ -137,7 +145,7 @@ fn agent_open_waits_for_the_browser_to_start_or_fail(cx: &mut TestAppContext) {
     ] {
         let (panel, calls, cx) = fixture(cx, None);
         let (opened, navigated) = panel.update_in(cx, |panel, window, cx| {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = deadline();
             let opened = panel.agent_navigate(None, Readiness::Load, deadline, window, cx);
             assert!(panel.session.borrow().is_blank());
             let navigated =
@@ -187,7 +195,7 @@ fn agent_open_reports_a_startup_deadline_or_a_closed_tab(cx: &mut TestAppContext
         let (_, receiver) = tokio::sync::mpsc::unbounded_channel();
         let tab = cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx));
         let closed = tab.update(cx, |panel, cx| {
-            let deadline = Instant::now() + Duration::from_secs(1);
+            let deadline = deadline();
             panel.agent_navigate(None, Readiness::Load, deadline, window, cx)
         });
         (tab, closed)
@@ -241,7 +249,7 @@ fn only_the_user_picks_the_files_a_page_asks_for(cx: &mut TestAppContext) {
         // An agent goes on in the tab, and has nothing there to answer.
         assert_eq!(panel.state().dialog, None);
         assert!(!panel.answer_dialog(true, Some("/etc/passwd".into()), cx));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = deadline();
         panel.agent_evaluate("1".into(), false, deadline, cx)
     });
     cx.run_until_parked();
@@ -416,7 +424,7 @@ fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppCont
     let (_guard, answer) = panel.update_in(cx, |panel, window, cx| {
         panel.attach(host, receiver, true, window, cx);
         let guard = panel.agent_use(window, cx);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = deadline();
         (
             guard,
             panel.agent_evaluate("scrollY".to_owned(), false, deadline, cx),
@@ -475,11 +483,7 @@ fn an_appearance_request_only_reaches_a_tab_with_its_own_preference(cx: &mut Tes
     let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
     calls.borrow_mut().clear();
     let change = panel.update_in(cx, |panel, _, cx| {
-        panel.agent_set_color_scheme(
-            ColorScheme::Dark,
-            Instant::now() + Duration::from_secs(1),
-            cx,
-        )
+        panel.agent_set_color_scheme(ColorScheme::Dark, deadline(), cx)
     });
     cx.run_until_parked();
     let result = pin!(change).poll(&mut PollContext::from_waker(Waker::noop()));
@@ -520,11 +524,7 @@ fn resizing_a_background_page_checks_the_document_without_selecting_it(cx: &mut 
     };
     let resize = panel.update_in(cx, |panel, _, cx| {
         calls.borrow_mut().clear();
-        panel.agent_resize(
-            viewport.clone(),
-            Instant::now() + Duration::from_secs(1),
-            cx,
-        )
+        panel.agent_resize(viewport.clone(), deadline(), cx)
     });
     cx.run_until_parked();
     assert_eq!(
@@ -562,9 +562,7 @@ fn a_rejected_resize_or_fill_never_reports_success_even_on_a_blank_tab(cx: &mut 
     };
     for size in [phone.clone(), phone, Viewport::Fill, Viewport::Fill] {
         calls.borrow_mut().clear();
-        let answer = panel.update_in(cx, |panel, _, cx| {
-            panel.agent_resize(size, Instant::now() + Duration::from_secs(1), cx)
-        });
+        let answer = panel.update_in(cx, |panel, _, cx| panel.agent_resize(size, deadline(), cx));
         cx.run_until_parked();
         assert_eq!(
             pin!(answer).poll(&mut PollContext::from_waker(Waker::noop())),

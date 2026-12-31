@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
@@ -11,6 +12,7 @@ use tern_preview::page::{Measured, News};
 use tern_preview::testing::{Calls, FakeWebView, Heard, asks_for_files};
 use tokio::sync::mpsc;
 
+use super::WAITS;
 use crate::frame::{FrameEvent, PageFrame};
 use crate::host::Host;
 
@@ -135,6 +137,18 @@ fn a_click_made_before_the_page_showed_clicks_it_once(cx: &mut TestAppContext) {
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(pressed(&calls).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_page_that_took_too_long_does_not_get_the_press(cx: &mut TestAppContext) {
+    for (waited, gets) in [(WAITS, 2), (WAITS + Duration::from_nanos(1), 0)] {
+        let (view, calls, cx) = loading(cx);
+        cx.simulate_click(point(px(140.), px(150.)), Modifiers::none());
+        cx.executor().advance_clock(waited);
+        run(&view, cx);
+        draw(&view, cx);
+        assert_eq!(pressed(&calls).len(), gets, "after {waited:?}");
+    }
 }
 
 #[gpui_kit::test]

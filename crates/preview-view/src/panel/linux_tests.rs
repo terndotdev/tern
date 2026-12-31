@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::tests::{PATIENCE, deadline};
 use super::*;
 
 #[::core::prelude::v1::test]
@@ -426,7 +427,7 @@ impl PreviewWindow {
             .ok_or("preview closed before idle check")?;
         tokio::select! {
             result = answer => Ok(result.map_err(|error| error.to_string())?? == "null"),
-            () = cx.background_executor().timer(Duration::from_secs(8)) => Err("idle check timed out".into()),
+            () = cx.background_executor().timer(PATIENCE) => Err("idle check timed out".into()),
         }
     }
 
@@ -586,7 +587,7 @@ async fn wait_for<T>(
     expected: &str,
     read: impl Fn(&PreviewPanel) -> Option<T>,
 ) -> Result<T, String> {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = deadline();
     loop {
         if let Some(observed) = window
             .update(cx, |panel, _, _| read(panel))
