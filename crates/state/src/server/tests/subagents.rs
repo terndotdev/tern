@@ -157,3 +157,32 @@ fn a_subagent_that_was_refused_takes_no_tab() {
     window.list_started(home, "one");
     assert_eq!(window.tabs_of("a"), [PanelTab::NewSubagent]);
 }
+
+#[test]
+fn a_subagent_takes_the_tab_it_was_started_from_and_no_other() {
+    let close = |window: &mut Window| {
+        window.tab(TabChange::Close(PanelTab::NewSubagent));
+    };
+    let leave = |window: &mut Window| {
+        window.take(Input::ServerLeft);
+        window.take(Input::ServerShown(key(HOME)));
+        window.take(select("a"));
+    };
+    for goes in [close, leave] {
+        let (mut window, home) = window();
+        window.take(OPEN);
+        window.take(start("one"));
+        goes(&mut window);
+        // The next one is on its way to start in another mode.
+        window.take(OPEN);
+        window.take(set_mode("a", "plan"));
+        window.list_started(home, "one");
+        assert_eq!(window.tabs_of("a"), [PanelTab::NewSubagent]);
+        assert_eq!(window.mode("a"), "plan");
+
+        window.take(start("two"));
+        let child = window.list_started(home, "two");
+        assert_eq!(window.tabs_of("a"), [subagent(child.as_str())]);
+        assert_eq!(window.mode("a"), "default");
+    }
+}

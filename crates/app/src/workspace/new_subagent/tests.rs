@@ -7,6 +7,7 @@ use tern_protocol::command::{
     Command, CreatedBy, started_subagent_message, started_subagent_thread,
 };
 use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 
 use crate::state::{Input, SubagentChange};
 use crate::workspace::test_support::{self, SERVER, open_window};
@@ -57,13 +58,19 @@ fn start(this: &mut Workspace, command: &CommandId, cx: &mut Context<Workspace>)
     this.take(Input::Subagents(start), cx);
 }
 
-/// Lists `child`, a subagent of `parent`, as the shell would.
-fn list(this: &mut Workspace, child: &ThreadId, parent: &str, cx: &mut Context<Workspace>) {
+/// `child` as the shell lists it, a subagent of `parent`.
+fn subagent(child: &ThreadId, parent: &str) -> ThreadShell {
     let mut row = test_support::thread(&child.0);
     row.lineage = serde_json::from_value(
         json!({ "parentThreadId": parent, "relationshipToParent": "subagent" }),
     )
     .unwrap();
+    row
+}
+
+/// Lists `child`, a subagent of `parent`, as the shell would.
+fn list(this: &mut Workspace, child: &ThreadId, parent: &str, cx: &mut Context<Workspace>) {
+    let row = subagent(child, parent);
     this.change_shell(|shell| shell.threads.push(row), cx);
 }
 
@@ -220,6 +227,65 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
                 None
             );
             assert_eq!(this.settings_target_in(Pane::Beside), None);
+        });
+    });
+}
+
+#[test]
+fn a_subagent_takes_the_place_of_the_tab_it_was_started_from_alone() {
+    run("own_tab_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn own_tab_in_scratch(cx: &mut TestAppContext) {
+    type Leave = fn(&mut Workspace, &mut Context<Workspace>);
+    let leaves: [(&str, Leave); 2] = [
+        ("closed", |this, cx| {
+            this.close_panel_tab(&PanelTab::NewSubagent, cx)
+        }),
+        ("another server", |this, cx| {
+            let other = ServerKey("ws://other.invalid".into());
+            this.add_server(&other, Backend::unconnected(), Default::default(), cx);
+            this.switch_to(&other, cx);
+            this.switch_to(&ServerKey(SERVER.into()), cx);
+            this.select(Some(id("a")), cx);
+        }),
+    ];
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let mut sent = with_models(this, cx);
+            this.select(Some(id("a")), cx);
+            for (name, leave) in leaves {
+                this.open_surface(Surface::Subagent, window, cx);
+                let command = CommandId(name.into());
+                start(this, &command, cx);
+                assert_eq!(sent().len(), 1, "{name}");
+                leave(this, cx);
+                // The next one is about to start, on another model.
+                this.open_surface(Surface::Subagent, window, cx);
+                let models = this.state.models().iter();
+                let other = models.clone().find(|choice| choice.slug == "other-model");
+                let other = other.cloned().unwrap();
+                this.pick_model_choice_in(Pane::Beside, &other, cx);
+                let row = subagent(&started_subagent_thread(&command), "a");
+                let sequence = this.shell().sequence + 1;
+                let listed = ShellStreamItem::ThreadUpdated {
+                    sequence,
+                    location: ThreadLocation::Active,
+                    thread: Box::new(row),
+                };
+                this.receive(&ServerKey(SERVER.into()), Event::Shell(listed), cx);
+                assert_eq!(
+                    this.panel().tabs().tabs(),
+                    [PanelTab::NewSubagent],
+                    "{name}"
+                );
+                let starts_on = this.current_settings(&Target::NewSubagent(id("a")));
+                assert_eq!(starts_on.unwrap().0.0["model"], "other-model", "{name}");
+                this.close_panel_tab(&PanelTab::NewSubagent, cx);
+            }
         });
     });
 }
