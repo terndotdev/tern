@@ -1,9 +1,10 @@
 """Whether GitHub gave a job up because it had no runner for it.
 
 A job out of time and one a person cancelled end as `cancelled` too, so
-scripts/ci-macos-retry.py and scripts/ci-benchmarks-retry.py read what GitHub
-keeps of the job, and the reason it wrote on it, before they start one again. The
-scripts that say what the benchmarks showed read why one has no result the same way.
+scripts/ci-macos-retry.py, scripts/ci-benchmarks-retry.py and
+scripts/release-retry.py read what GitHub keeps of the job, and the reason it wrote
+on it, before they start one again. The scripts that say what the benchmarks showed
+read why one has no result the same way.
 """
 
 import http.client

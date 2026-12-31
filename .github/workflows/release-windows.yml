@@ -15,30 +15,34 @@ on:
         description: Hand off tested Windows assets from a release tag
         type: boolean
         default: false
+    # From the one try that got a runner. A try hands its files over last, so there is an
+    # ID only once everything before it passed.
     outputs:
       handoff-id:
         description: Tested package artifact ID, empty for a manual run
-        value: ${{ jobs.build.outputs.handoff-id }}
+        value: ${{ jobs.try-1.outputs.handoff-id || jobs.try-2.outputs.handoff-id || jobs.try-3.outputs.handoff-id }}
       installer-sha256:
         description: SHA-256 of the tested Windows installer
-        value: ${{ jobs.build.outputs.installer-sha256 }}
+        value: ${{ jobs.try-1.outputs.installer-sha256 || jobs.try-2.outputs.installer-sha256 || jobs.try-3.outputs.installer-sha256 }}
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 120
-    env:
+  # Every try is this job: the others take each part of it from here.
+  try-1:
+    name: try 1 on Windows
+    runs-on: &image windows-latest
+    timeout-minutes: &limit 120
+    env: &env
       CARGO_BUILD_JOBS: 2
-    outputs:
+    outputs: &outputs
       handoff-id: ${{ steps.handoff.outputs.artifact-id }}
       installer-sha256: ${{ steps.hash.outputs.installer }}
-    defaults:
+    defaults: &defaults
       run:
         shell: bash
-    steps:
+    steps: &steps
       - run: git config --global core.autocrlf false
       - name: Validate release inputs
         env:
@@ -130,3 +134,85 @@ jobs:
             ${{ runner.temp }}/windows-installer/install-windows.ps1
           if-no-files-found: error
           retention-days: 3
+
+  # GitHub is at times short of runners, macOS's most of all, and cancels a job it has
+  # had none for after about 15 minutes. That try starts again in the same run, three in
+  # all (docs/ci.md, "Release workflow"). One that got its runner never does, however it
+  # ends. `needs` has called a job without a runner abandoned, which GitHub's
+  # documentation does not name, so the script looks at every end but a plain one and
+  # reads why from the run. That is all this job's token allows, and it builds nothing.
+  why-1:
+    name: Why try 1 on Windows has no result
+    needs: try-1
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-1.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &read-the-run
+      actions: read
+      checks: read
+      contents: read
+    outputs: &again
+      again: ${{ steps.why.outputs.again }}
+    env:
+      STAGE: build
+      SYSTEM: Windows
+      TRY: 1
+    steps: &why
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start it again if GitHub had no runner for it
+        id: why
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release-retry.py
+
+  try-2:
+    name: try 2 on Windows
+    needs: why-1
+    if: ${{ !cancelled() && needs.why-1.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    env: *env
+    outputs: *outputs
+    defaults: *defaults
+    steps: *steps
+
+  why-2:
+    name: Why try 2 on Windows has no result
+    needs: try-2
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-2.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    outputs: *again
+    env:
+      STAGE: build
+      SYSTEM: Windows
+      TRY: 2
+    steps: *why
+
+  try-3:
+    name: try 3 on Windows
+    needs: why-2
+    if: ${{ !cancelled() && needs.why-2.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    env: *env
+    outputs: *outputs
+    defaults: *defaults
+    steps: *steps
+
+  # It says so when GitHub had no runner for this one either.
+  why-3:
+    name: Why try 3 on Windows has no result
+    needs: try-3
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-3.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    env:
+      STAGE: build
+      SYSTEM: Windows
+      TRY: 3
+    steps: *why

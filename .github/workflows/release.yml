@@ -162,6 +162,12 @@ jobs:
   build-macos:
     needs: validate
     uses: ./.github/workflows/release-macos.yml
+    # The most a job in there may ask for: what says why a try has no result reads the
+    # run. The ones that build get `contents: read` alone.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
@@ -171,13 +177,19 @@ jobs:
   # build hands it the tested archive by ID and digest.
   release-macos:
     needs: [validate, build-macos]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'macos')
-    runs-on: macos-latest
-    timeout-minutes: 90
+    # The ID says that a try built the app and passed its tests. `build-macos`'s result
+    # may not, since an earlier try that got no runner counts in it.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      contains(fromJSON(needs.validate.outputs.platforms), 'macos') &&
+      needs.build-macos.outputs.handoff-id != ''
+    runs-on: &macos-image macos-latest
+    timeout-minutes: &macos-limit 90
     environment: release
-    outputs:
+    outputs: &macos-signed
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    steps:
+    steps: &sign-macos
       - name: Validate release inputs
         env:
           SOURCE_SHA: ${{ needs.validate.outputs.ref }}
@@ -257,9 +269,87 @@ jobs:
           fi
           rm -rf -- "$RUNNER_TEMP/macos-handoff" "$RUNNER_TEMP/macos-signing" "$RUNNER_TEMP/macos-release"
 
+  # Signing needs a macOS runner as well, so it gets the same tries as a build
+  # (release-macos.yml), each with an approval of its own. The other two systems are
+  # signed on the image that `publish` and these jobs run on too.
+  release-macos-why-1:
+    name: Why release-macos has no result
+    needs: release-macos
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.release-macos.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &read-the-run
+      actions: read
+      checks: read
+      contents: read
+    outputs: &again
+      again: ${{ steps.why.outputs.again }}
+    env:
+      STAGE: sign
+      SYSTEM: macOS
+      TRY: 1
+    steps: &why
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start it again if GitHub had no runner for it
+        id: why
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release-retry.py
+
+  release-macos-try-2:
+    needs: [validate, build-macos, release-macos-why-1]
+    if: ${{ !cancelled() && needs.release-macos-why-1.outputs.again == 'true' }}
+    runs-on: *macos-image
+    timeout-minutes: *macos-limit
+    environment: release
+    outputs: *macos-signed
+    steps: *sign-macos
+
+  release-macos-why-2:
+    name: Why release-macos-try-2 has no result
+    needs: release-macos-try-2
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.release-macos-try-2.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    outputs: *again
+    env:
+      STAGE: sign
+      SYSTEM: macOS
+      TRY: 2
+    steps: *why
+
+  release-macos-try-3:
+    needs: [validate, build-macos, release-macos-why-2]
+    if: ${{ !cancelled() && needs.release-macos-why-2.outputs.again == 'true' }}
+    runs-on: *macos-image
+    timeout-minutes: *macos-limit
+    environment: release
+    outputs: *macos-signed
+    steps: *sign-macos
+
+  release-macos-why-3:
+    name: Why release-macos-try-3 has no result
+    needs: release-macos-try-3
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.release-macos-try-3.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    env:
+      STAGE: sign
+      SYSTEM: macOS
+      TRY: 3
+    steps: *why
+
   build-linux:
     needs: validate
     uses: ./.github/workflows/release-linux.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
@@ -267,7 +357,11 @@ jobs:
 
   release-linux:
     needs: [validate, build-linux]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'linux')
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      contains(fromJSON(needs.validate.outputs.platforms), 'linux') &&
+      needs.build-linux.outputs.handoff-id != ''
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -349,6 +443,10 @@ jobs:
     needs: validate
     if: github.event_name == 'workflow_dispatch' || contains(fromJSON(needs.validate.outputs.platforms), 'windows')
     uses: ./.github/workflows/release-windows.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ needs.validate.outputs.ref }}
       version: ${{ needs.validate.outputs.version }}
@@ -356,7 +454,11 @@ jobs:
 
   release-windows:
     needs: [validate, build-windows]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'windows')
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      contains(fromJSON(needs.validate.outputs.platforms), 'windows') &&
+      needs.build-windows.outputs.handoff-id != ''
     environment: release
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -434,13 +536,16 @@ jobs:
   # Needs every release-<id> job. It reads which platforms ship, and their
   # files, from validate's outputs, which come from the platform table.
   publish:
-    needs: [validate, release-macos, release-linux, release-windows]
-    # A disabled platform can skip signing. Every enabled signer must succeed.
+    needs: [validate, release-macos, release-macos-try-2, release-macos-try-3, release-linux, release-windows]
+    # A disabled platform can skip signing. Every enabled signer must succeed. Not
+    # `!failure()`, which may count a try that got no runner although a later one
+    # succeeded.
     if: >-
-      !cancelled() && !failure() && needs.validate.result == 'success' &&
+      !cancelled() && needs.validate.result == 'success' &&
       github.event_name == 'push' && github.ref_type == 'tag' &&
       needs.validate.outputs.platforms != '[]' &&
-      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success') &&
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success' ||
+      needs.release-macos-try-2.result == 'success' || needs.release-macos-try-3.result == 'success') &&
       (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || needs.release-linux.result == 'success') &&
       (!contains(fromJSON(needs.validate.outputs.platforms), 'windows') || needs.release-windows.result == 'success')
     runs-on: ubuntu-24.04
@@ -462,9 +567,11 @@ jobs:
           jobs = json.loads(os.environ["JOB_RESULTS"])
           ids = []
           for platform in json.loads(os.environ["RELEASE_PLATFORMS"]):
-              job = jobs.get(f"release-{platform}", {})
-              artifact_id = job.get("outputs", {}).get("artifact-id", "")
-              if job.get("result") != "success" or not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+              # The try that succeeded: the ones before it got no runner.
+              signed = [job for name, job in jobs.items() if job.get("result") == "success"
+                        and re.fullmatch(rf"release-{platform}(-try-[23])?", name)]
+              artifact_id = signed[0].get("outputs", {}).get("artifact-id", "") if len(signed) == 1 else ""
+              if not re.fullmatch(r"[1-9][0-9]*", artifact_id):
                   raise ValueError(f"No tested {platform} artifact ID for this run")
               ids.append(artifact_id)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:

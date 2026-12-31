@@ -1,7 +1,7 @@
 name: "Release: macOS"
 
 # The macOS producer of the release contract (docs/release.md, "Platform
-# contract"). `build` builds tern.app as scripts/bundle-macos.sh ships it, in
+# contract"). Each try builds tern.app as scripts/bundle-macos.sh ships it, in
 # release and with the hardened runtime, and tests it: its bundled tern-server
 # and Claude adapter start and answer, and only then is it packed into
 # tern-macos-arm64.dmg and tern-macos-arm64.zip and the mounted image and the
@@ -25,13 +25,15 @@ on:
         description: Hand off the tested app from a release tag
         type: boolean
         default: false
+    # From the one try that got a runner. A try hands its files over last, so there is an
+    # ID only once everything before it passed.
     outputs:
       handoff-id:
         description: Tested app artifact ID on a release tag
-        value: ${{ jobs.build.outputs.handoff-id }}
+        value: ${{ jobs.try-1.outputs.handoff-id || jobs.try-2.outputs.handoff-id || jobs.try-3.outputs.handoff-id }}
       app-sha256:
         description: SHA-256 of the tested app archive
-        value: ${{ jobs.build.outputs.app-sha256 }}
+        value: ${{ jobs.try-1.outputs.app-sha256 || jobs.try-2.outputs.app-sha256 || jobs.try-3.outputs.app-sha256 }}
 
 permissions:
   contents: read
@@ -40,14 +42,15 @@ jobs:
   # The contract's build and test stages in one job, since the test needs the
   # app the build left on this runner and macOS runners are scarce. It builds
   # cleanly on each release run so it does not evict CI's caches, and it holds
-  # no secrets.
-  build:
-    runs-on: macos-latest
-    timeout-minutes: 120
-    outputs:
+  # no secrets. Every try is this job: the others take each part of it from here.
+  try-1:
+    name: try 1 on macOS
+    runs-on: &image macos-latest
+    timeout-minutes: &limit 120
+    outputs: &outputs
       handoff-id: ${{ steps.handoff.outputs.artifact-id }}
       app-sha256: ${{ steps.pack.outputs.sha256 }}
-    steps:
+    steps: &steps
       - name: Validate release inputs
         env:
           SOURCE_SHA: ${{ inputs.ref }}
@@ -159,3 +162,81 @@ jobs:
           path: ${{ runner.temp }}/macos-handoff/tern.app.zip
           if-no-files-found: error
           retention-days: 1
+
+  # GitHub is at times short of runners, macOS's most of all, and cancels a job it has
+  # had none for after about 15 minutes. That try starts again in the same run, three in
+  # all (docs/ci.md, "Release workflow"). One that got its runner never does, however it
+  # ends. `needs` has called a job without a runner abandoned, which GitHub's
+  # documentation does not name, so the script looks at every end but a plain one and
+  # reads why from the run. That is all this job's token allows, and it builds nothing.
+  why-1:
+    name: Why try 1 on macOS has no result
+    needs: try-1
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-1.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &read-the-run
+      actions: read
+      checks: read
+      contents: read
+    outputs: &again
+      again: ${{ steps.why.outputs.again }}
+    env:
+      STAGE: build
+      SYSTEM: macOS
+      TRY: 1
+    steps: &why
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start it again if GitHub had no runner for it
+        id: why
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release-retry.py
+
+  try-2:
+    name: try 2 on macOS
+    needs: why-1
+    if: ${{ !cancelled() && needs.why-1.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    outputs: *outputs
+    steps: *steps
+
+  why-2:
+    name: Why try 2 on macOS has no result
+    needs: try-2
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-2.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    outputs: *again
+    env:
+      STAGE: build
+      SYSTEM: macOS
+      TRY: 2
+    steps: *why
+
+  try-3:
+    name: try 3 on macOS
+    needs: why-2
+    if: ${{ !cancelled() && needs.why-2.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    outputs: *outputs
+    steps: *steps
+
+  # It says so when GitHub had no runner for this one either.
+  why-3:
+    name: Why try 3 on macOS has no result
+    needs: try-3
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-3.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    env:
+      STAGE: build
+      SYSTEM: macOS
+      TRY: 3
+    steps: *why

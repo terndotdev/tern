@@ -195,12 +195,13 @@ RULES = [
     # common-lint runs the check's own tests.
     (("scripts/bundle-windows.sh", "scripts/smoke-windows.py"), (LINT,)),
     # The release contract: common-lint runs test_release_workflow.py on the
-    # platform table, the signing scripts and the version bump the Release: Cut
-    # workflow runs.
+    # platform table, the signing scripts, the version bump the Release: Cut
+    # workflow runs and what starts a try of a release again.
     (
         (
             ".github/release-platforms.json",
             "scripts/bump-version.sh",
+            "scripts/release-retry.py",
             "scripts/sign-macos-release.sh",
             "scripts/sign-release-checksums.sh",
         ),
