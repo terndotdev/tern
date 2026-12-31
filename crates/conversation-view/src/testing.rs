@@ -52,6 +52,7 @@ fn step(id: &str, label: &str, action: Action, detail: Option<StepDetail>) -> St
         sign_in: None,
         mute: None,
         usage_limit: None,
+        folder_missing: false,
         retry: None,
     }
 }

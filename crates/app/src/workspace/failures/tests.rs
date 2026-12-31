@@ -127,7 +127,7 @@ fn refuse_message(
     let from = this.servers.active_key().unwrap().clone();
     this.receive(
         &from,
-        Event::SendFailed(message, id(thread), REFUSED.into()),
+        Event::SendFailed(message, id(thread), REFUSED.to_owned().into()),
         cx,
     );
 }
@@ -582,7 +582,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
 
             // Nor does what the conversation says of its own server go.
             refuse(this, Some("theirs"), Attempt::Action, cx);
-            let refused = Event::SendFailed(message, id("a"), REFUSED.into());
+            let refused = Event::SendFailed(message, id("a"), REFUSED.to_owned().into());
             this.receive(&server(SERVER), refused, cx);
             let expected = Said {
                 conversation: Some(words(Attempt::Action, cx)),

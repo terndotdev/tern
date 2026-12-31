@@ -12,7 +12,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{
     AttachEvent, AttachInput, ClearInput, CloseInput, MAX_HISTORY_BYTES, MetadataEvent,
     ResizeInput, SUBSCRIBE_TERMINAL_METADATA, TERMINAL_ATTACH, TERMINAL_CLEAR, TERMINAL_CLOSE,
-    TERMINAL_RESIZE, TERMINAL_WRITE, WRITE_MAX_LENGTH, WriteInput,
+    TERMINAL_FOLDER_MISSING, TERMINAL_RESIZE, TERMINAL_WRITE, WRITE_MAX_LENGTH, WriteInput,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -27,6 +27,15 @@ use crate::batch::OutputBatch;
 pub enum TerminalEvent {
     /// A change to the server's list of terminals.
     Metadata(MetadataEvent),
+    /// A terminal could not start because `folder` is not there. Nothing more
+    /// comes of its stream.
+    FolderMissing {
+        thread: ThreadId,
+        terminal: String,
+        folder: String,
+        /// What the server says.
+        message: String,
+    },
     /// An item of a followed terminal's stream, its output gathered into a
     /// batch a frame.
     Attach {
@@ -56,6 +65,16 @@ pub fn follow(backend: &Backend, events: Sink<TerminalEvent>) {
 pub fn attach(backend: &Backend, input: AttachInput) {
     backend.with_connection(move |terminals: &mut Terminals, connection| {
         terminals.attach(connection, input);
+    });
+}
+
+/// Lets go of a terminal that could not start, so that it can be attached
+/// again, such as in another folder.
+pub fn let_go(backend: &Backend, thread: ThreadId, terminal: String) {
+    backend.with_connection(move |terminals: &mut Terminals, _| {
+        let key = (thread, terminal);
+        terminals.attached.remove(&key);
+        terminals.streams.remove(&key);
     });
 }
 
@@ -151,12 +170,7 @@ impl Terminals {
         let stream = match connection.subscribe_paced::<AttachEvent>(TERMINAL_ATTACH, &input) {
             Ok(stream) => stream,
             Err(error) => {
-                let _ = events.send(terminal_event(
-                    &key,
-                    AttachEvent::Error {
-                        message: error.to_string(),
-                    },
-                ));
+                let _ = events.send(failed(&key, error));
                 return;
             }
         };
@@ -211,6 +225,23 @@ impl Terminals {
     }
 }
 
+/// How a terminal's stream ended, for the UI.
+fn failed(key: &Key, error: RpcError) -> TerminalEvent {
+    let message = error.to_string();
+    if let RpcError::Failed(error) = &error
+        && error["_tag"] == TERMINAL_FOLDER_MISSING
+        && let Some(folder) = error["cwd"].as_str()
+    {
+        return TerminalEvent::FolderMissing {
+            thread: key.0.clone(),
+            terminal: key.1.clone(),
+            folder: folder.to_owned(),
+            message,
+        };
+    }
+    terminal_event(key, AttachEvent::Error { message })
+}
+
 fn terminal_event(key: &Key, event: AttachEvent) -> TerminalEvent {
     TerminalEvent::Attach {
         thread: key.0.clone(),
@@ -251,6 +282,7 @@ async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Sink<T
         tokio::select! {
             () = taken => in_flight = None,
             item = stream.next(), if !waiting => {
+                let mut failure = None;
                 let event = match item {
                     Some(Ok(AttachEvent::Output { data })) => {
                         if let Some(data) = batch.push(&data, Instant::now()) {
@@ -268,7 +300,10 @@ async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Sink<T
                     }
                     // The connection went down; the next one follows the terminal again.
                     Some(Err(RpcError::Closed(_))) | None => None,
-                    Some(Err(error)) => Some(AttachEvent::Error { message: error.to_string() }),
+                    Some(Err(error)) => {
+                        failure = Some(failed(&key, error));
+                        None
+                    }
                 };
                 // What came before goes first, so the screen sees them in order.
                 if let Some(data) = batch.take() {
@@ -276,6 +311,9 @@ async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Sink<T
                         Some(read) => in_flight = Some(read),
                         None => return,
                     }
+                }
+                if let Some(failure) = failure {
+                    let _ = events.send(failure);
                 }
                 let Some(event) = event else { return };
                 let last = matches!(event, AttachEvent::Error { .. } | AttachEvent::Closed);
@@ -397,5 +435,23 @@ struct AbortOnDrop(tokio::task::JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_without_its_folder_is_told_from_other_failures() {
+        let key = (ThreadId("a".into()), "t".to_owned());
+        let refused = |tag: &str| {
+            let error = serde_json::json!({ "_tag": tag, "cwd": "/w", "message": "No folder." });
+            failed(&key, RpcError::Failed(error))
+        };
+        let missing = refused("TerminalCwdNotFoundError");
+        assert!(matches!(missing, TerminalEvent::FolderMissing { folder, .. } if folder == "/w"));
+        let other = refused("TerminalCwdStatError");
+        assert!(matches!(other, TerminalEvent::Attach { .. }));
     }
 }

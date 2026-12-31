@@ -6,12 +6,14 @@
 use std::collections::BTreeMap;
 
 use tern_protocol::command::{
-    Command, CreatedBy, CreationSource, DispatchMode, Notification, NotificationOutcome,
-    NotificationSource, UserInputAnswer,
+    Command, CreatedBy, CreationSource, DispatchMode, LAUNCH_FOLDER_MISSING, Notification,
+    NotificationOutcome, NotificationSource, UserInputAnswer,
 };
-use tern_protocol::ids::{CommandId, MessageId, RunId, RuntimeRequestId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use tern_protocol::thread::ApprovalDecision;
 use uuid::Uuid;
+
+use crate::RpcError;
 
 /// What a request that failed was meant to do, which says how its failure
 /// shows.
@@ -42,6 +44,39 @@ impl Attempt {
             | Command::ThreadMetadataUpdate { .. }
             | Command::QueuedRunEdit { .. } => Self::Change,
             _ => Self::Action,
+        }
+    }
+}
+
+/// Why a message was not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSent {
+    pub reason: String,
+    /// The project of the thread it was to start, when that needs the
+    /// project's folder and the folder is not there.
+    pub folder_missing: Option<ProjectId>,
+}
+
+impl From<String> for NotSent {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            folder_missing: None,
+        }
+    }
+}
+
+impl From<RpcError> for NotSent {
+    fn from(error: RpcError) -> Self {
+        let project = match &error {
+            RpcError::Failed(error) if error["cause"]["name"] == LAUNCH_FOLDER_MISSING => {
+                error["projectId"].as_str()
+            }
+            _ => None,
+        };
+        Self {
+            folder_missing: project.map(|project| ProjectId(project.to_owned())),
+            reason: error.to_string(),
         }
     }
 }
@@ -382,6 +417,19 @@ mod tests {
             }
             other => panic!("expected a message, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_launch_refused_for_a_missing_folder_names_the_project() {
+        let refused = |cause: &str| {
+            NotSent::from(RpcError::Failed(serde_json::json!({
+                "_tag": "OrchestrationV2ThreadLaunchError", "commandId": "c", "projectId": "p",
+                "message": "No folder.", "cause": { "name": cause, "message": "No folder." },
+            })))
+        };
+        let missing = refused("ThreadLaunchFolderMissingError").folder_missing;
+        assert_eq!(missing, Some(ProjectId("p".into())));
+        assert_eq!(refused("ThreadLaunchBaseRefError").folder_missing, None);
     }
 
     #[test]

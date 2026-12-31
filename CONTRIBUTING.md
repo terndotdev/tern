@@ -159,6 +159,7 @@ Split commits into logical steps, refactors first. Each commit builds and passes
   - Every slice of a stack except the last says `Part of #<issue>`; the last says `Closes #<issue>`.
   - Write pull request text in English.
   - For a change to what the UI shows, show light and dark screenshots at full resolution (2x), with a crop at 1:1 of the part that changed, to the user in the chat, put them in the body in a table, and go on once they answer with their review ([Git](docs/git.md#screenshots)).
+  - While the user still asks for changes to how it looks, capture only the screens that changed and show them in the chat first. Do not run the whole `scripts/verify` or push for each round. Once they approve the final screens, run `scripts/verify`, push, update the body and its screenshots, and mark the pull request ready.
   - Never write `@codex` in a title, body or comment other than the `@codex review` comment in the flow below. Anywhere else, it asks for a cloud task instead of a review, and no review starts.
 - **Assignee:** open the pull request with `--assignee @me`. For an agent's pull request, that is the account it runs as.
 

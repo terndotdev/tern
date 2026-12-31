@@ -29,6 +29,7 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::workspace::McpSignIns;
+use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
 use tern_ui::text;
@@ -265,6 +266,9 @@ pub enum ThreadViewEvent {
         ThreadId,
         tern_protocol::ids::MessageId,
     ),
+    /// The project of the thread on screen, to point at the folder it was
+    /// moved to.
+    ChangeProjectFolder,
     /// The new thread on screen, without its project.
     StartWithoutProject,
     /// Answers to questions, with the files attached to each answer by
@@ -630,7 +634,35 @@ impl ThreadView {
     /// Says above the composer that `attempt` failed, and why.
     pub fn say_failure(&mut self, attempt: Attempt, reason: SharedString, cx: &mut Context<Self>) {
         self.command_error = Some((attempt, reason));
+        // Only the last failure shows.
+        self.conversation.not_started_from = None;
         cx.notify();
+    }
+
+    /// Says above the composer that the new thread did not start because its
+    /// project's folder is not at `folder`.
+    pub fn say_missing_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.conversation.not_started_from = Some(folder.into());
+        self.command_error = None;
+        cx.notify();
+    }
+
+    /// Takes in that the project in the folder `old` is in `new` now.
+    pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let is_old = |folder: Option<&SharedString>| folder.is_some_and(|folder| folder == old);
+        if is_old(self.conversation.not_started_from.as_ref()) {
+            self.conversation.not_started_from = None;
+        }
+        if is_old(self.conversation.folder()) {
+            self.set_folder(Some(new.to_owned()), cx);
+        }
+        cx.notify();
+    }
+
+    /// The folder a new thread did not find, while the composer says so.
+    #[cfg(test)]
+    pub(crate) fn missing_folder(&self) -> Option<&SharedString> {
+        self.conversation.not_started_from.as_ref()
     }
 
     /// What the composer says failed.

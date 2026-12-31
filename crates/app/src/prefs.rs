@@ -34,6 +34,7 @@ use tern_providers::accounts::order::DisplayOrders;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
 use tern_shortcuts_view::keybindings::Overrides;
+use tern_sidebar::groups::key_of_folder;
 use tern_sidebar::{SidebarSettings, width};
 use tern_thread_panel::sections::SectionChoices;
 use tern_ui::text;
@@ -799,6 +800,21 @@ pub fn toggle_group(key: &str, cx: &mut App) {
             prefs.collapsed_groups.insert(key.to_owned());
         }
     });
+}
+
+/// Takes what the sidebar keeps of a project of the server at `origin` by its
+/// folder along to the folder it was moved to, and keeps it for the next
+/// launch: how it and its threads are listed, and whether its group is folded.
+pub fn move_project_folder(origin: &str, from: &str, to: &str, cx: &mut App) {
+    let mut prefs = get(cx);
+    let listed = prefs.sidebar.move_folder(origin, from, to);
+    let folded = prefs.collapsed_groups.remove(&key_of_folder(from));
+    if folded {
+        prefs.collapsed_groups.insert(key_of_folder(to));
+    }
+    if listed || folded {
+        update(cx, |kept| *kept = prefs);
+    }
 }
 
 /// Makes `editor` the one a click opens files in, and keeps it for the next

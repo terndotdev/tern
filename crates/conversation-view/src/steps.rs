@@ -66,6 +66,10 @@ pub trait Host: ImageHost {
     /// The switch to another Claude account on the notice of `run`, which a
     /// usage limit stopped, while it stays stopped. `step` names the notice.
     fn switch_account(step: &SharedString, run: &RunId, cx: &App) -> Option<AnyElement>;
+
+    /// Asks where the folder of the thread's project is now, from the error of
+    /// a run that did not find it.
+    fn change_project_folder(&mut self, cx: &mut Context<Self>);
 }
 
 /// Steps between two messages, under one line or as one step.
@@ -123,6 +127,9 @@ pub struct Step {
     /// For the error of a run a usage limit stopped, the run, whose notice
     /// offers to switch Claude accounts while it stays stopped.
     pub usage_limit: Option<RunId>,
+    /// Whether it is the error of a run that did not find the project's folder,
+    /// which offers to change it.
+    pub folder_missing: bool,
     /// For the latest notice that a server restart cancelled a turn, while
     /// that turn can be continued, the run a retry continues.
     pub retry: Option<StepRetry>,
@@ -610,6 +617,9 @@ fn render_step<V: Host>(
         .when_some(switch_account_action::<V>(step, cx), |this, action| {
             this.child(action)
         })
+        .when_some(change_folder_action(row, step, view, cx), |this, action| {
+            this.child(action)
+        })
         .when_some(step.mute.as_ref(), |this, (server, failure)| {
             this.child(mute_action::<V>(row, server, *failure, cx))
         })
@@ -987,6 +997,39 @@ fn restart_retry_action<V: Host>(
 fn switch_account_action<V: Host>(step: &Step, cx: &App) -> Option<AnyElement> {
     let run = step.usage_limit.as_ref()?;
     V::switch_account(&step.id, run, cx)
+}
+
+/// On the error of a run that did not find the project's folder, while the
+/// project still has that folder: a way to change it.
+fn change_folder_action<V: Host>(
+    row: usize,
+    step: &Step,
+    view: &WeakEntity<V>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let Some(StepDetail::Text(error)) = step.detail.as_ref().filter(|_| step.folder_missing) else {
+        return None;
+    };
+    let folder = view.upgrade()?.read(cx).folder()?;
+    // Only the message names the folder, with a sentence after it.
+    if !error.contains(&format!(": {folder}. ")) {
+        return None;
+    }
+    let view = view.clone();
+    let button = look::row_button(
+        ("change-project-folder", row),
+        Lucide::Folder,
+        t(cx).change_folder,
+    );
+    Some(
+        button
+            .flex_none()
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |view, cx| view.change_project_folder(cx));
+            })
+            .into_any_element(),
+    )
 }
 
 /// The menu of a command step: its command, and its output once known.

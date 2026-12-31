@@ -160,7 +160,6 @@ impl RenderOnce for Banner {
             .shadow_md()
             .child(
                 h_flex()
-                    .items_start()
                     .gap_2()
                     .pl_3()
                     .pr_1p5()
@@ -171,7 +170,6 @@ impl RenderOnce for Banner {
                         Icon::new(self.icon.unwrap_or(icon))
                             .size_3p5()
                             .flex_none()
-                            .mt(px(5.))
                             .text_color(accent),
                     )
                     .child(div().flex_1().min_w_0().py_0p5().child(text))

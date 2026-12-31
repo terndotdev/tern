@@ -254,6 +254,10 @@ impl steps::Host for ThreadView {
         }
         tern_providers_view::switch::switch_control(step, true, cx)
     }
+
+    fn change_project_folder(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ThreadViewEvent::ChangeProjectFolder);
+    }
 }
 
 /// What the answers and plans ask of the thread view.

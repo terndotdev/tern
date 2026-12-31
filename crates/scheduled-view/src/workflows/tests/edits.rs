@@ -69,7 +69,7 @@ fn a_new_title_is_asked_for_with_the_old_one_selected(cx: &mut TestAppContext) {
     let mut shown = on_runs(cx);
     let ask = |shown: &mut Shown| {
         shown.menu(RUN_4);
-        shown.pick("Rename…");
+        shown.pick("Rename");
         assert!(shown.asks());
     };
     // Nothing is sent for the title it has.

@@ -79,9 +79,17 @@ pub struct Footer<S> {
     /// The shortcut that undoes it.
     pub undo_shortcut: Option<String>,
     pub notice: Option<AnyElement>,
-    pub error: Option<String>,
+    pub error: Option<Failure>,
     /// An update to tern, while there is one to get.
     pub update: Option<Update>,
+}
+
+/// Something that failed.
+pub struct Failure {
+    pub says: String,
+    /// Whether it is that a project's folder is not there, which a button
+    /// beside Dismiss changes.
+    pub folder_missing: bool,
 }
 
 /// An update to tern, as the row of the app's pages has it.
@@ -114,6 +122,8 @@ pub trait Host: list::Host {
     fn undo(&mut self, cx: &mut Context<Self>);
     fn dismiss_notice(&mut self, cx: &mut Context<Self>);
     fn dismiss_error(&mut self, cx: &mut Context<Self>);
+    /// Asks where the folder is now that the error says is not there.
+    fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// The footer: news and errors, the servers, and a row of the app's pages,
@@ -176,11 +186,29 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
             )
         })
         .when_some(footer.error, |this, error| {
-            this.child(div().text_color(theme.danger).child(error))
-                .child(
-                    dismiss("dismiss-error")
-                        .on_click(cx.listener(|host, _, _, cx| host.dismiss_error(cx))),
-                )
+            let dismiss = dismiss("dismiss-error")
+                .on_click(cx.listener(|host, _, _, cx| host.dismiss_error(cx)));
+            this.child(div().text_color(theme.danger).child(error.says))
+                .map(|this| match error.folder_missing {
+                    true => this.child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .justify_center()
+                            .child(
+                                Button::new("change-folder")
+                                    .outline()
+                                    .xsmall()
+                                    .label(t.change_folder)
+                                    .disabled(footer.locked)
+                                    .on_click(cx.listener(|host, _, window, cx| {
+                                        host.change_folder(window, cx)
+                                    })),
+                            )
+                            .child(dismiss),
+                    ),
+                    false => this.child(dismiss),
+                })
         });
     // A border of the footer's own is painted over what it holds, and so
     // over the callout, which reaches past it.

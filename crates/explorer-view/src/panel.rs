@@ -60,6 +60,8 @@ pub enum FilesEvent {
     CopyMention(String),
     /// Put a mention of the file at this path in the composer.
     AddToChat(String),
+    /// Point the project at the folder it was moved to.
+    ChangeFolder,
     /// Open the HTML or PDF file at this path from the folder in a browser
     /// tab, as upstream's "Open in browser".
     OpenInBrowser(String),
@@ -95,6 +97,9 @@ pub struct FilesPanel {
     /// The failure the user put away, which stays away until another
     /// comes or they try again.
     error_hidden: Option<String>,
+    /// Whether the folder is a project's and is not there, so the failure
+    /// offers to change it.
+    folder_missing: bool,
     /// Where the tab is, once a file opened in it or the crumbs moved it.
     location: Option<Location>,
     /// Where the crumbs are scrolled to, and how wide their bar was last
@@ -141,6 +146,7 @@ impl FilesPanel {
             mutation: None,
             hovered: false,
             error_hidden: None,
+            folder_missing: false,
             location: None,
             crumbs_scroll: ScrollHandle::new(),
             crumbs_width: px(0.),
@@ -333,6 +339,11 @@ impl FilesPanel {
         if self.mutation.is_some() && self.tree.as_ref().is_some_and(FileTree::ready) {
             self.refresh(cx);
         }
+    }
+
+    /// Says whether the folder is a project's and is not there.
+    pub fn set_folder_missing(&mut self, missing: bool) {
+        self.folder_missing = missing;
     }
 
     /// Takes the server's listing of `folder` in the tree of `root`.
@@ -647,9 +658,22 @@ impl FilesPanel {
             return None;
         }
         let t = t(cx);
+        let text = if self.folder_missing {
+            t.folder_missing.to_owned()
+        } else {
+            (t.retry)(&error)
+        };
+        let change = self.folder_missing.then(|| {
+            Button::new("change-project-folder")
+                .outline()
+                .xsmall()
+                .label(t.change_folder)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(FilesEvent::ChangeFolder)))
+        });
         Some(
             banner::layer().child(
-                Banner::new("files-error", Tone::Danger, (t.retry)(&error))
+                Banner::new("files-error", Tone::Danger, text)
+                    .when_some(change, Banner::action)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.error_hidden = None;
                         this.refresh(cx);

@@ -204,6 +204,7 @@ impl menus::Host for Example {
             title: project.title.clone().into(),
             folder: project.workspace_root.clone().into(),
             local: true,
+            movable: true,
         }
     }
 
@@ -423,6 +424,10 @@ impl footer::Host for Example {
         self.error = None;
         cx.notify();
     }
+
+    fn change_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.say("Change the project's folder", cx);
+    }
 }
 
 impl Render for Example {
@@ -446,7 +451,10 @@ impl Render for Example {
                 .said
                 .clone()
                 .map(|said| div().child(said).into_any_element()),
-            error: self.error.clone(),
+            error: self.error.clone().map(|says| footer::Failure {
+                says,
+                folder_missing: false,
+            }),
             update: None,
         };
         let frame = Frame {

@@ -130,6 +130,10 @@ impl steps::Host for Example {
         // The example has no Claude accounts to switch between.
         None
     }
+
+    fn change_project_folder(&mut self, _: &mut Context<Self>) {
+        println!("Change the project's folder");
+    }
 }
 
 impl Render for Example {

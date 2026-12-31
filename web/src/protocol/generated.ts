@@ -8,7 +8,9 @@ export const usage$CONTRACT_VERSION = 6;
 export const PROTOCOL_TEXTS = [
   "\n\n[truncated]",
   "BackupError",
+  "TerminalCwdNotFoundError",
   "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
+  "ThreadLaunchFolderMissingError",
   "antigravity",
   "cached",
   "claude",

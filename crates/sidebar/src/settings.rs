@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use tern_core::paths::key as folder_key;
 
+use super::groups::key_of_folder;
 use super::row_layout::{Item, Line, RowLayout};
 use super::thread_order::ThreadOrders;
 
@@ -207,6 +208,18 @@ impl SidebarSettings {
             .unwrap_or(self.grouping)
     }
 
+    /// Takes along what is kept of the project of the server at `origin` by its
+    /// folder, which moved from `from` to `to`: a grouping of its own and the
+    /// order of its threads. Says whether anything was.
+    pub fn move_folder(&mut self, origin: &str, from: &str, to: &str) -> bool {
+        let grouping = self.grouping_overrides.remove(&folder_key(from));
+        if let Some(grouping) = grouping {
+            self.grouping_overrides.insert(folder_key(to), grouping);
+        }
+        let (from, to) = (key_of_folder(from), key_of_folder(to));
+        self.thread_orders.move_group(origin, &from, to) || grouping.is_some()
+    }
+
     /// Sets the grouping of the project in `folder`, or lets it follow the
     /// global one again with `None`.
     pub fn set_grouping_for(&mut self, folder: &str, grouping: Option<Grouping>) {
@@ -228,6 +241,35 @@ mod tests {
 
     fn object(text: &str) -> Map<String, Value> {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_moved_project_keeps_its_own_grouping_and_the_order_of_its_threads() {
+        let mut settings = SidebarSettings::read(&object(
+            r#"{
+                "sidebarManualThreadOrder": true,
+                "sidebarProjectGroupingOverrides": { "/old": "separate", "/older": "separate" },
+                "sidebarThreadOrders": {
+                    "here": { "folder:/old": ["b", "a"], "folder:/older": ["c"] },
+                    "there": { "folder:/old": ["d"] }
+                }
+            }"#,
+        ));
+        assert!(settings.move_folder("here", "/old/", "/new"));
+        assert_eq!(settings.grouping_for("/new"), Grouping::Separate);
+        let kept: Vec<&String> = settings.grouping_overrides.keys().collect();
+        assert_eq!(kept, ["/new", "/older"]);
+        let order = |origin: &str, group: &str| {
+            let order = settings.order(origin, group)?;
+            Some(order.iter().map(|id| id.0.clone()).collect::<Vec<_>>())
+        };
+        let ids = |ids: &[&str]| Some(ids.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(order("here", "folder:/new"), ids(&["b", "a"]));
+        assert_eq!(order("here", "folder:/old"), None);
+        assert_eq!(order("here", "folder:/older"), ids(&["c"]));
+        // Another server's project may be in a folder of the same name.
+        assert_eq!(order("there", "folder:/old"), ids(&["d"]));
+        assert!(!settings.move_folder("here", "/old", "/new"));
     }
 
     #[test]

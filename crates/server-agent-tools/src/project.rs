@@ -105,6 +105,9 @@ impl AgentTools<'_> {
                     Some("ThreadLaunchNotRepositoryError") => {
                         "Use workspaceStrategy: {type: \"root\"}, or pass the projectId of a Git repository."
                     }
+                    Some("ThreadLaunchFolderMissingError") => {
+                        "Only the user can change a project's folder, so ask them to."
+                    }
                     Some("ThreadLaunchBranchExistsError") => {
                         "Pass a branch name that does not exist yet, or omit branch to get a generated name."
                     }

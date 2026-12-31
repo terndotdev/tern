@@ -336,6 +336,10 @@ impl steps::Host for Example {
     fn switch_account(_: &SharedString, _: &RunId, _: &App) -> Option<AnyElement> {
         None
     }
+
+    fn change_project_folder(&mut self, _: &mut Context<Self>) {
+        println!("Change the project's folder");
+    }
 }
 
 impl changes::Host for Example {

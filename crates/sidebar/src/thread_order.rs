@@ -39,6 +39,20 @@ impl ThreadOrders {
         json!(self.0.as_ref())
     }
 
+    /// Has the group `from` go by the key `to`, and says whether it had an
+    /// order.
+    pub(crate) fn move_group(&mut self, origin: &str, from: &str, to: String) -> bool {
+        if self.get(origin, from).is_none() {
+            return false;
+        }
+        if let Some(groups) = Arc::make_mut(&mut self.0).get_mut(origin)
+            && let Some(order) = groups.remove(from)
+        {
+            groups.insert(to, order);
+        }
+        true
+    }
+
     fn get(&self, origin: &str, group: &str) -> Option<&[ThreadId]> {
         Some(self.0.get(origin)?.get(group)?.as_slice())
     }

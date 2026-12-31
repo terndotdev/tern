@@ -458,6 +458,10 @@ pub enum DeliveryIntent {
     Steer,
 }
 
+/// What the cause of a refused launch is named when the project's folder is not
+/// there, so no worktree can be made from it. The error names the project.
+pub const LAUNCH_FOLDER_MISSING: &str = "ThreadLaunchFolderMissingError";
+
 /// Creates a thread and sends its first message. Takes a [`LaunchThread`] and
 /// returns a [`LaunchResult`].
 pub const LAUNCH_THREAD: &str = "orchestration.launchThread";

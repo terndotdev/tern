@@ -1054,6 +1054,7 @@ mod tests {
             image: None,
             failed: false,
             usage_limit: false,
+            folder_missing: false,
             alone: false,
             notice: false,
             starts_response: false,

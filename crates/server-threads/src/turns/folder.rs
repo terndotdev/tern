@@ -3,7 +3,7 @@
 //! one, and each provider fails in its own words, which seldom name the folder.
 //!
 //! The folder of a whole project goes missing when the user moves or renames it. That failure
-//! carries a code, so a client can offer to change the project's folder with it.
+//! carries a code, so the app can offer to change the project's folder with it.
 
 use std::io;
 
@@ -34,7 +34,7 @@ fn advice(thread: &Map<String, Value>, cwd: &str) -> NotStarted {
     let text = |key: &str| thread.get(key).and_then(Value::as_str);
     if text("worktreePath").is_none() {
         let message = format!(
-            "The folder this thread works in does not exist: {cwd}. Restore the folder at this path, then send the message again."
+            "The project's folder does not exist: {cwd}. If you moved it, choose Change Folder in the project's menu and pick where it is now, then send the message again."
         );
         return NotStarted {
             failure: Some(json!({

@@ -64,7 +64,7 @@ static EN: Text = Text {
     pin: "Pin",
     unpin: "Unpin",
     mute: "Mute Notifications",
-    rename: "Rename…",
+    rename: "Rename",
     cancel_run: "Cancel Run…",
     delete: "Delete…",
 };
@@ -96,7 +96,7 @@ static KO: Text = Text {
     pin: "고정",
     unpin: "고정 해제",
     mute: "알림 끄기",
-    rename: "이름 변경…",
+    rename: "이름 변경",
     cancel_run: "워크플로우 끝내기…",
     delete: "삭제…",
 };

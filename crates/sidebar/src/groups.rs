@@ -27,10 +27,15 @@ fn path_in_repository(project: &ProjectShell) -> Option<String> {
     paths::relative(&folder, &root)
 }
 
+/// The key of the group of the project in `folder` alone.
+pub fn key_of_folder(folder: &str) -> String {
+    format!("folder:{}", folder_key(folder))
+}
+
 /// The key of the group `project` joins, including its grouping override.
 pub fn group_key(project: &ProjectShell, settings: &SidebarSettings) -> String {
     let grouping = settings.grouping_for(&project.workspace_root);
-    let folder = || format!("folder:{}", folder_key(&project.workspace_root));
+    let folder = || key_of_folder(&project.workspace_root);
     if grouping == Grouping::Separate {
         return folder();
     }

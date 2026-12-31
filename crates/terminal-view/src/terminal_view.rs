@@ -8,9 +8,11 @@
 //! tab finds with.
 
 use std::ops::Range;
+use std::rc::Rc;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{
@@ -131,6 +133,8 @@ enum Status {
     Running,
     /// The shell could not start, or the server refused the terminal.
     Failed(SharedString),
+    /// The shell could not start because the project's folder is not there.
+    FolderMissing,
 }
 
 /// Where the grid was last drawn.
@@ -175,7 +179,12 @@ pub struct TerminalView {
     command_running: bool,
     /// Find in the screen and the history, while its bar is open.
     find: Option<Find>,
+    /// Asks where the project's folder is now, while it is not at `cwd`.
+    change_folder: Option<ChangeFolder>,
 }
+
+/// What the button that changes the project's folder does.
+pub type ChangeFolder = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Find in the terminal: the query, the match selected and how many there
 /// are.
@@ -218,6 +227,7 @@ impl TerminalView {
             typed_on_start: None,
             command_running: false,
             find: None,
+            change_folder: None,
         }
     }
 
@@ -307,7 +317,7 @@ impl TerminalView {
         let input = format!("{command}\r");
         match self.status {
             Status::Running if self.attached => self.write(&input, cx),
-            Status::Failed(_) => {}
+            Status::Failed(_) | Status::FolderMissing => {}
             _ => self.typed_on_start = Some(input),
         }
     }
@@ -348,6 +358,31 @@ impl TerminalView {
             AttachEvent::Other => return,
         }
         cx.notify();
+    }
+
+    /// Takes in that the shell could not start because the terminal's folder,
+    /// the project's, is not there. `change` is for the button that says so.
+    pub fn folder_missing(&mut self, change: ChangeFolder, cx: &mut Context<Self>) {
+        self.status = Status::FolderMissing;
+        self.change_folder = Some(change);
+        cx.notify();
+    }
+
+    /// Takes in that the project in the folder `old` is in `new` now. A shell
+    /// that did not find the old one starts there.
+    pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        if self.cwd != old {
+            return;
+        }
+        self.cwd = new.to_owned();
+        if self.status == Status::FolderMissing {
+            tern_terminal::server::let_go(&self.backend, self.thread.clone(), self.id.clone());
+            self.status = Status::Starting;
+            self.change_folder = None;
+            // The next frame knows the size and attaches it.
+            self.attached = false;
+            cx.notify();
+        }
     }
 
     /// Shows a snapshot: the screen starts over from the server's history.
@@ -844,8 +879,19 @@ impl Render for TerminalView {
         let focus = self.focus.clone();
         let marked = self.marked.clone();
         let failed = match &self.status {
-            Status::Failed(message) => Some(message.clone()),
-            _ => None,
+            Status::Failed(message) => Some((message.clone(), None)),
+            Status::FolderMissing => {
+                let t = crate::text::t(cx);
+                let button = self.change_folder.clone().map(|change| {
+                    Button::new("change-folder")
+                        .outline()
+                        .xsmall()
+                        .label(t.change_folder)
+                        .on_click(move |event, window, cx| change(event, window, cx))
+                });
+                Some((t.folder_missing.into(), button))
+            }
+            Status::Starting | Status::Running => None,
         };
         let grid = canvas(
             {
@@ -907,17 +953,16 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &TerminalTab, _, cx| this.send_tab(false, cx)))
             .on_action(cx.listener(|this, _: &TerminalBackTab, _, cx| this.send_tab(true, cx)))
             .child(grid)
-            .children(failed.map(|message| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(theme.background)
-                    .child(look::empty_state(
+            .children(failed.map(|(message, action)| {
+                div().absolute().inset_0().bg(theme.background).child(
+                    look::empty_state(
                         Lucide::SquareTerminal,
                         crate::text::t(cx).terminal_failed,
                         Some(message),
                         cx,
-                    ))
+                    )
+                    .children(action),
+                )
             }));
         // The bar sits beside the grid, not in it, so its keys stay in the
         // bar and do not reach the shell.

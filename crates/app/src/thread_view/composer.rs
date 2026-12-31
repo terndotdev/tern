@@ -169,6 +169,7 @@ impl ThreadView {
         };
         self.held.sent(window, cx);
         self.command_error = None;
+        self.conversation.not_started_from = None;
         self.attach_error = None;
         let (thread, message, text) = sent;
         let chips = match &event {
@@ -352,6 +353,7 @@ impl ThreadView {
         if self.held.move_to(place, cx) {
             self.attach_error = None;
             self.command_error = None;
+            self.conversation.not_started_from = None;
             cx.notify();
         }
     }
@@ -495,7 +497,7 @@ impl ThreadView {
             notice: parts.notice,
             queue_notice: self.queue_notice.clone(),
             attach_error: self.attach_error.clone(),
-            command_error: self.command_error.clone(),
+            command_error: self.failure_notice(cx),
         };
         card::composer(
             self,
@@ -511,6 +513,27 @@ impl ThreadView {
             window,
             cx,
         )
+    }
+
+    /// What failed, above the composer. A new thread that did not find its
+    /// project's folder has the button that changes the folder.
+    fn failure_notice(&self, cx: &mut Context<Self>) -> Option<card::Failure> {
+        if self.conversation.not_started_from.is_some() {
+            let change = Button::new("change-project-folder")
+                .outline()
+                .xsmall()
+                .label(t(cx).change_folder)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadViewEvent::ChangeProjectFolder)));
+            return Some(card::Failure {
+                says: folder_change::missing(cx).to_owned(),
+                action: Some(change.into_any_element()),
+            });
+        }
+        let (attempt, reason) = self.command_error.as_ref()?;
+        Some(card::Failure {
+            says: composer_text::t(cx).failed(*attempt, reason),
+            action: None,
+        })
     }
 
     /// The button at the end of the composer's controls.

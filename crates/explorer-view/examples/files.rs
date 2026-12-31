@@ -92,6 +92,7 @@ impl Example {
             }
             // The app keeps it for the next launch; the example keeps nothing.
             FilesEvent::Kept => {}
+            FilesEvent::ChangeFolder => self.asked = Some("Change the project's folder".into()),
             FilesEvent::CopyMention(path) => self.asked = Some(format!("Copy a mention of {path}")),
             FilesEvent::AddToChat(path) => self.asked = Some(format!("Add {path} to the chat")),
             FilesEvent::OpenInBrowser(path) => {

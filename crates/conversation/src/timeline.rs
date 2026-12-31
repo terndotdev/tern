@@ -8,9 +8,10 @@ use std::collections::HashMap;
 
 use tern_core::paths;
 use tern_protocol::ids::{ProviderThreadId, RunId, ThreadId, TurnItemId};
+use tern_protocol::project::PROJECT_FOLDER_MISSING;
 use tern_protocol::thread::{
-    McpStartupFailure, McpStartupNotice, NoticeLevel, PlanStepStatus, ProjectedTurnItem, TurnItem,
-    TurnItemContent, TurnItemStatus, UserMessageInputIntent,
+    McpStartupFailure, McpStartupNotice, NoticeLevel, PlanStepStatus, ProjectedTurnItem,
+    ProviderFailure, TurnItem, TurnItemContent, TurnItemStatus, UserMessageInputIntent,
 };
 
 use crate::mcp::MutedNotices;
@@ -71,6 +72,9 @@ pub struct Work<'a> {
     pub failed: bool,
     /// Whether it is the error of a run a usage limit stopped.
     pub usage_limit: bool,
+    /// Whether it is the error of a run that could not start because the
+    /// project's folder is not there.
+    pub folder_missing: bool,
     /// Whether it shows on a row of its own instead of in a group, as an
     /// error, a notice or the task list does.
     pub alone: bool,
@@ -716,6 +720,11 @@ fn work<'a>(
                 _ => Tone::Warning,
             },
         ),
+        TurnItemContent::Error { failure } if is_folder_missing(failure) => (
+            say("Project folder not found", "프로젝트 폴더를 찾을 수 없어요").to_owned(),
+            Some(Detail::Text(&failure.message)),
+            Tone::Error,
+        ),
         TurnItemContent::Error { failure } => (
             title.map_or_else(
                 || {
@@ -850,12 +859,21 @@ fn work<'a>(
             &item.content,
             TurnItemContent::Error { failure } if failure.class == "usage_limit"
         ),
+        folder_missing: matches!(
+            &item.content,
+            TurnItemContent::Error { failure } if is_folder_missing(failure)
+        ),
         alone,
         notice: matches!(item.content, TurnItemContent::SystemNotice { .. }),
         starts_response: matches!(item.content, TurnItemContent::Notification { .. }),
         run: item.run_id.as_ref(),
         updated_at: item.updated_at.as_deref(),
     }
+}
+
+/// Whether a run could not start because the project's folder is not there.
+fn is_folder_missing(failure: &ProviderFailure) -> bool {
+    failure.code.as_deref() == Some(PROJECT_FOLDER_MISSING)
 }
 
 /// What kind of step `item` is, as upstream's `toolGroupAction` sorts it.
@@ -1062,9 +1080,7 @@ mod tests {
     use crate::Thread;
     use tern_protocol::ids::{MessageId, RunId, ThreadId};
     use tern_protocol::rpc::{ServerMessage, decode_frame};
-    use tern_protocol::thread::{
-        FileChangeDetail, PlanStep, ProviderFailure, ThreadStreamItem, TurnItemVisibility,
-    };
+    use tern_protocol::thread::{FileChangeDetail, PlanStep, ThreadStreamItem, TurnItemVisibility};
 
     /// The recorded `showcase` turn after it ended: thinking, a plan, a file
     /// read, text, an approved file change, a command, and the answer.
@@ -1484,6 +1500,24 @@ mod tests {
             failure: failure("provider_error"),
         })];
         assert_eq!(only_work(&rows).label, "Provider error");
+    }
+
+    #[test]
+    fn a_run_that_did_not_find_the_projects_folder_says_so() {
+        let failure = |code: Option<&str>| ProviderFailure {
+            class: "unknown".into(),
+            message: "The project's folder does not exist: /w".into(),
+            code: code.map(str::to_owned),
+        };
+        for (code, missing) in [(Some("project_folder_missing"), true), (None, false)] {
+            let mut rows = [row(TurnItemContent::Error {
+                failure: failure(code),
+            })];
+            rows[0].item.title = Some("Turn failed to start".into());
+            let work = only_work(&rows);
+            assert_eq!(work.folder_missing, missing);
+            assert_eq!(work.label == "Project folder not found", missing);
+        }
     }
 
     #[test]

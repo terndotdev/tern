@@ -14,6 +14,7 @@
 //! their views, and what the controls on them do.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use tern_core::panel::PanelTab;
 use tern_panel_view::docks;
@@ -37,6 +38,14 @@ impl ServerTerminals {
     /// How many of the thread's terminals run a process.
     pub(super) fn running(&self, thread: &ThreadId) -> usize {
         self.sessions.running(thread)
+    }
+
+    /// Takes in that the project in the folder `old` is in `new` now, where
+    /// the terminals that did not find the old one start.
+    pub(super) fn follow_folder(&self, old: &str, new: &str, cx: &mut App) {
+        for (view, _) in self.views.values() {
+            view.update(cx, |view, cx| view.follow_folder(old, new, cx));
+        }
     }
 }
 
@@ -491,6 +500,33 @@ impl Workspace {
         if let Some((view, _)) = run.old.terminals.views.get(&(thread, terminal)) {
             view.update(cx, |view, cx| view.receive(event, cx));
         }
+    }
+
+    /// Takes in that a terminal could not start because `folder` is not
+    /// there, with what the server says. The folder of a project can be
+    /// changed to where the user moved it.
+    pub(super) fn terminal_folder_missing(
+        &mut self,
+        from: &ServerKey,
+        thread: ThreadId,
+        terminal: String,
+        folder: &str,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread, terminal);
+        if let Some(project) = self.project_in(from, folder)
+            && let Some(run) = self.run(from)
+            && let Some((view, _)) = run.old.terminals.views.get(&key)
+        {
+            let change = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.change_project_folder(project.clone(), window, cx);
+            });
+            view.update(cx, |view, cx| view.folder_missing(Rc::new(change), cx));
+            return;
+        }
+        let (thread, terminal) = key;
+        self.receive_terminal(from, thread, terminal, AttachEvent::Error { message }, cx);
     }
 
     /// Follows the server's list of terminals, so those started before

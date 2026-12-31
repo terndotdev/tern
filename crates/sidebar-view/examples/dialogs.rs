@@ -86,7 +86,7 @@ impl Render for Example {
                     .child(thread)
                     .child(
                         Button::new("rename-thread")
-                            .label("Rename thread…")
+                            .label("Rename thread")
                             .on_click(rename_thread),
                     )
                     .child(
@@ -101,7 +101,7 @@ impl Render for Example {
                     .child(project)
                     .child(
                         Button::new("rename-project")
-                            .label("Rename project…")
+                            .label("Rename project")
                             .on_click(rename_project),
                     )
                     .child(

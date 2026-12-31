@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
-use tern_core::command::{Attempt, Refused};
+use tern_core::command::{Attempt, NotSent, Refused};
 use tern_core::outgoing::{Outgoing, context_records};
 use tern_core::transport::{self, ReachError};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription};
@@ -149,7 +149,7 @@ pub enum Event {
     CommandTaken(CommandId, u64),
     /// A message was not sent to its thread, or to the one it starts, with
     /// the reason.
-    SendFailed(MessageId, ThreadId, String),
+    SendFailed(MessageId, ThreadId, NotSent),
     /// The server started this thread.
     Launched(ThreadId),
     /// What the server can run, sent first on each connection.
@@ -1753,7 +1753,7 @@ async fn session(
                                 add_records(&mut message.context, records);
                             }
                             Err(error) => {
-                                let _ = events.send(Event::SendFailed(message, thread, error));
+                                let _ = events.send(Event::SendFailed(message, thread, error.into()));
                                 return;
                             }
                         }
@@ -1762,7 +1762,7 @@ async fn session(
                             .await
                         {
                             Ok(result) => Event::Launched(result.thread_id),
-                            Err(error) => Event::SendFailed(message, thread, error.to_string()),
+                            Err(error) => Event::SendFailed(message, thread, error.into()),
                         };
                         let _ = events.send(event);
                     });
@@ -1792,7 +1792,7 @@ async fn session(
                         let id = command.id().clone();
                         let failed = |error: String| match &message {
                             Some((message, thread)) => {
-                                Event::SendFailed(message.clone(), thread.clone(), error)
+                                Event::SendFailed(message.clone(), thread.clone(), error.into())
                             }
                             None => Event::CommandFailed(refused.clone(), error),
                         };

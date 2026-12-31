@@ -66,6 +66,12 @@ impl Workspace {
                     // The screen has the output now; the backend may read on.
                     drop(read);
                 }
+                TerminalEvent::FolderMissing {
+                    thread,
+                    terminal,
+                    folder,
+                    message,
+                } => self.terminal_folder_missing(from, thread, terminal, &folder, message, cx),
                 TerminalEvent::Metadata(event) => self.receive_terminal_metadata(from, event, cx),
             },
             Incoming::Device(event) => {
@@ -205,6 +211,14 @@ impl Workspace {
                 if matches!(item, ShellStreamItem::Synchronized) {
                     old.workflow_notifier.threads_sent(true);
                 }
+                let folders: Vec<_> = if project_change {
+                    let projects = server.shell.projects.iter();
+                    projects
+                        .map(|project| (project.id.clone(), project.workspace_root.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let changed = server.shell.apply(item);
                 if project_change {
                     server.name_no_project(self.state.locale());
@@ -225,6 +239,7 @@ impl Workspace {
                             .map(|thread| thread.id.clone())
                             .collect()
                     });
+                self.follow_project_folders(from, folders, cx);
                 self.sidebar_epoch += 1;
                 // Any server's thread can notify, as its row changes.
                 self.tell_of_threads(from, Timestamp::now(), cx);

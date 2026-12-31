@@ -87,7 +87,7 @@ fn backend(event: &Event, on_screen: bool) -> Option<Input> {
 fn terminal(event: &TerminalEvent) -> Option<Input> {
     match event {
         // Straight to the terminal's screen.
-        TerminalEvent::Attach { .. } => None,
+        TerminalEvent::Attach { .. } | TerminalEvent::FolderMissing { .. } => None,
         // Not moved yet.
         TerminalEvent::Metadata(_) => None,
     }

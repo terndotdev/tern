@@ -141,7 +141,9 @@ method workflows.withdraw takes workflow::WorkflowWithdrawInput gives workflow::
 # Other texts both sides know
 text "\n\n[truncated]"
 text "BackupError"
+text "TerminalCwdNotFoundError"
 text "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again."
+text "ThreadLaunchFolderMissingError"
 text "antigravity"
 text "cached"
 text "claude"

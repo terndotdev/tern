@@ -79,6 +79,9 @@ pub struct ProjectMenu<S> {
     pub folder: SharedString,
     /// Whether the server runs on this computer, so its folders open here.
     pub local: bool,
+    /// Whether the folder is the user's own. That of threads without a project
+    /// is the server's.
+    pub movable: bool,
 }
 
 /// What a project's menu asks the host to do.
@@ -88,6 +91,8 @@ pub enum ProjectAction {
     /// Opens what the project's new threads start with.
     NewThreadDefaults,
     Rename,
+    /// Points the project at the folder it was moved to.
+    ChangeFolder,
     Remove,
 }
 
@@ -347,6 +352,9 @@ fn project_menu<H: Host>(
             ProjectAction::NewThreadDefaults,
         ))
         .item(item(t.rename, ProjectAction::Rename))
+        .when(project.movable, |menu| {
+            menu.item(item(t.change_folder, ProjectAction::ChangeFolder))
+        })
         .item(PopupMenuItem::submenu(t.grouping, grouping))
         .separator()
         .item(copy(t.copy_path, project.folder.clone()))
