@@ -1,14 +1,19 @@
 //! The models a user can start a thread with.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::Value;
 use serde_json::json;
-use tern_protocol::server::{OptionDescriptor, OptionKind, ServerConfig};
+use tern_protocol::server::{
+    ModelFavorite, OptionDescriptor, OptionKind, ServerConfig, ServerProvider,
+};
 use tern_protocol::shell::ModelSelection;
 
 pub use tern_providers_interface::ModelChoice;
 use tern_providers_interface::provider_status;
+
+use crate::model_picker::ModelPickerState;
 
 /// The options that set an agent's own mode whatever its provider says of them:
 /// the name they go by now, and the former one that is still read.
@@ -17,7 +22,12 @@ const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode
 /// What a server's providers offer a thread.
 #[derive(Default)]
 pub struct Models {
-    choices: Vec<ModelChoice>,
+    // Shared, as whatever shows them has them all.
+    choices: Arc<[ModelChoice]>,
+    /// All of them, also those that cannot run.
+    providers: Arc<[ServerProvider]>,
+    /// The models the user starred.
+    favorites: Arc<[ModelFavorite]>,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: HashSet<String>,
 }
@@ -29,7 +39,9 @@ impl Models {
             .filter(|provider| provider.supports_conversation_rollback == Some(false))
             .map(|provider| provider.instance_id.clone());
         Self {
-            choices: choices(config),
+            choices: choices(config).into(),
+            providers: config.providers.clone().into(),
+            favorites: config.settings.favorites.clone().unwrap_or_default().into(),
             no_rewind: no_rewind.collect(),
         }
     }
@@ -37,6 +49,27 @@ impl Models {
     /// Those a thread can start with.
     pub fn choices(&self) -> &[ModelChoice] {
         &self.choices
+    }
+
+    pub(crate) fn providers(&self) -> &[ServerProvider] {
+        &self.providers
+    }
+
+    /// The one that `selection` is of, unless it is no longer offered.
+    pub(crate) fn choice(&self, selection: &ModelSelection) -> Option<&ModelChoice> {
+        self.choices.iter().find(|choice| choice.is(selection))
+    }
+
+    /// What a picker of these shows with `selection` picked.
+    pub fn picker(&self, selection: Option<ModelSelection>) -> ModelPickerState {
+        ModelPickerState {
+            models: self.choices.clone(),
+            providers: self.providers.clone(),
+            favorites: self.favorites.clone(),
+            selection,
+            unselected: None,
+            runtime: None,
+        }
     }
 
     /// Whether a conversation on `model` can go back to an earlier message. Only a
