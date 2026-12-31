@@ -48,23 +48,34 @@ export function forgetSession(token: string | null) {
 	localStorage.removeItem(sessionKey);
 }
 
+/** Has the server end a session it granted but this browser did not keep. */
+function endUnused(token: string) {
+	if (readSession().token !== token) void endSession(token);
+}
+
 /**
  * Trades `code` for a session and stores it. The server is then asked to end the session it
  * replaces, which nobody could sign out of any more. Null when `signal` ended the pairing or
- * another tab changed the stored session meanwhile: that one stays, and no session is ended.
+ * another tab changed the stored session meanwhile: that one stays, and the new one is ended.
  */
 export async function pairAnew(code: string, signal: AbortSignal) {
 	const previous = readSession();
 	if (previous.error) throw new ConnectionError(previous.error);
 	const grant = await pair(code, signal);
-	if (signal.aborted) return null;
 	const stored = JSON.stringify(grant);
 	try {
 		// Another tab may have signed out before its storage event reaches us.
-		if (localStorage.getItem(sessionKey) !== previous.stored) return null;
+		if (
+			signal.aborted ||
+			localStorage.getItem(sessionKey) !== previous.stored
+		) {
+			endUnused(grant.token);
+			return null;
+		}
 		localStorage.setItem(sessionKey, stored);
 		allowShellCache();
 	} catch {
+		endUnused(grant.token);
 		throw new ConnectionError("storageUnavailable");
 	}
 	if (previous.token && previous.token !== grant.token)

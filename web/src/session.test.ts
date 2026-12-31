@@ -173,7 +173,7 @@ test.each([
 	["the one replaced by it", true],
 	["another tab's", false],
 ])(
-	"a pairing that answers after the newer one ends nothing: %s",
+	"a pairing that answers after the newer one ends its own session alone: %s",
 	async (_name, aborted) => {
 		const { ended, answer } = server();
 		const older = new AbortController();
@@ -184,12 +184,12 @@ test.each([
 		expect(await second).toMatchObject({ token: "new-b" });
 		await answer("a");
 		expect(await first).toBeNull();
-		expect(ended).toEqual(["fake-token"]);
+		expect(ended).toEqual(["fake-token", "new-a"]);
 		expect(storedToken()).toBe("new-b");
 	},
 );
 
-test("a replaced pairing that answers first neither stores nor ends a session", async () => {
+test("a replaced pairing that answers first ends its own session and stores nothing", async () => {
 	const { ended, answer } = server();
 	const older = new AbortController();
 	const first = pairAnew("a", older.signal);
@@ -197,14 +197,14 @@ test("a replaced pairing that answers first neither stores nor ends a session", 
 	const second = pairAnew("b");
 	await answer("a");
 	expect(await first).toBeNull();
-	expect(ended).toEqual([]);
+	expect(ended).toEqual(["new-a"]);
 	expect(storedToken()).toBe("fake-token");
 	await answer("b");
 	expect(await second).toMatchObject({ token: "new-b" });
-	expect(ended).toEqual(["fake-token"]);
+	expect(ended).toEqual(["new-a", "fake-token"]);
 });
 
-test("keeps the old session when the new one cannot be stored", async () => {
+test("keeps the old session and ends the new one when it cannot be stored", async () => {
 	const { ended, answer } = server();
 	vi.stubGlobal("localStorage", {
 		...localStorage,
@@ -217,7 +217,7 @@ test("keeps the old session when the new one cannot be stored", async () => {
 	await expect(paired).rejects.toEqual(
 		new ConnectionError("storageUnavailable"),
 	);
-	expect(ended).toEqual([]);
+	expect(ended).toEqual(["new-a"]);
 	expect(storedToken()).toBe("fake-token");
 });
 
@@ -239,6 +239,18 @@ test("does not end the session when the server grants the same token again", asy
 	const paired = pairAnew("a");
 	await answer("a");
 	await paired;
+	expect(ended).toEqual([]);
+	expect(storedToken()).toBe("new-a");
+});
+
+test("a replaced pairing does not end the session that is stored now", async () => {
+	const { ended, answer } = server();
+	const replaced = new AbortController();
+	const paired = pairAnew("a", replaced.signal);
+	replaced.abort();
+	stored.set(sessionKey, JSON.stringify({ token: "new-a" }));
+	await answer("a");
+	expect(await paired).toBeNull();
 	expect(ended).toEqual([]);
 	expect(storedToken()).toBe("new-a");
 });
