@@ -141,7 +141,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = command.and_then(|command| answered(command, None));
             (input, whole(event))
         }
-        // The state keeps the statuses of the server on screen alone.
+        // The state has these of the server on screen alone.
         Event::GitStatus {
             request,
             cwd: folder,
@@ -155,6 +155,17 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
                 status: result.ok(),
             };
             (on_screen.then_some(Input::Git(read)), Left::Nothing)
+        }
+        Event::GitProgress(step) => {
+            let stepped = Input::Git(GitChange::Stepped(step));
+            (on_screen.then_some(stepped), Left::Nothing)
+        }
+        Event::GitActionEnded {
+            action_id: action,
+            error,
+        } => {
+            let ended = Input::Git(GitChange::StreamEnded { action, error });
+            (on_screen.then_some(ended), Left::Nothing)
         }
         // Straight to the conversation.
         Event::Thread(..)
@@ -172,8 +183,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Entries { .. }
         | Event::ContentsFound { .. }
         | Event::TurnDiff { .. }
-        | Event::GitProgress(_)
-        | Event::GitActionEnded { .. }
         | Event::CheckedOut(_)
         | Event::AttachmentBytes(..)
         | Event::MediaBytes(..)

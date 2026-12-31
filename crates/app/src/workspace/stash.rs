@@ -40,8 +40,8 @@ impl Workspace {
             git_found: self.git_cli(cx).is_some(),
             status: self.git_status(),
             unsettled: self
-                .git_target()
-                .and_then(|(_, _, cwd)| self.state.git_unsettled(&cwd)),
+                .thread_folder()
+                .and_then(|folder| self.state.git_unsettled(&folder)),
             busy: self.stashes.shown.running().is_some(),
         }
     }

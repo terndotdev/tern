@@ -1,214 +1,101 @@
 //! Committing the thread's work, pushing it and opening a pull request, from
 //! a row of the thread panel's Git section, as upstream's Git actions
-//! control does. `tern_git_view::thread_panel` draws the row.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+//! control does. The state runs them. This asks the user what it wants
+//! confirmed, and says what comes of them. `tern_git_view::thread_panel` draws
+//! the row.
 
-use tern_git::git_actions::{self, Failed, Reason, Request, Runs};
+use std::rc::Rc;
+
+use tern_git::git_actions::{Failed, Reason};
 use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
+use tern_git_view::text::t;
 use tern_git_view::thread_panel as git_panel;
-use tern_protocol::git::{ActionProgressEvent, StackedAction};
-use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS, VcsStatus};
+use tern_protocol::git::StackedAction;
 
 use super::*;
-use tern_git_view::text::t;
-
-/// How long the line that reports a finished action stays.
-const REPORT_TIME: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The Git action the user runs.
-#[derive(Default)]
-pub(super) struct ThreadGit {
-    pub(super) runs: Runs,
-    _report_expiry: Option<Task<()>>,
-}
+use crate::state::{GitAction, GitAsk, GitChange, GitConfirm};
 
 impl Workspace {
-    /// The thread on screen, its project and the folder it works in.
-    pub(super) fn git_target(&self) -> Option<(ThreadId, ProjectId, String)> {
-        if self.state.draft().is_some() {
-            return None;
-        }
-        let thread = self.selected_thread()?;
-        let folder = self.thread_folder()?;
-        Some((thread.id.clone(), thread.project_id.clone(), folder))
-    }
-
-    /// Forgets the Git state, for another server.
-    pub(super) fn reset_git(&mut self) {
-        self.thread_git = ThreadGit::default();
-    }
-
-    /// Follows a step of the running action.
-    pub(super) fn git_progress(&mut self, event: ActionProgressEvent, cx: &mut Context<Self>) {
-        if let Some(result) = self.thread_git.runs.follow(event) {
-            self.end_git_action(result, cx);
-        }
-    }
-
-    /// Ends the running action whose stream ended without saying how, as
-    /// when the server refused it.
-    pub(super) fn git_action_ended(
-        &mut self,
-        action_id: &str,
-        error: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(result) = self.thread_git.runs.stream_ended(action_id, error) {
-            self.end_git_action(result, cx);
-        }
-    }
-
-    fn end_git_action(&mut self, result: Result<(), Failed>, cx: &mut Context<Self>) {
-        match result {
-            Ok(()) => {
-                self.thread_git._report_expiry = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(REPORT_TIME).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.thread_git.runs.clear_report();
-                        cx.notify();
-                    });
-                }));
-            }
-            Err(Failed { phase, reason }) => {
-                self.fail((t(cx).git_step_failed)(phase, &reason), cx);
-            }
-        }
-        self.refresh_git(cx);
-        cx.notify();
-    }
-
-    /// Starts `action` on the thread's folder: a commit asks for its message,
-    /// and a push from the default branch asks first.
+    /// Starts an action on the folder of the thread on screen, which its control
+    /// called `label`.
     pub(super) fn start_git_action(
         &mut self,
-        action: StackedAction,
+        kind: StackedAction,
         label: &'static str,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A click from a row or a menu drawn before a read began starts
-        // nothing from the status it showed: it says why and waits for the
-        // answer.
-        if let Some((_, _, cwd)) = self.git_target()
-            && let Some(reason) = self.state.git_unsettled(&cwd)
-        {
-            self.unsettled_git_click(reason, cx);
-            return;
-        }
-        let (Some(status), Some(target)) = (self.git_status(), self.git_target()) else {
-            return;
-        };
-        let expected = status.ref_name.clone();
-        let default_branch = git_actions::confirms_default_branch(action, status.is_default_ref)
-            .then(|| expected.clone())
-            .flatten();
-        if !git_actions::commits(action) && default_branch.is_none() {
-            self.check_git_action(&target, &expected, action, "", false, cx);
-            return;
-        }
-        let can_branch = git_actions::can_use_feature_branch(action, Some(status));
+        self.ask_of_git(GitAsk::Run { kind, label }, cx);
+    }
+
+    /// A click where nothing starts.
+    pub(super) fn explain_git(&mut self, reason: Reason, cx: &mut Context<Self>) {
+        self.ask_of_git(GitAsk::Explain(reason), cx);
+    }
+
+    fn ask_of_git(&mut self, ask: GitAsk, cx: &mut Context<Self>) {
+        self.take(Input::At(self.state.place(), Ask::Git(ask)), cx);
+    }
+
+    /// Asks the user what an action waits for: a message to commit with, or whether to
+    /// push the default branch.
+    pub(super) fn confirm_git_action(&mut self, confirm: GitConfirm, cx: &mut Context<Self>) {
+        let GitConfirm {
+            kind,
+            at,
+            label,
+            default_branch,
+            can_use_new_branch,
+        } = confirm;
+        let door = self.door.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the dialog uses it once this update is over"
+        )]
         let workspace = cx.weak_entity();
-        let run: RunAction = std::rc::Rc::new(move |message, feature_branch, cx| {
-            // The workspace outlives its dialogs.
-            let _ = workspace.update(cx, |this, cx| {
-                this.check_git_action(&target, &expected, action, message, feature_branch, cx)
+        cx.defer(move |cx| {
+            let run: RunAction = Rc::new(move |message, on_new_branch, cx| {
+                let action = GitAction {
+                    kind,
+                    at: at.clone(),
+                    message: message.to_owned(),
+                    on_new_branch,
+                };
+                // The workspace outlives its dialogs.
+                let _ = workspace.update(cx, |this, cx| {
+                    this.take(Input::Git(GitChange::Run(action)), cx);
+                });
             });
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it runs once the update that asks is over"
+            )]
+            let _ = door
+                .window()
+                .update(cx, |_, window, cx| match default_branch {
+                    Some(branch) if !tern_git::git_actions::commits(kind) => {
+                        push_to_default_dialog(run, label, branch, window, cx);
+                    }
+                    branch => commit_dialog(run, label, branch, can_use_new_branch, window, cx),
+                });
         });
-        if git_actions::commits(action) {
-            commit_dialog(run, label, default_branch, can_branch, window, cx);
-        } else if let Some(branch) = default_branch {
-            push_to_default_dialog(run, label, branch, window, cx);
-        }
     }
 
-    /// A click on an action while the status shown may be out of date: one
-    /// still read says so, and one whose read failed is read again.
-    pub(super) fn unsettled_git_click(&mut self, reason: Reason, cx: &mut Context<Self>) {
-        if reason == Reason::ReadFailed {
-            self.refresh_git(cx);
-        } else {
-            self.notice = Some(reason_text(reason, cx).into());
-        }
-        cx.notify();
+    pub(super) fn say_git_reason(&mut self, reason: Reason, cx: &App) {
+        self.notice = Some(reason_text(reason, cx).into());
     }
 
-    /// Recheck HEAD before acting on a menu or a confirmation that may
-    /// have been open while another process switched the checkout.
-    fn check_git_action(
-        &mut self,
-        target: &(ThreadId, ProjectId, String),
-        expected: &Option<String>,
-        action: StackedAction,
-        message: &str,
-        feature_branch: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(backend) = self.backend() else {
-            return;
-        };
-        let answer = backend.call::<_, VcsStatus>(
-            VCS_REFRESH_STATUS,
-            StatusInput {
-                cwd: target.2.clone(),
-                local_only: true,
-            },
-        );
-        let (target, expected, message) = (target.clone(), expected.clone(), message.to_owned());
-        cx.spawn(async move |workspace, cx| {
-            let current = answer.await.ok().and_then(Result::ok);
-            let _ = workspace.update(cx, |this, cx| {
-                if this.git_target().as_ref() != Some(&target) {
-                    return;
-                }
-                if !current.is_some_and(|status| status.is_repo && status.ref_name == expected) {
-                    this.fail(t(cx).git_checkout_changed, cx);
-                    this.refresh_git(cx);
-                    cx.notify();
-                    return;
-                }
-                if !this.thread_git.runs.is_running() {
-                    this.run_git_action(action, &message, feature_branch, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn run_git_action(
-        &mut self,
-        action: StackedAction,
-        commit_message: &str,
-        feature_branch: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let (Some((thread, project, cwd)), Some(backend)) = (self.git_target(), self.backend())
-        else {
-            return;
-        };
-        let id = git_actions::new_action_id();
-        let input = Request {
-            action_id: id.clone(),
-            cwd: &cwd,
-            action,
-            commit_message,
-            feature_branch,
-            thread: Some(&thread),
-            project: Some(&project),
-        }
-        .input();
-        backend.run_git_action(input);
-        self.thread_git.runs.start(id, cwd);
-        self.forget_failure(cx);
-        cx.notify();
+    pub(super) fn git_action_failed(&mut self, failed: Failed, cx: &mut Context<Self>) {
+        let Failed { phase, reason } = failed;
+        self.fail((t(cx).git_step_failed)(phase, &reason), cx);
     }
 
     /// The Git control of the thread on screen, a row of the thread
     /// panel's Git section: the action its folder's state suggests, with
     /// the others in its menu, or how the one running is going.
     pub(super) fn render_git_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (_, _, folder) = self.git_target()?;
+        let folder = self.thread_folder()?;
         let status = self.git_status().filter(|status| status.is_repo)?;
-        let runs = &self.thread_git.runs;
+        let runs = self.state.git_runs();
         if let Some(progress) = runs.progress(&folder) {
             return Some(git_panel::running_action_row(progress, cx));
         }
