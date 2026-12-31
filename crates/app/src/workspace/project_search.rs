@@ -30,7 +30,7 @@ impl Workspace {
             && panel.read(cx).is_focused(window, cx)
         {
             self.close_panel_tab(&tab, cx);
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.stage.chrome.focus_handle, cx);
             return;
         }
         if !self.place_project_search(window, cx) {

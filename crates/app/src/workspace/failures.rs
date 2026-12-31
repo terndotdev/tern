@@ -15,12 +15,15 @@ use super::*;
 mod tests;
 
 impl Workspace {
-    /// Takes in that the server at `from` refused a request.
+    /// Takes in that the server at `from` refused a request. `origin` is where
+    /// the user made it, when that is an action on a thread that waited for the
+    /// answer.
     pub(super) fn command_refused(
         &mut self,
         from: &ServerKey,
         refused: Refused,
         reason: String,
+        origin: Option<Origin>,
         cx: &mut Context<Self>,
     ) {
         let Refused {
@@ -29,7 +32,6 @@ impl Workspace {
             fork,
             command,
         } = refused;
-        let mut origin = None;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.
         if self.servers.is_active(from) {
@@ -51,11 +53,6 @@ impl Workspace {
             if let Some(command) = &command {
                 self.regenerating.retain(|asked| &asked.id != command);
                 self.undo_refused(command, cx);
-                origin = self.state.awaited().origin_of(command);
-                self.state.apply(Input::CommandAnswered {
-                    command: command.clone(),
-                    taken: false,
-                });
                 cx.notify();
             }
         }

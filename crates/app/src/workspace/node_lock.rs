@@ -101,7 +101,7 @@ impl Workspace {
     /// Closes the dialogs as tern locks, and puts the focus on what shows now,
     /// since what had it is not drawn any more.
     fn settle_focus(&self, cx: &mut Context<Self>) {
-        let (window, workspace) = (self.window, cx.weak_entity());
+        let (window, workspace) = (self.door.window(), cx.weak_entity());
         // The window can be borrowed by what led here.
         cx.defer(move |cx| {
             // The window may have closed meanwhile.
@@ -117,7 +117,7 @@ impl Workspace {
                 let this = workspace.read(cx);
                 match this.settings.as_ref().map(|(page, _)| page.clone()) {
                     Some(page) => page.update(cx, |page, cx| page.keep_focus(window, cx)),
-                    None => this.focus_handle.clone().focus(window, cx),
+                    None => this.stage.chrome.focus_handle.clone().focus(window, cx),
                 }
             });
         });
@@ -150,8 +150,8 @@ impl Workspace {
         };
         v_flex()
             .on_action(cx.listener(Self::toggle_app_menu))
-            .track_focus(&self.focus_handle)
-            .child(self.presence.pointer_listener())
+            .track_focus(&self.stage.chrome.focus_handle)
+            .child(self.stage.chrome.presence.pointer_listener())
             .size_full()
             .bg(cx.theme().background)
             .child(title_bar)

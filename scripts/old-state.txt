@@ -29,7 +29,6 @@ Workspace.focus_before_usage
 Workspace.usage_reset
 Workspace.visits
 Workspace._pending_visit
-Workspace.focus_handle
 Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.file_focus
@@ -86,7 +85,6 @@ Workspace.refocus_after_terminal
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported
-Workspace.window
 Workspace.content_search
 Workspace.content_searches
 Workspace.next_files
@@ -104,7 +102,6 @@ Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
 Workspace.visit_query
-Workspace._clock
 Workspace._claude_sign_in
 Workspace._google_sign_in
 Workspace.claude
@@ -122,11 +119,6 @@ Workspace.side_chat_asked
 Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
-Workspace._language_changes
-Workspace.window_active
-Workspace._window_activation
-Workspace._focus_lost
-Workspace.presence
 
 Server.token
 Server.backend

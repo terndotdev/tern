@@ -75,7 +75,7 @@ impl Workspace {
             return;
         }
         let workspace = cx.weak_entity();
-        let handle = self.window;
+        let handle = self.door.window();
         // The window can be borrowed while it handles the click or key that
         // asked.
         cx.defer(move |cx| {

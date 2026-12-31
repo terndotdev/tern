@@ -52,7 +52,7 @@ impl Workspace {
         }
         self.settings = None;
         self.focus_before_settings = None;
-        self.focus_handle.focus(window, cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
         self.select(Some(thread), cx);
     }
 }

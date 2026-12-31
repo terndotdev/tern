@@ -99,7 +99,7 @@ impl Workspace {
         let Some(backend) = self.servers.get(from).map(|server| server.backend.clone()) else {
             return;
         };
-        let (window, active) = (self.window, self.servers.is_active(from));
+        let (window, active) = (self.door.window(), self.servers.is_active(from));
         let from = from.clone();
         cx.spawn(async move |this, cx| {
             let id = request.request_id.clone();
@@ -170,7 +170,7 @@ impl Workspace {
     /// window of tern's it is in, since two windows' tabs may have the same
     /// number.
     fn preview_tab_id(&self, page: AgentsPage) -> String {
-        let run = self.window.window_id().as_u64() ^ *RUN;
+        let run = self.door.window().window_id().as_u64() ^ *RUN;
         let tab = format!("preview-{run:x}-{}", page.tab);
         match page.popup {
             Some(popup) => format!("{tab}-window-{popup}"),

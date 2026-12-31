@@ -99,7 +99,7 @@ impl Workspace {
         let was_behind = self.take_workflows_list().is_some();
         if self.workflows.take().is_none() {
             if was_behind {
-                self.focus_handle.focus(window, cx);
+                self.stage.chrome.focus_handle.focus(window, cx);
                 cx.notify();
             }
             return;
@@ -408,7 +408,7 @@ impl Workspace {
         }
         // The window goes with the workspace.
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let _ = self.window.update(cx, |_, window, cx| {
+        let _ = self.door.window().update(cx, |_, window, cx| {
             window.push_notification(note, cx);
         });
     }
@@ -679,7 +679,7 @@ impl Host for WorkspaceHost {
             let worker = here.map(|server| ServerThread::new(server, link.thread.clone()));
             let open = |workspace: &mut Workspace, cx: &mut Context<Workspace>| {
                 if worker.is_some_and(|worker| workspace.open_unlisted_worker(worker, cx)) {
-                    workspace.focus_handle.focus(window, cx);
+                    workspace.stage.chrome.focus_handle.focus(window, cx);
                 } else {
                     workspace.open_thread_link(link, window, cx);
                 }

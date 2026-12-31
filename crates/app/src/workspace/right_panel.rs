@@ -182,7 +182,7 @@ impl Workspace {
                 }
             }
             // Dropping the tab takes its page off the window and frees it.
-            PanelTab::Preview(id) => self.drop_preview(*id),
+            PanelTab::Preview(id) => self.drop_preview(*id, cx),
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Device { .. } => {
@@ -495,7 +495,7 @@ impl Workspace {
                 .update(cx, |launcher, _| launcher.reset());
             window.focus(&launcher, cx);
         } else if had_focus {
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.stage.chrome.focus_handle, cx);
         } else if terminal_had_focus && self.panel.tabs.is_collapsed() {
             // Keys typed next go to the conversation, not a terminal put away.
             self.focus_after_collapse(window, cx);
@@ -553,7 +553,7 @@ impl Workspace {
             .iter()
             .any(|launcher| launcher.focus_handle(cx).contains_focused(window, cx))
         {
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.stage.chrome.focus_handle, cx);
         }
         let tool = match surface {
             Surface::Browser => {

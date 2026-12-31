@@ -79,7 +79,8 @@ impl Workspace {
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
         if self.usage.is_some() {
             // A desktop action can arrive while Usage covers the window.
-            let (window, workspace, selected) = (self.window, cx.weak_entity(), self.thread_key());
+            let (window, workspace, selected) =
+                (self.door.window(), cx.weak_entity(), self.thread_key());
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
                     workspace.update(cx, |this, cx| {
@@ -211,7 +212,7 @@ impl Workspace {
     /// Suppress new alerts for exactly the destinations a visit clears.
     fn focus_on<'a>(&self, from: &'a ServerKey, cx: &App) -> impl Fn(&About) -> Focus + use<'a> {
         let app_in_front = notify::app_in_front(cx);
-        let window_active = self.window_active;
+        let window_active = self.state.window_active();
         let routes = self.shown_alerts();
         move |about| {
             let key = key(from, about);
@@ -256,7 +257,7 @@ impl Workspace {
     /// Shows `run` of the active server on the Workflows page, once the
     /// window is free: a click in it can lead here.
     fn show_workflow_run(&mut self, run: ServerRun, cx: &mut Context<Self>) {
-        let (window, workspace) = (self.window, cx.weak_entity());
+        let (window, workspace) = (self.door.window(), cx.weak_entity());
         cx.defer(move |cx| {
             // The window may have closed meanwhile.
             let _ = window.update(cx, |_, window, cx| {

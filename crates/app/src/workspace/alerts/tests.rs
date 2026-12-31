@@ -10,6 +10,7 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_notifications::mode::NotificationMode;
+use tern_notifications::present::DismissToasts;
 use tern_notifications_view::{mutes, notify, toast};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId};
 use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
@@ -20,8 +21,9 @@ use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
 use crate::workspace::Workspace;
+use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
-    self, SERVER, fake_server, open_window, receive_workflows, thread,
+    self, SERVER, fake_server, follow_channel, open_window, receive_workflows, thread,
 };
 
 mod steps;
@@ -185,6 +187,24 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(third).is_none());
 }
 
+/// The shell's change to thread `b`, whose run is at `status` and left `tasks`.
+fn thread_at(
+    sequence: u64,
+    status: ShellThreadStatus,
+    tasks: serde_json::Value,
+) -> ShellStreamItem {
+    let mut thread = thread("b");
+    thread.status = status;
+    thread.latest_run_completed_at =
+        (status == ShellThreadStatus::Completed).then(|| "2026-12-01T12:05:00Z".into());
+    thread.pending_background_tasks = serde_json::from_value(tasks).unwrap();
+    ShellStreamItem::ThreadUpdated {
+        sequence,
+        location: ThreadLocation::Active,
+        thread: Box::new(thread),
+    }
+}
+
 /// Has the first server send thread `b`, whose run is at `status` and left
 /// `tasks`.
 fn send_thread(
@@ -194,20 +214,45 @@ fn send_thread(
     tasks: serde_json::Value,
     cx: &mut VisualTestContext,
 ) {
-    let mut thread = thread("b");
-    thread.status = status;
-    thread.latest_run_completed_at =
-        (status == ShellThreadStatus::Completed).then(|| "2026-12-01T12:05:00Z".into());
-    thread.pending_background_tasks = serde_json::from_value(tasks).unwrap();
-    let item = ShellStreamItem::ThreadUpdated {
-        sequence,
-        location: ThreadLocation::Active,
-        thread: Box::new(thread),
-    };
+    let item = thread_at(sequence, status, tasks);
     workspace.update(cx, |this, cx| {
         this.receive(&ServerKey(SERVER.into()), Event::Shell(item), cx);
     });
     draw(cx);
+}
+
+#[test]
+fn a_thread_that_ends_and_starts_again_within_one_batch_tells_once() {
+    run("batch_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn batch_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let server = follow_channel(&workspace, cx);
+    let told = |cx: &mut VisualTestContext| cx.debug_bounds("toast-wss://fake.invalid#b").is_some();
+    let mut sequence = 0;
+    let mut send = |statuses: &[ShellThreadStatus], cx: &mut VisualTestContext| {
+        for &status in statuses {
+            sequence += 1;
+            let event = Event::Shell(thread_at(sequence, status, json!([])));
+            assert!(server.send(Incoming::Backend(Box::new(event))).is_ok());
+        }
+        draw(cx);
+    };
+    send(&[ShellThreadStatus::Running], cx);
+    assert!(!told(cx));
+    send(
+        &[ShellThreadStatus::Completed, ShellThreadStatus::Running],
+        cx,
+    );
+    assert!(told(cx), "its end is not lost, though it works again");
+    cx.update(|_, cx| toast::forget(DismissToasts::All, cx));
+    draw(cx);
+    assert!(!told(cx));
+    send(&[ShellThreadStatus::Running], cx);
+    assert!(!told(cx), "it was told of already");
 }
 
 #[test]

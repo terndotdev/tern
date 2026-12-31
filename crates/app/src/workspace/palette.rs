@@ -438,7 +438,7 @@ impl Host for Workspace {
     }
 
     fn palette_focus(&self) -> &FocusHandle {
-        &self.focus_handle
+        &self.stage.chrome.focus_handle
     }
 
     fn palette_backend(&self) -> Option<&Backend> {

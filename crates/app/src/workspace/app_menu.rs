@@ -120,7 +120,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         let previous = window
             .focused(cx)
-            .unwrap_or_else(|| self.focus_handle.clone());
+            .unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
             this.app_menu = None;
             cx.notify();
@@ -145,7 +145,7 @@ impl Workspace {
             if open.previous.is_rendered(window) {
                 open.previous.focus(window, cx);
             } else {
-                self.focus_handle.focus(window, cx);
+                self.stage.chrome.focus_handle.focus(window, cx);
             }
             cx.notify();
         }

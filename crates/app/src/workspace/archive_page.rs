@@ -77,8 +77,12 @@ impl Workspace {
     /// Makes room for a page in place of the conversation, and says where
     /// focus goes once that page closes. It takes the place of a page that
     /// shows, and going back goes where that one would have.
-    pub(super) fn replace_page(&mut self, window: &Window, cx: &App) -> Option<FocusHandle> {
-        self.state.apply(Input::WentElsewhere);
+    pub(super) fn replace_page(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<FocusHandle> {
+        self.take(Input::WentElsewhere, cx);
         let before = if self.page_shows() {
             let archive = self.focus_before_archive.take();
             let listing = self.focus_before_listing.take();

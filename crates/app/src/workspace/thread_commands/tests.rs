@@ -129,7 +129,7 @@ fn open(
         workspace.update(cx, |this, cx| {
             this.servers.active_mut().unwrap().backend = backend;
             this.select(Some(ThreadId("a".into())), cx);
-            this.focus_handle.focus(window, cx);
+            this.stage.chrome.focus_handle.focus(window, cx);
         });
     });
     draw(cx);

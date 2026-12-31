@@ -63,7 +63,7 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.select(Some(id("a")), cx);
-            window.focus(&this.focus_handle, cx);
+            window.focus(&this.stage.chrome.focus_handle, cx);
             for (target, tool) in TOOLS {
                 let opened = open(this, "a", target, window, cx).unwrap();
                 assert!(opened.visible);
@@ -95,7 +95,7 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             let unknown = open(this, "a", terminal(Some("term-9"), false), window, cx);
             assert!(unknown.unwrap_err().contains("term-1, term-2"));
 
-            assert!(this.focus_handle.is_focused(window));
+            assert!(this.stage.chrome.focus_handle.is_focused(window));
         });
     });
 }

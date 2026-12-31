@@ -401,7 +401,16 @@ fn focus_in_scratch(cx: &mut TestAppContext) {
         hide(false, &workspace, cx);
         search(cx);
         hide(true, &workspace, cx);
-        cx.update(|window, cx| assert!(workspace.read(cx).focus_handle.is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(
+                workspace
+                    .read(cx)
+                    .stage
+                    .chrome
+                    .focus_handle
+                    .is_focused(window)
+            )
+        });
     }
 }
 
@@ -450,7 +459,7 @@ fn given_back_in_scratch(cx: &mut TestAppContext) {
         act(|this, window, cx| this.close_workflows(window, cx), cx);
         cx.update(|window, cx| {
             let this = workspace.read(cx);
-            assert_eq!(this.focus_handle.is_focused(window), hidden);
+            assert_eq!(this.stage.chrome.focus_handle.is_focused(window), hidden);
             assert_eq!(this.search.focus_handle(cx).is_focused(window), !hidden);
         });
     }

@@ -14,7 +14,7 @@ use tern_sidebar_view::footer::{Host as _, Page};
 use tern_sidebar_view::menus::PickedAction;
 
 use super::*;
-use crate::workspace::test_support::thread;
+use crate::workspace::test_support::{fake_server, thread};
 
 const REFUSED: &str = "still running background agents";
 
@@ -276,6 +276,57 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     desk.take(&settles[0]);
     assert!(desk.update(|this, _, _| this.archive.is_some()));
     assert_eq!(desk.open().as_deref(), Some("a"));
+}
+
+#[test]
+fn an_answer_that_comes_after_the_window_left_the_server_opens_nothing() {
+    run("leaving::other_server_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_server_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let (home, other) = (
+        ServerKey(SERVER.into()),
+        ServerKey("wss://other.invalid".into()),
+    );
+    desk.update(|this, _, cx| {
+        let (backend, _) = Backend::record_requests();
+        let mut shell = this.shell().clone();
+        shell.threads = vec![thread("z")];
+        let server = fake_server(backend, shell, cx);
+        this.servers.insert(other.clone(), server);
+    });
+    for refused in [false, true] {
+        for back in [false, true] {
+            desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+            let settles = desk.settle(&["a"]);
+            desk.update(|this, _, cx| {
+                this.switch_to(&other, cx);
+                this.select(Some(id("z")), cx);
+                if back {
+                    this.switch_to(&home, cx);
+                    this.select(Some(id("a")), cx);
+                }
+            });
+            if refused {
+                desk.refuse(&settles[0]);
+            } else {
+                desk.take(&settles[0]);
+            }
+            let open = if back { "a" } else { "z" };
+            assert_eq!(desk.open().as_deref(), Some(open));
+            // It is said once, where the user reads it: with the thread on
+            // screen again, above its composer.
+            let says = (refused && back, refused && !back);
+            assert_eq!(desk.says(), says, "refused: {refused}, back: {back}");
+            desk.update(|this, _, cx| {
+                this.switch_to(&home, cx);
+                this.error = None;
+            });
+        }
+    }
 }
 
 /// Presses the shortcut that settles the thread on screen, and gives the

@@ -85,7 +85,7 @@ impl agents::Host for Workspace {
 
     fn show_subagent(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.close_thread_popover(cx);
-        self.focus_handle.focus(window, cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
         self.open_subagent_tab(child, cx);
     }
 

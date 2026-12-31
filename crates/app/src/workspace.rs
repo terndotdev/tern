@@ -107,6 +107,7 @@ mod devices;
 mod dialogs;
 mod docker;
 mod docks;
+mod door;
 mod events;
 mod failures;
 mod file_refresh;
@@ -141,12 +142,15 @@ mod previews;
 mod project_search;
 mod providers;
 mod pull_requests;
+mod queue;
 mod right_panel;
+mod route;
 mod scheduled;
 pub(crate) mod server_settings;
 mod settings;
 mod side_chat;
 mod sidebar;
+mod stage;
 mod stash;
 mod subagent_tabs;
 mod terminals;
@@ -162,8 +166,10 @@ mod usage;
 mod workflows;
 
 use dialogs::*;
+use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
+use stage::{Chrome, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -249,6 +255,14 @@ pub struct Workspace {
     /// What the window knows, which takes over the fields below step by step
     /// (docs/state.md).
     state: State,
+    /// What the views were last given of it.
+    shown: crate::state::Shown,
+    /// When the state looks again, and the task that waits for it.
+    wake: Option<(std::time::Instant, Task<()>)>,
+    /// What the window needs GPUI for, which takes over the views below.
+    stage: Stage,
+    /// How a task reaches the window.
+    door: Door,
     /// Every server tern follows. The active one is the one the window works
     /// on: the thread on screen, the pickers and the shortcuts are its.
     servers: Servers<Server>,
@@ -306,8 +320,6 @@ pub struct Workspace {
     visits: VisitTracker,
     /// A visit held back by the throttle.
     _pending_visit: Option<Task<()>>,
-    /// Holds focus when no field does, so shortcuts still reach the workspace.
-    focus_handle: FocusHandle,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -427,8 +439,6 @@ pub struct Workspace {
     /// The number the last browser tab took.
     next_preview: u64,
     previews_reported: preview_agents::Reported,
-    /// The window this is in.
-    window: AnyWindowHandle,
     /// The text search the server runs now, and the number the last one took.
     content_search: Option<project_search::Sent>,
     content_searches: u64,
@@ -467,8 +477,6 @@ pub struct Workspace {
     /// The palette query that picked the thread being opened, for the visit
     /// that tells the server it opened.
     visit_query: Option<String>,
-    /// Redraws now and then, so a snooze that ends puts its thread back.
-    _clock: Task<()>,
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
     _google_sign_in: Task<()>,
@@ -504,14 +512,6 @@ pub struct Workspace {
     _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
-    _language_changes: Subscription,
-    /// Whether the window is the one the user works in, where they see
-    /// for themselves what notifications would say.
-    window_active: bool,
-    _window_activation: Subscription,
-    _focus_lost: Subscription,
-    /// How the window is, which each backend reports to its server.
-    presence: Watcher,
 }
 
 impl Workspace {
@@ -622,10 +622,11 @@ impl Workspace {
         let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
         let mut previous_route = Vec::new();
         let thread_view_follows = cx.observe_self(move |this, cx| {
+            this.show(cx);
             this.thread_view.update(cx, |_, cx| cx.notify());
             let route = this.shown_alerts();
             if route != previous_route {
-                if this.window_active {
+                if this.state.window_active() {
                     this.track_visit(cx);
                     alerts::dismiss(&route, cx);
                 }
@@ -633,16 +634,16 @@ impl Workspace {
             }
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
-            let was_active = this.window_active;
-            this.window_active = window.is_window_active();
-            if !this.window_active {
+            let was_active = this.state.window_active();
+            this.take(Input::Activated(window.is_window_active()), cx);
+            if !this.state.window_active() {
                 this.close_app_menu(window, cx);
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
                 hover::schedule_dismissal(this, window, cx);
             }
-            if this.window_active {
+            if this.state.window_active() {
                 // X11 may say again that the window at the front has the
                 // keyboard, while the user is composing.
                 if !was_active {
@@ -672,11 +673,28 @@ impl Workspace {
             if this.take_given_back() {
                 this.focus_shown(window, cx);
             } else if panel_changed {
-                window.focus(&this.focus_handle, cx);
+                window.focus(&this.stage.chrome.focus_handle, cx);
             }
         });
+        let state = State::new(
+            locale,
+            window.is_window_active(),
+            cx.background_executor().now(),
+        );
         let mut this = Self {
-            state: State::new(locale),
+            shown: state.shown(),
+            state,
+            wake: None,
+            stage: Stage {
+                chrome: Chrome {
+                    focus_handle,
+                    presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
+                    _window_activation: window_activation,
+                    _language_changes: language_changes,
+                    _focus_lost: focus_lost,
+                },
+            },
+            door: Door::new(window, cx),
             connect_form,
             node_lock: None,
             servers: Servers::default(),
@@ -703,7 +721,6 @@ impl Workspace {
             mode_picker_focus: cx.focus_handle(),
             open_picker: None,
             focus_before_picker: None,
-            focus_handle,
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
             file_focus: cx.focus_handle(),
@@ -765,7 +782,6 @@ impl Workspace {
             docker: None,
             next_preview: 0,
             previews_reported: Default::default(),
-            window: window.window_handle(),
             content_search: None,
             content_searches: 0,
             next_files: 0,
@@ -785,43 +801,6 @@ impl Workspace {
             _google_sign_in: limits::watch_google_sign_in(cx),
             claude: Default::default(),
             claude_install: None,
-            _clock: cx.spawn(async move |this, cx| {
-                let mut ticks = 0u32;
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
-                    ticks = ticks.wrapping_add(1);
-                    // Each second while a thread works, for its time on the
-                    // sidebar; else each half minute, for the times ago.
-                    let ticked = this.update(cx, |this, cx| {
-                        let working = this.servers.iter().any(|(_, server)| {
-                            server
-                                .shell
-                                .threads
-                                .iter()
-                                .any(|thread| thread.status.is_live())
-                        });
-                        // Each second too while the thread panel counts
-                        // the seconds since the providers' limits were
-                        // checked.
-                        let checking = this.thread_panel_shows() && this.limits_checked_lately();
-                        if working
-                            || checking
-                            || this.thread_panel_agent_clock(cx)
-                            || ticks.is_multiple_of(30)
-                        {
-                            cx.notify();
-                        }
-                        if ticks.is_multiple_of(30) {
-                            this.draw_workflows(cx);
-                        }
-                    });
-                    if ticked.is_err() {
-                        break;
-                    }
-                }
-            }),
             _thread_view_events: thread_view_events,
             claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
@@ -833,11 +812,6 @@ impl Workspace {
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
-            _language_changes: language_changes,
-            window_active: window.is_window_active(),
-            _window_activation: window_activation,
-            _focus_lost: focus_lost,
-            presence: Watcher::new(window, cx, |this: &Self| &this.presence),
         };
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
@@ -863,6 +837,7 @@ impl Workspace {
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
+        this.show(cx);
         this
     }
 
@@ -1042,7 +1017,7 @@ impl Workspace {
         if locale == self.state.locale() {
             return;
         }
-        self.state.apply(Input::Language(locale));
+        self.take(Input::Language(locale), cx);
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
         for key in keys {
             if let Some(server) = self.servers.get_mut(&key) {
@@ -1120,7 +1095,7 @@ impl Workspace {
         let started = Backend::start(
             endpoint,
             || tern_connections_view::front::route(key.origin(), cx),
-            self.presence.presence.subscribe(),
+            self.stage.chrome.presence.presence.subscribe(),
             Sink::new(&channel.0, |event| Incoming::Backend(Box::new(event))),
         );
         self.finish_start(key, token, started.map(|backend| (backend, channel)), cx)
@@ -1148,7 +1123,7 @@ impl Workspace {
         tern_terminal::server::follow(&backend, Sink::new(&to, Incoming::Terminal));
         tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
         tern_preview::automation::follow(&backend, Sink::new(&to, Incoming::PreviewRequest));
-        let from = key.clone();
+        let (from, door) = (key.clone(), self.door.clone());
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
             // the conversation rebuilds its rows once after them instead of
@@ -1157,14 +1132,15 @@ impl Workspace {
             const BATCH: usize = 256;
             let mut batch = Vec::with_capacity(BATCH);
             while events.recv_many(&mut batch, BATCH).await > 0 {
-                let updated = this.update(cx, |this, cx| {
+                let taken = door.enter(&this, cx, |this, cx| {
                     for incoming in batch.drain(..) {
                         this.take_in(&from, incoming, cx);
                     }
                     this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.show(cx);
                 });
-                if updated.is_err() {
+                if taken.await.is_none() {
                     // The window is gone. Dropping `events` stops the backend.
                     break;
                 }
@@ -1239,7 +1215,7 @@ impl Workspace {
         self.no_project = None;
         self.moving_from = None;
         self.undos.clear();
-        self.state.apply(Input::ServerLeft);
+        self.take(Input::ServerLeft, cx);
         self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1392,7 +1368,7 @@ impl Workspace {
         if self.selected == thread && self.draft.is_none() {
             return;
         }
-        self.state.apply(Input::WentElsewhere);
+        self.take(Input::WentElsewhere, cx);
         self.draft = None;
         self.selected = thread.clone();
         self.show_own_panel(cx);
@@ -1476,7 +1452,7 @@ impl Workspace {
         if self.open_notified(identifier, cx) {
             self.close_usage(window, cx);
             self.focus_before_settings = None;
-            self.focus_handle.focus(window, cx);
+            self.stage.chrome.focus_handle.focus(window, cx);
             if !window.is_window_active() {
                 window.activate_window();
             }
@@ -1540,7 +1516,7 @@ impl Workspace {
     /// row changes.
     fn track_visit(&mut self, cx: &mut Context<Self>) {
         // A background shell update or a timer behind a page isn't a visit.
-        if !self.window_active || !self.shows_conversation() {
+        if !self.state.window_active() || !self.shows_conversation() {
             return;
         }
         let Some(thread) = self.selected_thread().cloned() else {
@@ -1722,7 +1698,7 @@ impl Workspace {
         // The settings and the archive make way for it.
         self.settings = None;
         self.focus_before_settings = None;
-        self.focus_handle.focus(window, cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
     }
 
@@ -1906,7 +1882,7 @@ impl Render for Workspace {
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::toggle_app_menu))
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.stage.chrome.focus_handle)
             // Before anything in the panel sees the key, as it is the
             // shortcut's.
             .capture_key_down(
@@ -1923,7 +1899,7 @@ impl Render for Workspace {
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
                 |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
-            .child(self.presence.pointer_listener())
+            .child(self.stage.chrome.presence.pointer_listener())
             .child(self.text_panes.listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {

@@ -595,7 +595,7 @@ impl Workspace {
                     this.receive(&key, Event::Settings(settings), cx);
                 }
                 if let Some(notice) = notice {
-                    let _ = this.window.update(cx, |_, window, cx| {
+                    let _ = this.door.window().update(cx, |_, window, cx| {
                         view::show_access_notice(notice, window, cx)
                     });
                 }

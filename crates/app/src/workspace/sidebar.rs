@@ -203,7 +203,7 @@ impl Workspace {
     /// its own.
     pub(super) fn focus_shown(&self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.workflows.as_ref().map(|page| page.focus_handle(cx));
-        let to = page.unwrap_or_else(|| self.focus_handle.clone());
+        let to = page.unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
         to.focus(window, cx);
     }
 
@@ -216,7 +216,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let to = before.unwrap_or_else(|| self.focus_handle.clone());
+        let to = before.unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
         to.focus(window, cx);
         self.sidebar_tabs.given_back = self.sidebar_hidden;
     }
