@@ -23,7 +23,11 @@ impl Workspace {
         self.settle_claude_install(cx);
         self.show_claude_install(cx);
         let connected = self.status() == Some(&ConnectionStatus::Connected);
-        let (Some(key), Some(server)) = (self.servers.active_key(), self.servers.active()) else {
+        let (Some(key), Some(server), Some(run)) = (
+            self.servers.active_key(),
+            self.servers.active(),
+            self.active_run(),
+        ) else {
             cx.set_global(ProvidersShown(None));
             return;
         };
@@ -37,12 +41,12 @@ impl Workspace {
             .as_deref()
             .map(|providers| set_up_by_server(providers, &saved))
             .unwrap_or_default();
-        if server.setup_watched != watched {
-            server.backend.watch_provider_setup(watched.clone());
+        if run.old.setup_watched != watched {
+            run.backend.watch_provider_setup(watched.clone());
         }
         let server_name = (!local).then(|| self.server_name(key)).flatten();
         let state = ProvidersState {
-            session: server.backend.session(),
+            session: run.backend.session(),
             scope: Default::default(),
             origin: key.origin().to_owned(),
             connected,
@@ -50,8 +54,8 @@ impl Workspace {
             server_name,
             providers,
             saved,
-            setup: server.provider_setup.clone(),
-            refreshing: server.card_refreshing.clone(),
+            setup: run.old.provider_setup.clone(),
+            refreshing: run.old.card_refreshing.clone(),
             // Anthropic's command, whatever a debug build runs in its place.
             claude_install_command: tern_providers::claude_install::command(
                 config.and_then(|config| config.environment.as_ref()),
@@ -59,8 +63,8 @@ impl Workspace {
             .to_owned(),
             shell: Shell::of(config.and_then(|config| config.environment.as_ref())),
         };
-        if let Some(server) = self.servers.active_mut() {
-            server.setup_watched = watched;
+        if let Some(run) = self.active_run_mut() {
+            run.old.setup_watched = watched;
         }
         ProvidersShown::publish(state, cx);
     }
@@ -75,10 +79,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let active = self.servers.is_active(from);
-        let Some(server) = self.servers.get_mut(from) else {
+        let Some(run) = self.run_mut(from) else {
             return;
         };
-        let state = server.provider_setup.entry(instance.clone()).or_default();
+        let state = run.old.provider_setup.entry(instance.clone()).or_default();
         let signed_in = auth
             .as_ref()
             .is_some_and(|auth| auth.phase == tern_protocol::provider_setup::AuthPhase::Succeeded)
@@ -99,7 +103,7 @@ impl Workspace {
         // The server does not check a provider again when a sign-in or an
         // install ends, as upstream's Codex setup notes, so ask.
         if signed_in || installed {
-            server.backend.refresh_providers(Some(instance.clone()));
+            run.backend.refresh_providers(Some(instance.clone()));
         }
         if active {
             self.show_providers(cx);
@@ -123,21 +127,21 @@ impl Workspace {
         let Some(key) = self.servers.active_key().cloned() else {
             return;
         };
-        let Some(server) = self.servers.get_mut(&key) else {
+        let Some(run) = self.run_mut(&key) else {
             return;
         };
-        if !server.card_refreshing.insert(instance.clone()) {
+        if !run.old.card_refreshing.insert(instance.clone()) {
             return;
         }
-        let answer = server.backend.refresh_provider(input);
+        let answer = run.backend.refresh_provider(input);
         self.show_providers(cx);
         cx.spawn(async move |this, cx| {
             // A connection that ends first drops the answer: the check is
             // over all the same.
             let result = answer.await.unwrap_or(Ok(()));
             let _ = this.update(cx, |this, cx| {
-                if let Some(server) = this.servers.get_mut(&key) {
-                    server.card_refreshing.remove(&instance);
+                if let Some(run) = this.run_mut(&key) {
+                    run.old.card_refreshing.remove(&instance);
                 }
                 if let Err(error) = result {
                     this.error = Some(error.into());
@@ -224,7 +228,8 @@ fn account_request(
     let key = ServerKey(shown.origin.clone());
     let workspace = workspace(cx)?;
     let server = workspace.read(cx).servers.get(&key)?;
-    if !server.backend.session()?.same_connection(&session) {
+    let run = workspace.read(cx).runs.of(server)?;
+    if !run.backend.session()?.same_connection(&session) {
         return None;
     }
     let revision = server.settings_revision.clone();
@@ -259,9 +264,8 @@ fn account_request(
         };
         workspace.update(cx, |workspace, cx| {
             if !workspace
-                .servers
-                .get(&key)
-                .and_then(|s| s.backend.session())
+                .run(&key)
+                .and_then(|run| run.backend.session())
                 .is_some_and(|s| s.same_connection(&session))
             {
                 return;

@@ -3,7 +3,7 @@ use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_backend::{Backend, Event, Recorded};
 use tern_connections::servers::ServerKey;
-use tern_core::RpcError;
+use tern_core::{RpcError, Shell};
 use tern_protocol::command::WorkspaceStrategy;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ShellStreamItem;
@@ -72,7 +72,7 @@ fn open(
     let (workspace, cx) = open_window(cx);
     let (backend, requests) = Backend::record_requests();
     workspace.update(cx, |this, _| {
-        this.servers.active_mut().unwrap().backend = backend;
+        this.answer_by(backend);
     });
     (workspace, requests, cx)
 }
@@ -161,9 +161,11 @@ fn a_server_without_projects_offers_what_it_can() {
 fn empty_server_in_scratch(cx: &mut TestAppContext) {
     let (workspace, _requests, cx) = open(cx);
     workspace.update(cx, |this, cx| {
-        let shell = &mut this.servers.active_mut().unwrap().shell;
-        shell.projects.clear();
-        shell.threads.clear();
+        let clear = |shell: &mut Shell| {
+            shell.projects.clear();
+            shell.threads.clear();
+        };
+        this.change_shell(clear, cx);
         // An older server names no folder.
         configure(this, None, cx);
         this.new_thread_here(cx);

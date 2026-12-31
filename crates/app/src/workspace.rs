@@ -58,7 +58,7 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{Input, State};
+use crate::state::{Input, ServerId, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -145,6 +145,7 @@ mod pull_requests;
 mod queue;
 mod right_panel;
 mod route;
+mod run;
 mod scheduled;
 pub(crate) mod server_settings;
 mod settings;
@@ -169,6 +170,7 @@ use dialogs::*;
 use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
+use run::{Run, Runs};
 use stage::{Chrome, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
@@ -190,25 +192,30 @@ pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
 pub(crate) use workflows::are_on as workflows_are_on;
 
-/// A server tern follows, and what it sent.
-struct Server {
+/// A server tern follows, and what it said of itself. The next pull request of
+/// #1571 moves it to `tern-state`.
+struct Said {
+    id: ServerId,
     /// The session token, to tell a refused one from the one saved.
     token: String,
-    backend: Backend,
     status: ConnectionStatus,
     shell: Shell,
+    /// What the server can run, once it said.
+    config: Option<ServerConfig>,
+    /// Advances on every settings snapshot, including identical replacements.
+    settings_revision: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+/// What else it sent. It lasts as long as the server's [`Run`].
+struct Server {
     /// Decides when the server's threads notify.
     notifier: Notifier,
     /// Has it look again when a completion it held back is due.
     notifier_timer: Option<Task<()>>,
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
-    /// What the server can run, once it said.
-    config: Option<ServerConfig>,
     /// The open usage confirmation, invalidated when its instance changes.
     usage_prompt: Option<std::rc::Weak<limits::AccessAsk>>,
-    /// Advances on every settings snapshot, including identical replacements.
-    settings_revision: std::rc::Rc<std::cell::Cell<u64>>,
     /// Provider readings before the thread summary clears expired windows.
     usage_reports: tern_providers::usage_comparison::Reports,
     /// The server's devices and which thread has which open.
@@ -244,7 +251,34 @@ struct Server {
     /// them again then.
     reset_at: Option<Timestamp>,
     _reset_timer: Option<Task<()>>,
-    _follow: Task<()>,
+}
+
+impl Server {
+    /// What a server holds that sent nothing yet.
+    fn new() -> Self {
+        Self {
+            notifier: Notifier::default(),
+            notifier_timer: None,
+            workflow_notifier: Default::default(),
+            worker_notifier: Default::default(),
+            limited_runs: Default::default(),
+            usage_prompt: None,
+            usage_reports: Default::default(),
+            device_state: DeviceServiceState::default(),
+            device_state_loaded: false,
+            terminals: Default::default(),
+            scheduled: ScheduledState::Loading,
+            workflows: Default::default(),
+            coordination: Default::default(),
+            provider_setup: Default::default(),
+            setup_watched: Vec::new(),
+            card_refreshing: Default::default(),
+            limits_refresh: Default::default(),
+            limits_timer: None,
+            reset_at: None,
+            _reset_timer: None,
+        }
+    }
 }
 
 /// What a server that sent nothing yet holds.
@@ -265,7 +299,9 @@ pub struct Workspace {
     door: Door,
     /// Every server tern follows. The active one is the one the window works
     /// on: the thread on screen, the pickers and the shortcuts are its.
-    servers: Servers<Server>,
+    servers: Servers<Said>,
+    /// What runs for each of them.
+    runs: Runs,
     /// A thread of the active server.
     selected: Option<ThreadId>,
     /// A child opened from Lineage can be omitted from the shell.
@@ -698,6 +734,7 @@ impl Workspace {
             connect_form,
             node_lock: None,
             servers: Servers::default(),
+            runs: Runs::default(),
             selected: None,
             opened_subagent_title: None,
             picked: Selection::default(),
@@ -860,7 +897,13 @@ impl Workspace {
 
     /// The backend of the active server, or `None` when there is none.
     fn backend(&self) -> Option<&Backend> {
-        active_backend(&self.servers)
+        Some(&self.active_run()?.backend)
+    }
+
+    /// The backend of the server at `key` while tern is connected to it.
+    fn connected_backend(&self, key: &ServerKey) -> Option<&Backend> {
+        let connected = self.servers.get(key)?.status == ConnectionStatus::Connected;
+        Some(&self.run(key).filter(|_| connected)?.backend)
     }
 
     /// How the active server's connection is, or `None` when there is none.
@@ -870,7 +913,7 @@ impl Workspace {
 
     /// The active server's devices and which thread has which open.
     fn device_state(&self) -> &DeviceServiceState {
-        active_devices(&self.servers)
+        active_devices(&self.runs, &self.servers)
     }
 
     /// The id of the active server's machine, which a thread reference names.
@@ -1124,6 +1167,7 @@ impl Workspace {
         tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
         tern_preview::automation::follow(&backend, Sink::new(&to, Incoming::PreviewRequest));
         let (from, door) = (key.clone(), self.door.clone());
+        let id = ServerId::fresh();
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
             // the conversation rebuilds its rows once after them instead of
@@ -1150,42 +1194,30 @@ impl Workspace {
         // Edits still waiting for this server go through the new connection,
         // as the one they had stops.
         self.rebind_file_saves(&key, &backend);
+        self.runs.insert(id, Run::new(backend, follow));
         // A server it replaces stops as its backend and events drop.
         self.servers.insert(
             key.clone(),
-            Server {
+            Said {
+                id,
                 token,
-                backend,
                 status: ConnectionStatus::Connecting,
                 shell: Shell::default(),
-                notifier: Notifier::default(),
-                notifier_timer: None,
-                workflow_notifier: Default::default(),
-                worker_notifier: Default::default(),
-                limited_runs: Default::default(),
                 config: None,
-                usage_prompt: None,
                 settings_revision: Default::default(),
-                usage_reports: Default::default(),
-                device_state: DeviceServiceState::default(),
-                device_state_loaded: false,
-                terminals: Default::default(),
-                scheduled: ScheduledState::Loading,
-                workflows: Default::default(),
-                coordination: Default::default(),
-                provider_setup: Default::default(),
-                setup_watched: Vec::new(),
-                card_refreshing: Default::default(),
-                limits_refresh: Default::default(),
-                limits_timer: None,
-                reset_at: None,
-                _reset_timer: None,
-                _follow: follow,
             },
         );
+        self.drop_runs();
         self.sync_node_lock(cx);
         cx.notify();
         Some(key)
+    }
+
+    /// Drops the connections of the servers the window no longer follows.
+    fn drop_runs(&mut self) {
+        let servers = &self.servers;
+        self.runs
+            .keep(|id| servers.iter().any(|(_, server)| server.id == *id));
     }
 
     /// Makes `key` the server the window works on.
@@ -1321,8 +1353,9 @@ impl Workspace {
         if active {
             self.leave_server(cx);
         }
-        // Dropping the backend and its events stops its thread.
         self.servers.remove(key);
+        // Dropping the backend and its events stops its thread.
+        self.drop_runs();
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
         let reason = t(cx).not_connected.to_owned();
@@ -1666,7 +1699,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lists = |server: &Server| server.shell.threads.iter().any(|row| row.id == link.thread);
+        let lists = |server: &Said| server.shell.threads.iter().any(|row| row.id == link.thread);
         let on_machine = link.environment.as_deref().and_then(|environment| {
             self.servers.iter().find(|(_, server)| {
                 server
@@ -2131,8 +2164,7 @@ pub fn on_local_server(cx: &App) -> bool {
 pub(crate) fn local_backend(cx: &App) -> Option<Backend> {
     let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
     let local = ServerKey(tern_connections_view::local::local_origin(cx));
-    let server = workspace.servers.get(&local)?;
-    (server.status == ConnectionStatus::Connected).then(|| server.backend.clone())
+    workspace.connected_backend(&local).cloned()
 }
 
 /// Changes the server's settings, from outside the main window.
@@ -2305,7 +2337,7 @@ fn in_column(content: AnyElement, cx: &App) -> Div {
 
 /// The shell of the active server among `servers`, apart from the rest of
 /// the workspace.
-fn active_shell(servers: &Servers<Server>) -> &Shell {
+fn active_shell(servers: &Servers<Said>) -> &Shell {
     servers
         .active()
         .map_or(&NOTHING_YET.0, |server| &server.shell)
@@ -2313,20 +2345,19 @@ fn active_shell(servers: &Servers<Server>) -> &Shell {
 
 /// The devices of the active server among `servers`, apart from the rest of
 /// the workspace.
-fn active_devices(servers: &Servers<Server>) -> &DeviceServiceState {
-    servers
-        .active()
-        .map_or(&NOTHING_YET.1, |server| &server.device_state)
+fn active_devices<'a>(runs: &'a Runs, servers: &Servers<Said>) -> &'a DeviceServiceState {
+    let run = servers.active().and_then(|server| runs.of(server));
+    run.map_or(&NOTHING_YET.1, |run| &run.old.device_state)
 }
 
 /// The backend of the active server among `servers`, apart from the rest of
 /// the workspace.
-fn active_backend(servers: &Servers<Server>) -> Option<&Backend> {
-    servers.active().map(|server| &server.backend)
+fn active_backend<'a>(runs: &'a Runs, servers: &Servers<Said>) -> Option<&'a Backend> {
+    Some(&runs.of(servers.active()?)?.backend)
 }
 
 /// How `server`'s connection is, in words.
-fn server_status(server: &Server, cx: &App) -> SharedString {
+fn server_status(server: &Said, cx: &App) -> SharedString {
     let t = t(cx);
     match &server.status {
         ConnectionStatus::Connecting => t.connecting.into(),
@@ -2338,7 +2369,7 @@ fn server_status(server: &Server, cx: &App) -> SharedString {
 }
 
 /// The color of the dot beside a server's name.
-fn status_color(server: &Server, cx: &App) -> Hsla {
+fn status_color(server: &Said, cx: &App) -> Hsla {
     let theme = cx.theme();
     match &server.status {
         ConnectionStatus::Connected if server.shell.synchronized => theme.success,

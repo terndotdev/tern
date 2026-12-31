@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
+use tern_core::Shell;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
@@ -127,7 +128,7 @@ fn open(
         crate::set_menus(cx);
         turn_workflows(true, &workspace, cx);
         workspace.update(cx, |this, cx| {
-            this.servers.active_mut().unwrap().backend = backend;
+            this.answer_by(backend);
             this.select(Some(ThreadId("a".into())), cx);
             this.stage.chrome.focus_handle.focus(window, cx);
         });
@@ -456,15 +457,17 @@ fn step_in_scratch(cx: &mut TestAppContext) {
     let (workspace, mut sent, cx) = open(cx);
     act(
         |this, window, cx| {
-            let server = this.servers.active_mut().unwrap();
-            let thread = &mut server.shell.threads[1];
-            thread.lineage.workflow_step = Some(true);
-            thread.workflow_run = Some(WorkflowOrigin {
+            let origin = WorkflowOrigin {
                 environment_id: "home".into(),
                 run_id: WorkflowRunId("run-1".into()),
                 workflow: "second-opinion".into(),
                 step: "compare".into(),
-            });
+            };
+            let change = |shell: &mut Shell| {
+                shell.threads[1].lineage.workflow_step = Some(true);
+                shell.threads[1].workflow_run = Some(origin);
+            };
+            this.change_shell(change, cx);
             this.open_workflows(window, cx);
         },
         &workspace,

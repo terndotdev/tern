@@ -14,7 +14,7 @@ impl Workspace {
     /// This Mac's server, while tern follows it.
     fn local_backend(&self, cx: &App) -> Option<Backend> {
         let key = ServerKey(tern_connections_view::local::local_origin(cx));
-        self.servers.get(&key).map(|server| server.backend.clone())
+        self.run(&key).map(|run| run.backend.clone())
     }
 
     /// Follows the tab's requests from `backend` when it is this Mac's

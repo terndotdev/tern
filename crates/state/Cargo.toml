@@ -13,13 +13,13 @@ layer = "app"
 # What is used here the app names in its own Cargo.toml too: its second check
 # builds this crate's source as a module of the app (docs/ci.md).
 [dependencies]
+tern-core.workspace = true
 tern-l10n.workspace = true
 tern-protocol.workspace = true
 tern-sidebar.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-tern-core.workspace = true
 
 [lints]
 workspace = true

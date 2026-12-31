@@ -181,10 +181,10 @@ fn the_other_header_buttons_act_with_nothing_focused() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn other_buttons_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    workspace.update(cx, |this, _| {
-        let server = this.servers.get_mut(&ServerKey(SERVER.into())).unwrap();
+    workspace.update(cx, |this, cx| {
         let config = json!({ "providers": [], "availableEditors": ["vscode"] });
-        server.config = Some(serde_json::from_value(config).unwrap());
+        let config = serde_json::from_value(config).unwrap();
+        this.set_config(&ServerKey(SERVER.into()), config, cx);
     });
     open(&workspace, "a.rs", "fn main() {}", false, cx);
     unfocus(cx);

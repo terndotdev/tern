@@ -20,7 +20,7 @@ use tern_sidebar_view::footer::{Host as _, Page};
 use crate::prefs;
 use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
-    self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
+    self, SERVER, open_window, receive_workflows, turn_workflows,
 };
 use crate::workspace::{Links, Workspace, install_listings};
 
@@ -186,7 +186,7 @@ fn send_from(
 ) -> MessageId {
     let (backend, mut sent) = Backend::record_dispatches();
     workspace.update(cx, |this, _| {
-        this.servers.active_mut().unwrap().backend = backend;
+        this.answer_by(backend);
     });
     write(view, text, cx);
     let Some(Command::MessageDispatch { message_id, .. }) = sent().pop() else {
@@ -432,7 +432,7 @@ const QUESTION: &str = "/side Is it so?";
 fn ask_aside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Refused {
     let (backend, mut sent) = Backend::record_dispatches();
     let view = workspace.update(cx, |this, cx| {
-        this.servers.active_mut().unwrap().backend = backend;
+        this.answer_by(backend);
         this.select(Some(id("a")), cx);
         this.thread_view.update(cx, |view, _| {
             view.set_side_chat_support(Some(true));
@@ -548,8 +548,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             let mut shell = Shell::default();
             shell.threads.push(test_support::thread("theirs"));
             shell.synchronized = true;
-            let other = fake_server(backend, shell, cx);
-            this.servers.insert(server(OTHER), other);
+            this.add_server(&server(OTHER), backend, shell, cx);
             this.select(Some(id("a")), cx);
         });
     });

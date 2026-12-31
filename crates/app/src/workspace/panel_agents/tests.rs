@@ -355,8 +355,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.select(Some(id("a")), cx);
             let (backend, mut sent) = Backend::record_requests();
-            let server = ServerKey(SERVER.into());
-            this.servers.get_mut(&server).unwrap().backend = backend;
+            this.answer_by(backend);
 
             let mut opening = this.start_agents_side_chat(id("b"), cx);
             let Some(Recorded::Dispatch(Command::ThreadFork {
@@ -370,8 +369,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(source_thread_id, id("b"));
             assert!(opening.try_recv().is_err());
             let listed = test_support::thread(side.as_str());
-            let shell = &mut this.servers.get_mut(&server).unwrap().shell;
-            shell.threads.push(listed);
+            this.change_shell(|shell| shell.threads.push(listed), cx);
             this.sync_side_chats(cx);
             assert_eq!(opening.try_recv(), Ok(Ok(())));
             let opened = this.show_agents_side_chat(&id("b"), cx).unwrap();

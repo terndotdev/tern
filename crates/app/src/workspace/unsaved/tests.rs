@@ -237,8 +237,7 @@ fn leave_in_scratch(cx: &mut TestAppContext) {
     // So does switching servers, which closes the panels.
     let other = ServerKey("wss://other.invalid".into());
     workspace.update(cx, |this, cx| {
-        let server = test_support::fake_server(Backend::unconnected(), Default::default(), cx);
-        this.servers.insert(other.clone(), server);
+        this.add_server(&other, Backend::unconnected(), Default::default(), cx);
         this.switch_server(other.clone(), |_, _| {}, cx);
     });
     draw(cx);

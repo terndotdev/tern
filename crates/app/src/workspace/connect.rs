@@ -114,7 +114,7 @@ mod tests {
                 );
                 assert!(this.servers.is_active(&key));
                 let current = this.servers.active().unwrap();
-                assert!(current.backend.same_backend(&backend));
+                assert!(this.backend().unwrap().same_backend(&backend));
                 assert_eq!(current.token, "old");
                 assert_eq!(this.notice.as_deref(), Some(message.as_str()));
             })

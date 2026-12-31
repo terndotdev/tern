@@ -84,7 +84,7 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let server = ServerKey(SERVER.into());
             let (backend, mut sent) = Backend::record_dispatches();
-            this.servers.get_mut(&server).unwrap().backend = backend;
+            this.answer_by(backend);
             let model = |slug: &str| json!({ "slug": slug, "name": slug });
             let config = json!({ "providers": [{
                 "instanceId": "codex", "displayName": "Codex", "driver": "codex",
@@ -101,12 +101,7 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
                 json!({ "parentThreadId": "a", "relationshipToParent": "subagent" }),
             )
             .unwrap();
-            this.servers
-                .get_mut(&server)
-                .unwrap()
-                .shell
-                .threads
-                .push(child);
+            this.change_shell(|shell| shell.threads.push(child), cx);
             this.select(Some(id("a")), cx);
             // Nothing beside the thread, nothing to change there.
             assert_eq!(this.settings_target_in(Pane::Beside), None);
@@ -212,9 +207,8 @@ fn tab_logo_in_scratch(cx: &mut TestAppContext) {
                         .unwrap();
                 child
             };
-            let threads = &mut this.servers.get_mut(&server).unwrap().shell.threads;
-            threads.push(child("one", "codex"));
-            threads.push(child("two", "gone"));
+            let children = [child("one", "codex"), child("two", "gone")];
+            this.change_shell(|shell| shell.threads.extend(children), cx);
             this.select(Some(id("a")), cx);
             // The provider that runs it, as its row in the Agents section shows.
             assert_eq!(

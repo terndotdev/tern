@@ -10,7 +10,7 @@ use tern_core::Shell;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
-use tern_protocol::shell::WorkflowOrigin;
+use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_scheduled::testing::{subagent_thread, workflow_run, workflow_runs};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
@@ -21,7 +21,7 @@ use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
 use crate::workspace::test_support::{
-    self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
+    self, SERVER, open_window, receive_workflows, turn_workflows,
 };
 use crate::workspace::{Links, Workspace, install_listings, thread_title};
 use crate::{OpenWorkflows, keymap};
@@ -42,20 +42,22 @@ fn step() -> WorkflowOrigin {
     }
 }
 
+/// Makes `thread` the thread of `step`.
+fn make_step(thread: &mut ThreadShell, step: WorkflowOrigin) {
+    thread.lineage.workflow_step = Some(true);
+    thread.workflow_run = Some(step);
+}
+
 /// A window on the thread `a`, a step of a run of its server, beside a second
 /// server.
 fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let server = this.servers.active_mut().unwrap();
-            let thread = &mut server.shell.threads[0];
-            thread.lineage.workflow_step = Some(true);
-            thread.workflow_run = Some(step());
+            this.change_shell(|shell| make_step(&mut shell.threads[0], step()), cx);
             receive_workflows(this, &ServerKey(SERVER.into()), cx);
             let (backend, _) = Backend::record_requests();
-            let other = fake_server(backend, Shell::default(), cx);
-            this.servers.insert(ServerKey(OTHER.into()), other);
+            this.add_server(&ServerKey(OTHER.into()), backend, Shell::default(), cx);
             this.select(Some(ThreadId("a".into())), cx);
         });
     });
@@ -64,8 +66,8 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
 
 /// The run open on the server at `key`, and the step picked in it.
 fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
-    let server = this.servers.get(&ServerKey(key.into()))?;
-    let open = server.workflows.open_run()?;
+    let run = this.run(&ServerKey(key.into()))?;
+    let open = run.old.workflows.open_run()?;
     Some((open.id().to_string(), open.step().map(str::to_owned)))
 }
 
@@ -93,13 +95,11 @@ fn step_in_scratch(cx: &mut TestAppContext) {
             assert!(this.render_workflows_section(cx).is_none());
 
             // The same id on another machine is another run.
-            let server = this.servers.active_mut().unwrap();
-            let thread = &mut server.shell.threads[1];
-            thread.lineage.workflow_step = Some(true);
-            thread.workflow_run = Some(WorkflowOrigin {
+            let away = WorkflowOrigin {
                 environment_id: "away".into(),
                 ..step()
-            });
+            };
+            this.change_shell(|shell| make_step(&mut shell.threads[1], away), cx);
             assert!(this.render_workflows_section(cx).is_none());
         });
     });
@@ -115,9 +115,8 @@ fn only_the_thread_of_a_step_leads_to_its_run_and_not_its_subagents() {
 fn subagent_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
     workspace.update(cx, |this, cx| {
-        let threads = &mut this.servers.active_mut().unwrap().shell.threads;
-        let subagent = subagent_thread("subagent", &threads[0]);
-        threads.push(subagent);
+        let subagent = subagent_thread("subagent", &this.shell().threads[0]);
+        this.change_shell(|shell| shell.threads.push(subagent), cx);
         let mut leads = |thread: &str| {
             this.select(Some(ThreadId(thread.into())), cx);
             let section = this.render_workflows_section(cx).is_some();
@@ -138,9 +137,9 @@ fn a_steps_thread_goes_by_its_name_in_the_windows_language() {
 fn named_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
     let id = ThreadId("a".into());
-    workspace.update(cx, |this, _| {
-        let server = this.servers.active_mut().unwrap();
-        server.shell.threads[0].title = "Is it slow?: compare".into();
+    workspace.update(cx, |this, cx| {
+        let title = "Is it slow?: compare";
+        this.change_shell(|shell| shell.threads[0].title = title.into(), cx);
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
@@ -168,13 +167,9 @@ fn on_the_rows_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let (home, other) = (ServerKey(SERVER.into()), ServerKey(OTHER.into()));
     workspace.update(cx, |this, cx| {
-        let server = this.servers.active_mut().unwrap();
-        let thread = &mut server.shell.threads[0];
-        thread.lineage.workflow_step = Some(true);
-        thread.workflow_run = Some(step());
+        this.change_shell(|shell| make_step(&mut shell.threads[0], step()), cx);
         let (backend, _) = Backend::record_requests();
-        let server = fake_server(backend, Shell::default(), cx);
-        this.servers.insert(other.clone(), server);
+        this.add_server(&other, backend, Shell::default(), cx);
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
@@ -278,7 +273,7 @@ fn servers_in_scratch(cx: &mut TestAppContext) {
             runs.runs.truncate(1);
             let runs = WorkflowEvent::Runs(Box::new(runs));
             this.receive(&home, Event::Workflows(runs), cx);
-            let kept = &this.servers.get(&home).unwrap().workflows;
+            let kept = &this.run(&home).unwrap().old.workflows;
             assert_eq!(kept.list(tern_scheduled::workflows::Filter::All).len(), 1);
 
             this.drop_server(&other, cx);
@@ -357,9 +352,9 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         host.answer(&question, "first", cx);
         workspace.update(cx, |this, cx| {
             assert!(
-                this.servers
-                    .get(&home)
+                this.run(&home)
                     .unwrap()
+                    .old
                     .workflows
                     .is_deciding(&question)
             );
@@ -369,7 +364,7 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
-        let workflows = &this.servers.get(&home).unwrap().workflows;
+        let workflows = &this.run(&home).unwrap().old.workflows;
         assert!(!workflows.is_deciding(&question));
         // The fake server has no connection.
         let failed = workflows.failed_answer(&question).unwrap();
@@ -394,8 +389,8 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
     let told = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         cx.update(|window, cx| {
-            let home = workspace.read(cx).servers.get(&ServerKey(SERVER.into()));
-            let kept = home.unwrap().workflows.commands().len();
+            let home = workspace.read(cx).run(&ServerKey(SERVER.into()));
+            let kept = home.unwrap().old.workflows.commands().len();
             (window.notifications(cx).len(), kept)
         })
     };
@@ -438,7 +433,7 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
     let home = ServerKey(SERVER.into());
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.servers.get_mut(&home).unwrap().backend = backend;
+            this.answer_by(backend);
             this.open_workflow_run(WorkflowRunId("run-2".into()), window, cx);
             // Another one went, which leaves this where it is.
             let threads = vec![ThreadId("b".into())];

@@ -296,8 +296,8 @@ fn the_middle_in_scratch(cx: &mut TestAppContext) {
     // The bar over a workflow step's thread counts for the pane as well.
     resize(1300., 900., cx);
     workspace.update(cx, |this, cx| {
-        let server = this.servers.active_mut().unwrap();
-        server.shell.threads.extend(step_threads(Timestamp::now()));
+        let steps = step_threads(Timestamp::now());
+        this.change_shell(|shell| shell.threads.extend(steps), cx);
         receive_workflows(this, &ServerKey(SERVER.into()), cx);
     });
     ask(&workspace, "run-2-first-answer", 30, cx);

@@ -23,7 +23,7 @@ use tern_scheduled::testing::workflow_run;
 use crate::prefs;
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{
-    self, FOLDER, SERVER, answer, fake_server, open_window, receive_workflows, thread,
+    self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
 };
 use crate::workspace::{Links, Workspace, install_listings};
 
@@ -348,11 +348,10 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     show_new_thread(&workspace, cx);
     widen(&workspace, px(240.), cx);
     for id in ["c", "d"] {
-        workspace.update(cx, |this, _| {
+        workspace.update(cx, |this, cx| {
             this.panels
                 .start(ProjectId("project".into()), ThreadId(id.into()));
-            let server = this.servers.active_mut().unwrap();
-            server.shell.threads.push(thread(id));
+            this.change_shell(|shell| shell.threads.push(thread(id)), cx);
         });
     }
     show(&workspace, "c", cx);
@@ -365,8 +364,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         this.panels
             .start(ProjectId("project".into()), ThreadId("e".into()));
-        let server = this.servers.active_mut().unwrap();
-        server.shell.threads.push(thread("e"));
+        this.change_shell(|shell| shell.threads.push(thread("e")), cx);
         this.select(Some(ThreadId("a".into())), cx);
         let started = tern_core::panel::owners::Owner::Thread(ThreadId("e".into()));
         this.on_panel_of(started, cx, |this, cx| this.open_changes(None, cx));
@@ -437,8 +435,7 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let shell = this.shell().clone();
             let (backend, _) = Backend::record_requests();
-            let server = fake_server(backend, shell, cx);
-            this.servers.insert(other.clone(), server);
+            this.add_server(&other, backend, shell, cx);
             for id in ["a", "b"] {
                 this.select(Some(ThreadId(id.into())), cx);
                 resize(this, cx);

@@ -311,10 +311,10 @@ impl Workspace {
         let wanted = asked.map(str::to_owned).or(shows);
         let on_screen = self.is_on_screen(thread);
         let drawer = on_screen && self.drawer_is_open();
-        let Some(server) = self.servers.active_mut() else {
+        let Some(run) = self.active_run_mut() else {
             return Err(OTHER_SERVER.to_owned());
         };
-        let sessions = &mut server.terminals.sessions;
+        let sessions = &mut run.old.terminals.sessions;
         let Some(id) = sessions.show_in_panel(thread, wanted.as_deref(), fresh) else {
             let have: Vec<&str> = sessions
                 .tabs(thread)

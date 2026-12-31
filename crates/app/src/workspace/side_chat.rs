@@ -133,7 +133,7 @@ impl Workspace {
         if let Some((started, replaced)) = self.side_chats.take_started(&shell.threads) {
             self._side_chat_wait = None;
             if let (Closed::DeleteIfUnused(old), Some(backend)) =
-                (replaced, active_backend(&self.servers))
+                (replaced, active_backend(&self.runs, &self.servers))
             {
                 backend.dispatch(command::delete_thread_if_unused(old));
             }

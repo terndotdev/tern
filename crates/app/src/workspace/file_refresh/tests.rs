@@ -93,8 +93,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, Server, &mut Visu
     cx.update(|_, cx| {
         keymap::apply(cx);
         workspace.update(cx, |this, cx| {
-            let server = this.servers.get_mut(&ServerKey(SERVER.into())).unwrap();
-            server.backend = backend;
+            this.answer_by(backend);
             this.select(Some(ThreadId("a".into())), cx);
         });
     });
@@ -506,9 +505,9 @@ fn a_server_that_is_away_is_sent_nothing_and_says_so_at_once() {
 fn away_in_scratch(cx: &mut TestAppContext) {
     let (workspace, mut server, cx) = open_file(cx);
     type_in_file(&workspace, " typed", cx);
-    workspace.update(cx, |this, _| {
-        let server = this.servers.get_mut(&ServerKey(SERVER.into())).unwrap();
-        server.status = ConnectionStatus::Disconnected("gone".into());
+    workspace.update(cx, |this, cx| {
+        let gone = ConnectionStatus::Disconnected("gone".into());
+        this.set_status(&ServerKey(SERVER.into()), gone, cx);
     });
     // A call made now would wait and be answered whenever the server is back.
     click(REFRESH, cx);
@@ -613,8 +612,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
     let read = server.call(READ_FILE, cx);
     workspace.update(cx, |this, cx| {
         let other = ServerKey("wss://other.invalid".into());
-        let server = test_support::fake_server(Backend::unconnected(), Default::default(), cx);
-        this.servers.insert(other.clone(), server);
+        this.add_server(&other, Backend::unconnected(), Default::default(), cx);
         this.switch_to(&other, cx);
     });
     read.answer(Ok(file("too late", false)));

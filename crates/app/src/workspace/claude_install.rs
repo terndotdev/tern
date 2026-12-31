@@ -54,7 +54,9 @@ impl Workspace {
         let cwd = config
             .and_then(|config| config.cwd.clone())
             .unwrap_or_else(home_or_root);
-        let backend = server.backend.clone();
+        let Some(backend) = self.backend().cloned() else {
+            return;
+        };
         let id = format!("claude-install-{}", Timestamp::now().as_millisecond());
         let instance = Service::Claude.default_instance().to_owned();
         let terminal_id = id.clone();
@@ -119,12 +121,12 @@ impl Workspace {
             return;
         };
         let key = installing.server.clone();
-        let Some(server) = self.servers.get(&key) else {
+        let Some(run) = self.run(&key) else {
             self.end_claude_install(cx);
             return;
         };
         let instance = Service::Claude.default_instance().to_owned();
-        let answer = server
+        let answer = run
             .backend
             .refresh_provider(provider_settings::card_refresh(Service::Claude, instance));
         self.show_claude_install(cx);
@@ -171,9 +173,9 @@ impl Workspace {
         let Some(installing) = self.claude_install.take() else {
             return;
         };
-        if let Some(server) = self.servers.get(&installing.server) {
+        if let Some(run) = self.run(&installing.server) {
             tern_terminal::server::close(
-                &server.backend,
+                &run.backend,
                 ThreadId(TERMINAL_THREAD.to_owned()),
                 installing.id,
             );

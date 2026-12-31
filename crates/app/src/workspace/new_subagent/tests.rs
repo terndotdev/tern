@@ -27,7 +27,7 @@ fn with_models(
 ) -> impl FnMut() -> Vec<Command> + use<> {
     let server = ServerKey(SERVER.into());
     let (backend, sent) = Backend::record_dispatches();
-    this.servers.get_mut(&server).unwrap().backend = backend;
+    this.answer_by(backend);
     let model = |slug: &str| json!({ "slug": slug, "name": slug });
     let config = json!({ "providers": [{
         "instanceId": "codex", "displayName": "Codex", "driver": "codex",
@@ -47,18 +47,13 @@ fn with_models(
 }
 
 /// Lists `child`, a subagent of `parent`, as the shell would.
-fn list(this: &mut Workspace, child: &ThreadId, parent: &str) {
+fn list(this: &mut Workspace, child: &ThreadId, parent: &str, cx: &mut Context<Workspace>) {
     let mut row = test_support::thread(&child.0);
     row.lineage = serde_json::from_value(
         json!({ "parentThreadId": parent, "relationshipToParent": "subagent" }),
     )
     .unwrap();
-    this.servers
-        .get_mut(&ServerKey(SERVER.into()))
-        .unwrap()
-        .shell
-        .threads
-        .push(row);
+    this.change_shell(|shell| shell.threads.push(row), cx);
 }
 
 fn subagent_offer(this: &Workspace, cx: &Context<Workspace>) -> Option<Option<Unavailable>> {
@@ -142,7 +137,7 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("b")), cx);
             assert!(this.panel.tabs.is_empty());
             let child = started_subagent_thread(&command);
-            list(this, &child, "a");
+            list(this, &child, "a", cx);
             this.sync_started_subagents(cx);
             assert!(this.panel.tabs.is_empty());
             this.select(Some(id("a")), cx);
@@ -178,12 +173,7 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
                 "parentThreadId": "a", "relationshipToParent": "side_chat", "sideChat": true
             }))
             .unwrap();
-            this.servers
-                .get_mut(&ServerKey(SERVER.into()))
-                .unwrap()
-                .shell
-                .threads
-                .push(side);
+            this.change_shell(|shell| shell.threads.push(side), cx);
             this.select(Some(id("side")), cx);
             assert_eq!(subagent_offer(this, cx), Some(Some(Unavailable::SideChat)));
 
@@ -194,7 +184,7 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
             this.start_new_subagent(&id("a"), &command, "Check the tests", cx);
             assert_eq!(sent().len(), 1);
             this.subagent_refused(&started_subagent_message(&command));
-            list(this, &started_subagent_thread(&command), "a");
+            list(this, &started_subagent_thread(&command), "a", cx);
             this.sync_started_subagents(cx);
             assert_eq!(this.panel.tabs.tabs(), [PanelTab::NewSubagent]);
 

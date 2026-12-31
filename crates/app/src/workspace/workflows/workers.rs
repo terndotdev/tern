@@ -39,7 +39,8 @@ impl Workspace {
     fn unlisted_worker(&self, thread: &ServerThread) -> Option<(SharedString, Option<ThreadId>)> {
         let server = self.servers.get(&thread.server)?;
         let lists = |id: &ThreadId| server.shell.threads.iter().any(|row| row.id == *id);
-        let threads: Vec<&CoordinationThread> = server.coordination.threads()?.collect();
+        let threads: Vec<&CoordinationThread> =
+            self.runs.of(server)?.old.coordination.threads()?.collect();
         let named = |id: &ThreadId| threads.iter().find(|row| row.thread_id == *id).copied();
         let worker = named(&thread.id).filter(|_| !lists(&thread.id))?;
         let above = std::iter::successors(worker.started_by.clone(), |by| {

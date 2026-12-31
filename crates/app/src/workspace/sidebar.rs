@@ -473,7 +473,9 @@ impl list::Host for Workspace {
         HoverFacts {
             agent,
             handed_off_from: hover_facts::handed_off_from(thread, providers),
-            terminals: owner.map_or(0, |owner| owner.terminals.running(&thread.id)),
+            terminals: self
+                .run(server)
+                .map_or(0, |run| run.old.terminals.running(&thread.id)),
         }
     }
 

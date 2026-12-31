@@ -2,7 +2,7 @@
 //! before the server confirms it and has to know when it did not.
 
 use gpui_kit::*;
-use tern_backend::{ConnectionStatus, Event};
+use tern_backend::Event;
 use tern_connections::servers::ServerKey;
 use tern_core::RpcError;
 use tern_protocol::server::{ServerSettings, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
@@ -30,14 +30,10 @@ pub(crate) fn ask(
     let workspace = cx.try_global::<Links>().map(|links| links.0.clone());
     let sent = workspace.zip(server.cloned()).and_then(|(workspace, key)| {
         let asked = workspace.upgrade()?;
-        let server = asked.read(cx).servers.get(&key)?;
-        (server.status == ConnectionStatus::Connected).then(|| {
-            let input = UpdateSettingsInput::patch(patch);
-            let answer = server
-                .backend
-                .call::<_, ServerSettings>(UPDATE_SETTINGS, input);
-            (workspace, key, answer)
-        })
+        let backend = asked.read(cx).connected_backend(&key)?;
+        let input = UpdateSettingsInput::patch(patch);
+        let answer = backend.call::<_, ServerSettings>(UPDATE_SETTINGS, input);
+        Some((workspace, key, answer))
     });
     let Some((workspace, key, answer)) = sent else {
         return Task::ready(Err(Failure::Offline));

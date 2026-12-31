@@ -19,15 +19,16 @@ use tern_protocol::device::{
     DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary, HostStatus,
 };
 use tern_protocol::ids::ThreadId;
-use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
+use tern_protocol::server::{ServerConfig, ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
-use tern_scheduled_view::host::ScheduledState;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::events::Incoming;
-use super::{Server, Workspace};
+use super::run::Run;
+use super::{Said, Workspace};
 use crate::prefs;
+use crate::state::ServerId;
 
 pub(super) const SERVER: &str = "wss://fake.invalid";
 pub(super) const FOLDER: &str = "/project";
@@ -98,36 +99,76 @@ pub(super) fn run_in_scratch(test: &str) {
     );
 }
 
-/// A connected server that holds `shell` and whose requests go to `backend`.
-pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Workspace>) -> Server {
-    Server {
-        token: "fake-session".into(),
-        backend,
-        status: ConnectionStatus::Connected,
-        shell,
-        notifier: Default::default(),
-        notifier_timer: None,
-        workflow_notifier: Default::default(),
-        worker_notifier: Default::default(),
-        limited_runs: Default::default(),
-        config: None,
-        usage_prompt: None,
-        settings_revision: Default::default(),
-        usage_reports: Default::default(),
-        device_state: Default::default(),
-        device_state_loaded: false,
-        terminals: Default::default(),
-        scheduled: ScheduledState::Loading,
-        workflows: Default::default(),
-        coordination: Default::default(),
-        provider_setup: Default::default(),
-        setup_watched: Vec::new(),
-        card_refreshing: Default::default(),
-        limits_refresh: Default::default(),
-        limits_timer: None,
-        reset_at: None,
-        _reset_timer: None,
-        _follow: cx.spawn(async |_, _| {}),
+/// What the tests make of a server without its events, so that nothing follows
+/// in the window but what they ask for.
+impl Workspace {
+    /// Has the window follow a connected server at `key` that has `shell`, and
+    /// whose requests go to `backend`.
+    pub(super) fn add_server(
+        &mut self,
+        key: &ServerKey,
+        backend: Backend,
+        shell: Shell,
+        cx: &mut Context<Self>,
+    ) {
+        let id = ServerId::fresh();
+        let follow = cx.spawn(async |_, _| {});
+        self.runs.insert(id, Run::new(backend, follow));
+        self.servers.insert(
+            key.clone(),
+            Said {
+                id,
+                token: "fake-session".into(),
+                status: ConnectionStatus::Connected,
+                shell,
+                config: None,
+                settings_revision: Default::default(),
+            },
+        );
+        self.drop_runs();
+    }
+
+    /// Makes `key` the active server, with the conversation left as it is.
+    pub(super) fn activate(&mut self, key: &ServerKey, _: &mut Context<Self>) {
+        assert!(self.servers.activate(key));
+    }
+
+    /// Has the requests to the active server go to `backend`.
+    pub(super) fn answer_by(&mut self, backend: Backend) {
+        self.active_run_mut().unwrap().backend = backend;
+    }
+
+    /// Has the server at `key` hold another list of threads and projects.
+    pub(super) fn change_shell_of(
+        &mut self,
+        key: &ServerKey,
+        change: impl FnOnce(&mut Shell),
+        _: &mut Context<Self>,
+    ) {
+        change(&mut self.servers.get_mut(key).unwrap().shell);
+    }
+
+    pub(super) fn change_shell(&mut self, change: impl FnOnce(&mut Shell), cx: &mut Context<Self>) {
+        let active = self.servers.active_key().unwrap().clone();
+        self.change_shell_of(&active, change, cx);
+    }
+
+    pub(super) fn set_config(
+        &mut self,
+        key: &ServerKey,
+        config: ServerConfig,
+        _: &mut Context<Self>,
+    ) {
+        self.servers.get_mut(key).unwrap().config = Some(config);
+    }
+
+    pub(super) fn set_status(
+        &mut self,
+        key: &ServerKey,
+        status: ConnectionStatus,
+        _: &mut Context<Self>,
+    ) {
+        self.servers.get_mut(key).unwrap().status = status;
     }
 }
 
@@ -211,8 +252,7 @@ pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
                 ..Default::default()
             };
             let (backend, _) = Backend::record_requests();
-            let server = fake_server(backend, shell, cx);
-            this.servers.insert(ServerKey(SERVER.into()), server);
+            this.add_server(&ServerKey(SERVER.into()), backend, shell, cx);
         })
     });
     (workspace, cx)
@@ -228,13 +268,12 @@ pub(super) fn follow_channel(
     let (to, events) = unbounded_channel();
     workspace.update(cx, |this, cx| {
         let key = ServerKey(SERVER.into());
-        let shell = std::mem::take(&mut this.servers.get_mut(&key).unwrap().shell);
+        let shell = this.shell().clone();
         let (backend, _) = Backend::record_requests();
         let started = Ok((backend, (to.clone(), events)));
         this.finish_start(key.clone(), "again".into(), started, cx);
-        let server = this.servers.get_mut(&key).unwrap();
-        server.shell = shell;
-        server.status = ConnectionStatus::Connected;
+        this.change_shell_of(&key, |now| *now = shell, cx);
+        this.set_status(&key, ConnectionStatus::Connected, cx);
     });
     to
 }

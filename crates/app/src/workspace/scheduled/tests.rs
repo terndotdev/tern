@@ -6,7 +6,7 @@ use tern_scheduled_view::host;
 
 use super::install_scheduled;
 use crate::workspace::Links;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
+use crate::workspace::test_support::{self, SERVER, open_window, receive_workflows};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -27,8 +27,7 @@ fn paired_anew_in_scratch(cx: &mut TestAppContext) {
             // It says which server it is.
             receive_workflows(this, &home, cx);
             let (backend, _) = Backend::record_requests();
-            let server = fake_server(backend, Shell::default(), cx);
-            this.servers.insert(other.clone(), server);
+            this.add_server(&other, backend, Shell::default(), cx);
         });
         let asked = host::active_server(cx);
         let is_active = |cx: &_| host::is_active(asked.as_ref(), cx);
@@ -45,8 +44,7 @@ fn paired_anew_in_scratch(cx: &mut TestAppContext) {
 
         workspace.update(cx, |this, cx| {
             let (backend, _) = Backend::record_requests();
-            let server = fake_server(backend, Shell::default(), cx);
-            this.servers.insert(home.clone(), server);
+            this.add_server(&home, backend, Shell::default(), cx);
             this.switch_to(&home, cx);
         });
         assert!(is_active(cx));

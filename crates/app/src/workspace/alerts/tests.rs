@@ -23,7 +23,7 @@ use crate::prefs;
 use crate::workspace::Workspace;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
-    self, SERVER, fake_server, follow_channel, open_window, receive_workflows, thread,
+    self, SERVER, follow_channel, open_window, receive_workflows, thread,
 };
 
 mod steps;
@@ -55,8 +55,7 @@ fn open_beside_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualT
         prefs::set_in_app_notifications(true, cx);
         workspace.update(cx, |this, cx| {
             let (backend, _) = Backend::record_requests();
-            let other = fake_server(backend, Shell::default(), cx);
-            this.servers.insert(ServerKey(OTHER.into()), other);
+            this.add_server(&ServerKey(OTHER.into()), backend, Shell::default(), cx);
             receive_workflows(this, &ServerKey(OTHER.into()), cx);
             this.select(Some(ThreadId("a".into())), cx);
         });
@@ -129,8 +128,8 @@ fn muted_in_scratch(cx: &mut TestAppContext) {
     receive(&workspace, asked(1), cx);
     assert!(!shows(cx));
     let needs = workspace.read_with(cx, |this, _| {
-        let server = this.servers.get(&ServerKey(OTHER.into())).unwrap();
-        let listed = server.workflows.list(Filter::NeedsYou);
+        let run = this.run(&ServerKey(OTHER.into())).unwrap();
+        let listed = run.old.workflows.list(Filter::NeedsYou);
         listed.iter().any(|row| row.run.run_id.as_str() == "run-1")
     });
     assert!(needs, "the list still says so");

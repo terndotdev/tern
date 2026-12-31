@@ -7,7 +7,7 @@ use tern_core::Shell;
 use tern_core::panel::owners::Owner;
 use tern_protocol::ids::ThreadId;
 
-use crate::workspace::test_support::{self, FOLDER, fake_server, open_window, thread};
+use crate::workspace::test_support::{self, FOLDER, open_window, thread};
 use crate::workspace::{ServerKey, Workspace};
 
 fn run(test: &str) {
@@ -84,10 +84,9 @@ fn no_tab_opens_in_scratch(cx: &mut TestAppContext) {
                 synchronized: true,
                 ..Default::default()
             };
-            let server = fake_server(Backend::record_requests().0, shell, cx);
             let here = ServerKey("ws://127.0.0.1:1".into());
-            this.servers.insert(here.clone(), server);
-            this.servers.activate(&here);
+            this.add_server(&here, Backend::record_requests().0, shell, cx);
+            this.activate(&here, cx);
             assert!(this.on_this_mac());
             this.select(Some(id("a")), cx);
             let file = page(path.clone());

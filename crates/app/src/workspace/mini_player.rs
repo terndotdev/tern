@@ -246,7 +246,8 @@ impl Workspace {
     /// agent-opened previews do, where nothing of the thread is on a card or
     /// in the window.
     pub(super) fn device_sessions_changed(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
-        let Some(state) = self.servers.get(server).map(|server| &server.device_state) else {
+        let run = self.servers.get(server).and_then(|at| self.runs.of(at));
+        let Some(state) = run.map(|run| &run.old.device_state) else {
             return;
         };
         let now: std::collections::HashSet<(ThreadId, DeviceKey)> = state
