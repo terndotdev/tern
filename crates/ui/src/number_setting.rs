@@ -234,10 +234,10 @@ fn joins_lines(text: &str) -> bool {
         .contains(['\r', '\n', '\t'])
 }
 
-/// How wide the field is for numbers up to `most`: 56px for three digits, with
-/// room beside them, and as much more as each further digit takes. In rems, as
-/// the digits grow with the text size.
+/// How wide the field is for numbers up to `most`: 44px for two digits, as a
+/// small button with a short word, and as much more as each further digit takes.
+/// In rems, as the digits grow with the text size.
 fn width(most: u32) -> Rems {
     let digits = most.max(1).ilog10() + 1;
-    rems(3.5 + 0.5625 * digits.saturating_sub(3) as f32)
+    rems(2.75 + 0.5625 * digits.saturating_sub(2) as f32)
 }

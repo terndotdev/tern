@@ -323,9 +323,9 @@ fn a_step_is_saved_though_its_row_goes_away_before_the_last_one_is(cx: &mut Test
 
 #[test]
 fn the_field_is_as_wide_as_its_longest_number_needs() {
-    for short in [0, 9, 20, 999] {
-        assert_eq!(width(short), rems(3.5), "{short}");
+    for short in [0, 9, 20, 99] {
+        assert_eq!(width(short), rems(2.75), "{short}");
     }
-    let wider = [1_000, 10_000, u32::MAX].map(|most| width(most).0);
-    assert!(rems(3.5).0 < wider[0] && wider.is_sorted_by(|a, b| a < b));
+    let wider = [100, 1_000, 10_000, u32::MAX].map(|most| width(most).0);
+    assert!(rems(2.75).0 < wider[0] && wider.is_sorted_by(|a, b| a < b));
 }
