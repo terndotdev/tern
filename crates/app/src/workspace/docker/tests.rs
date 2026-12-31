@@ -6,7 +6,7 @@ use gpui_kit::{Entity, EntityId, TestAppContext, VisualTestContext};
 use tern_backend::Backend;
 use tern_connections::servers::ServerKey;
 use tern_core::panel::{PanelTab, ToolTab};
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
@@ -48,7 +48,7 @@ fn shown(
     cx: &mut VisualTestContext,
 ) -> Option<(EntityId, Vec<String>)> {
     workspace.read_with(cx, |this, cx| {
-        let docker = this.docker.as_ref()?;
+        let docker = this.docker_panel()?;
         Some((docker.entity_id(), docker.read(cx).folders().to_vec()))
     })
 }
@@ -99,4 +99,33 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     toggle(&workspace, cx);
     assert!(!has_tab(&workspace, cx));
     assert_eq!(shown(&workspace, cx), None);
+}
+
+/// The tab lost the folder as a new thread opened, and put its project no longer first,
+/// until something changed in the list of threads.
+#[test]
+fn the_folder_of_a_new_thread_comes_first_at_once() {
+    run("draft_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn draft_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx);
+    select(&workspace, "b", cx);
+    toggle(&workspace, cx);
+    let new_thread = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let project = ProjectId("project".into());
+        workspace.update(cx, |this, cx| this.new_thread(project, cx));
+        cx.run_until_parked();
+    };
+    new_thread(&workspace, cx);
+    // Also where the tab of another thread is all that keeps it.
+    assert_eq!(shown(&workspace, cx).unwrap().1, [FOLDER]);
+    toggle(&workspace, cx);
+    assert!(has_tab(&workspace, cx));
+    assert_eq!(shown(&workspace, cx).unwrap().1, [FOLDER]);
+    select(&workspace, "b", cx);
+    new_thread(&workspace, cx);
+    assert_eq!(shown(&workspace, cx).unwrap().1, [FOLDER]);
 }
