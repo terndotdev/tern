@@ -1,6 +1,6 @@
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use tern_devices::device::ScreenConfig;
-use tern_devices::mini_player::CORNER_RADIUS;
+use tern_devices::mini_player::{CORNER_RADIUS, Card, Size};
 use tern_protocol::device::{DeviceKeyboard, DevicePlatform};
 
 use super::Frame;
@@ -66,6 +66,48 @@ fn an_android_card_is_round_by_its_shorter_side(cx: &mut TestAppContext) {
     assert_eq!(card(&panel, 300., cx), [21.; 4]);
 }
 
+/// Where the device is on a card 400 wide, whose height goes by the shape it
+/// is drawn in.
+fn on_card(panel: &Entity<DevicePanel>, cx: &mut TestAppContext) -> (Size, Card) {
+    panel.read_with(cx, |panel, cx| {
+        let size = Size {
+            width: 400.,
+            height: 400. / panel.screen_aspect(cx),
+        };
+        (size, panel.card(size, cx))
+    })
+}
+
+#[gpui_kit::test]
+fn a_card_has_the_frame_while_the_setting_is_on(cx: &mut TestAppContext) {
+    let panel = open(DevicePlatform::Android, "Pixel", cx);
+    for (width, height) in [(1080., 2400.), (2400., 1080.)] {
+        cx.update(|cx| cx.global_mut::<Prefs>().device_frame = true);
+        report(&panel, width, height, cx);
+        let (size, card) = on_card(&panel, cx);
+        assert!(card.framed);
+        let (body, screen) = (card.body, card.screen);
+        assert!((screen.width / screen.height - width / height).abs() < 0.001);
+        assert!(body.x < screen.x && screen.right() < body.right());
+        assert!(body.y < screen.y && screen.bottom() < body.bottom());
+        // Its buttons are on the right, and on top once it is on its side.
+        if width < height {
+            assert!(body.right() < size.width && body.y == 0.);
+        } else {
+            assert!(body.y > 0. && (body.right() - size.width).abs() < 0.001);
+        }
+
+        cx.update(|cx| cx.global_mut::<Prefs>().device_frame = false);
+        let (size, card) = on_card(&panel, cx);
+        assert!(!card.framed);
+        assert!((size.width / size.height - width / height).abs() < 0.001);
+        assert_eq!(
+            (card.screen.width, card.screen.height),
+            (size.width, size.height)
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn an_emulator_has_terns_frame_from_the_start(cx: &mut TestAppContext) {
     let panel = open(DevicePlatform::Android, "Pixel", cx);
@@ -80,9 +122,11 @@ mod xcode {
     use std::sync::Arc;
 
     use tern_devices::device::ScreenShape;
+    use tern_devices::device_frame::{Chrome, ChromeArt, Insets};
 
     use super::*;
-    use crate::device_art::{DeviceArt, cache};
+    use crate::device_art::{DeviceArt, LoadedChrome, cache};
+    use crate::device_panel::look::Look;
 
     /// An iPhone's own screen, with corners of 60 points.
     fn phone() -> ScreenShape {
@@ -98,10 +142,13 @@ mod xcode {
     }
 
     fn read(panel: &Entity<DevicePanel>, shapes: Vec<ScreenShape>, cx: &mut TestAppContext) {
-        let art = Arc::new(DeviceArt::of_shapes(shapes));
+        show(panel, DeviceArt::of_shapes(shapes), cx);
+    }
+
+    fn show(panel: &Entity<DevicePanel>, art: DeviceArt, cx: &mut TestAppContext) {
         panel.update(cx, |panel, _| {
             panel._reading = None;
-            panel.art = Some(art);
+            panel.art = Some(Arc::new(art));
         });
     }
 
@@ -118,6 +165,87 @@ mod xcode {
         panel.read_with(cx, |panel, _| {
             assert!(matches!(panel.look(true).frame, Frame::Profile));
             assert!(panel.xcode_frame_missing());
+        });
+    }
+
+    /// Xcode's frame `bezel` around the screen, with corners of `radius`.
+    fn chrome(bezel: Insets, radius: f32) -> Arc<LoadedChrome> {
+        Arc::new(LoadedChrome {
+            chrome: Chrome {
+                identifier: "frame".into(),
+                art: ChromeArt::Composite("Body".into()),
+                bezel,
+                corner_radius: radius,
+                buttons: Vec::new(),
+            },
+            resources: "/nowhere".into(),
+            buttons: Vec::new(),
+        })
+    }
+
+    // The conversation shows past the body's corners on the card, so nothing of
+    // the screen may reach there, nor may a gap show inside the frame.
+    #[gpui_kit::test]
+    fn the_bezel_hides_the_whole_curve_of_a_screen_on_the_card(cx: &mut TestAppContext) {
+        let even = |bezel| Insets {
+            left: bezel,
+            top: bezel,
+            right: bezel,
+            bottom: bezel,
+        };
+        // As an iPhone 17's, and as the cover screen's of one that folds, whose
+        // left side is nearly square.
+        let folds = Insets {
+            left: 26.,
+            top: 14.,
+            right: 22.,
+            bottom: 14.,
+        };
+        let phones = [
+            (even(18.), 80., [186.; 4]),
+            (folds, 80., [24., 177., 177., 24.]),
+        ];
+        for (bezel, outer, radii) in phones {
+            let panel = open(DevicePlatform::Ios, "iPhone", cx);
+            let shape = ScreenShape {
+                radii,
+                chrome: Some("frame".into()),
+                ..phone()
+            };
+            let mut art = DeviceArt::of_shapes(vec![shape]);
+            art.chromes = vec![chrome(bezel, outer)];
+            show(&panel, art, cx);
+            for degrees in [0, 90, -90, 180] {
+                panel.read_with(cx, |panel, _| {
+                    let look = Look {
+                        degrees,
+                        ..panel.look(true)
+                    };
+                    let (own, cut) = (look.corners(2.), look.corners_under_frame(2.));
+                    let shown = look.layout.turned(degrees);
+                    let least = (shown.screen.x - shown.body.x).min(shown.screen.y - shown.body.y);
+                    for (own, cut) in own.into_iter().zip(cut) {
+                        // Rounder than this, a gap would show.
+                        assert!(cut <= own, "{cut} {own}");
+                        // The middles of both curves, from the body's corner.
+                        let depth = 1. - std::f32::consts::FRAC_1_SQRT_2;
+                        let (body, screen) = (2. * outer * depth, 2. * least + cut * depth);
+                        assert!(own < 20. || screen > body, "{screen} {body}");
+                    }
+                });
+            }
+        }
+    }
+
+    // It would be drawn over the conversation.
+    #[gpui_kit::test]
+    fn no_color_lies_around_a_device_on_the_card(cx: &mut TestAppContext) {
+        let panel = open(DevicePlatform::Ios, "iPhone", cx);
+        read(&panel, vec![phone()], cx);
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.look(false).overlay(None, 100, 200).is_none());
+            let page = Some(tern_ui::theme::device_face());
+            assert!(panel.look(false).overlay(page, 100, 200).is_some());
         });
     }
 

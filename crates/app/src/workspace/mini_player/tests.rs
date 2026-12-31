@@ -1,5 +1,6 @@
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
-use tern_devices::mini_player::Source;
+use tern_devices::device::ScreenConfig;
+use tern_devices::mini_player::{self, Source};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
 use tern_protocol::ids::ThreadId;
 
@@ -125,4 +126,61 @@ fn close_released_in_scratch(cx: &mut TestAppContext) {
             assert!(separate(this).is_none());
         })
     });
+}
+
+#[test]
+fn the_buttons_of_a_card_stay_inside_the_screen_as_it_turns_and_shrinks() {
+    run("buttons_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn buttons_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    tell_devices(&workspace, devices(&[("a", PHONE)], &[]), cx);
+    workspace.update(cx, |this, cx| this.float(phone(), cx));
+    for (framed, width, height) in [
+        (true, 1080., 2400.),
+        (true, 2400., 1080.),
+        (false, 1080., 2400.),
+        (false, 2400., 1080.),
+    ] {
+        cx.update(|_, cx| crate::prefs::set_device_frame(framed, cx));
+        // As narrow as a card gets.
+        workspace.update(cx, |this, cx| {
+            let screen = ScreenConfig {
+                width,
+                height,
+                ..ScreenConfig::default()
+            };
+            let panel = this.device[0].panel.clone();
+            panel.update(cx, |panel, cx| panel.set_screen(screen, cx));
+            let thread = this.thread_key().unwrap();
+            let least = mini_player::Frame::default();
+            this.floating.players.resize(&thread, &phone(), least);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("mini-player").unwrap();
+        let pill = cx.debug_bounds("mini-player-pill").unwrap();
+        let screen = workspace.read_with(cx, |this, cx| {
+            let size = mini_player::Size {
+                width: card.size.width.into(),
+                height: card.size.height.into(),
+            };
+            this.device[0].panel.read(cx).card(size, cx).screen
+        });
+        let right = f32::from(pill.right() - card.left());
+        let top = f32::from(pill.top() - card.top());
+        let what = format!("{framed} {width}: {pill:?} on {card:?}, {screen:?}");
+        assert_eq!(screen.y > 0., framed, "{what}");
+        assert!(
+            top >= screen.y + 6. && right <= screen.right() - 6.,
+            "{what}"
+        );
+        assert!(f32::from(pill.left() - card.left()) > screen.x, "{what}");
+        let bottom = f32::from(pill.bottom() - card.top());
+        assert!(bottom < screen.bottom(), "{what}");
+    }
 }

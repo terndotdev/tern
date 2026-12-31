@@ -888,12 +888,12 @@ impl MacAppPanel {
 
     /// The mirrored window alone, filling `place` and taking its clicks and
     /// keys, for a place other than the panel; or what became of it. None
-    /// while nothing is mirrored. The floating player shows it `bare`, with
-    /// the round corners of its card.
+    /// while nothing is mirrored. The floating player's `card` has round
+    /// corners.
     pub fn screen(
         &mut self,
         place: &Place,
-        bare: bool,
+        card: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let entity = cx.entity_id();
@@ -905,7 +905,7 @@ impl MacAppPanel {
                     f32::from(area.width),
                     f32::from(area.height),
                 );
-                let radii = bare.then(|| mini_player::corner_radii([0.; 4]));
+                let radii = card.then(|| mini_player::corner_radii([0.; 4]));
                 self.render_picture(mirror, place, size, radii, cx)
             }
             // The player and the window go back to the panel to pick another.

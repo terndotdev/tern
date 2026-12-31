@@ -32,6 +32,7 @@ use tern_devices::device::{
 };
 use tern_devices::device_frame::FrameLayout;
 use tern_devices::hub::AxElement;
+use tern_devices::mini_player;
 use tern_devices::server::{self as device_server, DeviceCallError, ScreenshotError};
 use tern_devices::tools::docked;
 use tern_protocol::device::{
@@ -42,7 +43,7 @@ use tern_protocol::device::{
 use crate::corners;
 #[cfg(target_os = "macos")]
 use crate::device_art::{DeviceArt, Overlay, cache};
-use crate::place::{Float, OpenWindow, Place};
+use crate::place::{Float, OpenWindow, Place, placed};
 use crate::prefs::{self, Prefs};
 use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
@@ -553,26 +554,28 @@ impl DevicePanel {
     }
 
     /// The picture alone, as big as fits `place` with `margin` around it,
-    /// for a place other than the panel: the floating player shows the
-    /// screen `bare`, without the device's frame, and a window of its own
-    /// follows the frame setting.
+    /// for a place other than the panel: a window of its own, or the floating
+    /// player's `card`, where the conversation shows around the device.
     pub fn screen(
         &mut self,
         place: &Place,
         margin: f32,
-        bare: bool,
+        card: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity_id();
-        let picture = self.picture(place, margin, 0., bare, false, window, cx);
+        let picture = self.picture(place, margin, 0., card, false, window, cx);
         // The stream answered with an error and is trying again, or the device
         // closed and may restart; the picture shown last stays, dimmed. The
         // note has a ground of its own, as the conversation's note on earlier
         // messages, to be read over any screen.
         let reconnecting = (self.status.is_some() || self.waiting).then(|| {
-            let width = f32::from(place.area.get().width);
-            let radii = self.card_radii(width);
+            let area = place.area.get();
+            let size = mini_player::Size {
+                width: f32::from(area.width),
+                height: f32::from(area.height),
+            };
             let theme = cx.theme();
             let note = div()
                 .px_3()
@@ -584,12 +587,15 @@ impl DevicePanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(crate::text::t(cx).reconnecting);
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .when(bare, |this| corners::round(this, radii))
+            // On the card it dims the screen alone, as nothing of the card's
+            // may lie around the device.
+            let dimmed = if card {
+                let on = self.card(size, cx);
+                corners::round(placed(on.screen), on.radii)
+            } else {
+                div().absolute().top_0().left_0().size_full()
+            };
+            dimmed
                 .flex()
                 .items_center()
                 .justify_center()
@@ -609,21 +615,21 @@ impl DevicePanel {
     }
 
     /// The picture, as big as fits `place` with `margin` around it and
-    /// `beside` across kept for what sits beside it. A `bare` one leaves out
-    /// the device's frame, and `ax` draws the accessibility frames over the
-    /// screen while they are on.
+    /// `beside` across kept for what sits beside it. The one on the `card` lies
+    /// over the conversation, which shows around it, and `ax` draws the
+    /// accessibility frames over the screen while they are on.
     #[allow(clippy::too_many_arguments)]
     fn picture(
         &mut self,
         place: &Place,
         margin: f32,
         beside: f32,
-        bare: bool,
+        card: bool,
         ax: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let framed = !bare && prefs::get(cx).device_frame;
+        let framed = self.is_framed(cx);
         let background = cx.theme().background;
         let look = self.look(framed);
         let shown = look.layout.turned(look.degrees);
@@ -645,14 +651,14 @@ impl DevicePanel {
         let screen = shown.screen.scaled(scale);
         self.shown = shown;
         // What lies over the screen, with its outline cut out: a video surface
-        // takes no rounded corners. The card has none, since what is around it
-        // is not one color.
+        // takes no rounded corners. On the card it is Xcode's frame alone,
+        // since what is around the device is not one color.
         #[cfg(target_os = "macos")]
         let overlay = {
             let pixels = window.scale_factor();
             let pixels = |length: f32| (length * pixels).round() as u32;
-            let overlay = look.overlay(background, pixels(width), pixels(height));
-            self.overlay_for(overlay.filter(|_| !bare), cx)
+            let background = (!card).then_some(background);
+            self.overlay_for(look.overlay(background, pixels(width), pixels(height)), cx)
         };
         #[cfg(target_os = "macos")]
         let covered = overlay.is_some();
@@ -662,11 +668,15 @@ impl DevicePanel {
             false
         };
         // Without that picture, or until it is drawn, the screen is round
-        // itself, so what is around the device shows past its corners.
-        let radii = match (covered, bare) {
-            (true, _) => [0.; 4],
-            (false, true) => self.card_radii(width),
-            (false, false) => look.corners(scale),
+        // itself, so what is around the device shows past its corners. On the
+        // card it is under that picture too, which covers nothing past the
+        // device there.
+        let radii = match (covered, card) {
+            (true, false) => [0.; 4],
+            #[cfg(target_os = "macos")]
+            (true, true) => look.corners_under_frame(scale),
+            (false, true) if !framed => self.card_radii(width),
+            _ => look.corners(scale),
         };
         let round = radii != [0.; 4];
         // A picture with round corners has nothing behind it, which would show
@@ -744,7 +754,19 @@ impl DevicePanel {
             .relative()
             .w(px(width))
             .h(px(height));
-        let frame = frame.children(look.body(scale)).child(picture);
+        let body = look.body(scale);
+        // Alone on the card, the screen has the card's own shadow.
+        let shadow = (card && framed).then(|| look.shadow(covered || !body.is_empty(), scale));
+        // The edges of the screen and of the hole in Xcode's frame can each end
+        // within a pixel, and the conversation would show between them.
+        let backing = (card && covered).then(|| {
+            corners::round(placed(screen.grown(1.)), radii).bg(tern_ui::theme::device_screen_off())
+        });
+        let frame = frame
+            .children(shadow)
+            .children(body)
+            .children(backing)
+            .child(picture);
         #[cfg(target_os = "macos")]
         let frame = frame.when_some(overlay, |this, image| {
             // A new size, a closed tab or a closed window leaves the picture

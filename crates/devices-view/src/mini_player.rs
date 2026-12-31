@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::Unique;
 use tern_devices::DeviceKey;
-use tern_devices::mini_player::{self, Edge, Players, Source};
+use tern_devices::mini_player::{self, Card, Edge, Players, Source};
 use tern_devices::seat::Seat;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
@@ -32,7 +32,7 @@ use crate::corners;
 use crate::device_panel::DevicePanel;
 #[cfg(target_os = "macos")]
 use crate::mac_app_panel::MacAppPanel;
-use crate::place::Place;
+use crate::place::{Place, placed};
 use crate::text::t;
 
 #[cfg(target_os = "linux")]
@@ -47,7 +47,7 @@ pub struct PlayerDrag;
 const GROUP: &str = "mini-player";
 /// How far the resize handles reach past the player's edges.
 const HANDLE: f32 = 4.;
-/// The least space between the pill and the card's top right corner.
+/// The least space between the pill and the screen's top right corner.
 const PILL_INSET: f32 = 6.;
 /// How wide a separate window starts, and the smallest it gets.
 const WINDOW_WIDTH: f32 = 320.;
@@ -346,7 +346,7 @@ pub trait Host: Sized + 'static {
         };
         let Some(aspect) = self
             .screen_of(&gesture.source)
-            .and_then(|screen| screen.aspect(true, cx))
+            .and_then(|screen| screen.aspect(cx))
         else {
             return;
         };
@@ -647,23 +647,23 @@ impl Screen {
         }
     }
 
-    /// How many times as wide as it is tall the screen is drawn, `bare` or
-    /// framed as the setting says, once known.
-    fn aspect(&self, bare: bool, cx: &App) -> Option<f32> {
+    /// How many times as wide as it is tall the screen is drawn, with the
+    /// device's frame when the setting shows it, once known.
+    fn aspect(&self, cx: &App) -> Option<f32> {
         match self {
-            Screen::Device(panel) => Some(panel.read(cx).screen_aspect(bare, cx)),
+            Screen::Device(panel) => Some(panel.read(cx).screen_aspect(cx)),
             #[cfg(target_os = "macos")]
             Screen::MacApp(panel) => panel.read(cx).aspect(),
         }
     }
 
-    /// The radii of its card's corners at `width`: a device's own, and the
-    /// least there are for a window, which is square.
-    fn radii(&self, width: f32, cx: &App) -> [f32; 4] {
+    /// Where it is on a card of `size`. A window is square, so its card has
+    /// the least corners there are.
+    fn card(&self, size: mini_player::Size, cx: &App) -> Card {
         match self {
-            Screen::Device(panel) => panel.read(cx).card_radii(width),
+            Screen::Device(panel) => panel.read(cx).card(size, cx),
             #[cfg(target_os = "macos")]
-            Screen::MacApp(_) => mini_player::corner_radii([0.; 4]),
+            Screen::MacApp(_) => Card::bare(size, mini_player::corner_radii([0.; 4])),
         }
     }
 
@@ -683,27 +683,27 @@ impl Screen {
 
     /// How big its window starts: as wide as a phone's window.
     fn window_size(&self, cx: &App) -> gpui_kit::Size<Pixels> {
-        let aspect = self.aspect(false, cx).unwrap_or(1.);
+        let aspect = self.aspect(cx).unwrap_or(1.);
         size(px(WINDOW_WIDTH), px((WINDOW_WIDTH / aspect).round()))
     }
 
-    /// The screen, filling `place` with `margin` around it. The panel's
-    /// entity draws it from the frames it already has, so no second stream
-    /// is opened.
+    /// The screen, filling `place` with `margin` around it, over the
+    /// conversation when on the `card`. The panel's entity draws it from the
+    /// frames it already has, so no second stream is opened.
     fn render(
         &self,
         place: &Place,
         margin: f32,
-        bare: bool,
+        card: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         match self {
             Screen::Device(panel) => Some(panel.update(cx, |panel, cx| {
-                panel.screen(place, margin, bare, window, cx)
+                panel.screen(place, margin, card, window, cx)
             })),
             #[cfg(target_os = "macos")]
-            Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, bare, cx)),
+            Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, card, cx)),
         }
     }
 }
@@ -749,14 +749,14 @@ fn render_player_card<H: Host>(
         Some(gesture) if gesture.edge.is_some() && gesture.source == player.source => {
             gesture.aspect
         }
-        _ => screen.aspect(true, cx)?,
+        _ => screen.aspect(cx)?,
     };
     let area = player_area(host, cx);
     if area.width <= 0. || area.height <= 0. {
         return None;
     }
     let frame = mini_player::layout(&player, aspect, area);
-    let radii = screen.radii(frame.width, cx);
+    let card = screen.card(frame.size(), cx);
     let view = match &host.floating().view {
         Some(view) if view.read(cx).screen.id() == screen.id() => view.clone().into_any_element(),
         _ => {
@@ -769,11 +769,31 @@ fn render_player_card<H: Host>(
         .into_iter()
         .map(|edge| render_handle(edge, &player.source, frame, aspect, cx))
         .collect();
-    let pill = render_pill(host, &player.source, frame, aspect, radii[1], cx);
+    let pill = render_pill(host, &player.source, frame, aspect, card.radii[1], cx);
     let theme = cx.theme();
+    let shown = div().size_full().child(view);
+    // A device in its frame has an outline and a shadow of its own. The screen
+    // alone has the card's, whose border lies over it, as it fills the card.
+    let (shown, border) = if card.framed {
+        (shown, None)
+    } else {
+        let shown = corners::round(shown, card.radii)
+            .overflow_hidden()
+            .bg(theme.background)
+            .shadow_lg();
+        let border = corners::round(div(), card.radii)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .border_1()
+            .border_color(theme.border);
+        (shown, Some(border))
+    };
     Some(
         div()
             .id("mini-player")
+            .debug_selector(|| "mini-player".into())
             .group(GROUP)
             .absolute()
             .left(px(frame.x))
@@ -783,31 +803,17 @@ fn render_player_card<H: Host>(
             // Clicks and scrolls on the player are its own, not the
             // conversation's under it.
             .occlude()
-            .child(
-                corners::round(div(), radii)
-                    .size_full()
-                    .overflow_hidden()
-                    .bg(theme.background)
-                    .shadow_lg()
-                    .child(view),
-            )
-            // The border lies over the screen, which fills the card.
-            .child(
-                corners::round(div(), radii)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .border_1()
-                    .border_color(theme.border),
-            )
-            .child(pill)
-            .children(handles)
+            .child(shown)
+            .children(border)
+            // Inside the screen, not over the bezel.
+            .child(placed(card.screen).child(pill))
+            // On the edges of the device's body, which its buttons reach past.
+            .child(placed(card.body).children(handles))
             .into_any_element(),
     )
 }
 
-/// The actions over the card's top right corner, shown while the pointer
+/// The actions over the screen's top right corner, shown while the pointer
 /// is on the card. Dragging the pill moves the card. It keeps its size
 /// whatever the card's, clear of the screen's rounded corner.
 fn render_pill<H: Host>(
@@ -832,6 +838,7 @@ fn render_pill<H: Host>(
         .group_hover(GROUP, |this| this.invisible());
     let pill = h_flex()
         .id("mini-player-pill")
+        .debug_selector(|| "mini-player-pill".into())
         .absolute()
         .top(inset)
         .right(inset)
@@ -994,9 +1001,9 @@ fn render_handle<H: Host>(
 struct ScreenView {
     screen: Screen,
     place: Place,
-    /// Without the device's frame, as the player shows it. A separate
-    /// window follows the frame setting.
-    bare: bool,
+    /// Whether it is the player's, with the conversation around the device,
+    /// and not a separate window's.
+    card: bool,
     /// The shape a separate window was last fitted to.
     fitted: Option<f32>,
     /// Draws again when the screen's panel has a new frame, and only then.
@@ -1009,12 +1016,12 @@ struct ScreenView {
 }
 
 impl ScreenView {
-    fn new(screen: Screen, bare: bool, cx: &mut Context<Self>) -> Self {
+    fn new(screen: Screen, card: bool, cx: &mut Context<Self>) -> Self {
         let frames = Self::frames(&screen, cx);
         Self {
             screen,
             place: Place::default(),
-            bare,
+            card,
             fitted: None,
             _frames: frames,
             _appearance: None,
@@ -1042,15 +1049,15 @@ impl ScreenView {
 
 impl Render for ScreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The card has the conversation around its corners, a window nothing.
+        // The card has the conversation around the device, a window nothing.
         let ground = cx.theme().background;
-        let view = div().size_full().when(!self.bare, |this| this.bg(ground));
+        let view = div().size_full().when(!self.card, |this| this.bg(ground));
         if self.released {
             return view;
         }
         // A separate window takes the screen's shape as it turns.
-        if !self.bare
-            && let Some(aspect) = self.screen.aspect(false, cx)
+        if !self.card
+            && let Some(aspect) = self.screen.aspect(cx)
         {
             let fitted = self.fitted.replace(aspect);
             if fitted.is_some_and(|fitted| (fitted - aspect).abs() > 0.01) {
@@ -1058,7 +1065,7 @@ impl Render for ScreenView {
                 window.resize(size(width, (width / aspect).round()));
             }
         }
-        let screen = self.screen.render(&self.place, 0., self.bare, window, cx);
+        let screen = self.screen.render(&self.place, 0., self.card, window, cx);
         view.children(screen)
     }
 }

@@ -5,6 +5,9 @@
 //! device. The frame tern draws itself is only for a device that has no other:
 //! while Xcode's may still come, the screen stands alone where the frame leaves
 //! it, so no frame shows in place of another.
+//!
+//! On the card over the conversation nothing may lie around the device but its
+//! shadow, so what the panel covers with its own color is left out there.
 
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
@@ -13,14 +16,16 @@ use std::sync::Arc;
 
 use gpui_kit::*;
 use tern_devices::device::ScreenShape;
-use tern_devices::device_frame::{FrameLayout, Rect, ShapeProfile, shape_profile};
-use tern_devices::{mini_player, server as device_server};
+use tern_devices::device_frame::{FrameLayout, ShapeProfile, shape_profile};
+use tern_devices::mini_player::{self, Card};
+use tern_devices::server as device_server;
 use tern_protocol::device::DevicePlatform;
 
 use super::DevicePanel;
 use crate::corners;
 #[cfg(target_os = "macos")]
 use crate::device_art::{Art, LoadedChrome, Overlay};
+use crate::place::placed;
 
 /// The frame drawn around the screen.
 pub(super) enum Frame {
@@ -56,62 +61,111 @@ impl Look {
         radii.map(|radius| radius * scale)
     }
 
-    /// The picture that lies over the screen at a size in pixels, with
-    /// `background` around the device. A square screen alone needs none, and
-    /// tern's own frame has none: the screen is square under such a picture, and
-    /// its corners would reach past those of the body, which lies below.
+    /// The radii of the body's corners as it is turned, clockwise from the top
+    /// left, when a unit of the layout is drawn `scale` big.
+    fn body_corners(&self, scale: f32) -> [f32; 4] {
+        match &self.frame {
+            Frame::None => self.corners(scale),
+            // They go around the screen's at the bezel's width.
+            Frame::Profile => {
+                let bezel = (self.layout.body.width - self.layout.screen.width) / 2.;
+                self.corners(scale).map(|radius| radius + bezel * scale)
+            }
+            #[cfg(target_os = "macos")]
+            Frame::Chrome(loaded) => [loaded.chrome.corner_radius * scale; 4],
+        }
+    }
+
+    /// The radii a screen under Xcode's frame is cut with on the card, where
+    /// no color of the panel's covers what reaches past the body. They are
+    /// halfway between the screen's own and the least that stay inside the
+    /// body's corners, so the bezel hides the whole curve.
     #[cfg(target_os = "macos")]
-    pub(super) fn overlay(&self, background: Hsla, width: u32, height: u32) -> Option<Overlay> {
+    pub(super) fn corners_under_frame(&self, scale: f32) -> [f32; 4] {
+        // How far in from a square corner the middle of a round one is, as a
+        // part of its radius.
+        const DEPTH: f32 = 1. - std::f32::consts::FRAC_1_SQRT_2;
+        let shown = self.layout.turned(self.degrees);
+        let (body, screen) = (shown.body, shown.screen);
+        let (left, right) = (screen.x - body.x, body.right() - screen.right());
+        let (top, bottom) = (screen.y - body.y, body.bottom() - screen.bottom());
+        let bezel = [
+            left.min(top),
+            right.min(top),
+            right.min(bottom),
+            left.min(bottom),
+        ];
+        let (outer, own) = (self.body_corners(1.), self.corners(1.));
+        std::array::from_fn(|corner| {
+            let least = (outer[corner] - bezel[corner] / DEPTH).clamp(0., own[corner]);
+            (own[corner] + least) / 2. * scale
+        })
+    }
+
+    /// The picture that lies over the screen at a size in pixels, with
+    /// `background` around the device, or nothing there on the card. A square
+    /// screen alone needs none, nor does any on the card, and tern's own frame
+    /// has none: the screen is square under such a picture, and its corners
+    /// would reach past those of the body, which lies below.
+    #[cfg(target_os = "macos")]
+    pub(super) fn overlay(
+        &self,
+        background: Option<Hsla>,
+        width: u32,
+        height: u32,
+    ) -> Option<Overlay> {
         let square = self.mask.is_none() && self.radii == [0.; 4];
         let art = match &self.frame {
             Frame::Chrome(loaded) => Art::Chrome(loaded.clone()),
-            Frame::None if !square => Art::Bare,
+            Frame::None if !square && background.is_some() => Art::Bare,
             Frame::None | Frame::Profile => return None,
         };
-        let page = Rgba::from(background);
         Some(Overlay {
             layout: self.layout.clone(),
             degrees: self.degrees,
             art,
             mask: self.mask.clone(),
             radii: self.radii,
-            background: [page.r, page.g, page.b, page.a],
+            background: background.map(|page| {
+                let page = Rgba::from(page);
+                [page.r, page.g, page.b, page.a]
+            }),
             width,
             height,
         })
     }
 
     /// The body tern draws, when it is this look's frame, to lie under the
-    /// screen: its buttons, and the face with a rim along its edge. Its corners
-    /// go around the screen's at the bezel's width.
+    /// screen: its buttons, and the face with a rim along its edge.
     pub(super) fn body(&self, scale: f32) -> Vec<Div> {
         if !matches!(self.frame, Frame::Profile) {
             return Vec::new();
         }
         let shown = self.layout.turned(self.degrees);
-        let place = |rect: Rect| {
-            let rect = rect.scaled(scale);
-            div()
-                .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.width))
-                .h(px(rect.height))
-        };
         let rim = tern_ui::theme::device_rim();
         let screen = shown.screen;
-        let bezel = (shown.body.width - screen.width) / 2. * scale;
-        let corners = self.corners(scale).map(|radius| radius + bezel);
         let width = ShapeProfile::rim(screen.width, screen.height) * scale;
-        let body = corners::round(place(shown.body), corners)
+        let body = corners::round(placed(shown.body.scaled(scale)), self.body_corners(scale))
             .border(px(width.max(1.)))
             .border_color(rim)
             .bg(tern_ui::theme::device_face());
         let buttons = shown.buttons.iter().flatten();
         buttons
-            .map(|button| place(*button).rounded_full().bg(rim))
+            .map(|button| placed(button.scaled(scale)).rounded_full().bg(rim))
             .chain([body])
             .collect()
+    }
+
+    /// The shadow of the device on the card, to lie under everything of it: of
+    /// its body once `body` is drawn, else of the screen alone.
+    pub(super) fn shadow(&self, body: bool, scale: f32) -> Div {
+        let shown = self.layout.turned(self.degrees);
+        let (outline, radii) = if body {
+            (shown.body, self.body_corners(scale))
+        } else {
+            (shown.screen, self.corners(scale))
+        };
+        corners::round(placed(outline.scaled(scale)), radii).shadow_lg()
     }
 }
 
@@ -179,6 +233,14 @@ impl DevicePanel {
         false
     }
 
+    /// Whether the device is drawn in its frame: the setting is on, and there
+    /// is one for its platform here. A simulator's screen shows only on macOS,
+    /// and what stands in its place elsewhere has none.
+    pub(super) fn is_framed(&self, cx: &App) -> bool {
+        crate::prefs::get(cx).device_frame
+            && (self.platform == DevicePlatform::Android || device_server::IOS_LIVE_VIEW_AVAILABLE)
+    }
+
     /// How the screen is drawn, in the device's frame when `framed`.
     pub(super) fn look(&self, framed: bool) -> Look {
         let ((width, height), degrees) = self.sent();
@@ -190,7 +252,7 @@ impl DevicePanel {
         let radii = shape.map_or([profile.screen_radius(width, height); 4], |shape| {
             shape.radii.map(|radius| radius / shape.scale)
         });
-        let (layout, frame) = if framed && has_frame(self.platform) {
+        let (layout, frame) = if framed {
             self.framed(profile, width, height)
         } else {
             (FrameLayout::bare(width, height), Frame::None)
@@ -219,17 +281,26 @@ impl DevicePanel {
         (layout, Frame::Profile)
     }
 
-    /// How many times as wide as it is tall the picture is drawn: the
-    /// screen alone when `bare`, else with the device's frame when the
-    /// setting shows it.
-    pub fn screen_aspect(&self, bare: bool, cx: &App) -> f32 {
-        let look = self.look(!bare && crate::prefs::get(cx).device_frame);
+    /// How many times as wide as it is tall the picture is drawn, with the
+    /// device's frame when the setting shows it.
+    pub fn screen_aspect(&self, cx: &App) -> f32 {
+        let look = self.look(self.is_framed(cx));
         look.layout.turned(look.degrees).aspect()
+    }
+
+    /// Where the device is on a card of `size` over the conversation.
+    pub fn card(&self, size: mini_player::Size, cx: &App) -> Card {
+        if self.is_framed(cx) {
+            let look = self.look(true);
+            Card::framed(&look.layout.turned(look.degrees), size, look.corners(1.))
+        } else {
+            Card::bare(size, self.card_radii(size.width))
+        }
     }
 
     /// The radii of the corners of the card with the screen drawn `width`
     /// wide, without the device's frame, clockwise from the top left.
-    pub fn card_radii(&self, width: f32) -> [f32; 4] {
+    pub(super) fn card_radii(&self, width: f32) -> [f32; 4] {
         let look = self.look(false);
         let shown = look.layout.turned(look.degrees);
         if shown.width <= 0. {
@@ -243,12 +314,6 @@ impl DevicePanel {
             DevicePlatform::Ios => look.corners(scale),
         })
     }
-}
-
-/// Whether a device of `platform` is drawn in a frame here. A simulator's
-/// screen shows only on macOS, and what stands in its place elsewhere has none.
-fn has_frame(platform: DevicePlatform) -> bool {
-    platform == DevicePlatform::Android || device_server::IOS_LIVE_VIEW_AVAILABLE
 }
 
 #[cfg(test)]
