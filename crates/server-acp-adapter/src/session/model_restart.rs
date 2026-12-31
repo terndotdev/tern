@@ -86,8 +86,16 @@ impl Session {
         refusal: Failure,
     ) -> Result<Option<AcpRuntime>, Failure> {
         let listed = self.listed_models();
-        if self.lock().refused_models.get(model) == Some(&listed) {
-            return Err(refusal);
+        {
+            let mut state = self.lock();
+            if !state.had_turn && state.models_at_start == listed {
+                // Started for this turn, as a replacement that recovers the conversation is.
+                state.refused_models.insert(model.to_owned(), listed);
+                return Err(refusal);
+            }
+            if state.refused_models.get(model) == Some(&listed) {
+                return Err(refusal);
+            }
         }
         let reopens = self
             .negotiated
@@ -177,6 +185,13 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    /// Keeps what tells whether the agent that runs from now on is outdated: `models`, listed as
+    /// it started.
+    pub(super) fn note_agent_start(&self, state: &mut State, models: Vec<String>) {
+        state.models_at_start = models;
+        state.had_turn = false;
     }
 
     /// Remembers that an agent started for this turn refused `model`: another one would refuse it

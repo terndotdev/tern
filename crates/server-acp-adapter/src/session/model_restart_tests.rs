@@ -62,6 +62,13 @@ async fn opened(capabilities: Value, flavor: Arc<dyn Flavor>, listed: &Listed) -
     opening.opened().await
 }
 
+/// [`opened`], whose agent has had a turn.
+async fn used(capabilities: Value, flavor: Arc<dyn Flavor>, listed: &Listed) -> Harness {
+    let mut harness = opened(capabilities, flavor, listed).await;
+    finish_on_the_first(&mut harness).await;
+    harness
+}
+
 /// Answers a new agent's handshake, whose first session is `session_id`.
 async fn begin(agent: &mut FakeAgent, capabilities: Value, session_id: &str, models: &[&str]) {
     let request = agent.expect("initialize").await.unwrap();
@@ -200,7 +207,7 @@ async fn a_model_only_a_new_agent_knows_runs_after_one_restart_with_one_prompt()
 #[tokio::test]
 async fn a_model_the_new_agent_refuses_too_restarts_it_once_until_the_list_changes() {
     let listed = listing(&["old", "new"]);
-    let mut harness = opened(loads(), Arc::new(Generic), &listed).await;
+    let mut harness = used(loads(), Arc::new(Generic), &listed).await;
     let mut second = next_agent(&harness);
     let mut third = next_agent(&harness);
     let (error, ()) = tokio::join!(refused(&harness), begin_again(&mut second, &["old"]));
@@ -222,7 +229,7 @@ async fn a_model_the_new_agent_refuses_too_restarts_it_once_until_the_list_chang
 #[tokio::test]
 async fn a_list_that_changes_while_the_agent_starts_allows_another_restart() {
     let listed = listing(&["old", "new"]);
-    let harness = opened(loads(), Arc::new(Generic), &listed).await;
+    let harness = used(loads(), Arc::new(Generic), &listed).await;
     let mut second = next_agent(&harness);
     let mut third = next_agent(&harness);
     let (error, ()) = tokio::join!(refused(&harness), async {
@@ -235,6 +242,60 @@ async fn a_list_that_changes_while_the_agent_starts_allows_another_restart() {
     let (error, ()) = tokio::join!(refused(&harness), begin_again(&mut third, &["old"]));
     assert_eq!(error, REFUSED);
     assert_eq!(unstarted(&harness), 0);
+}
+
+/// The server opens a session with the model of the message it opens it for.
+#[tokio::test]
+async fn a_session_opened_on_a_refused_model_fails_with_its_first_agent() {
+    let mut input = super::open_tests::input(None);
+    input["modelSelection"]["model"] = json!("new");
+    let mut opening = Opening::start(input, Arc::new(Generic), host());
+    begin(&mut opening.agent, loads(), "s1", &["old"]).await;
+    // Another agent would have no pipes, and fail to start instead.
+    assert!(opening.failure().await.refuses_model());
+}
+
+#[tokio::test]
+async fn an_agent_with_no_turn_yet_restarts_only_when_the_list_changed_since_it_started() {
+    let listed = listing(&["old", "new"]);
+    let mut harness = opened(loads(), Arc::new(Generic), &listed).await;
+    let _spare = next_agent(&harness);
+    assert_eq!(refused(&harness).await, REFUSED);
+    // Nor once it had one: the list it refused the model under is the same.
+    finish_on_the_first(&mut harness).await;
+    assert_eq!(refused(&harness).await, REFUSED);
+    assert_eq!(unstarted(&harness), 1);
+
+    let mut harness = opened(loads(), Arc::new(Generic), &listed).await;
+    let mut changed = next_agent(&harness);
+    listed.lock().unwrap().push("newer".into());
+    let starting = send(&harness, "new");
+    begin_again(&mut changed, &["old", "new"]).await;
+    switch_to(&mut changed, "new", &["old", "new"]).await;
+    starting.await.unwrap().expect("the turn starts");
+    finish(&mut harness, &mut changed).await;
+}
+
+/// The server replaces the agent and its session for the turn when it recovers a conversation.
+#[tokio::test]
+async fn an_agent_that_replaced_another_for_the_turn_is_not_restarted_for_it() {
+    let listed = listing(&["old"]);
+    let harness = used(loads(), Arc::new(Generic), &listed).await;
+    // The replacement starts on a list its predecessor did not.
+    *listed.lock().unwrap() = owned(&["old", "new"]);
+    let mut replacement = next_agent(&harness);
+    let _spare = next_agent(&harness);
+    let replace = json!({ "threadId": "t1", "forceNewNativeThread": true });
+    let replacing = tokio::spawn(harness.runtime.run(Operation::EnsureThread, replace));
+    begin(&mut replacement, loads(), "s2", &["old"]).await;
+    replacing.await.unwrap().expect("the thread is replaced");
+    let mut input = turn("hi", "full-access");
+    input["providerThread"]["nativeThreadRef"]["nativeId"] = json!("s2");
+    input["modelSelection"]["model"] = json!("new");
+    let error = harness.runtime.run(Operation::StartTurn, input).await;
+    let data = failure_data(error.expect_err("refused"));
+    assert_eq!(data["providerFailure"]["message"], REFUSED);
+    assert_eq!(unstarted(&harness), 1);
 }
 
 /// Applies the model itself, as Antigravity's flavor does, and leaves the agent to judge it.
@@ -290,7 +351,7 @@ async fn a_model_the_agent_itself_refuses_restarts_it_too() {
 #[tokio::test]
 async fn an_agent_that_cannot_open_the_session_again_stays_and_a_new_thread_is_advised() {
     let listed = listing(&["old", "new"]);
-    let mut harness = opened(json!({}), Arc::new(Generic), &listed).await;
+    let mut harness = used(json!({}), Arc::new(Generic), &listed).await;
     let _spare = next_agent(&harness);
     assert_eq!(refused(&harness).await, NEW_THREAD);
     // A model tern does not list would not run in a new thread either.
@@ -448,7 +509,7 @@ async fn a_restart_that_fails_fails_the_turn_and_the_next_one_runs_on_the_earlie
     // Where the new agent fails: before its session, or at the thread's.
     for fails_at in ["initialize", "session/load"] {
         let listed = listing(&["old", "new"]);
-        let mut harness = opened(loads(), Arc::new(Generic), &listed).await;
+        let mut harness = used(loads(), Arc::new(Generic), &listed).await;
         let mut second = next_agent(&harness);
         let mut third = next_agent(&harness);
         let starting = send(&harness, "new");
@@ -479,7 +540,7 @@ async fn a_restart_that_fails_fails_the_turn_and_the_next_one_runs_on_the_earlie
 #[tokio::test]
 async fn an_agent_that_does_not_start_is_started_again_by_the_next_message() {
     let listed = listing(&["old", "new"]);
-    let mut harness = opened(loads(), Arc::new(Generic), &listed).await;
+    let mut harness = used(loads(), Arc::new(Generic), &listed).await;
     // No pipes are ready, so the session starts its command, which is no program.
     let error = send(&harness, "new").await.unwrap();
     let data = failure_data(error.expect_err("no agent to run on"));

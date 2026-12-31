@@ -302,6 +302,8 @@ pub(crate) struct State {
     pub runtime_restart_required: bool,
     /// The models tern listed for the instance when the running agent started.
     pub models_at_start: Vec<String>,
+    /// Whether the running agent has had a turn since it started.
+    pub had_turn: bool,
     /// The models a newly started agent refused, each with [`Self::models_at_start`] then.
     pub refused_models: HashMap<String, Vec<String>>,
     pub provider_session: Map<String, Value>,

@@ -39,6 +39,7 @@ pub(crate) fn initial_state(input: &Value) -> State {
         candidate: None,
         runtime_restart_required: false,
         models_at_start: Vec::new(),
+        had_turn: false,
         refused_models: HashMap::new(),
         provider_session: Map::new(),
         active_turn: None,
@@ -182,7 +183,7 @@ impl Session {
         {
             let mut state = self.lock();
             if !state.closed {
-                state.models_at_start = models;
+                self.note_agent_start(&mut state, models);
                 state.runtime = Some(runtime.clone());
                 return Ok(runtime);
             }

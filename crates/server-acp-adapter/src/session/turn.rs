@@ -390,6 +390,7 @@ impl Session {
         })));
         remember_snapshot_message(&mut state, snapshot);
         state.active_turn = Some(turn);
+        state.had_turn = true;
         // The carryover's subagents are this turn's again, and ends recorded between turns show.
         let carried = self.take_carryover(&mut state, session_id);
         self.project_deferred_carryover_terminals(&mut state, &carried);
