@@ -13,12 +13,19 @@ const FOLDER = "/usr/lib/tern-desktop";
 const PACMAN = fs.existsSync("/usr/bin/pacman");
 const APT = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get"];
 
-export const name = "Linux";
+/** With its distribution, since the packages are used on more than one. */
+export const name = `Linux (${distribution()})`;
 /** The display and the bus, beside who the person is. */
 export const keeps = [
   ...["LANG", "LOGNAME", "USER"],
   ...["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "XAUTHORITY"],
 ];
+
+function distribution() {
+  const file = "/etc/os-release";
+  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  return /^PRETTY_NAME="?([^"\n]*)/m.exec(text)?.[1] ?? "unknown";
+}
 
 const asRoot = (...command) => answer("sudo", ["-n", ...command]);
 
