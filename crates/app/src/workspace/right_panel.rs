@@ -437,7 +437,7 @@ impl Workspace {
             }
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => return None,
-            PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,
+            PanelTab::Terminal(id) => self.render_panel_terminal(id, window, cx)?,
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
         };
@@ -482,7 +482,7 @@ impl Workspace {
         let had_focus = launcher.contains_focused(window, cx);
         let terminal_had_focus = matches!(
             self.focused_terminal(window, cx),
-            Some((_, stage::Refocus::Panel))
+            Some((_, state::Refocus::Panel))
         );
         self.panel.tabs.toggle_collapsed();
         self.remember_panel_visibility(cx);

@@ -3,14 +3,15 @@
 //! tab of the panel beside the conversation, under a header with its folder,
 //! as upstream's right panel terminal surface.
 //!
-//! The workspace keeps which terminals each thread has and their views, and
-//! hands them in; what the controls ask of it goes through [`Host`].
+//! Each is drawn from a value, [`Drawer`] or [`PanelTerminal`], and what its
+//! controls ask goes by [`Asks`].
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_terminal::{Label, Tab};
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -33,24 +34,77 @@ impl Side {
     }
 }
 
-/// What the drawer and a panel terminal ask of the workspace that holds
-/// the thread's terminals.
-pub trait Host: Sized + 'static {
-    /// Shows the drawer's terminal `id`.
-    fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>);
-    /// Ends the drawer's terminal `id` from its tab, and shows what takes
-    /// its place.
-    fn close_drawer_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>);
-    /// Starts another terminal in the drawer.
-    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Puts the drawer away, its terminals still running.
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Moves the drawer's terminal `id` to a panel tab.
-    fn move_terminal_to_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>);
-    /// Starts another terminal as a panel tab.
-    fn open_terminal_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Moves the panel's terminal `id` to the drawer.
-    fn move_terminal_to_drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>);
+/// To show this terminal of the drawer.
+pub struct Select(pub String);
+/// To end this terminal of the drawer, and to show what takes its place.
+pub struct CloseInDrawer(pub String);
+/// To start another terminal in the drawer.
+pub struct StartInDrawer;
+/// To put the drawer away, its terminals still running.
+pub struct HideDrawer;
+/// To move this terminal of the drawer to a tab of the panel.
+pub struct ToPanel(pub String);
+/// To start another terminal as a tab of the panel.
+pub struct StartInPanel;
+/// To move this terminal of the panel to the drawer.
+pub struct ToDrawer(pub String);
+
+/// What the controls of the drawer and of a panel terminal can ask for.
+#[derive(Clone)]
+pub struct Asks {
+    select: Sends<Select>,
+    close_in_drawer: Sends<CloseInDrawer>,
+    start_in_drawer: Sends<StartInDrawer>,
+    hide_drawer: Sends<HideDrawer>,
+    to_panel: Sends<ToPanel>,
+    start_in_panel: Sends<StartInPanel>,
+    to_drawer: Sends<ToDrawer>,
+}
+
+impl Asks {
+    pub fn new(
+        select: Sends<Select>,
+        close_in_drawer: Sends<CloseInDrawer>,
+        start_in_drawer: Sends<StartInDrawer>,
+        hide_drawer: Sends<HideDrawer>,
+        to_panel: Sends<ToPanel>,
+        start_in_panel: Sends<StartInPanel>,
+        to_drawer: Sends<ToDrawer>,
+    ) -> Self {
+        Self {
+            select,
+            close_in_drawer,
+            start_in_drawer,
+            hide_drawer,
+            to_panel,
+            start_in_panel,
+            to_drawer,
+        }
+    }
+}
+
+/// The terminal drawer of a thread.
+pub struct Drawer {
+    /// The terminal that shows.
+    pub view: Entity<TerminalView>,
+    /// The drawer's terminals.
+    pub tabs: Vec<Tab>,
+    /// Which of them shows.
+    pub active: Option<String>,
+    /// Where the tool panel docks, which a terminal moves to as a panel tab.
+    pub tools: Side,
+    /// The buttons that place and size the drawer.
+    pub dock_buttons: AnyElement,
+}
+
+/// A terminal that shows as a tab of the panel.
+pub struct PanelTerminal {
+    pub id: String,
+    pub view: Entity<TerminalView>,
+    /// The thread's.
+    pub folder: String,
+    /// Where the drawer docks, which the terminal moves back to.
+    pub drawer: Side,
 }
 
 /// What a terminal's tab says, in the window's language; a terminal the
@@ -64,19 +118,16 @@ pub fn label(label: Option<&Label>, cx: &App) -> SharedString {
     }
 }
 
-/// The drawer: a strip with a tab for each of its terminals and its
-/// controls, over the terminal `view` that shows. `tabs` are the drawer's
-/// terminals and `active` the one on screen; `tools` is where the tool
-/// panel docks, which a terminal moves to as a panel tab; `dock_buttons`
-/// place and size the drawer.
-pub fn render_drawer<H: Host>(
-    view: Entity<TerminalView>,
-    tabs: &[Tab],
-    active: Option<String>,
-    tools: Side,
-    dock_buttons: impl IntoElement,
-    cx: &mut Context<H>,
-) -> AnyElement {
+/// A strip with a tab for each of the drawer's terminals and its controls, over the
+/// one that shows.
+pub fn render_drawer(drawer: Drawer, asks: &Asks, cx: &mut App) -> AnyElement {
+    let Drawer {
+        view,
+        tabs,
+        active,
+        tools,
+        dock_buttons,
+    } = drawer;
     let t = t(cx);
     let selected = tabs
         .iter()
@@ -92,10 +143,13 @@ pub fn render_drawer<H: Host>(
                 .ghost()
                 .icon(Icon::new(IconName::Close).size_3())
                 .tooltip(t.close_terminal)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_drawer_terminal(&closing, window, cx);
-                }));
+                .on_click({
+                    let close = asks.close_in_drawer.clone();
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        close.send(CloseInDrawer(closing.clone()), cx);
+                    }
+                });
             look::pill_tab(
                 ("terminal-tab", index),
                 Icon::new(Lucide::SquareTerminal),
@@ -104,13 +158,13 @@ pub fn render_drawer<H: Host>(
                 close,
                 cx,
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_terminal(&shown, window, cx);
-            }))
+            .on_click({
+                let select = asks.select.clone();
+                move |_, _, cx| select.send(Select(shown.clone()), cx)
+            })
             .into_any_element()
         })
         .collect();
-    let moving = active;
     let buttons = h_flex()
         .flex_none()
         .gap_1()
@@ -121,11 +175,14 @@ pub fn render_drawer<H: Host>(
                 .small()
                 .icon(tools.icon())
                 .tooltip(t.terminal_to_tools)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(id) = &moving {
-                        this.move_terminal_to_panel(id, window, cx);
+                .on_click({
+                    let to_panel = asks.to_panel.clone();
+                    move |_, _, cx| {
+                        if let Some(id) = &active {
+                            to_panel.send(ToPanel(id.clone()), cx);
+                        }
                     }
-                })),
+                }),
         )
         .child(
             Button::new("new-terminal")
@@ -133,7 +190,10 @@ pub fn render_drawer<H: Host>(
                 .small()
                 .icon(IconName::Plus)
                 .tooltip_with_action(t.new_terminal, &NewTerminal, None)
-                .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
+                .on_click({
+                    let start = asks.start_in_drawer.clone();
+                    move |_, _, cx| start.send(StartInDrawer, cx)
+                }),
         )
         .child(
             Button::new("hide-terminal")
@@ -141,7 +201,10 @@ pub fn render_drawer<H: Host>(
                 .small()
                 .icon(IconName::ChevronDown)
                 .tooltip_with_action(t.hide_terminal, &ToggleTerminal, None)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
+                .on_click({
+                    let hide = asks.hide_drawer.clone();
+                    move |_, _, cx| hide.send(HideDrawer, cx)
+                }),
         )
         .into_any_element();
     let strip = look::tab_strip("terminal-tabs", strip_tabs, Some(buttons), cx);
@@ -153,18 +216,15 @@ pub fn render_drawer<H: Host>(
         .into_any_element()
 }
 
-/// A panel tab of terminal `id`: a header with the thread's `folder` and
-/// its controls, over its `view`. `drawer` is where the terminal drawer
-/// docks, which the terminal moves back to.
-pub fn render_panel<H: Host>(
-    id: &str,
-    view: Entity<TerminalView>,
-    folder: String,
-    drawer: Side,
-    cx: &mut Context<H>,
-) -> AnyElement {
+/// A header with the thread's folder and the terminal's controls, over the terminal.
+pub fn render_panel(terminal: PanelTerminal, asks: &Asks, cx: &mut App) -> AnyElement {
+    let PanelTerminal {
+        id,
+        view,
+        folder,
+        drawer,
+    } = terminal;
     let t = t(cx);
-    let moving = id.to_owned();
     let theme = cx.theme();
     let header = look::panel_header(cx)
         .child(
@@ -183,9 +243,10 @@ pub fn render_panel<H: Host>(
                 .small()
                 .icon(IconName::Plus)
                 .tooltip(t.new_terminal)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_terminal_in_panel(window, cx)),
-                ),
+                .on_click({
+                    let start = asks.start_in_panel.clone();
+                    move |_, _, cx| start.send(StartInPanel, cx)
+                }),
         )
         .child(
             Button::new("move-terminal-to-drawer")
@@ -193,9 +254,10 @@ pub fn render_panel<H: Host>(
                 .small()
                 .icon(drawer.icon())
                 .tooltip(t.terminal_to_drawer)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.move_terminal_to_drawer(&moving, window, cx)
-                })),
+                .on_click({
+                    let to_drawer = asks.to_drawer.clone();
+                    move |_, _, cx| to_drawer.send(ToDrawer(id.clone()), cx)
+                }),
         );
     v_flex()
         .size_full()

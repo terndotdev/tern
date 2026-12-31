@@ -3,7 +3,7 @@
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{MetadataEvent, SessionStatus, TerminalSummary};
 
-use super::super::super::{TerminalAct, TerminalChange, TerminalId};
+use super::super::super::{Ask, Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use super::*;
 
 fn id(id: &str) -> ThreadId {
@@ -337,4 +337,135 @@ fn a_drawer_opens_on_launch_only_as_the_user_left_it_and_opened_none_since() {
     opened.use_terminals("a", TerminalAct::New);
     opened.take(Input::Select(Some(id("b"))));
     assert!(!opened.state.restores_drawer());
+}
+
+impl Window {
+    /// Asks this of the thread on screen, and gives where the keys go then.
+    fn asks(&mut self, ask: TerminalAsk) -> Option<Refocus> {
+        let place = self.state.place();
+        self.take(Input::At(place, Ask::Terminals(ask)))
+            .effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Refocus(keys) => Some(keys),
+                Effect::DrawerClosed => None,
+                other @ (Effect::Open(_)
+                | Effect::OpenDraft { .. }
+                | Effect::LeaveGone
+                | Effect::NoProjectRefused(_)
+                | Effect::Moved
+                | Effect::VisitDue
+                | Effect::ThreadDeleted(_)
+                | Effect::OpenAfter(_)
+                | Effect::TitleAsked
+                | Effect::TitleKept
+                | Effect::TitleFailed(_)) => panic!("{other:?}"),
+            })
+    }
+
+    fn asks_to(&mut self, act: TerminalAct) -> Option<Refocus> {
+        self.asks(TerminalAsk::Act(act))
+    }
+
+    /// Where the thread `a` has its terminals: those of the drawer, then those of
+    /// the panel.
+    fn layout(&self) -> (Vec<&str>, Vec<&str>) {
+        let terminals = self.server(HOME).terminals();
+        let drawer = terminals.drawer_tabs(&id("a"));
+        let panel = terminals.panel(&id("a"));
+        (
+            drawer.into_iter().map(|tab| tab.id.as_str()).collect(),
+            panel.iter().map(String::as_str).collect(),
+        )
+    }
+}
+
+fn to_panel(terminal: Option<&str>) -> TerminalAct {
+    TerminalAct::ToPanel {
+        terminal: terminal.map(str::to_owned),
+        fresh: terminal.is_none(),
+    }
+}
+
+#[test]
+fn the_keys_go_to_the_terminal_the_user_asked_for() {
+    let (mut window, _) = window(false);
+    let tab = |terminal: &str| Some(Refocus::Tab(terminal.into()));
+    let drawer = Some(Refocus::Drawer);
+    assert_eq!(window.asks_to(TerminalAct::Toggle), drawer);
+    assert_eq!(window.asks_to(TerminalAct::New), drawer);
+    assert_eq!(window.asks_to(TerminalAct::Step(1)), drawer);
+    assert_eq!(window.asks_to(TerminalAct::Select("term-2".into())), drawer);
+    assert_eq!(window.asks_to(to_panel(None)), tab("term-3"));
+    assert_eq!(window.asks_to(to_panel(Some("term-1"))), tab("term-1"));
+    assert_eq!(window.layout(), (vec!["term-2"], vec!["term-3", "term-1"]));
+    let back = TerminalAct::ToDrawer("term-3".into());
+    assert_eq!(window.asks_to(back), drawer);
+    // The drawer closes, by which they go to the conversation.
+    assert_eq!(window.asks_to(TerminalAct::Toggle), drawer);
+    for (terminal, keys) in [("term-1", Refocus::Panel), ("term-2", Refocus::Drawer)] {
+        assert_eq!(window.asks(TerminalAsk::Close(terminal.into())), Some(keys));
+    }
+    assert_eq!(window.layout(), (vec!["term-3"], vec![]));
+}
+
+#[test]
+fn a_control_of_a_terminal_that_ended_or_moved_does_nothing() {
+    let (mut window, _) = window(false);
+    window.asks_to(TerminalAct::New);
+    window.asks_to(to_panel(None));
+    let moved = || {
+        [
+            TerminalAsk::Act(TerminalAct::Select("term-2".into())),
+            TerminalAsk::Act(to_panel(Some("term-2"))),
+            TerminalAsk::Act(TerminalAct::ToDrawer("term-1".into())),
+        ]
+    };
+    let gone = |terminal: &str| {
+        [
+            TerminalAsk::Act(TerminalAct::Select(terminal.into())),
+            TerminalAsk::Act(to_panel(Some(terminal))),
+            TerminalAsk::Act(TerminalAct::ToDrawer(terminal.into())),
+            TerminalAsk::Close(terminal.into()),
+        ]
+    };
+    for ask in moved().into_iter().chain(gone("term-9")) {
+        let out = window.take(Input::At(window.state.place(), Ask::Terminals(ask)));
+        assert!(out.effects.is_empty() && out.requests.is_empty());
+        assert_eq!(window.layout(), (vec!["term-1"], vec!["term-2"]));
+    }
+}
+
+#[test]
+fn what_was_asked_of_a_thread_the_window_left_touches_no_terminal() {
+    let (mut window, _) = window(false);
+    window.asks_to(TerminalAct::New);
+    let left = window.state.place();
+    window.take(Input::Select(Some(id("b"))));
+    window.asks_to(TerminalAct::New);
+    for ask in [
+        TerminalAsk::Act(TerminalAct::Toggle),
+        TerminalAsk::Act(TerminalAct::New),
+        TerminalAsk::Close("term-1".into()),
+    ] {
+        let out = window.take(Input::At(left, Ask::Terminals(ask)));
+        assert!(out.effects.is_empty() && out.requests.is_empty());
+    }
+    for thread in ["a", "b"] {
+        let terminals = window.server(HOME).terminals();
+        assert_eq!(terminals.tabs(&id(thread)).len(), 1);
+        assert!(terminals.is_open(&id(thread)));
+    }
+}
+
+#[test]
+fn no_terminal_starts_without_a_folder() {
+    let (mut window, server) = window(false);
+    let mut rows = two_threads(None);
+    rows["snapshot"]["projects"] = json!([]);
+    window.shell(server, rows);
+    for act in [TerminalAct::Toggle, TerminalAct::New, to_panel(None)] {
+        assert_eq!(window.asks_to(act), None);
+    }
+    assert_eq!(window.layout(), (vec![], vec![]));
 }

@@ -191,6 +191,7 @@ impl Workspace {
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
+            Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
         }
     }
 
