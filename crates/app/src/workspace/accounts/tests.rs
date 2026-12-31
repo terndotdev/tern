@@ -19,10 +19,12 @@ use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount}
 use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
+use tern_providers::claude_accounts::{Accounts, Home};
+use tern_providers::claude_add::{self as add, Phase};
+
 use super::{
-    AccountError, Accounts, Choice, Home, Phase, Why, add, add_claude_account,
-    check_claude_accounts, claude_run, finish_adding_claude, logic, profiles, store,
-    switch_claude_account,
+    AccountError, Choice, Why, add_claude_account, check_claude_accounts, claude_run,
+    finish_adding_claude, logic, profiles, store, switch_claude_account,
 };
 use crate::prefs;
 use crate::workspace::{Links, Workspace};
@@ -276,7 +278,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| {
         let this = workspace.read(cx);
-        assert_eq!(this.claude.signed_in.as_deref(), Some("before"));
+        assert_eq!(this.state.claude_signed_in(), Some("before"));
     });
 
     for (target, error) in [
@@ -287,7 +289,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update(|_, cx| {
             let this = workspace.read(cx);
-            assert_eq!(this.claude.error.as_ref(), Some(&error));
+            assert_eq!(this.state.shown_accounts().error, Some(error));
             assert!(!this.claude.switching.sign_in_is_stale(jiff::Timestamp::MIN));
         });
         assert!(homes_saved(&local_requests()).is_empty());
@@ -296,7 +298,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         switch_claude_account("after".into(), cx);
         workspace.update(cx, |this, cx| {
-            assert!(this.claude.busy);
+            assert!(this.state.accounts_busy());
             let stopped = thread("during-switch", CLAUDE, "failed", limit);
             this.change_shell_of(&local, |shell| shell.threads[2] = stopped, cx);
             this.claude_runs_changed(&local, cx);
@@ -321,11 +323,11 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     assert!(dispatched(&switched).is_empty());
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
-            assert!(this.claude.error.is_none());
+            assert_eq!(this.state.claude_signed_in(), Some("after"));
+            assert!(this.state.shown_accounts().error.is_none());
             // A look that began before the switch.
             this.claude_signed_in(Some("before".into()), None, jiff::Timestamp::MIN, cx);
-            assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
+            assert_eq!(this.state.claude_signed_in(), Some("after"));
             let change = |shell: &mut Shell| {
                 let rows = &mut shell.threads;
                 rows[1].status = ShellThreadStatus::Running;
@@ -375,8 +377,8 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| {
         let this = workspace.read(cx);
-        assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
-        assert!(this.claude.error.is_none());
+        assert_eq!(this.state.claude_signed_in(), Some("after"));
+        assert!(this.state.shown_accounts().error.is_none());
     });
 
     // A turn that began before the switch and stops on its limit long after
@@ -583,7 +585,7 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     };
     let window = |cx: &mut gpui_kit::VisualTestContext, id: &str, window: &str| {
         cx.update(|_, cx| {
-            let list = workspace.read(cx).claude.list.as_ref().unwrap();
+            let list = workspace.read(cx).state.claude_accounts().unwrap();
             let limits = list.get(id).unwrap().limits.as_ref().unwrap();
             let window = limits.windows.iter().find(|w| w.id == window).unwrap();
             (window.used_percent, window.checked_at.clone())
@@ -591,10 +593,11 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     };
     let failure = |cx: &mut gpui_kit::VisualTestContext, id: &str| {
         cx.update(|_, cx| {
-            let claude = &workspace.read(cx).claude;
-            assert!(!claude.checks.running());
-            let list = claude.list.as_ref().unwrap();
-            claude.checks.failure(list.get(id).unwrap())
+            let state = &workspace.read(cx).state;
+            let checks = state.shown_accounts().checks;
+            assert!(!checks.running());
+            let list = state.claude_accounts().unwrap();
+            checks.failure(list.get(id).unwrap())
         })
     };
     const SESSION: &str = "five_hour";
@@ -659,8 +662,8 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
-        let claude = &workspace.read(cx).claude;
-        assert_eq!(claude.signed_in.as_deref(), Some("free"));
+        let signed_in = workspace.read(cx).state.claude_signed_in();
+        assert_eq!(signed_in, Some("free"));
     });
 }
 
@@ -757,20 +760,16 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
     }
     cx.update(|_, cx| {
-        let claude = &workspace.read(cx).claude;
-        assert_eq!(
-            claude.adding.as_ref().unwrap().flow.phase(),
-            &Phase::Finished {
-                added: "first".into()
-            }
-        );
+        let adding = workspace.read(cx).claude.adding.as_ref().unwrap();
+        let added = "first".into();
+        assert_eq!(adding.flow.phase(), &Phase::Finished { added });
     });
     cx.update(|_, cx| finish_adding_claude(Choice::Switch, cx));
     draw(cx);
     cx.update(|_, cx| {
-        let claude = &workspace.read(cx).claude;
-        assert!(claude.adding.is_none());
-        assert_eq!(claude.signed_in.as_deref(), Some("first"));
-        assert_eq!(claude.error, None);
+        let state = &workspace.read(cx).state;
+        assert!(workspace.read(cx).claude.adding.is_none());
+        assert_eq!(state.claude_signed_in(), Some("first"));
+        assert_eq!(state.shown_accounts().error, None);
     });
 }

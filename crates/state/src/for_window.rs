@@ -4,8 +4,10 @@ use std::time::Instant;
 use tern_connections::form::{Form, Step};
 use tern_core::panel::owners::Owner;
 use tern_l10n::Locale;
+use tern_providers::claude_homes::Homes;
 use tern_providers::model_options::RememberedOptions;
 
+use super::accounts::ClaudeAccounts;
 use super::clock::{Clock, Counts};
 use super::notice::Notice;
 use super::watches::PanelAround;
@@ -20,6 +22,9 @@ pub struct Launch {
     pub thread_panel_open: bool,
     /// The options the user last chose for each model.
     pub model_options: RememberedOptions,
+    /// Where Claude's homes are on this computer, without the one that the user set for
+    /// the default account.
+    pub claude_homes: Homes,
 }
 
 #[cfg(test)]
@@ -32,6 +37,13 @@ impl Launch {
             drawer_was_open: false,
             thread_panel_open: false,
             model_options: RememberedOptions::default(),
+            // No test may come to the homes of whoever runs it.
+            claude_homes: Homes {
+                home: "/nowhere".into(),
+                profiles: Some("/nowhere/tern/claude-profiles".into()),
+                default_home: None,
+                config_dir: None,
+            },
         }
     }
 }
@@ -61,6 +73,8 @@ pub(super) struct ForWindow {
     opening_files: HashMap<String, OpeningFile>,
     open_picker: Option<Picker>,
     notice: Option<Notice>,
+    /// The Claude accounts, which all servers on this computer share.
+    claude: ClaudeAccounts,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -89,6 +103,7 @@ impl ForWindow {
             drawer_was_open,
             thread_panel_open,
             model_options,
+            claude_homes,
         } = launch;
         Self {
             locale,
@@ -102,6 +117,7 @@ impl ForWindow {
             opening_files: HashMap::new(),
             open_picker: None,
             notice: None,
+            claude: ClaudeAccounts::new(claude_homes),
         }
     }
 
@@ -198,6 +214,14 @@ impl ForWindow {
 
     pub(super) fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
+    }
+
+    pub(super) fn claude(&self) -> &ClaudeAccounts {
+        &self.claude
+    }
+
+    pub(super) fn claude_mut(&mut self) -> &mut ClaudeAccounts {
+        &mut self.claude
     }
 
     pub(super) fn clock(&self) -> &Clock {

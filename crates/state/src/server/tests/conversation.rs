@@ -30,6 +30,7 @@ impl Window {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::Limits { .. }
+            | Request::Accounts(_)
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }

@@ -22,6 +22,7 @@ impl Window {
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
             | Request::Limits { .. }
+            | Request::Accounts(_)
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
@@ -56,6 +57,7 @@ impl Window {
             | Request::MakeNoProject { .. }
             | Request::FollowConversation { .. }
             | Request::Limits { .. }
+            | Request::Accounts(_)
             | Request::Watch { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }

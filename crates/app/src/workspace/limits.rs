@@ -12,7 +12,7 @@ use tern_providers_view::limits::{self as view, Section};
 use tern_usage::limits::ResetStatus;
 
 use super::*;
-use crate::state::{AccessId, LimitsChange, LimitsRequest};
+use crate::state::{AccessId, AccountChange, LimitsChange, LimitsRequest};
 
 #[cfg(test)]
 mod tests;
@@ -185,30 +185,6 @@ impl Workspace {
         }
     }
 
-    /// Claude on this Mac signed in or out, or moved to another account's
-    /// folder: the servers on this Mac check their Claude providers again,
-    /// past the sign-in they cached, which reads the limits too, instead of
-    /// waiting for their own next check.
-    pub(super) fn claude_sign_in_changed(&mut self, cx: &mut Context<Self>) {
-        for (key, server) in self.servers().iter() {
-            let Some(backend) = self
-                .connected_backend(key)
-                .filter(|_| local_server::is_loopback(key.origin()))
-            else {
-                continue;
-            };
-            let providers = server
-                .config()
-                .into_iter()
-                .flat_map(|config| &config.providers);
-            for provider in providers.filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
-            {
-                backend.recheck_sign_in(provider.instance_id.clone());
-            }
-        }
-        cx.notify();
-    }
-
     /// Older servers leave existing-CLI sign-in to the desktop. Servers
     /// that sign agy in themselves watch their own store and profile.
     fn local_google(&self) -> impl Iterator<Item = (&Backend, &ServerProvider)> {
@@ -272,9 +248,6 @@ impl Workspace {
     }
 }
 
-/// The driver of Claude Code providers.
-const CLAUDE: &str = "claudeAgent";
-
 /// Looks every couple of seconds, off the UI thread, at the account the
 /// folder Claude runs with is signed in to, and at the default home's, and
 /// tells the workspace. Waits until the workspace knows which folder that
@@ -292,7 +265,11 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
         ) = (None, None);
         loop {
             cx.background_executor().timer(claude_sign_in::POLL).await;
-            let Ok(now) = this.update(cx, |this, _| this.claude_watched()) else {
+            let files = this.update(cx, |this, cx| {
+                this.take_quietly(accounts::input(AccountChange::LookBegins), cx);
+                this.state.sign_in_files().cloned()
+            });
+            let Ok(now) = files else {
                 break;
             };
             let Some(now) = now else {
@@ -333,7 +310,7 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
             let alive = this.update(cx, |this, cx| {
                 this.claude_signed_in(signed_in, default_account, checked_at, cx);
                 if changed {
-                    this.claude_sign_in_changed(cx);
+                    this.take_quietly(accounts::input(AccountChange::SignInChanged), cx);
                 }
             });
             if alive.is_err() {

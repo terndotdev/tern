@@ -309,6 +309,12 @@ pub fn is_claude(thread: &ThreadShell, config: Option<&ServerConfig>) -> bool {
     config.is_some_and(|config| claude_provider(thread, config).is_some())
 }
 
+/// The Claude providers of `config`.
+pub fn providers(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider> {
+    let providers = config.providers.iter();
+    providers.filter(|provider| is_claude_provider(provider))
+}
+
 /// The Claude providers of `config` that sent limits.
 pub fn with_limits(config: &ServerConfig) -> impl Iterator<Item = &ServerProvider> {
     config
