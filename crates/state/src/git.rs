@@ -1,17 +1,25 @@
 //! What the window knows of Git on the server on screen: the status of the folder
-//! the thread there works in, and the branches its other threads are on.
+//! the thread there works in, the branches its other threads are on, and the action
+//! the user runs.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use tern_core::menus::thread_folder;
-use tern_git::git_actions::Reason;
+use tern_core::{Answer, Ticket};
+use tern_git::git_actions::{Failed, Reason};
 use tern_git::status_reads::{Head, Reread, request_id};
+use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
 
 use super::on_link::OnLink;
 use super::{Effect, Out, Request, Server, State};
+
+mod actions;
+
+pub(super) use actions::Running;
+pub use actions::{GitAction, GitConfirm};
 
 /// What becomes of it.
 pub enum GitChange {
@@ -30,6 +38,30 @@ pub enum GitChange {
         branch_alone: bool,
         status: Option<VcsStatus>,
     },
+    /// The user confirmed this in the dialog that [`GitEffect::Confirm`] opened. It
+    /// says itself where it is for.
+    Run(GitAction),
+    /// The server answered [`GitRequest::CheckBranch`], or can no longer.
+    BranchChecked(Answer<VcsStatus>),
+    /// The action that runs came this far.
+    Stepped(ActionProgressEvent),
+    /// The server says no more of this action, with the reason if it refused it.
+    StreamEnded {
+        action: String,
+        error: Option<String>,
+    },
+}
+
+/// What the user asks of the folder of the thread on screen.
+pub enum GitAsk {
+    /// To run this. `label` is what the control calls it, which the button that
+    /// confirms it says too.
+    Run {
+        kind: StackedAction,
+        label: &'static str,
+    },
+    /// Why nothing starts, by a click where nothing does.
+    Explain(Reason),
 }
 
 /// The threads of the server on screen whose branches show somewhere.
@@ -49,6 +81,12 @@ pub enum GitRequest {
         folder: String,
         branch_alone: bool,
     },
+    /// Which branch a folder is on, right before an action there.
+    CheckBranch {
+        folder: String,
+        ticket: Ticket<VcsStatus>,
+    },
+    Run(Box<RunStackedActionInput>),
 }
 
 /// What of Git the window does once.
@@ -56,6 +94,14 @@ pub enum GitRequest {
 pub enum GitEffect {
     /// A folder is on another branch than the rows show.
     BranchMoved,
+    /// The user has to confirm an action first.
+    Confirm(Box<GitConfirm>),
+    /// The user hears why nothing starts.
+    Explain(Reason),
+    /// An action does not run, as its folder is not on the branch it was for, or that
+    /// could not be read.
+    CheckoutChanged,
+    Failed(Failed),
 }
 
 impl State {
@@ -94,6 +140,21 @@ impl State {
                 }
                 self.ask_branches(&mut out);
             }
+            GitChange::Run(action) => self.check_branch(action, &mut out),
+            GitChange::BranchChecked(answer) => self.branch_checked(answer, &mut out),
+            GitChange::Stepped(step) => self.action_stepped(step, now, &mut out),
+            GitChange::StreamEnded { action, error } => {
+                self.action_stream_ended(&action, error, now, &mut out);
+            }
+        }
+        out
+    }
+
+    pub(super) fn ask_of_git(&mut self, ask: GitAsk) -> Out {
+        let mut out = Out::nothing();
+        match ask {
+            GitAsk::Run { kind, label } => self.start_action(kind, label, &mut out),
+            GitAsk::Explain(reason) => self.explain(reason, &mut out),
         }
         out
     }

@@ -227,9 +227,7 @@ impl Desk<'_> {
 
     /// Clicks on the action that pushes.
     fn push(&mut self) {
-        self.update(|this, window, cx| {
-            this.start_git_action(StackedAction::Push, "Push", window, cx)
-        });
+        self.update(|this, _, cx| this.start_git_action(StackedAction::Push, "Push", cx));
     }
 
     /// The looks at the branch that went before an action since the last time.
@@ -263,12 +261,12 @@ impl Desk<'_> {
     }
 
     fn is_running(&mut self) -> bool {
-        self.read(|this| this.thread_git.runs.is_running())
+        self.read(|this| this.state.git_runs().is_running())
     }
 
     /// What the last action did, while the thread panel says it.
     fn report(&mut self) -> Option<Summary> {
-        self.read(|this| this.thread_git.runs.report(FOLDER).cloned())
+        self.read(|this| this.state.git_runs().report(FOLDER).cloned())
     }
 }
 

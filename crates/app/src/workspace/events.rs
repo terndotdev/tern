@@ -410,10 +410,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
                 return;
             }
-            Event::GitProgress(step) => self.git_progress(step, cx),
-            Event::GitActionEnded { action_id, error } => {
-                self.git_action_ended(&action_id, error, cx)
-            }
             Event::CheckedOut(result) => self.checked_out(result, cx),
             // Moved into the state, which leaves something else of them.
             Event::Shell(_)
@@ -424,7 +420,9 @@ impl Workspace {
             | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
-            | Event::GitStatus { .. } => return,
+            | Event::GitStatus { .. }
+            | Event::GitProgress(_)
+            | Event::GitActionEnded { .. } => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::LimitsRefreshed(_)

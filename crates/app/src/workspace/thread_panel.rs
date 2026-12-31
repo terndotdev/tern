@@ -296,14 +296,14 @@ impl git_panel::Host for Workspace {
         &mut self,
         action: StackedAction,
         label: &'static str,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        Workspace::start_git_action(self, action, label, window, cx);
+        Workspace::start_git_action(self, action, label, cx);
     }
 
     fn git_click_unsettled(&mut self, reason: Reason, cx: &mut Context<Self>) {
-        self.unsettled_git_click(reason, cx);
+        self.explain_git(reason, cx);
     }
 
     fn show_git_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {

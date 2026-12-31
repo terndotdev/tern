@@ -31,7 +31,7 @@ use std::time::Instant;
 pub use clock::Counts;
 pub use failure::Failure;
 use for_window::ForWindow;
-pub use git::{GitChange, GitEffect, GitRequest, Threads};
+pub use git::{GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest, Threads};
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use openings::Made;
@@ -65,6 +65,7 @@ pub enum Ask {
     TogglePin,
     RegenerateTitle,
     Terminals(TerminalAsk),
+    Git(GitAsk),
 }
 
 /// What reaches the window and changes what it knows.
@@ -399,6 +400,8 @@ pub struct Wakes {
     visit: Option<Instant>,
     /// As the latest actions can no longer be undone.
     undo: Option<Instant>,
+    /// As what the last Git action did no longer shows.
+    git_report: Option<Instant>,
 }
 
 impl Wakes {
@@ -408,8 +411,9 @@ impl Wakes {
             news,
             visit,
             undo,
+            git_report,
         } = self;
-        let others = news.into_iter().chain(visit).chain(undo);
+        let others = news.into_iter().chain(visit).chain(undo).chain(git_report);
         others.fold(clock, Instant::min)
     }
 }
@@ -693,6 +697,7 @@ impl State {
                 let mut out = Out::nothing();
                 self.window.pass(now);
                 self.on_screen.actions_mut().end_undos(now);
+                self.on_screen.git_mut().end_report(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, server)) = self.keyed_mut(server)
@@ -756,6 +761,7 @@ impl State {
                 }
             }
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
+            Ask::Git(ask) => return self.ask_of_git(ask),
         }
         out
     }
@@ -965,6 +971,7 @@ impl State {
                 .thread()
                 .and_then(OnThread::visit_due),
             undo: self.on_screen.actions().undo_ends(),
+            git_report: self.on_screen.git().report_ends(),
         }
     }
 

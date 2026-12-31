@@ -275,8 +275,6 @@ pub struct Workspace {
     model_options: tern_providers::model_options::RememberedOptions,
     /// The new thread's workspace and branch, and the branches to pick from.
     git: git::DraftGit,
-    /// The Git state of the thread on screen and the action running on it.
-    thread_git: git_actions::ThreadGit,
     /// The stashes of the thread's folder.
     stashes: stash::ThreadStashes,
     /// The archive page while it shows in place of the conversation.
@@ -697,7 +695,6 @@ impl Workspace {
             draft_overrides: new_thread::Overrides::default(),
             model_options: prefs::get(cx).model_options,
             git,
-            thread_git: git_actions::ThreadGit::default(),
             stashes: stash::ThreadStashes::default(),
             thread_view,
             sidebar_hidden: false,
@@ -1146,7 +1143,6 @@ impl Workspace {
         self.select(None, cx);
         self.picked.clear();
         self.git.reset();
-        self.reset_git();
         self.stashes = stash::ThreadStashes::default();
         self.take(Input::ServerLeft, cx);
         self.archive = None;
