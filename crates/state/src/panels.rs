@@ -87,13 +87,9 @@ impl Panel {
     }
 
     /// Makes the tabs of terminals those of `terminals`. A panel that was open to pick
-    /// what to open stays so.
+    /// what to open stays so: it only comes here to get one.
     pub(super) fn show_terminals(&mut self, terminals: &[String]) {
-        let picks = self.tabs.is_empty() && self.tabs.is_shown();
         self.tabs.show_terminals(terminals);
-        if picks && self.tabs.is_empty() {
-            self.tabs.toggle_collapsed();
-        }
     }
 
     fn change(&mut self, change: TabChange, hidden: &ToolLayout) {

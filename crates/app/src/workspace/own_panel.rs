@@ -169,6 +169,8 @@ impl Workspace {
     /// with auto save on. With it off, they wait for the user, who was
     /// asked before the server changed.
     pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {
+        // The views went with the panels already. The edits are in `file_saves` alone, so
+        // none is lost with them.
         self.flush_files(cx);
         self.panel_reads.clear();
         // No tab shows a file now.
