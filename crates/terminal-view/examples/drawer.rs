@@ -15,7 +15,11 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::AttachEvent;
 use tern_terminal::Sessions;
 use tern_terminal_view::TerminalView;
-use tern_terminal_view::surfaces::{self, Host, Side};
+use tern_terminal_view::surfaces::{
+    self, Asks, CloseInDrawer, Drawer, HideDrawer, PanelTerminal, Select, Side, StartInDrawer,
+    StartInPanel, ToDrawer, ToPanel,
+};
+use tern_ui::Sends;
 use tern_ui::text;
 
 const FOLDER: &str = "/tmp/project";
@@ -25,6 +29,20 @@ struct Example {
     thread: ThreadId,
     sessions: Sessions,
     views: HashMap<String, Entity<TerminalView>>,
+    asks: Asks,
+}
+
+/// What a control asks for, which `act` does to the example once its click is over.
+fn asks<T: 'static>(act: fn(&mut Example, T), window: &Window, cx: &Context<Example>) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |ask| (act, ask),
+        |this, (act, ask), _, cx| {
+            act(this, ask);
+            cx.notify();
+        },
+    )
 }
 
 impl Example {
@@ -52,46 +70,51 @@ impl Example {
             .clone()
     }
 
-    fn close(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.sessions.close(&self.thread, id);
-        self.views.remove(id);
-        cx.notify();
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let thread = ThreadId("example".into());
+        Self {
+            sessions: tern_terminal::testing::sessions(&thread),
+            thread,
+            views: HashMap::new(),
+            asks: Asks::new(
+                asks(Self::select, window, cx),
+                asks(Self::close, window, cx),
+                asks(Self::start_in_drawer, window, cx),
+                asks(Self::hide, window, cx),
+                asks(Self::move_to_panel, window, cx),
+                asks(Self::start_in_panel, window, cx),
+                asks(Self::move_to_drawer, window, cx),
+            ),
+        }
     }
-}
 
-impl Host for Example {
-    fn select_terminal(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.sessions.select(&self.thread, id);
-        cx.notify();
+    fn select(&mut self, Select(id): Select) {
+        self.sessions.select(&self.thread, &id);
     }
 
-    fn close_drawer_terminal(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.close(id, cx);
+    fn close(&mut self, CloseInDrawer(id): CloseInDrawer) {
+        self.sessions.close(&self.thread, &id);
+        self.views.remove(&id);
     }
 
-    fn new_terminal(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn start_in_drawer(&mut self, _: StartInDrawer) {
         self.sessions.open_new(&self.thread);
-        cx.notify();
     }
 
-    fn toggle_terminal(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn hide(&mut self, _: HideDrawer) {
         self.sessions.toggle(&self.thread);
-        cx.notify();
     }
 
-    fn move_terminal_to_panel(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.sessions.move_to_panel(&self.thread, id);
-        cx.notify();
+    fn move_to_panel(&mut self, ToPanel(id): ToPanel) {
+        self.sessions.move_to_panel(&self.thread, &id);
     }
 
-    fn open_terminal_in_panel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn start_in_panel(&mut self, _: StartInPanel) {
         self.sessions.open_new_in_panel(&self.thread);
-        cx.notify();
     }
 
-    fn move_terminal_to_drawer(&mut self, id: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.sessions.move_to_drawer(&self.thread, id);
-        cx.notify();
+    fn move_to_drawer(&mut self, ToDrawer(id): ToDrawer) {
+        self.sessions.move_to_drawer(&self.thread, &id);
     }
 }
 
@@ -107,20 +130,26 @@ impl Render for Example {
                     .into_iter()
                     .cloned()
                     .collect();
-                Some(surfaces::render_drawer(
+                let drawer = Drawer {
                     view,
-                    &tabs,
-                    Some(active),
-                    Side::Right,
-                    div(),
-                    cx,
-                ))
+                    tabs,
+                    active: Some(active),
+                    tools: Side::Right,
+                    dock_buttons: Empty.into_any_element(),
+                };
+                Some(surfaces::render_drawer(drawer, &self.asks, cx))
             }
             _ => None,
         };
         let panel = self.sessions.panel(&thread).last().cloned().map(|id| {
             let view = self.view(&id, cx);
-            surfaces::render_panel(&id, view, FOLDER.into(), Side::Bottom, cx)
+            let terminal = PanelTerminal {
+                id,
+                view,
+                folder: FOLDER.into(),
+                drawer: Side::Bottom,
+            };
+            surfaces::render_panel(terminal, &self.asks, cx)
         });
         let theme = cx.theme();
         let conversation = v_flex()
@@ -135,9 +164,10 @@ impl Render for Example {
                     Button::new("show-terminal")
                         .ghost()
                         .label(tern_terminal_view::text::t(cx).toggle_terminal)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sessions.toggle(&this.thread);
+                            cx.notify();
+                        })),
                 )
             });
         h_flex()
@@ -190,12 +220,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                let thread = ThreadId("example".into());
-                cx.new(|_| Example {
-                    sessions: tern_terminal::testing::sessions(&thread),
-                    thread,
-                    views: HashMap::new(),
-                })
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

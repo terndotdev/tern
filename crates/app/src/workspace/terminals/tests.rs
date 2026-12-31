@@ -1,7 +1,14 @@
 //! What becomes of a thread's terminals in the window as their output comes,
 //! as they end, and as the user goes elsewhere and back.
 
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    Context, ElementId, Entity, Focusable as _, Modifiers, MouseButton, MouseUpEvent,
+    PlatformInput, TestAppContext, VisualTestContext, point, px, size,
+};
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
@@ -11,13 +18,12 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{AttachEvent, MetadataEvent, SessionStatus, TerminalSummary};
 use tern_terminal::server::TerminalEvent;
 use tern_terminal_view::TerminalView;
-use tern_terminal_view::surfaces::Host as _;
 use tern_terminal_view::terminal_view::{TerminalCopy, TerminalSelectAll};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::prefs;
-use crate::state::Refocus;
+use crate::state::{Refocus, TerminalAct, TerminalAsk};
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{self, SERVER, follow_channel, open_window, open_window_with};
 use crate::workspace::{Window, Workspace};
@@ -40,11 +46,29 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// What the user does by the controls of a terminal alone.
+impl Workspace {
+    fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let select = TerminalAct::Select(id.into());
+        self.ask_of_terminals(TerminalAsk::Act(select), window, cx);
+    }
+
+    fn move_terminal_to_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = TerminalAsk::Act(super::to_panel(Some(id.into())));
+        self.ask_of_terminals(ask, window, cx);
+    }
+
+    fn move_terminal_to_drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = TerminalAsk::Act(TerminalAct::ToDrawer(id.into()));
+        self.ask_of_terminals(ask, window, cx);
+    }
+}
+
 /// Does `act` as the user would, and draws what comes of it.
 fn act(
     workspace: &Entity<Workspace>,
     cx: &mut VisualTestContext,
-    act: impl FnOnce(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>),
+    act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
 ) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));
     draw(cx);
@@ -486,7 +510,7 @@ fn the_keys_follow_a_terminal_as_it_opens_moves_and_closes() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn keys_in_scratch(cx: &mut TestAppContext) {
     let (workspace, _to, cx) = on_a_thread(cx);
-    type Act = fn(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>);
+    type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
     /// What the user does, and which terminal has the keys after it, if one has.
     type Step = (&'static str, Act, Option<(&'static str, Refocus)>);
     let steps: [Step; 14] = [
@@ -569,6 +593,87 @@ fn keys_in_scratch(cx: &mut TestAppContext) {
         // The next launch has the drawer as it was opened or closed last.
         let open = workspace.read_with(cx, |this, _| this.drawer_is_open());
         assert_eq!(kept_mode(cx) != PanelMode::Collapsed, open, "{name}");
+    }
+}
+
+/// Clicks `right` pixels beside the middle of what is drawn as `id`, and gives
+/// which terminal has the keys then, before another frame is drawn.
+fn click(
+    (id, right): (ElementId, f32),
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<(String, Refocus)> {
+    let at = cx.update(|window, _| window.find(id).bounds().center());
+    let position = at + point(px(right), px(0.));
+    // A tab shows its close button under the pointer.
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    draw(cx);
+    // The first press on the panel comes again once it has the text's selection
+    // (`text_selection`), so the release waits for it as a person's does.
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+    let after = Rc::new(RefCell::new(None));
+    let (seen, workspace) = (after.clone(), workspace.clone());
+    cx.update(|window, cx| {
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        // It comes after what the click sent, and before the frame that follows.
+        window.defer(cx, move |window, cx| {
+            let keys = workspace.read(cx).focused_terminal(window, cx);
+            *seen.borrow_mut() = Some(keys);
+        });
+    });
+    let keys = after.take();
+    draw(cx);
+    keys.expect("the click is taken")
+}
+
+#[test]
+fn a_click_on_a_control_gives_the_keys_before_the_next_frame() {
+    run("click_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn click_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, _to, cx) = on_a_thread(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    act(&workspace, cx, Workspace::toggle_terminal);
+    let button = |id: &'static str| (id.into(), 0.);
+    let close = |tab: usize| (("close-terminal", tab).into(), 0.);
+    // A tab's name is right of its close button.
+    let tab = |tab: usize| (("close-terminal", tab).into(), 30.);
+    let drawer = |id| Some((id, Refocus::Drawer));
+    let panel = |id| Some((id, Refocus::Panel));
+    /// What is clicked, and which terminal has the keys after it, if one has.
+    type Step = ((ElementId, f32), Option<(&'static str, Refocus)>);
+    let steps: [Step; 10] = [
+        (button("new-terminal"), drawer("term-2")),
+        (tab(0), drawer("term-1")),
+        (button("move-terminal-to-panel"), panel("term-1")),
+        (button("new-panel-terminal"), panel("term-3")),
+        (button("move-terminal-to-drawer"), drawer("term-3")),
+        (close(1), drawer("term-2")),
+        (button("hide-terminal"), None),
+        // The panel is left with the first.
+        (button("move-terminal-to-drawer"), drawer("term-1")),
+        (close(0), drawer("term-2")),
+        (close(0), None),
+    ];
+    for (control, expected) in steps {
+        let name = format!("{control:?}");
+        let expected = expected.map(|(id, place)| (id.to_owned(), place));
+        assert_eq!(click(control, &workspace, cx), expected, "{name}");
+        assert_eq!(focused(&workspace, cx), expected, "{name}, a frame later");
+        assert_eq!(
+            composer_has_focus(&workspace, cx),
+            expected.is_none(),
+            "{name}"
+        );
     }
 }
 
