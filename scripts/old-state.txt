@@ -17,8 +17,6 @@ Workspace.focus_before_usage
 Workspace.usage_reset
 Workspace.sidebar_focus
 Workspace.rename_press
-Workspace.file_focus
-Workspace.panel_focus
 Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
@@ -38,12 +36,7 @@ Workspace.panel
 Workspace.panels
 Workspace.panel_on_launch
 Workspace.panel_reads
-Workspace.panel_changed
-Workspace.panel_launcher
-Workspace.add_menu
-Workspace.add_menu_open
 Workspace.app_menu
-Workspace._launcher_events
 Workspace.file_saves
 Workspace.docker
 Workspace.next_preview
@@ -51,8 +44,6 @@ Workspace.previews_reported
 Workspace.content_search
 Workspace.content_searches
 Workspace.next_files
-Workspace.files_pane_dragged
-Workspace.docks
 Workspace.text_panes
 Workspace.device
 Workspace.device_setup

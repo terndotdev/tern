@@ -74,7 +74,7 @@ impl Workspace {
     /// room. Where one takes its place, it is as wide as it last was.
     fn room_for_pinned_card(&self) -> bool {
         let last = f32::from(self.stage.conversations.area.get().size.width);
-        placement::has_room(self.docks.conversation_width().unwrap_or(last))
+        placement::has_room(self.stage.chrome.docks.conversation_width().unwrap_or(last))
     }
 
     pub(super) fn thread_panel_flags(&self, cx: &App) -> PanelFlags {

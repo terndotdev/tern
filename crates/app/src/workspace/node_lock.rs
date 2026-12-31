@@ -78,7 +78,7 @@ impl Workspace {
             self.take(Input::PickerClosed(picker), cx);
         }
         self.stage.pickers.focus_before = None;
-        self.add_menu_open = false;
+        self.stage.panels.add_menu_open = false;
         self.stay_with_thread_card(cx);
         if !prefs::get(cx).thread_panel_pinned {
             self.take(Input::ThreadPanel { open: false }, cx);

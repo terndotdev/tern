@@ -53,13 +53,13 @@ impl Workspace {
     /// looks and its code. Focus in the file stays in it: the editor that
     /// has it may go, and the shortcuts would have nowhere to start from.
     pub(super) fn toggle_file_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let had_focus = self.file_focus.contains_focused(window, cx);
+        let had_focus = self.stage.panels.file_focus.contains_focused(window, cx);
         if let Some(file) = self.active_file_mut() {
             if let Some(rendered) = file.toggle_preview() {
                 prefs::set_render_markdown(rendered, cx);
             }
             if had_focus {
-                window.focus(&self.file_focus, cx);
+                window.focus(&self.stage.panels.file_focus, cx);
             }
             cx.notify();
         }
@@ -157,7 +157,7 @@ impl Workspace {
         self.close_panel_tab(&tab, cx);
         match close_key::after_close(&self.panel.tabs, &tab) {
             AfterClose::PutAway => self.focus_after_collapse(window, cx),
-            AfterClose::NextTab => window.focus(&self.panel_focus, cx),
+            AfterClose::NextTab => window.focus(&self.stage.panels.focus, cx),
             AfterClose::StillOpen => {}
         }
         cx.notify();
@@ -373,21 +373,24 @@ impl Workspace {
         let Some(active) = self.panel.tabs.active().cloned() else {
             // No tab open: pick what to open.
             let offers = self.launcher_offers(cx);
-            self.panel_launcher
+            self.stage
+                .panels
+                .launcher
                 .update(cx, |launcher, _| launcher.set_offers(offers));
-            return Some(self.panel_launcher.clone().into_any_element());
+            return Some(self.stage.panels.launcher.clone().into_any_element());
         };
         let content = match &active {
             PanelTab::File(path) => {
                 let menu = self.file_menu(cx);
-                let file =
-                    self.panel
-                        .files
-                        .get_mut(path)?
-                        .render(menu, &self.file_focus, window, cx);
+                let file = self.panel.files.get_mut(path)?.render(
+                    menu,
+                    &self.stage.panels.file_focus,
+                    window,
+                    cx,
+                );
                 div()
                     .key_context(file_panel::CONTEXT)
-                    .track_focus(&self.file_focus)
+                    .track_focus(&self.stage.panels.file_focus)
                     .size_full()
                     .child(file)
                     .into_any_element()
@@ -478,7 +481,7 @@ impl Workspace {
             }
             return;
         }
-        let launcher = self.panel_launcher.focus_handle(cx);
+        let launcher = self.stage.panels.launcher.focus_handle(cx);
         let had_focus = launcher.contains_focused(window, cx);
         let terminal_had_focus = matches!(
             self.focused_terminal(window, cx),
@@ -491,7 +494,9 @@ impl Workspace {
             self.float_on_put_away(cx);
         }
         if self.panel.tabs.is_shown() && self.panel.tabs.is_empty() {
-            self.panel_launcher
+            self.stage
+                .panels
+                .launcher
                 .update(cx, |launcher, _| launcher.reset());
             window.focus(&launcher, cx);
         } else if had_focus {
@@ -545,10 +550,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.add_menu_open = false;
+        self.stage.panels.add_menu_open = false;
         // The launcher goes away, so its focus comes back to the workspace,
         // unless what opens takes it.
-        let launchers = [&self.panel_launcher, &self.add_menu];
+        let launchers = [&self.stage.panels.launcher, &self.stage.panels.add_menu];
         if launchers
             .iter()
             .any(|launcher| launcher.focus_handle(cx).contains_focused(window, cx))
@@ -617,7 +622,7 @@ impl tabs::Host for Workspace {
     }
 
     fn panel_focus(&self) -> &FocusHandle {
-        &self.panel_focus
+        &self.stage.panels.focus
     }
 
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face {
@@ -709,15 +714,15 @@ impl tabs::Host for Workspace {
     }
 
     fn add_menu(&self) -> &Entity<tern_panel_view::launcher::Launcher> {
-        &self.add_menu
+        &self.stage.panels.add_menu
     }
 
     fn add_menu_open(&self) -> bool {
-        self.add_menu_open
+        self.stage.panels.add_menu_open
     }
 
     fn set_add_menu_open(&mut self, open: bool) {
-        self.add_menu_open = open;
+        self.stage.panels.add_menu_open = open;
     }
 
     fn layout_buttons(&self, cx: &mut Context<Self>) -> AnyElement {

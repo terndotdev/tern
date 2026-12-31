@@ -101,7 +101,7 @@ fn show_code(cx: &mut VisualTestContext) {
 
 fn focus_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).file_focus.clone();
+        let focus = workspace.read(cx).stage.panels.file_focus.clone();
         focus.contains_focused(window, cx)
     })
 }

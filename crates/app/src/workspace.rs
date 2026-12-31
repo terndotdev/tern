@@ -277,12 +277,6 @@ pub struct Workspace {
     /// A press of the shortcut that renames the selected thread, waiting for
     /// the key event that says whether the key repeats.
     rename_press: tern_core::panel::close_key::Press,
-    /// Holds focus after a press on a file the panel shows, so Cmd-F finds
-    /// in it.
-    file_focus: FocusHandle,
-    /// Holds focus in the panel when nothing in its tab does, so the
-    /// panel's shortcuts, such as closing its tab, still reach it.
-    panel_focus: FocusHandle,
     /// A press of the shortcut that closes the panel's tab, waiting for
     /// the key event that says whether the key repeats.
     close_tab_press: tern_core::panel::close_key::Press,
@@ -324,16 +318,7 @@ pub struct Workspace {
     panel_on_launch: Option<PanelMode>,
     /// The files asked of the server for a panel.
     panel_reads: Vec<own_panel::PanelRead>,
-    /// Set as another panel comes on screen, so focus the old one held goes
-    /// to the workspace.
-    panel_changed: bool,
-    /// What the panel shows with no tab open, to pick what to open.
-    panel_launcher: Entity<launcher::Launcher>,
-    /// The menu of the "+" after the panel's tabs, and whether it is open.
-    add_menu: Entity<launcher::Launcher>,
-    add_menu_open: bool,
     app_menu: Option<app_menu::Open>,
-    _launcher_events: [Subscription; 2],
     /// The edits of files on their way to the server, by file.
     file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
     /// The Docker engine's containers, while their tab is open.
@@ -346,10 +331,6 @@ pub struct Workspace {
     content_searches: u64,
     /// The number the last Files tab took.
     next_files: u64,
-    /// Whether the edge of the Files tab's tree is being dragged.
-    files_pane_dragged: bool,
-    /// The last layout and the size previewed during a splitter drag.
-    docks: Docks,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
     /// The devices the selected thread shows, in the panel or apart from it.
@@ -558,7 +539,7 @@ impl Workspace {
         // Focus in a panel that went with its thread would leave the
         // shortcuts nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
-            let panel_changed = std::mem::take(&mut this.panel_changed);
+            let panel_changed = std::mem::take(&mut this.stage.panels.changed);
             // So would focus that went back to a hidden sidebar.
             if this.take_given_back() {
                 this.focus_shown(window, cx);
@@ -588,6 +569,7 @@ impl Workspace {
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
                     connect_fields,
                     thread_card: thread_panel::card(&door, cx),
+                    docks: Docks::default(),
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
@@ -609,6 +591,13 @@ impl Workspace {
                     mode_focus: cx.focus_handle(),
                     focus_before: None,
                 },
+                panels: stage::Panels::new(
+                    panel_launcher,
+                    add_menu,
+                    launcher_events,
+                    cx.focus_handle(),
+                    cx.focus_handle(),
+                ),
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
                 modals: Modals::new(),
@@ -626,8 +615,6 @@ impl Workspace {
             starting_subagents: Vec::new(),
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
-            file_focus: cx.focus_handle(),
-            panel_focus: cx.focus_handle(),
             close_tab_press: Default::default(),
             search,
             _search_changes: search_changes,
@@ -655,12 +642,7 @@ impl Workspace {
             panels: Default::default(),
             panel_on_launch,
             panel_reads: Vec::new(),
-            panel_changed: false,
-            panel_launcher,
-            add_menu,
-            add_menu_open: false,
             app_menu: None,
-            _launcher_events: launcher_events,
             file_saves: Default::default(),
             #[cfg(target_os = "macos")]
             mac_app: None,
@@ -670,8 +652,6 @@ impl Workspace {
             content_search: None,
             content_searches: 0,
             next_files: 0,
-            files_pane_dragged: false,
-            docks: Docks::default(),
             text_panes: Default::default(),
             device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
@@ -1763,7 +1743,7 @@ impl Render for Workspace {
                         )))
                         .child(on_release(cx.listener(
                             |this, _: &files::FilesPaneResize, _, cx| {
-                                this.files_pane_dragged = false;
+                                this.stage.panels.files_pane_dragged = false;
                                 this.keep_files_tab(None, cx);
                                 cx.notify();
                             },

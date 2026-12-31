@@ -137,8 +137,8 @@ impl Workspace {
             (true, mode) => mode,
         };
         prefs::update_panels(|panels| panels.set_mode(Surface::Tools, mode), cx);
-        self.add_menu_open = false;
-        self.panel_changed = true;
+        self.stage.panels.add_menu_open = false;
+        self.stage.panels.changed = true;
         if let Some((search, _)) = &self.panel.project_search
             && self.content_search.as_ref().map(|sent| sent.panel) != Some(search.entity_id())
         {
