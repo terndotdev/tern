@@ -42,6 +42,7 @@ mod panels;
 mod providers;
 mod seen;
 mod selection;
+mod sending;
 mod settings;
 mod side_chats;
 mod stashes;

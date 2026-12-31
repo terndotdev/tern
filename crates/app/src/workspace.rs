@@ -674,6 +674,17 @@ impl Workspace {
                 };
                 this.take(Input::Talk(read), cx);
             }
+            ThreadViewEvent::Leaves { typed, message } => {
+                let sent = TalkChange::Sent {
+                    pane: if side_pane { Pane::Beside } else { Pane::Main },
+                    typed: this.stage.conversations.pictures.give_draft(typed.clone()),
+                    message: message.clone(),
+                };
+                this.take(Input::Talk(sent), cx);
+            }
+            ThreadViewEvent::Echoed(messages) => {
+                this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
+            }
             ThreadViewEvent::Send(command, images) => {
                 let before = this.declines(command, cx);
                 if !this.hold_for_claude_sdk(event, &before, window, cx)

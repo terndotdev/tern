@@ -83,7 +83,7 @@ impl ThreadView {
     }
 
     fn kept_images(&self, cx: &App) -> HashSet<SharedString> {
-        let sent = (self.outbox.images()).map(|id| SharedString::from(id.to_owned()));
+        let sent = (self.talk.sending().images()).map(|id| SharedString::from(id.to_owned()));
         let viewer = self.viewer.as_ref().map(|(viewer, ..)| viewer.read(cx));
         let viewed = viewer.into_iter().flat_map(|viewer| viewer.sent_ids());
         sent.chain(viewed.cloned()).collect()

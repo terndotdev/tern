@@ -14,6 +14,7 @@ use tern_composer::drafts::{self, Draft};
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::facts::Facts;
+use tern_conversation::outbox::Outbox;
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
@@ -21,7 +22,9 @@ use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::ids::{
+    MessageId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId,
+};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
@@ -30,7 +33,7 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{
-    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange,
+    self, AnswerStep, DraftPlace, Leaves, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange,
 };
 use crate::workspace::McpSignIns;
 use tern_connections_view::folder_change;
@@ -68,7 +71,7 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
-pub use sending::{Restore, TakenBack};
+pub use sending::Restore;
 mod talk;
 
 pub struct ThreadView {
@@ -101,10 +104,6 @@ pub struct ThreadView {
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
     pages: Pages,
-    /// The messages sent that the server has not echoed yet, of any thread.
-    outbox: tern_conversation::outbox::Outbox<sending::Restore>,
-    /// The new thread the draft on screen sent its first message to.
-    launching: Option<ThreadId>,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
     /// Whether the server starts threads without a project.
@@ -246,6 +245,13 @@ pub enum ThreadViewEvent {
         result: Result<Arc<Attachment>, AttachError>,
         preview: Option<attach::Preview>,
     },
+    /// This message leaves the composer, which held what is `typed`. How it goes comes next.
+    Leaves {
+        typed: Draft<Staged<attach::Preview>>,
+        message: Box<Leaves>,
+    },
+    /// The server's copies of these messages show now.
+    Echoed(Vec<MessageId>),
     /// A message to send with attachments, stored first. It declines the approvals that wait.
     Send(Command, Vec<Outgoing>),
     /// The first message of a new subagent of the thread, sent with
@@ -420,8 +426,6 @@ impl ThreadView {
             attach_error: None,
             sent_images: attach::SentImages::default(),
             pages,
-            outbox: Default::default(),
-            launching: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
             _scrolling: scrolling,
@@ -501,7 +505,6 @@ impl ThreadView {
     ) {
         self.open(talk, cx);
         self.mention_menu.reset();
-        self.launching = None;
         self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
         cx.notify();
     }
@@ -532,7 +535,6 @@ impl ThreadView {
         }
         self.open(talk, cx);
         self.mention_menu.reset();
-        self.launching = None;
         self.draft = Some(NewThread::Subagent { parent, title });
         cx.notify();
     }
@@ -551,7 +553,6 @@ impl ThreadView {
     pub fn clear(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
         self.open(talk, cx);
         if self.draft.take().is_some() {
-            self.launching = None;
             cx.notify();
         }
     }
@@ -756,7 +757,7 @@ impl Render for ThreadView {
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
         let blank = match (&self.open, &self.draft) {
-            _ if self.sending_here() => None,
+            _ if !self.talk.sending().is_empty() => None,
             (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
             (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),

@@ -44,6 +44,7 @@ mod panels;
 mod pictures;
 mod place;
 mod seen;
+mod sending;
 mod server;
 mod settings;
 mod setup_terminals;
@@ -95,6 +96,7 @@ pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
+pub use sending::Leaves;
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -220,8 +222,11 @@ pub enum Input {
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
-    /// The server on screen started a thread for the user.
-    Launched(ThreadId),
+    /// The server started a thread for the user.
+    Launched {
+        server: ServerId,
+        thread: ThreadId,
+    },
     /// The work of a thread goes on in a new one, which starts with this message.
     Moving {
         from: ThreadId,
@@ -447,6 +452,9 @@ pub enum Reply {
     Draft(tern_composer::drafts::Draft<File>),
     /// What goes before the message of [`TalkChange::Declines`].
     Declines(Vec<Command>),
+    /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
+    /// say so in, where that composer is still there.
+    TakenBack(Option<Pane>),
 }
 
 impl Out {
@@ -970,7 +978,12 @@ impl State {
                 self.open_started(now, &mut out);
                 return out;
             }
-            Input::Launched(thread) => {
+            Input::Launched { server, thread } => {
+                self.thread_launched(&thread);
+                // The rest is for a thread that opens where the user started it.
+                if self.servers.active().map(Server::id) != Some(server) {
+                    return Out::nothing();
+                }
                 let openings = self.on_screen.openings_mut();
                 openings.await_thread(thread);
                 // The work goes on in the new thread, so the old one is done.
@@ -988,6 +1001,10 @@ impl State {
                 self.on_screen.openings_mut().refuse(&message);
                 self.on_screen.talks_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
+                let mut out = Out::nothing();
+                let taken = self.take_back(&message, &mut out);
+                out.reply = taken.map(Reply::TakenBack);
+                return out;
             }
             Input::StartWithoutProject { carries } => {
                 return self.start_without_project(carries, now);
@@ -1016,6 +1033,9 @@ impl State {
             } => {
                 let mut out = Out::nothing();
                 self.edit_answered(&command, taken.is_some(), &mut out);
+                if taken.is_some() {
+                    self.message_taken(&command);
+                }
                 // All else that waits for an answer is of the server on screen.
                 if self.servers.active().map(Server::id) != Some(server) {
                     return out;
@@ -1369,6 +1389,8 @@ impl State {
         }
         let draft = Draft::new(project, chosen.unwrap_or_default());
         self.go(Place::Draft(draft), now, out);
+        // Begun again, the same one no longer shows what it sent.
+        self.on_screen.talks_mut().of_mut(Pane::Main).launching = None;
         if carries {
             self.carry_draft(from);
         }

@@ -162,7 +162,7 @@ impl ThreadView {
     }
 
     pub(super) fn has_queued_rows(&self) -> bool {
-        self.outbox.queued(self.shown_thread()).next().is_some()
+        self.talk.sending().queued().next().is_some()
             || !self.conversation.thread.queued_messages().is_empty()
     }
 
@@ -174,8 +174,9 @@ impl ThreadView {
         cx: &App,
     ) -> AnyElement {
         let sending = self
-            .outbox
-            .queued(self.shown_thread())
+            .talk
+            .sending()
+            .queued()
             .map(|sent| queue::Sending {
                 key: &sent.message.0,
                 text: &sent.text,

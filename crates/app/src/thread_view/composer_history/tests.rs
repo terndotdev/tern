@@ -1,9 +1,10 @@
 use gpui_kit::{
     Entity, EntityInputHandler as _, Focusable as _, TestAppContext, VisualTestContext, px, size,
 };
-use tern_conversation::outbox::Intent;
+use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
+use super::super::sending::testing::show_sent;
 use super::ThreadView;
 use crate::state::DraftPlace;
 
@@ -18,18 +19,17 @@ fn thread<'a>(
         let thread = ThreadId("history".into());
         view.open = Some(thread.clone());
         view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
-        for (index, message) in messages.iter().enumerate() {
-            view.show_sent(
+        let sent = messages.iter().enumerate().map(|(index, message)| {
+            Sent::new(
                 thread.clone(),
                 MessageId(format!("prompt-{index}")),
                 (*message).into(),
-                (*message).into(),
-                Vec::new(),
                 Vec::new(),
                 Intent::Turn,
-                cx,
-            );
-        }
+                "2026-12-24T00:00:00Z".into(),
+            )
+        });
+        show_sent(view, sent.collect(), cx);
     });
     input(&view, cx, "", 0);
     (view, cx)

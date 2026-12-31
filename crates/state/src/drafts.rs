@@ -160,6 +160,7 @@ impl State {
     ) -> Out {
         let to = self.draft_place(pane);
         let draft = self.window.composers_mut().turn(pane, from, held, to);
+        self.let_sent_go();
         let mut out = Out::nothing();
         out.reply = Some(Reply::Draft(draft));
         out
@@ -172,15 +173,14 @@ impl State {
         pane: Pane,
         place: DraftPlace,
         draft: Draft<File>,
-    ) -> Out {
-        let mut out = Out::nothing();
+        out: &mut Out,
+    ) {
         let shows = self.draft_place(pane).as_ref() == Some(&place);
         let composers = self.window.composers_mut();
         let is_kept = composers.drafts.put_back((pane, place.clone()), draft);
         if is_kept && shows && composers.edit(pane, Some(&place)).is_none() {
             out.effects.push(Effect::DraftBack(pane));
         }
-        out
     }
 
     /// The composer of `pane` can take the draft that came back to it, if it has `room`.

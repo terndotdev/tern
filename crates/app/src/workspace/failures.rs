@@ -11,8 +11,8 @@ use tern_core::command::NotSent;
 use tern_core::panel::PanelTab;
 
 use super::*;
-use crate::state::{Notice, SideChatChange};
-use crate::thread_view::{Restore, TakenBack};
+use crate::state::{Notice, Reply, SideChatChange};
+use crate::thread_view::Restore;
 
 #[cfg(test)]
 mod tests;
@@ -75,24 +75,19 @@ impl Workspace {
         }: NotSent,
         cx: &mut Context<Self>,
     ) {
-        self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
-        let sender = [Pane::Main, Pane::Beside].into_iter().find_map(|pane| {
-            let view = self.stage.conversations.of(pane);
-            let taken = view.update(cx, |view, cx| view.take_back(message, cx))?;
-            Some((pane, taken))
-        });
-        let sender = sender.map(|(pane, taken)| {
-            let TakenBack {
-                attempt,
-                shows,
-                restore,
-            } = taken;
-            if let Some(restore) = restore {
-                self.take_draft_back(pane, restore, cx);
+        let refused = Input::MessageRefused(message.clone());
+        let sender = match self.take_for_reply(refused, cx) {
+            Some(Reply::TakenBack(pane)) => Some((pane, Attempt::Message)),
+            _ => {
+                let mut panes = [Pane::Main, Pane::Beside].into_iter();
+                let retried = panes.find(|pane| {
+                    let view = self.stage.conversations.of(*pane);
+                    view.update(cx, |view, cx| view.retry_refused(message, cx))
+                });
+                retried.map(|pane| (Some(pane), Attempt::Action))
             }
-            (shows.then_some(pane), attempt)
-        });
+        };
         if let Some(project) = folder_missing {
             let pane = sender.and_then(|(pane, _)| pane);
             if self.say_missing_folder(pane, ServerProject::new(from.clone(), project), cx) {
@@ -106,8 +101,8 @@ impl Workspace {
         }
     }
 
-    /// Has the conversation that sent `message`, in `pane`, take it back and say why it did
-    /// not go.
+    /// Has `message`, which the composer of `pane` just sent, come back, and the conversation
+    /// say why it did not go.
     pub(super) fn send_failed(
         &mut self,
         pane: Pane,
@@ -115,17 +110,8 @@ impl Workspace {
         reason: String,
         cx: &mut Context<Self>,
     ) {
-        let view = self.stage.conversations.of(pane);
-        let taken = view.update(cx, |view, cx| view.take_back(message, cx));
-        if let Some(TakenBack {
-            attempt, restore, ..
-        }) = taken
-        {
-            if let Some(restore) = restore {
-                self.take_draft_back(pane, restore, cx);
-            }
-            self.fail_in(pane, TalkFailure::Of(attempt, reason), cx);
-        }
+        self.take(Input::MessageRefused(message.clone()), cx);
+        self.fail_in(pane, TalkFailure::Of(Attempt::Message, reason), cx);
     }
 
     /// Has what a composer of `pane` held go back to where it was typed, unless something was

@@ -641,7 +641,8 @@ impl Workspace {
             let views = self.stage.conversations.views();
             for (view, (talk, before)) in views.iter().zip(talks.iter().zip(&self.shown.talks)) {
                 if talk != before {
-                    view.update(cx, |view, cx| view.show_talk(talk.clone(), cx));
+                    let previews = self.stage.conversations.pictures.named(&talk.previews);
+                    view.update(cx, |view, cx| view.show_talk(talk.clone(), previews, cx));
                 }
             }
             if *controls != self.shown.controls {

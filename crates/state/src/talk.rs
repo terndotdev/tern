@@ -11,6 +11,7 @@ use tern_composer::attachments::AttachError;
 use tern_composer::drafts::Draft;
 use tern_conversation::facts::Facts;
 use tern_conversation::limit_recovery::{Recovery, recovery};
+use tern_conversation::outbox::Outbox;
 use tern_core::command::{Attempt, stop_thread};
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
@@ -25,6 +26,7 @@ use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
+use super::sending::Leaves;
 use super::{Effect, Out, Reply, Server, ServerId, State};
 
 /// Which of the two conversations.
@@ -52,6 +54,8 @@ pub(super) struct Talk {
     of: Of,
     /// What became of the last edit of a queued message.
     pub(super) queue_notice: Option<QueueNotice>,
+    /// The thread that its first message is starting, which it shows as it will be.
+    pub(super) launching: Option<ThreadId>,
     /// What failed there last, until the user goes on.
     failure: Option<TalkFailure>,
     /// The provider's guess at the next prompt.
@@ -98,6 +102,14 @@ pub enum TalkChange {
         thread: ThreadId,
         message: MessageId,
     },
+    /// This message leaves its composer, which held what is `typed`.
+    Sent {
+        pane: Pane,
+        typed: Draft<File>,
+        message: Box<Leaves>,
+    },
+    /// The server's copies of these messages show.
+    Echoed(Vec<MessageId>),
     /// The composer goes `from` where it was, with what it `held` there, to where the
     /// conversation is now. It gets what is kept for that
     /// ([`Reply::Draft`](super::Reply::Draft)).
@@ -173,6 +185,10 @@ pub struct ShownTalk {
     pub editing: Option<RunId>,
     /// What became of the last edit, where its message left the queue.
     pub queue_notice: Option<QueueNotice>,
+    /// The messages on their way that show in it.
+    pub sending: Outbox,
+    /// The previews of their images, by the ids they have there.
+    pub previews: Vec<(String, Option<PictureId>)>,
 }
 
 impl ShownTalk {
@@ -187,6 +203,8 @@ impl ShownTalk {
             responding: HashSet::new(),
             editing: None,
             queue_notice: None,
+            sending: Outbox::default(),
+            previews: Vec::new(),
         }
     }
 }
@@ -212,6 +230,7 @@ impl Talk {
                 changes: None,
             },
             queue_notice: None,
+            launching: None,
             on_stream: OnStream::new(),
         }
     }
@@ -222,6 +241,11 @@ impl Talk {
 
     pub(super) fn facts(&self) -> &Facts {
         self.on_stream.facts()
+    }
+
+    /// The thread whose messages it shows.
+    pub(super) fn shows(&self) -> Option<&ThreadId> {
+        self.thread().or(self.launching.as_ref())
     }
 
     fn turn_to(&mut self, of: Of) {
@@ -390,6 +414,7 @@ impl State {
     pub fn pictures(&self) -> HashSet<PictureId> {
         let files = self.on_screen.talks().files();
         let files = files.chain(self.window.composers().files());
+        let files = files.chain(self.window.sending().files());
         files.filter_map(|file| file.preview).collect()
     }
 
@@ -435,9 +460,15 @@ impl State {
                 });
                 out.reply = Some(Reply::Declines(declines));
             }
+            TalkChange::Sent {
+                pane,
+                typed,
+                message,
+            } => self.message_leaves(pane, typed, *message),
+            TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
             TalkChange::GiveBack { pane, place, draft } => {
-                return self.give_draft_back(pane, place, draft);
+                self.give_draft_back(pane, place, draft, &mut out);
             }
             TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
@@ -507,6 +538,8 @@ impl State {
                 responding: talk.on_stream.answers().responding(),
                 editing: self.editing(pane).cloned(),
                 queue_notice: talk.queue_notice,
+                sending: self.window.sending().shown(pane, talk.shows()),
+                previews: self.window.sending().previews(pane, talk.shows()),
             }
         })
     }

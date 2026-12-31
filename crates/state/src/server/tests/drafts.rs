@@ -25,14 +25,14 @@ pub(super) fn text(text: &str) -> Draft<File> {
     }
 }
 
-fn with_file(said: &str, name: &str) -> Draft<File> {
+pub(super) fn with_file(said: &str, name: &str) -> Draft<File> {
     Draft {
         text: said.into(),
         attachments: vec![file(name, true)],
     }
 }
 
-fn queue(queued: &[(&str, &str)]) -> Facts {
+pub(super) fn queue(queued: &[(&str, &str)]) -> Facts {
     let queued = queued.iter().map(|(run, text)| QueuedText {
         run: RunId((*run).into()),
         text: (*text).into(),
@@ -53,7 +53,7 @@ impl Window {
 
     /// Has the composer of `pane` go `from` a place where it `held` this to where it is to be,
     /// as the window does after each input. Gives what it holds then.
-    pub(super) fn turn(
+    pub(super) fn turned(
         &mut self,
         pane: Pane,
         from: Option<DraftPlace>,
@@ -68,10 +68,10 @@ impl Window {
     }
 
     /// Goes to the thread `to` with `held` in the composer, and gives what it holds then.
-    fn goes_with(&mut self, to: &str, held: Draft<File>) -> Draft<File> {
+    pub(super) fn goes_with(&mut self, to: &str, held: Draft<File>) -> Draft<File> {
         let from = self.place(Pane::Main);
         self.take(select(to));
-        self.turn(Pane::Main, from, held)
+        self.turned(Pane::Main, from, held)
     }
 
     fn ask_edit(&mut self, ask: EditAsk) -> Out {
@@ -90,7 +90,9 @@ impl Window {
     }
 
     fn give_back(&mut self, pane: Pane, place: DraftPlace, draft: Draft<File>) -> Out {
-        self.take(Input::Talk(TalkChange::GiveBack { pane, place, draft }))
+        let mut out = Out::nothing();
+        self.state.give_draft_back(pane, place, draft, &mut out);
+        out
     }
 }
 
@@ -128,12 +130,12 @@ fn the_composer_of_the_panel_keeps_its_own() {
     assert_eq!(from, Some(DraftPlace::Thread(id("child"))));
     window.tab(TabChange::Close(PanelTab::Subagent(id("child"))));
     assert_eq!(window.place(Pane::Beside), None);
-    window.turn(Pane::Beside, from, text("For the child"));
+    window.turned(Pane::Beside, from, text("For the child"));
     // The same thread in the main one has another.
     assert_eq!(window.goes_with("child", text("")), text(""));
     window.goes_with("a", text(""));
     window.tab(TabChange::Open(PanelTab::Subagent(id("child"))));
-    let draft = window.turn(Pane::Beside, None, text(""));
+    let draft = window.turned(Pane::Beside, None, text(""));
     assert_eq!(draft, text("For the child"));
 }
 
@@ -146,14 +148,14 @@ fn a_new_thread_has_its_draft_by_its_server_and_project() {
     let place = window.place(Pane::Main);
     let project = ServerProject::new(key(HOME), ProjectId("project".into()));
     assert_eq!(place, Some(DraftPlace::New(project)));
-    window.turn(Pane::Main, from, text(""));
+    window.turned(Pane::Main, from, text(""));
 
     // Nowhere for a moment, the same new thread is still the one there.
     window.take(Input::Select(None));
     assert_eq!(window.place(Pane::Main), place);
     window.take(new_thread("other"));
     assert_eq!(
-        window.turn(Pane::Main, place.clone(), text("Here")),
+        window.turned(Pane::Main, place.clone(), text("Here")),
         text("")
     );
 
@@ -161,10 +163,10 @@ fn a_new_thread_has_its_draft_by_its_server_and_project() {
     let other = window.place(Pane::Main);
     window.take(Input::ServerLeft);
     assert_eq!(window.place(Pane::Main), None);
-    assert_eq!(window.turn(Pane::Main, other, text("There")), text(""));
+    assert_eq!(window.turned(Pane::Main, other, text("There")), text(""));
     window.take(Input::ServerShown(key(HOME)));
     window.take(new_thread("project"));
-    assert_eq!(window.turn(Pane::Main, None, text("")), text("Here"));
+    assert_eq!(window.turned(Pane::Main, None, text("")), text("Here"));
 }
 
 #[test]
@@ -180,7 +182,7 @@ fn what_was_typed_goes_along_unless_something_waits_there() {
     let go = |window: &mut Window, input: Input, held: Draft<File>| {
         let from = window.place(Pane::Main);
         window.take(input);
-        window.turn(Pane::Main, from, held)
+        window.turned(Pane::Main, from, held)
     };
     // Not from a thread.
     assert_eq!(go(&mut window, carries("one"), text("Its own")), text(""));
@@ -367,11 +369,11 @@ fn an_edit_that_was_refused_comes_back_over_what_is_there() {
     let answer = save(&mut window, text(""));
     let from = window.place(pane);
     window.take(Input::ServerLeft);
-    window.turn(pane, from, text(""));
+    window.turned(pane, from, text(""));
     assert!(window.take(answer(None)).effects.is_empty());
     window.take(Input::ServerShown(key(HOME)));
     window.take(select("a"));
-    assert_eq!(window.turn(pane, None, text("")), text("One, at length"));
+    assert_eq!(window.turned(pane, None, text("")), text("One, at length"));
 }
 
 #[test]

@@ -168,11 +168,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = on_screen.then_some(Input::ProvidersChecked(result));
             (input, Left::Nothing)
         }
-        // What started belongs to the server on screen, as what waits for it does.
-        Event::Launched(thread) => {
-            let input = on_screen.then_some(Input::Launched(thread));
-            (input, Left::Nothing)
-        }
+        Event::Launched(thread) => (Some(Input::Launched { server, thread }), Left::Nothing),
         Event::CommandTaken(command, sequence) => {
             (answered(command, Some(sequence)), Left::Nothing)
         }

@@ -4,6 +4,9 @@
 use tern_protocol::command::Command;
 use tern_protocol::thread::PromptSuggestion;
 
+use tern_conversation::Thread;
+use tern_conversation::outbox::{Handoff, Outbox};
+
 use super::*;
 use crate::state::{QueueNotice, ShownQuestion, ShownTalk, TalkFailure};
 
@@ -75,16 +78,33 @@ impl Given {
         self.shown.queue_notice
     }
 
+    /// The messages on their way that show here.
+    pub(super) fn sending(&self) -> &Outbox {
+        &self.shown.sending
+    }
+
+    /// Takes out those whose server copy shows in `thread` now.
+    pub(super) fn settle_sent(&mut self, thread: &Thread) -> Vec<(MessageId, Vec<Handoff>)> {
+        self.shown.sending.settle(thread)
+    }
+
     pub(super) fn stream(&self) -> Option<StreamId> {
         self.stream
     }
 }
 
 impl ThreadView {
-    /// Goes on with what the state has of the conversation now.
-    pub fn show_talk(&mut self, shown: ShownTalk, cx: &mut Context<Self>) {
+    /// Goes on with what the state has of the conversation now. `previews` are those of the
+    /// images on their way.
+    pub fn show_talk(
+        &mut self,
+        shown: ShownTalk,
+        previews: Vec<(String, Option<attach::Preview>)>,
+        cx: &mut Context<Self>,
+    ) {
         let edits = self.talk.shown.editing != shown.editing;
-        self.talk.shown = shown;
+        let before = std::mem::replace(&mut self.talk.shown, shown);
+        self.follow_sent(&before.sending, previews, cx);
         if edits {
             self.conversation.remeasure_queue(cx);
         }
