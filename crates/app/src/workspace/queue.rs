@@ -202,6 +202,7 @@ impl Workspace {
                 }
             }
             Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
+            Request::Limits { server, request } => self.ask_limits(server, request, cx),
             Request::CloseTerminal {
                 server,
                 thread,
@@ -316,6 +317,7 @@ impl Workspace {
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
+            Effect::LimitsReset(server) => self.limits_reset(server, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),

@@ -9,7 +9,7 @@ use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 
-use super::super::{Effect, Failure, Input, Launch, Out, Request, State};
+use super::super::{Effect, Failure, Input, Launch, LimitsChange, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod actions;
@@ -18,6 +18,7 @@ mod controls;
 mod conversation;
 mod draft;
 mod git;
+mod limits;
 mod models;
 mod news;
 mod openings;
@@ -319,10 +320,8 @@ fn a_usage_window_shows_as_reset_only_once_its_time_has_passed() {
         ("2026-12-01T12:59:59Z", 90.0),
         ("2026-12-01T13:00:00Z", 0.0),
     ] {
-        window.take(Input::ResetsPassed {
-            server: home,
-            by: by.parse().unwrap(),
-        });
+        let time = by.parse().unwrap();
+        window.take(Input::Limits(LimitsChange::Came { server: home, time }));
         assert_eq!(used(&window), left, "{by}");
     }
 }

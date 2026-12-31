@@ -19,7 +19,7 @@ use tern_terminal::server::TerminalEvent;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::{DraftChange, GitChange, TerminalChange};
+use crate::state::{DraftChange, GitChange, LimitsChange, TerminalChange};
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -122,6 +122,11 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             };
             (Some(input), whole(Event::Settings(settings)))
         }
+        // A read ends on the server it ran on, whichever is on screen.
+        Event::LimitsRefreshed(result) => {
+            let ended = LimitsChange::Refreshed { server, result };
+            (Some(Input::Limits(ended)), Left::Nothing)
+        }
         Event::ProviderAuth(instance, auth) => {
             provider_setup(server, instance, Progress::Auth(auth))
         }
@@ -188,7 +193,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::CommandOutput(..) => (None, whole(event)),
         // Not moved yet.
         Event::SendFailed(..)
-        | Event::LimitsRefreshed(_)
         | Event::ResetCreditUsed(_)
         | Event::PromptSuggestion(..)
         | Event::FileRead { .. }

@@ -201,10 +201,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 struct Server {
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
-    /// The open usage confirmation, invalidated when its instance changes.
-    usage_prompt: Option<std::rc::Weak<limits::AccessAsk>>,
-    /// Provider readings before the thread summary clears expired windows.
-    usage_reports: tern_providers::usage_comparison::Reports,
     /// The server's devices and which thread has which open.
     device_state: DeviceServiceState,
     /// Whether the server sent its devices yet.
@@ -216,13 +212,6 @@ struct Server {
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
-    /// Refreshes of the server's usage limits.
-    limits_refresh: usage_limits::LimitsRefresh,
-    limits_timer: Option<Task<()>>,
-    /// When a window of its limits next resets, and the timer that reads
-    /// them again then.
-    reset_at: Option<Timestamp>,
-    _reset_timer: Option<Task<()>>,
 }
 
 impl Server {
@@ -230,17 +219,11 @@ impl Server {
     fn new() -> Self {
         Self {
             limited_runs: Default::default(),
-            usage_prompt: None,
-            usage_reports: Default::default(),
             device_state: DeviceServiceState::default(),
             device_state_loaded: false,
             scheduled: ScheduledState::Loading,
             workflows: Default::default(),
             coordination: Default::default(),
-            limits_refresh: Default::default(),
-            limits_timer: None,
-            reset_at: None,
-            _reset_timer: None,
         }
     }
 }
