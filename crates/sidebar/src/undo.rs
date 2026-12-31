@@ -6,13 +6,17 @@
 //! action can be undone until the notice goes, until the thread is changed
 //! again in a way that makes the undo wrong, or until another kind of action
 //! takes the notice over.
+//!
+//! An action joins the notice as it is sent, so the notice comes at once. One
+//! the server then refuses never happened: it leaves the notice, and what it
+//! had ended can be undone again.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tern_core::Shell;
 use tern_protocol::command::Command;
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 
 use crate::{command, pin_order};
@@ -52,12 +56,26 @@ enum Step {
 
 #[derive(Debug)]
 struct Entry {
+    /// The command of the action, by which the server's refusal finds it.
+    command: CommandId,
+    at: Instant,
     action: Action,
     thread: ThreadId,
     steps: Vec<Step>,
     /// Whether the thread was on screen when it was archived, so undoing
     /// opens it again.
     reopen: bool,
+    /// The later changes to the thread that make this undo wrong. It is out of
+    /// the notice while there is one, and back once the server refused them
+    /// all.
+    ended_by: Vec<CommandId>,
+}
+
+impl Entry {
+    /// Whether the action can still be undone.
+    fn stands(&self) -> bool {
+        self.ended_by.is_empty()
+    }
 }
 
 /// What undoing the latest actions sends, and the thread to open again.
@@ -67,7 +85,8 @@ pub struct Undo {
     pub reopen: Option<ThreadId>,
 }
 
-/// The actions that can still be undone, oldest first.
+/// The actions that can still be undone, and those that could again if the
+/// server refuses what ended them, oldest first.
 #[derive(Debug, Default)]
 pub struct Undos {
     entries: Vec<Entry>,
@@ -78,12 +97,13 @@ impl Undos {
     /// undone joins the notice, and a change that would make an earlier
     /// undo wrong ends it. `shell` is as it is before the command, and
     /// `on_screen` is the thread the main view shows. Tells whether an
-    /// action joined, which starts the notice's time over.
+    /// action joined, which starts the notice's time over at `now`.
     pub fn record(
         &mut self,
         command: &Command,
         shell: &Shell,
         on_screen: Option<&ThreadId>,
+        now: Instant,
     ) -> bool {
         use Action::*;
         let row = |thread: &ThreadId| shell.threads.iter().find(|row| &row.id == thread);
@@ -126,29 +146,57 @@ impl Undos {
             }
             _ => return false,
         };
-        self.end(thread, ended);
+        self.end(thread, ended, command.id());
         let Some((action, steps, reopen)) = joined else {
             return false;
         };
         // The same action again on the same thread replaces the older undo.
-        self.end(thread, &[action]);
+        self.end(thread, &[action], command.id());
         self.entries.push(Entry {
+            command: command.id().clone(),
+            at: now,
             action,
             thread: thread.clone(),
             steps,
             reopen,
+            ended_by: Vec::new(),
         });
         true
+    }
+
+    /// Takes in that the server refused `command`, which so changed nothing:
+    /// its action leaves the notice, and the undos it ended are back. Tells
+    /// whether that changed what can be undone.
+    pub fn refused(&mut self, command: &CommandId) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| &entry.command != command);
+        let mut changed = self.entries.len() != before;
+        for entry in &mut self.entries {
+            let ends = entry.ended_by.len();
+            entry.ended_by.retain(|ended_by| ended_by != command);
+            changed |= entry.ended_by.len() != ends;
+        }
+        changed
+    }
+
+    /// How long the notice still has at `now`, counted from the latest action
+    /// in it. `None` when there is nothing to undo.
+    pub fn time_left(&self, now: Instant) -> Option<Duration> {
+        let latest = self.standing().next()?;
+        Some(NOTICE_FOR.saturating_sub(now.saturating_duration_since(latest.at)))
+    }
+
+    /// The actions that can still be undone, latest first.
+    fn standing(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().rev().filter(|entry| entry.stands())
     }
 
     /// The latest action and how many threads it was done to in a row, for
     /// the notice. `None` when there is nothing to undo.
     pub fn notice(&self) -> Option<(Action, usize)> {
-        let latest = self.entries.last()?.action;
+        let latest = self.standing().next()?.action;
         let count = self
-            .entries
-            .iter()
-            .rev()
+            .standing()
             .take_while(|entry| entry.action == latest)
             .count();
         Some((latest, count))
@@ -159,11 +207,20 @@ impl Undos {
     /// now.
     pub fn take(&mut self, shell: &Shell, now: Timestamp) -> Option<Undo> {
         let (_, count) = self.notice()?;
-        let group = self.entries.split_off(self.entries.len() - count);
+        let (mut group, mut others) = (Vec::with_capacity(count), Vec::new());
+        for entry in std::mem::take(&mut self.entries).into_iter().rev() {
+            if group.len() < count && entry.stands() {
+                group.push(entry);
+            } else {
+                others.push(entry);
+            }
+        }
+        group.reverse();
+        others.reverse();
         // Undoing puts these threads back as they were, so nothing older
         // about them still applies.
-        self.entries
-            .retain(|entry| !group.iter().any(|undone| undone.thread == entry.thread));
+        others.retain(|entry| !group.iter().any(|undone| undone.thread == entry.thread));
+        self.entries = others;
         let mut undo = Undo::default();
         for entry in group {
             if entry.reopen {
@@ -183,9 +240,14 @@ impl Undos {
         self.entries.clear();
     }
 
-    fn end(&mut self, thread: &ThreadId, actions: &[Action]) {
-        self.entries
-            .retain(|entry| !(&entry.thread == thread && actions.contains(&entry.action)));
+    /// Takes the undos of `actions` on `thread` out of the notice, unless the
+    /// server refuses `command`.
+    fn end(&mut self, thread: &ThreadId, actions: &[Action], command: &CommandId) {
+        for entry in &mut self.entries {
+            if &entry.thread == thread && actions.contains(&entry.action) {
+                entry.ended_by.push(command.clone());
+            }
+        }
     }
 }
 
@@ -288,6 +350,15 @@ mod tests {
         "2026-11-30T12:00:00Z".parse().unwrap()
     }
 
+    fn record(
+        undos: &mut Undos,
+        command: &Command,
+        shell: &Shell,
+        on_screen: Option<&ThreadId>,
+    ) -> bool {
+        undos.record(command, shell, on_screen, Instant::now())
+    }
+
     /// The commands' types and what they carry, without their random ids.
     fn sent(undo: &Undo) -> Vec<serde_json::Value> {
         undo.commands
@@ -310,7 +381,7 @@ mod tests {
         thread.snoozed_until = Some("2026-12-01T09:00:00.000Z".into());
         let shell = shell(vec![thread]);
         let mut undos = Undos::default();
-        undos.record(&command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
         assert_eq!(undos.notice(), Some((Action::Settled, 1)));
         let undo = undos.take(&shell, now()).unwrap();
         assert_eq!(
@@ -332,7 +403,7 @@ mod tests {
         thread.active_order_key = Some("k".into());
         let shell = shell(vec![thread]);
         let mut undos = Undos::default();
-        undos.record(&command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
         let undo = undos.take(&shell, now()).unwrap();
         assert_eq!(
             sent(&undo),
@@ -353,7 +424,7 @@ mod tests {
         thread.snoozed_until = Some("2026-11-30T11:00:00.000Z".into());
         let shell = shell(vec![thread]);
         let mut undos = Undos::default();
-        undos.record(&command::unpin_thread(id("a")), &shell, None);
+        record(&mut undos, &command::unpin_thread(id("a")), &shell, None);
         assert_eq!(undos.notice(), Some((Action::Unpinned, 1)));
         let undo = undos.take(&shell, now()).unwrap();
         assert_eq!(
@@ -371,7 +442,7 @@ mod tests {
         thread.pinned_at = Some("2026-11-28T10:00:00.000Z".into());
         let shell = shell(vec![thread, other]);
         let mut undos = Undos::default();
-        undos.record(&command::unpin_thread(id("a")), &shell, None);
+        record(&mut undos, &command::unpin_thread(id("a")), &shell, None);
         let undo = undos.take(&shell, now()).unwrap();
         let key = sent(&undo)[0]["orderKey"].as_str().unwrap().to_owned();
         assert!(key.as_str() < "m");
@@ -381,9 +452,14 @@ mod tests {
     fn actions_of_one_kind_in_a_row_undo_together() {
         let shell = shell(vec![row("a"), row("b"), row("c")]);
         let mut undos = Undos::default();
-        undos.record(&command::snooze_thread(id("a"), "x".into()), &shell, None);
-        undos.record(&command::settle_thread(id("b")), &shell, None);
-        undos.record(&command::settle_thread(id("c")), &shell, None);
+        record(
+            &mut undos,
+            &command::snooze_thread(id("a"), "x".into()),
+            &shell,
+            None,
+        );
+        record(&mut undos, &command::settle_thread(id("b")), &shell, None);
+        record(&mut undos, &command::settle_thread(id("c")), &shell, None);
         assert_eq!(undos.notice(), Some((Action::Settled, 2)));
         let undo = undos.take(&shell, now()).unwrap();
         let threads: Vec<_> = sent(&undo)
@@ -399,21 +475,46 @@ mod tests {
     fn a_change_that_would_make_an_undo_wrong_ends_it() {
         let shell = shell(vec![row("a"), row("b")]);
         let mut undos = Undos::default();
-        undos.record(&command::settle_thread(id("a")), &shell, None);
-        undos.record(&command::unsettle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::unsettle_thread(id("a")), &shell, None);
         assert_eq!(undos.notice(), None);
 
-        undos.record(&command::snooze_thread(id("a"), "x".into()), &shell, None);
-        undos.record(&command::pin_thread(id("a"), None), &shell, None);
+        record(
+            &mut undos,
+            &command::snooze_thread(id("a"), "x".into()),
+            &shell,
+            None,
+        );
+        record(
+            &mut undos,
+            &command::pin_thread(id("a"), None),
+            &shell,
+            None,
+        );
         assert_eq!(undos.notice(), None);
 
         // Settling a thread supersedes undoing its snooze, but not another's.
-        undos.record(&command::snooze_thread(id("a"), "x".into()), &shell, None);
-        undos.record(&command::snooze_thread(id("b"), "x".into()), &shell, None);
-        undos.record(&command::settle_thread(id("a")), &shell, None);
-        undos.record(&command::archive_thread(id("a")), &shell, None);
+        record(
+            &mut undos,
+            &command::snooze_thread(id("a"), "x".into()),
+            &shell,
+            None,
+        );
+        record(
+            &mut undos,
+            &command::snooze_thread(id("b"), "x".into()),
+            &shell,
+            None,
+        );
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::archive_thread(id("a")), &shell, None);
         assert_eq!(undos.notice(), Some((Action::Archived, 1)));
-        undos.record(&command::unarchive_thread(id("a")), &shell, None);
+        record(
+            &mut undos,
+            &command::unarchive_thread(id("a")),
+            &shell,
+            None,
+        );
         assert_eq!(undos.notice(), Some((Action::Snoozed, 1)));
     }
 
@@ -421,18 +522,38 @@ mod tests {
     fn the_same_action_again_counts_once() {
         let shell = shell(vec![row("a")]);
         let mut undos = Undos::default();
-        assert!(undos.record(&command::snooze_thread(id("a"), "x".into()), &shell, None));
+        assert!(record(
+            &mut undos,
+            &command::snooze_thread(id("a"), "x".into()),
+            &shell,
+            None
+        ));
         // Doing it again starts the notice's time over.
-        assert!(undos.record(&command::snooze_thread(id("a"), "y".into()), &shell, None));
+        assert!(record(
+            &mut undos,
+            &command::snooze_thread(id("a"), "y".into()),
+            &shell,
+            None
+        ));
         assert_eq!(undos.notice(), Some((Action::Snoozed, 1)));
-        assert!(!undos.record(&command::wake_thread(id("a")), &shell, None));
+        assert!(!record(
+            &mut undos,
+            &command::wake_thread(id("a")),
+            &shell,
+            None
+        ));
     }
 
     #[test]
     fn undoing_an_archive_reopens_the_thread_only_if_it_was_on_screen() {
         let shell = shell(vec![row("a"), row("b")]);
         let mut undos = Undos::default();
-        undos.record(&command::archive_thread(id("a")), &shell, Some(&id("a")));
+        record(
+            &mut undos,
+            &command::archive_thread(id("a")),
+            &shell,
+            Some(&id("a")),
+        );
         let undo = undos.take(&shell, now()).unwrap();
         assert_eq!(
             sent(&undo),
@@ -440,7 +561,12 @@ mod tests {
         );
         assert_eq!(undo.reopen, Some(id("a")));
 
-        undos.record(&command::archive_thread(id("b")), &shell, Some(&id("a")));
+        record(
+            &mut undos,
+            &command::archive_thread(id("b")),
+            &shell,
+            Some(&id("a")),
+        );
         assert_eq!(undos.take(&shell, now()).unwrap().reopen, None);
     }
 
@@ -448,10 +574,108 @@ mod tests {
     fn other_commands_leave_the_notice_alone() {
         let shell = shell(vec![row("a")]);
         let mut undos = Undos::default();
-        undos.record(&command::settle_thread(id("a")), &shell, None);
-        undos.record(&command::mark_unread(id("a")), &shell, None);
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &command::mark_unread(id("a")), &shell, None);
         assert_eq!(undos.notice(), Some((Action::Settled, 1)));
         assert!(undos.take(&shell, now()).is_some());
         assert!(undos.take(&shell, now()).is_none());
+    }
+
+    /// What undoing sends, as each command's type and thread.
+    fn undone(undos: &mut Undos, shell: &Shell) -> Vec<(String, String)> {
+        let undo = undos.take(shell, now()).unwrap();
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        sent(&undo)
+            .iter()
+            .map(|command| (text(&command["type"]), text(&command["threadId"])))
+            .collect()
+    }
+
+    // A settle that the server refused said that it was done, over the error
+    // that said it was not (#1782).
+    #[test]
+    fn a_refused_action_leaves_the_notice_and_the_others_stay_in_it() {
+        let shell = shell(vec![row("a"), row("b"), row("c")]);
+        let mut undos = Undos::default();
+        let settles = ["a", "b", "c"].map(|thread| command::settle_thread(id(thread)));
+        for settle in &settles {
+            record(&mut undos, settle, &shell, None);
+        }
+        assert!(undos.refused(settles[1].id()));
+        assert_eq!(undos.notice(), Some((Action::Settled, 2)));
+        // A refusal of anything else is none of the notice's.
+        assert!(!undos.refused(command::mark_unread(id("a")).id()));
+        let unsettle = |thread: &str| ("thread.unsettle".to_owned(), thread.to_owned());
+        assert_eq!(undone(&mut undos, &shell), [unsettle("a"), unsettle("c")]);
+
+        record(&mut undos, &settles[0], &shell, None);
+        assert!(undos.refused(settles[0].id()));
+        assert_eq!(undos.notice(), None);
+        assert!(undos.take(&shell, now()).is_none());
+    }
+
+    #[test]
+    fn a_refusal_is_of_its_command_and_not_of_a_later_one_on_the_thread() {
+        let shell = shell(vec![row("a")]);
+        let mut undos = Undos::default();
+        let [first, second] = [(); 2].map(|()| command::settle_thread(id("a")));
+        record(&mut undos, &first, &shell, None);
+        record(&mut undos, &second, &shell, None);
+        undos.refused(first.id());
+        assert_eq!(undos.notice(), Some((Action::Settled, 1)));
+    }
+
+    #[test]
+    fn what_a_refused_change_ended_can_be_undone_again() {
+        let shell = shell(vec![row("a"), row("b")]);
+        let ends: [Command; 3] = [
+            command::archive_thread(id("a")),
+            command::unsettle_thread(id("a")),
+            command::settle_thread(id("a")),
+        ];
+        for refused in ends {
+            let mut undos = Undos::default();
+            record(&mut undos, &command::settle_thread(id("a")), &shell, None);
+            record(&mut undos, &command::settle_thread(id("b")), &shell, None);
+            record(&mut undos, &refused, &shell, None);
+            assert!(undos.refused(refused.id()));
+            // In its old place, so it still goes with the settle after it.
+            let unsettle = |thread: &str| ("thread.unsettle".to_owned(), thread.to_owned());
+            assert_eq!(
+                undone(&mut undos, &shell),
+                [unsettle("a"), unsettle("b")],
+                "{refused:?}"
+            );
+        }
+
+        // Another change that the server took still makes it wrong.
+        let mut undos = Undos::default();
+        let archive = command::archive_thread(id("a"));
+        record(&mut undos, &command::settle_thread(id("a")), &shell, None);
+        record(&mut undos, &archive, &shell, None);
+        record(
+            &mut undos,
+            &command::pin_thread(id("a"), None),
+            &shell,
+            None,
+        );
+        undos.refused(archive.id());
+        assert_eq!(undos.notice(), None);
+    }
+
+    #[test]
+    fn a_refused_action_gives_the_notice_no_more_time() {
+        let shell = shell(vec![row("a"), row("b")]);
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut undos = Undos::default();
+        assert_eq!(undos.time_left(start), None);
+        undos.record(&command::settle_thread(id("a")), &shell, None, start);
+        let archive = command::archive_thread(id("a"));
+        undos.record(&archive, &shell, None, after(3));
+        assert_eq!(undos.time_left(after(4)), Some(Duration::from_secs(4)));
+        undos.refused(archive.id());
+        assert_eq!(undos.time_left(after(4)), Some(Duration::from_secs(1)));
+        assert_eq!(undos.time_left(after(6)), Some(Duration::ZERO));
     }
 }

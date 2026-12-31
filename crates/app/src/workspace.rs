@@ -48,7 +48,7 @@ use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
-use tern_sidebar::undo::{self, Undos};
+use tern_sidebar::undo::Undos;
 use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;

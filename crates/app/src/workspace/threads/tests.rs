@@ -1,5 +1,5 @@
 //! A thread's title can be asked for again once the last request ended,
-//! however it did.
+//! however it did. What the notice of the actions on threads says is in `undo`.
 
 use gpui_kit::{App, Context, TestAppContext};
 use tern_backend::{Backend, Event};
@@ -12,6 +12,8 @@ use tern_sidebar_view::menus::Host as _;
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window};
+
+mod undo;
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));

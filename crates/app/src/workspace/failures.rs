@@ -45,6 +45,7 @@ impl Workspace {
             // which keeps the item off until it ends.
             if let Some(command) = &command {
                 self.regenerating.retain(|asked| &asked.id != command);
+                self.undo_refused(command, cx);
                 cx.notify();
             }
         }

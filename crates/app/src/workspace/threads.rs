@@ -366,18 +366,45 @@ impl Workspace {
             &command,
             active_shell(&self.servers),
             self.selected.as_ref(),
+            cx.background_executor().now(),
         );
         backend.dispatch(command);
         if joined {
-            self._undo_expiry = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(undo::NOTICE_FOR).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.undos.clear();
-                    cx.notify();
-                });
-            }));
+            self.time_undo_notice(cx);
         }
         cx.notify();
+    }
+
+    /// Takes in that the server refused `command`, which the notice may say
+    /// was done.
+    pub(super) fn undo_refused(&mut self, command: &CommandId, cx: &mut Context<Self>) {
+        if self.undos.refused(command) {
+            self.time_undo_notice(cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends the undo notice once its time is over.
+    fn time_undo_notice(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        // With no action in it nothing shows, and the time under way ends what
+        // a refusal could still bring back.
+        let Some(left) = self.undos.time_left(now) else {
+            return;
+        };
+        if left.is_zero() {
+            // It was over before what is refused now took its place.
+            self.undos.clear();
+            self._undo_expiry = None;
+            return;
+        }
+        self._undo_expiry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |this, cx| {
+                this.undos.clear();
+                cx.notify();
+            });
+        }));
     }
 
     /// Undoes the latest thread actions the notice names.
