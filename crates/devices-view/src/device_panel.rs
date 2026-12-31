@@ -1,13 +1,14 @@
 //! The screen of the device a thread has open, in a tab of the panel beside
 //! the conversation: it turns with the device's screen, follows a foldable as
-//! it folds, and takes touches. The device's frame, read from Xcode or drawn
-//! as upstream draws a device it has no model of, can be drawn around it.
+//! it folds, and takes touches. The device's frame, read from Xcode or drawn by
+//! tern ([`look`]), can be drawn around it.
 //!
 //! The controls rail against its right edge is upstream's `DeviceControlsRail`:
 //! the device's buttons, its settings, its tools, a screenshot, the panel's
 //! actions and the choice of view. The tools open beside the device.
 
 mod android;
+mod look;
 mod simulator;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -31,7 +32,6 @@ use tern_devices::device::{
 };
 use tern_devices::device_frame::FrameLayout;
 use tern_devices::hub::AxElement;
-use tern_devices::mini_player;
 use tern_devices::server::{self as device_server, DeviceCallError, ScreenshotError};
 use tern_devices::tools::docked;
 use tern_protocol::device::{
@@ -40,6 +40,8 @@ use tern_protocol::device::{
 };
 
 use crate::corners;
+#[cfg(target_os = "macos")]
+use crate::device_art::{DeviceArt, Overlay, cache};
 use crate::place::{Float, OpenWindow, Place};
 use crate::prefs::{self, Prefs};
 use tern_ui::banner::{self, Banner, Tone};
@@ -89,12 +91,6 @@ impl EventEmitter<PowerOffDevice> for DevicePanel {}
 impl EventEmitter<Float> for DevicePanel {}
 impl EventEmitter<OpenWindow> for DevicePanel {}
 
-#[cfg(target_os = "macos")]
-type Overlay = crate::device_art::Overlay;
-/// Xcode artwork is only available on macOS.
-#[cfg(not(target_os = "macos"))]
-type Overlay = &'static tern_devices::device_frame::ShapeProfile;
-
 pub struct DevicePanel {
     name: SharedString,
     /// The simulator's UDID, or the emulator's name.
@@ -138,9 +134,10 @@ pub struct DevicePanel {
     frame: Option<std::sync::Arc<RenderImage>>,
     #[cfg(target_os = "macos")]
     frame: Option<tern_devices::device_video::Frame>,
-    /// How the device looks, from the Xcode on this Mac.
+    /// How the device looks, from the Xcode on this Mac, or `None` until that
+    /// is read the first time. Of an Android device Xcode says nothing.
     #[cfg(target_os = "macos")]
-    art: Arc<crate::device_art::DeviceArt>,
+    art: Option<Arc<DeviceArt>>,
     /// The Xcode setting the art was read with.
     read_with: Option<Option<String>>,
     #[cfg(target_os = "macos")]
@@ -237,7 +234,7 @@ impl DevicePanel {
             simulator_focus: cx.focus_handle(),
             frame: None,
             #[cfg(target_os = "macos")]
-            art: Arc::default(),
+            art: (platform == DevicePlatform::Android).then(Arc::default),
             read_with: None,
             #[cfg(target_os = "macos")]
             _reading: None,
@@ -421,7 +418,9 @@ impl DevicePanel {
     }
 
     /// Reads how the device looks from the Xcode the settings name, unless
-    /// it was read with that setting already.
+    /// it was read with that setting already. What was read of it before shows
+    /// at once, and what shows now stays until there is something to show
+    /// instead.
     fn read_art(&mut self, cx: &mut Context<Self>) {
         // Only a simulator's frame comes from Xcode.
         if self.platform != DevicePlatform::Ios {
@@ -434,141 +433,20 @@ impl DevicePanel {
         self.read_with = Some(chosen.clone());
         #[cfg(target_os = "macos")]
         {
+            if let Some(kept) = cache::kept(&self.device, &chosen, cx) {
+                self.art = Some(kept);
+            }
             let device = self.device.clone();
-            let read = cx.background_executor().spawn(async move {
-                let developer_dir = crate::xcode::developer_dir(chosen.as_deref());
-                crate::device_art::load(&device, developer_dir.as_deref())
-            });
             self._reading = Some(cx.spawn(async move |this, cx| {
-                let art = read.await;
+                let art = cache::read(device, chosen, cx).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.art = Arc::new(art);
+                    this.art = Some(art);
                     cx.notify();
                 });
             }));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = &self.device;
-    }
-
-    /// The size of the frames the hub sends, and how far the picture is
-    /// turned from them: by the picture on screen when there is one, else by
-    /// the hub's report.
-    fn sent(&self) -> ((f32, f32), i32) {
-        #[cfg(target_os = "macos")]
-        if let Some(frame) = &self.frame {
-            return (frame.sent_size(), frame.degrees);
-        }
-        match &self.screen {
-            Some(screen) => ((screen.width, screen.height), screen.rotation()),
-            None => ((9., 19.5), 0),
-        }
-    }
-
-    /// The frame around the screen as it is built, how far it turns, and the
-    /// picture that draws the frame and the screen's outline, if any.
-    #[cfg(target_os = "macos")]
-    fn look(&self, framed: bool, background: Hsla) -> (FrameLayout, i32, Option<Overlay>) {
-        use crate::device_art::{Art, ProfileArt};
-        use tern_devices::device::shape_for;
-        use tern_devices::device_frame::{ShapeProfile, shape_profile};
-
-        let rgba = |color: Hsla| {
-            let color = Rgba::from(color);
-            [color.r, color.g, color.b, color.a]
-        };
-
-        let ((width, height), degrees) = self.sent();
-        let shape = shape_for(&self.art.shapes, width, height);
-        // The chrome measures in points; without a profile, pixels will do.
-        let (screen_width, screen_height) = shape.map_or((width, height), |shape| shape.points());
-        let mut radii = shape.map_or([0.; 4], |shape| {
-            shape.radii.map(|radius| radius / shape.scale)
-        });
-        let mask = shape.and_then(|shape| self.art.mask(shape));
-        let chrome = shape
-            .and_then(|shape| shape.chrome.as_deref())
-            .and_then(|identifier| self.art.chrome(identifier));
-        let (layout, art) = match (framed, chrome) {
-            (false, _) => (FrameLayout::bare(screen_width, screen_height), Art::Bare),
-            (true, Some(loaded)) => (
-                loaded.layout(screen_width, screen_height),
-                Art::Chrome(loaded.clone()),
-            ),
-            // Without Xcode's frame, the body upstream draws for a device
-            // it has no model of.
-            (true, None) => {
-                let long = screen_width.max(screen_height);
-                let portrait = if long > 0. {
-                    screen_width.min(screen_height) / long
-                } else {
-                    0.
-                };
-                let profile = shape_profile(self.platform, &self.name, portrait);
-                if shape.is_none() {
-                    let unit = ShapeProfile::unit(screen_width, screen_height);
-                    radii = [profile.screen_radius * unit; 4];
-                }
-                (
-                    FrameLayout::profile(profile, screen_width, screen_height),
-                    Art::Profile(ProfileArt::new(
-                        profile,
-                        screen_width,
-                        screen_height,
-                        rgba(tern_ui::theme::device_metal()),
-                        rgba(tern_ui::theme::device_glass()),
-                    )),
-                )
-            }
-        };
-        // A bare rectangle needs no picture over it.
-        let outlined = mask.is_some() || radii.iter().any(|radius| *radius > 0.);
-        let overlay = (!matches!(art, Art::Bare) || outlined).then(|| Overlay {
-            layout: layout.clone(),
-            degrees,
-            art,
-            mask,
-            radii,
-            background: rgba(background),
-            width: 0,
-            height: 0,
-        });
-        (layout, degrees, overlay)
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn look(&self, framed: bool, _: Hsla) -> (FrameLayout, i32, Option<Overlay>) {
-        let ((width, height), degrees) = self.sent();
-        if framed && self.platform == DevicePlatform::Android {
-            let aspect = width.min(height) / width.max(height).max(1.);
-            let profile =
-                tern_devices::device_frame::shape_profile(self.platform, &self.name, aspect);
-            return (
-                FrameLayout::profile(profile, width, height),
-                degrees,
-                Some(profile),
-            );
-        }
-        (FrameLayout::bare(width, height), degrees, None)
-    }
-
-    /// Whether a simulator's frame is drawn without Xcode's chrome for its
-    /// screen, which the user may want to point tern at Xcode for. Away from
-    /// macOS there is no Xcode to point at, so the menu offers none.
-    fn xcode_frame_missing(&self) -> bool {
-        if self.platform != DevicePlatform::Ios {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let ((width, height), _) = self.sent();
-            tern_devices::device::shape_for(&self.art.shapes, width, height)
-                .and_then(|shape| shape.chrome.as_deref())
-                .and_then(|identifier| self.art.chrome(identifier))
-                .is_none()
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
     }
 
     /// The picture to lay over the screen for `overlay`. One drawn for it
@@ -674,35 +552,6 @@ impl DevicePanel {
         cx.emit(DeviceInput(turn_message(self.screen.as_ref())));
     }
 
-    /// How many times as wide as it is tall the picture is drawn: the
-    /// screen alone when `bare`, else with the device's frame when the
-    /// setting shows it.
-    pub fn screen_aspect(&self, bare: bool, cx: &App) -> f32 {
-        let framed = !bare && prefs::get(cx).device_frame;
-        let (layout, degrees, _) = self.look(framed, cx.theme().background);
-        layout.turned(degrees).aspect()
-    }
-
-    /// The radii of the screen's corners when it is drawn `width` wide,
-    /// without the device's frame, clockwise from the top left.
-    pub fn screen_radii(&self, width: f32, cx: &App) -> [f32; 4] {
-        let (layout, degrees, overlay) = self.look(false, cx.theme().background);
-        let shown = layout.turned(degrees).width;
-        #[cfg(target_os = "macos")]
-        let mut radii = overlay.map_or([0.; 4], |overlay| overlay.radii);
-        #[cfg(not(target_os = "macos"))]
-        let mut radii = {
-            let _ = overlay;
-            [0.; 4]
-        };
-        if shown <= 0. {
-            return [0.; 4];
-        }
-        // The device's own top left corner is elsewhere once it is turned.
-        radii.rotate_right(degrees.rem_euclid(360) as usize / 90);
-        radii.map(|radius| radius * width / shown)
-    }
-
     /// The picture alone, as big as fits `place` with `margin` around it,
     /// for a place other than the panel: the floating player shows the
     /// screen `bare`, without the device's frame, and a window of its own
@@ -723,7 +572,7 @@ impl DevicePanel {
         // messages, to be read over any screen.
         let reconnecting = (self.status.is_some() || self.waiting).then(|| {
             let width = f32::from(place.area.get().width);
-            let radii = mini_player::corner_radii(self.screen_radii(width, cx));
+            let radii = self.card_radii(width);
             let theme = cx.theme();
             let note = div()
                 .px_3()
@@ -775,10 +624,9 @@ impl DevicePanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let framed = !bare && prefs::get(cx).device_frame;
-        let theme = cx.theme();
-        let (background, placeholder) = (theme.background, tern_ui::theme::device_screen_off());
-        let (layout, degrees, overlay) = self.look(framed, background);
-        let shown = layout.turned(degrees);
+        let background = cx.theme().background;
+        let look = self.look(framed);
+        let shown = look.layout.turned(look.degrees);
         let area = place.area.get();
         let (width, height) = if area.width > px(0.) && area.height > px(0.) {
             fit(
@@ -796,52 +644,42 @@ impl DevicePanel {
         };
         let screen = shown.screen.scaled(scale);
         self.shown = shown;
-        // On the card the picture itself is round, as the card is. Elsewhere
-        // the outline fills what is past the corners with what is around it.
+        // What lies over the screen, with its outline cut out: a video surface
+        // takes no rounded corners. The card has none, since what is around it
+        // is not one color.
         #[cfg(target_os = "macos")]
-        let radii = bare.then(|| mini_player::corner_radii(self.screen_radii(width, cx)));
-        #[cfg(target_os = "macos")]
-        let (outlined, overlay) = {
-            let overlay = overlay.filter(|_| !bare);
+        let overlay = {
             let pixels = window.scale_factor();
-            let overlay = overlay.map(|overlay| Overlay {
-                width: (width * pixels).round() as u32,
-                height: (height * pixels).round() as u32,
-                ..overlay
-            });
-            let outlined = overlay.is_some();
-            (outlined, self.overlay_for(overlay, cx))
+            let pixels = |length: f32| (length * pixels).round() as u32;
+            let overlay = look.overlay(background, pixels(width), pixels(height));
+            self.overlay_for(overlay.filter(|_| !bare), cx)
         };
+        #[cfg(target_os = "macos")]
+        let covered = overlay.is_some();
         #[cfg(not(target_os = "macos"))]
-        let outlined = {
-            let _ = window;
-            overlay.is_some()
+        let covered = {
+            let _ = (window, background);
+            false
         };
-        #[cfg(not(target_os = "macos"))]
-        let unit = tern_devices::device_frame::ShapeProfile::unit(screen.width, screen.height);
-
-        let picture = div()
+        // Without that picture, or until it is drawn, the screen is round
+        // itself, so what is around the device shows past its corners.
+        let radii = match (covered, bare) {
+            (true, _) => [0.; 4],
+            (false, true) => self.card_radii(width),
+            (false, false) => look.corners(scale),
+        };
+        let round = radii != [0.; 4];
+        // A picture with round corners has nothing behind it, which would show
+        // around their curve.
+        let ground = self.frame.is_none() || !round;
+        let picture = corners::round(div(), radii)
             .absolute()
             .left(px(screen.x))
             .top(px(screen.y))
             .w(px(screen.width))
             .h(px(screen.height))
-            .when(!outlined, |this| this.rounded_md())
-            .overflow_hidden();
-        // A picture with round corners has nothing behind it, which would show
-        // around their curve.
-        #[cfg(target_os = "macos")]
-        let picture = match radii {
-            Some(_) if self.frame.is_some() => picture,
-            Some(radii) => corners::round(picture, radii).bg(placeholder),
-            None => picture.bg(placeholder),
-        };
-        #[cfg(not(target_os = "macos"))]
-        let picture = picture.bg(placeholder);
-        #[cfg(not(target_os = "macos"))]
-        let picture = picture.when_some(overlay, |picture, profile| {
-            picture.rounded(px(profile.screen_radius * unit))
-        });
+            .overflow_hidden()
+            .when(ground, |this| this.bg(tern_ui::theme::device_screen_off()));
         let available =
             self.platform == DevicePlatform::Android || device_server::IOS_LIVE_VIEW_AVAILABLE;
         let picture = picture.when(
@@ -855,26 +693,26 @@ impl DevicePanel {
             },
         );
         #[cfg(target_os = "macos")]
-        let picture = picture.when_some(self.frame.clone(), |this, picture| match radii {
-            Some(radii) => this.child(corners::rounded_video(picture.buffer, radii)),
-            None => this.child(
+        let picture = picture.when_some(self.frame.clone(), |this, picture| {
+            if round {
+                return this.child(corners::rounded_video(picture.buffer, radii));
+            }
+            this.child(
                 surface(picture.buffer)
                     .size_full()
                     .object_fit(ObjectFit::Fill),
-            ),
+            )
         });
         #[cfg(not(target_os = "macos"))]
         let picture = picture.when_some(self.frame.clone(), |this, image| {
+            let shown = move |window: &mut Window, cx: &mut App| {
+                tern_ui::textures::while_drawn(&image, window, cx);
+                Some(Ok(image.clone()))
+            };
             this.child(
-                img(move |window: &mut Window, cx: &mut App| {
-                    tern_ui::textures::while_drawn(&image, window, cx);
-                    Some(Ok(image.clone()))
-                })
-                .size_full()
-                .when_some(overlay, |image, profile| {
-                    image.rounded(px(profile.screen_radius * unit))
-                })
-                .object_fit(ObjectFit::Fill),
+                corners::round(img(shown), radii)
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
             )
         });
         let picture = picture.when(!available, |picture| {
@@ -906,25 +744,7 @@ impl DevicePanel {
             .relative()
             .w(px(width))
             .h(px(height));
-        #[cfg(not(target_os = "macos"))]
-        let frame = frame.when_some(overlay, |frame, profile| {
-            let body = self.shown.body.scaled(scale);
-            frame.child(
-                div()
-                    .absolute()
-                    .left(px(body.x))
-                    .top(px(body.y))
-                    .w(px(body.width))
-                    .h(px(body.height))
-                    .rounded(px(profile.outer_radius() * unit))
-                    .border(px((unit * 0.012).max(1.)))
-                    .border_color(tern_ui::theme::device_metal())
-                    .bg(tern_ui::theme::device_glass()),
-            )
-        });
-        let frame = frame.child(picture);
-        // The frame, with the screen's outline cut out of it, lies over the
-        // video: a video surface takes no rounded corners.
+        let frame = frame.children(look.body(scale)).child(picture);
         #[cfg(target_os = "macos")]
         let frame = frame.when_some(overlay, |this, image| {
             // A new size, a closed tab or a closed window leaves the picture

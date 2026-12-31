@@ -18,6 +18,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui_kit::RenderImage;
 use objc2_core_foundation::{CFRetained, CFURL, CGFloat, CGPoint, CGRect, CGSize};
@@ -26,9 +27,9 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGPDFBox, CGPDFDocument, CGPDFPage,
 };
 use tern_devices::device::{ScreenShape, device_type_bundle, screen_shapes};
-use tern_devices::device_frame::{
-    Chrome, ChromeArt, FrameLayout, PROFILE_FACE_INSET, Rect, ShapeProfile, chrome,
-};
+use tern_devices::device_frame::{Chrome, ChromeArt, FrameLayout, Rect, chrome};
+
+pub mod cache;
 
 /// What tern knows of how a simulator looks.
 #[derive(Debug, Clone, Default)]
@@ -38,6 +39,8 @@ pub struct DeviceArt {
     pub resources: Option<PathBuf>,
     /// The chromes its screens name that this Mac has.
     pub chromes: Vec<Arc<LoadedChrome>>,
+    /// The files that say all this, and when each was last changed.
+    files: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
 impl DeviceArt {
@@ -56,6 +59,36 @@ impl DeviceArt {
             .join(format!("{}.pdf", shape.mask.as_deref()?));
         path.is_file().then_some(path)
     }
+
+    /// What was read of a device whose screens are `shapes`.
+    #[cfg(test)]
+    pub(crate) fn of_shapes(shapes: Vec<ScreenShape>) -> Self {
+        Self {
+            shapes,
+            ..Self::default()
+        }
+    }
+
+    /// Whether reading it again would give the same: it has all that the
+    /// device's screens name, and Xcode has not changed the files it is from.
+    /// What was missing can be there since, as Xcode installs its frames only
+    /// once it is opened.
+    fn is_current(&self) -> bool {
+        let mut chromes = self
+            .shapes
+            .iter()
+            .filter_map(|shape| shape.chrome.as_deref());
+        !self.shapes.is_empty()
+            && chromes.all(|identifier| self.chrome(identifier).is_some())
+            && self
+                .files
+                .iter()
+                .all(|(path, changed)| *changed == last_changed(path))
+    }
+}
+
+fn last_changed(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 /// A chrome read from its bundle, with the size of each picture it needs.
@@ -114,8 +147,12 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
         return DeviceArt::default();
     };
     let resources = PathBuf::from(bundle).join("Contents/Resources");
-    let plist = |name: &str| {
+    let mut files = Vec::new();
+    // Dated before it is read, so a change meanwhile is noticed later.
+    let mut date = |path: &Path| files.push((path.to_owned(), last_changed(path)));
+    let mut plist = |name: &str| {
         let path = resources.join(format!("{name}.plist"));
+        date(&path);
         json(
             "plutil",
             &["-convert", "json", "-o", "-", &path.to_string_lossy()],
@@ -134,7 +171,7 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
             {
                 continue;
             }
-            if let Some(loaded) = load_chrome(developer_dir, identifier) {
+            if let Some(loaded) = load_chrome(developer_dir, identifier, &mut date) {
                 chromes.push(Arc::new(loaded));
             }
         }
@@ -143,12 +180,20 @@ pub fn load(udid: &str, developer_dir: Option<&Path>) -> DeviceArt {
         shapes,
         resources: Some(resources),
         chromes,
+        files,
     }
 }
 
-fn load_chrome(developer_dir: &Path, identifier: &str) -> Option<LoadedChrome> {
+/// Reads the chrome `identifier`, and has `date` note the file it is from.
+fn load_chrome(
+    developer_dir: &Path,
+    identifier: &str,
+    date: &mut impl FnMut(&Path),
+) -> Option<LoadedChrome> {
     let resources = crate::xcode::chrome_resources(developer_dir, identifier)?;
-    let text = std::fs::read(resources.join("chrome.json")).ok()?;
+    let path = resources.join("chrome.json");
+    date(&path);
+    let text = std::fs::read(path).ok()?;
     let chrome = chrome(&serde_json::from_slice(&text).ok()?)?;
     let pdf_size = |name: &str| {
         let page = page(&resources.join(format!("{name}.pdf")))?;
@@ -179,50 +224,12 @@ fn page(path: &Path) -> Option<CFRetained<CGPDFPage>> {
     CGPDFDocument::page(Some(&document), 1)
 }
 
-/// What the frame is drawn from.
+/// What a picture draws around the screen, over `background`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Art {
-    /// No frame: only the panel's color outside the screen's outline.
+    /// Nothing: the background alone, past the screen's outline.
     Bare,
     Chrome(Arc<LoadedChrome>),
-    /// The body upstream draws for a device it has no model of, when this
-    /// Mac has no chrome for it.
-    Profile(ProfileArt),
-}
-
-/// A [`ShapeProfile`]'s body, in the layout's unit.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProfileArt {
-    /// The radius of the body's outer corners.
-    pub body_radius: f32,
-    /// How far the glass face stops short of the body's edge, and the
-    /// radius of its corners.
-    pub face_inset: f32,
-    pub face_radius: f32,
-    /// The body's and the buttons' metal, and the face's glass: red, green,
-    /// blue and alpha.
-    pub metal: [f32; 4],
-    pub glass: [f32; 4],
-}
-
-impl ProfileArt {
-    /// `profile`'s body around a `width` by `height` screen, in its unit.
-    pub fn new(
-        profile: &ShapeProfile,
-        width: f32,
-        height: f32,
-        metal: [f32; 4],
-        glass: [f32; 4],
-    ) -> Self {
-        let unit = ShapeProfile::unit(width, height);
-        Self {
-            body_radius: profile.outer_radius() * unit,
-            face_inset: PROFILE_FACE_INSET * unit,
-            face_radius: profile.face_radius() * unit,
-            metal,
-            glass,
-        }
-    }
 }
 
 /// Everything one picture of a frame depends on. A new picture is drawn only
@@ -239,8 +246,8 @@ pub struct Overlay {
     /// The screen's corner radii in the layout's unit, clockwise from the top
     /// left, for when there is no outline.
     pub radii: [f32; 4],
-    /// The panel's color, red, green, blue and alpha, which fills the
-    /// screen's corners outside its outline and outside the device's body.
+    /// The page's color, red, green, blue and alpha, which fills the screen's
+    /// corners outside its outline and outside the device's body.
     pub background: [f32; 4],
     /// The size of the picture in pixels, turned.
     pub width: u32,
@@ -336,7 +343,6 @@ fn draw_frame(context: &CGContext, overlay: &Overlay) {
     CGContext::fill_rect(c, cg_rect(cover));
     match &overlay.art {
         Art::Bare => {}
-        Art::Profile(art) => draw_profile(context, layout, art),
         Art::Chrome(loaded) => {
             let buttons = || {
                 loaded
@@ -363,38 +369,6 @@ fn draw_frame(context: &CGContext, overlay: &Overlay) {
             }
         }
     }
-}
-
-/// Draws a profile's body: its buttons, its metal edge, and its glass face.
-fn draw_profile(context: &CGContext, layout: &FrameLayout, art: &ProfileArt) {
-    let c = Some(context);
-    let fill = |[red, green, blue, alpha]: [f32; 4]| {
-        CGContext::set_rgb_fill_color(
-            c,
-            red as CGFloat,
-            green as CGFloat,
-            blue as CGFloat,
-            alpha as CGFloat,
-        );
-        CGContext::fill_path(c);
-    };
-    for button in layout.buttons.iter().flatten() {
-        let radius = button.width.min(button.height) / 2.;
-        rounded_rect(context, *button, [radius; 4]);
-        fill(art.metal);
-    }
-    let body = layout.body;
-    rounded_rect(context, body, [art.body_radius; 4]);
-    fill(art.metal);
-    let inset = art.face_inset;
-    let face = Rect::new(
-        body.x + inset,
-        body.y + inset,
-        body.width - 2. * inset,
-        body.height - 2. * inset,
-    );
-    rounded_rect(context, face, [art.face_radius; 4]);
-    fill(art.glass);
 }
 
 /// Clears the screen's outline out of the frame, so the video shows there.
