@@ -285,11 +285,11 @@ impl AuthService {
         owner: &str,
     ) -> Result<BoxStream<'static, Result<Value, SetupError>>, SetupError> {
         let instance_id = input["instanceId"].as_str().unwrap_or_default().to_owned();
+        // Subscribed before the flow is read, so no rebuild falls between.
+        let changes = self.registry.instance_changes();
         let initial = self.flow(&instance_id, "subscribe")?;
         let owner = owner.to_owned();
         let service = Arc::downgrade(self);
-        let mut changes = self.registry.instance_changes();
-        changes.borrow_and_update();
         // Each flow the instance has in turn, the same one only once.
         let flows = stream::once(async move { Ok(initial) })
             .chain(stream::unfold(
