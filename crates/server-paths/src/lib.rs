@@ -244,8 +244,17 @@ const MOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// opens each one for a moment after it was written or run. So there this
 /// tries for a few seconds, on the caller's thread.
 pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
+    move_folder_with(MOVE_TIMEOUT, to, || std::fs::rename(from, to))
+}
+
+/// Moves a folder to `to` with `rename`, for as long as `wait`.
+fn move_folder_with(
+    wait: Duration,
+    to: &Path,
+    rename: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     let in_use = |error: &io::Error| is_in_use(error) && to.symlink_metadata().is_err();
-    again(MOVE_TIMEOUT, in_use, || std::fs::rename(from, to))
+    again(wait, in_use, rename)
 }
 
 /// Moves, replaces or removes a file or folder with `change`. Windows
@@ -283,6 +292,9 @@ fn is_in_use(error: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long a change gets that must go through, which only stops a test that hangs.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     #[test]
     fn an_extension_follows_the_last_dot_of_a_name() {
@@ -334,20 +346,33 @@ mod tests {
         let [from, to] = ["from", "to"].map(|name| scratch.path().join(name));
         std::fs::create_dir(&from).unwrap();
         std::fs::write(from.join("file"), "a").unwrap();
-        let open = std::fs::File::open(from.join("file")).unwrap();
-        let scanner = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            drop(open);
-        });
-        move_folder(&from, &to).unwrap();
-        scanner.join().unwrap();
+        // A virus scanner, done with the file once the folder was refused to move.
+        let mut open = Some(std::fs::File::open(from.join("file")).unwrap());
+        let tries = std::cell::Cell::new(0);
+        let mut rename = || {
+            tries.set(tries.get() + 1);
+            let moved = std::fs::rename(&from, &to);
+            open = None;
+            moved
+        };
+        move_folder_with(PATIENCE, &to, &mut rename).unwrap();
         assert!(to.join("file").is_file() && !from.exists());
+        // Another program, such as this computer's own scanner, can hold it up once more.
+        let before = tries.get();
+        assert!(before >= if cfg!(windows) { 2 } else { 1 });
 
+        // Another folder there does not go by itself, so nothing waits for it.
         std::fs::create_dir(&from).unwrap();
-        let began = Instant::now();
-        assert!(move_folder(&from, &to).is_err());
-        assert!(began.elapsed() < MOVE_TIMEOUT);
+        assert!(move_folder_with(PATIENCE, &to, &mut rename).is_err());
         assert!(to.join("file").is_file() && from.exists());
+        assert_eq!(tries.get(), before + 1);
+    }
+
+    #[test]
+    fn a_change_that_stays_refused_fails_once_the_wait_is_over() {
+        let refused = || Err::<(), _>(io::Error::from(io::ErrorKind::PermissionDenied));
+        let error = again(Duration::ZERO, |_| true, refused).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
@@ -360,20 +385,25 @@ mod tests {
             let mut options = std::fs::File::options();
             #[cfg(windows)]
             std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-            let open = options.read(true).open(path).unwrap();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                drop(open);
-            })
+            Some(options.read(true).open(path).unwrap())
         };
-        let program = hold(&from);
-        when_free(MOVE_TIMEOUT, || std::fs::rename(&from, &to)).unwrap();
-        program.join().unwrap();
-        let program = hold(&to);
-        when_free(MOVE_TIMEOUT, || std::fs::remove_file(&to)).unwrap();
-        program.join().unwrap();
+        // The program closes the file once a change of it was refused.
+        let mut program = hold(&from);
+        when_free(PATIENCE, || {
+            let moved = std::fs::rename(&from, &to);
+            program = None;
+            moved
+        })
+        .unwrap();
+        let mut program = hold(&to);
+        when_free(PATIENCE, || {
+            let removed = std::fs::remove_file(&to);
+            program = None;
+            removed
+        })
+        .unwrap();
         assert!(!from.exists() && !to.exists());
-        let gone = when_free(MOVE_TIMEOUT, || std::fs::remove_file(&to));
+        let gone = when_free(PATIENCE, || std::fs::remove_file(&to));
         assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }
