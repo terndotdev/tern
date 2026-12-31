@@ -471,7 +471,6 @@ impl Workspace {
                     model,
                     beside_model,
                     step_agent,
-                    step: None,
                     mode_focus: cx.focus_handle(),
                     focus_before: None,
                 },

@@ -21,7 +21,9 @@ use tern_scheduled::workflows::state::library::{Browsing, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, ConnectionStatus, Done, Failure, Filter, WorkflowEvent};
 
-use super::{Effect, Layer, Link, Out, Request, Server, ServerId, State};
+use super::{
+    Effect, Layer, Link, Out, PickedStep, Request, Server, ServerId, State, StepAgentPick,
+};
 
 /// What becomes of the workflows of a server. Where it does not name one, it is that of the
 /// server on screen.
@@ -60,6 +62,11 @@ pub enum WorkflowsChange {
         reason: String,
     },
     EditAgent(AgentEditing),
+    /// The user picks this in the model picker that was shown for this step.
+    PickAgent {
+        step: PickedStep,
+        pick: StepAgentPick,
+    },
     Act(RunAct),
     /// Puts away why this command came to nothing, which the user knows by now.
     Dismiss {
@@ -279,6 +286,7 @@ impl State {
             WorkflowsChange::EditAgent(editing) => {
                 self.change_runs(|runs| runs.edit_agent(editing));
             }
+            WorkflowsChange::PickAgent { step, pick } => self.pick_step_agent(&step, pick),
             WorkflowsChange::Act(act) => self.act_on_runs(act, &mut out),
             WorkflowsChange::Dismiss { server, command } => {
                 if let Some(server) = self.server_mut(server) {
@@ -292,7 +300,7 @@ impl State {
     }
 
     /// Changes the runs of the server on screen.
-    fn change_runs(&mut self, change: impl FnOnce(&mut Workflows)) {
+    pub(super) fn change_runs(&mut self, change: impl FnOnce(&mut Workflows)) {
         if let Some(server) = self.servers.active_mut() {
             change(server.of_workflows_mut().runs.change());
         }

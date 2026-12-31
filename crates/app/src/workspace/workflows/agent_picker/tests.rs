@@ -14,7 +14,7 @@ use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
 use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::Shown;
 
-use crate::state::WorkflowsChange;
+use crate::state::{StepAgentPick, WorkflowsChange};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, receive_workflows};
 use crate::workspace::workflows::WorkspaceHost;
@@ -114,7 +114,10 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(crate::keymap::primary_key!("2"));
     draw(cx);
     workspace.update(cx, |this, cx| {
-        this.set_step_agent_option("effort", OptionValue::Choice("low".into()), cx);
+        let step = this.shown.step_agent.as_ref().unwrap().step.clone();
+        let (id, value) = ("effort".into(), OptionValue::Choice("low".into()));
+        let pick = StepAgentPick::Option { id, value };
+        this.change_workflows(WorkflowsChange::PickAgent { step, pick }, cx);
     });
     let picked = shows(cx).selection.unwrap();
     assert_eq!(

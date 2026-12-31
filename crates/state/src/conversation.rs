@@ -2,9 +2,8 @@
 //! knows.
 
 use tern_composer::command::Settings;
-use tern_protocol::shell::{ModelSelection, ThreadShell};
+use tern_protocol::shell::ThreadShell;
 use tern_providers::controls::{Controls, Refresh};
-use tern_providers::model_picker::ModelPickerState;
 use tern_providers::models::Models;
 
 use super::place::Place;
@@ -60,12 +59,6 @@ impl State {
             Some(models) => models.controls(settings, is_new, refresh),
             None => Models::default().controls(settings, is_new, refresh),
         }
-    }
-
-    /// What a picker of the models of the server on screen shows with `selection` picked.
-    pub fn model_picker(&self, selection: Option<ModelSelection>) -> ModelPickerState {
-        let models = self.servers.active().and_then(Server::models);
-        models.map_or_else(ModelPickerState::default, |models| models.picker(selection))
     }
 
     /// Only a provider that says so cannot.
