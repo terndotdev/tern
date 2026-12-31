@@ -12,12 +12,16 @@
 //!   markers in the secrets folder (`dpop-proof-<hash>.bin`), so each works once.
 //! - **Revocation and expiry** close the session's sockets: [`Access::invalidated`] wakes
 //!   when a row changes through this process and when the row's expiry passes.
+//! - **Paired devices** (`devices`) are listed, revoked and let in by a local administrator
+//!   (`admin`), and each ends its own session when it signs out (`http`).
 //!
-//! What is not here yet: the access management routes (`/api/auth/session`, pairing link and
-//! client revocation, connect devices), the access stream, browser session cookies, startup
+//! What is not here yet: the other access management routes (`GET /api/auth/session`, pairing
+//! link revocation, connect devices), the access stream, browser session cookies, startup
 //! pairing links and MCP OAuth. See `docs/server-orchestration.md` ("Auth in own mode").
 
+pub mod admin;
 pub mod client;
+pub mod devices;
 pub mod http;
 pub mod pairing;
 
@@ -582,14 +586,19 @@ impl Access {
             .ok()
             .flatten()
             .unwrap_or_default();
-        label.unwrap_or_else(|| {
-            let parts: Vec<String> = [browser, os].into_iter().flatten().collect();
-            if parts.is_empty() {
-                "tern client".to_owned()
-            } else {
-                parts.join(" on ")
+        name(label, browser, os)
+    }
+
+    /// Whether a session may still be used, and with it what it was handed, such as an asset's
+    /// address. One that cannot be read may not.
+    pub fn is_live(&self, session_id: &str, now_ms: i64) -> bool {
+        match self.row(session_id) {
+            Ok(row) => row.is_some_and(|row| !row.revoked && row.expires_at_ms > now_ms),
+            Err(why) => {
+                tracing::warn!(?why, "could not read whether a session is live");
+                false
             }
-        })
+        }
     }
 
     /// `SessionStore.revoke`: marks the session revoked and closes its sockets. False when it
@@ -681,6 +690,18 @@ impl Access {
             }
         }
     }
+}
+
+/// What a client is called: its label, or its browser and system, or what it is.
+fn name(label: Option<String>, browser: Option<String>, os: Option<String>) -> String {
+    label.unwrap_or_else(|| {
+        let parts: Vec<String> = [browser, os].into_iter().flatten().collect();
+        if parts.is_empty() {
+            "tern client".to_owned()
+        } else {
+            parts.join(" on ")
+        }
+    })
 }
 
 /// A verification failure as own mode answers it: what Rust cannot decide is refused.

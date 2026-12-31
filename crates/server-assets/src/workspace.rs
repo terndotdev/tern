@@ -299,7 +299,7 @@ mod tests {
             let input =
                 json!({ "resource": { "_tag": "workspace-file", "threadId": "t", "path": path } });
             let folder = Self::text(&self.folder);
-            let answer = self.assets.create_url(Some(&input), |thread| {
+            let answer = self.assets.create_url(Some(&input), None, |thread| {
                 assert_eq!(thread, "t");
                 Some(folder)
             });
@@ -328,7 +328,7 @@ mod tests {
                 download: false,
                 file,
                 ..
-            } = self.assets.resolve(token, path)?
+            } = self.assets.resolve(token, path, |_| false)?
             else {
                 panic!("{path} is served as another kind");
             };
@@ -390,7 +390,7 @@ mod tests {
         // A thread with no folder here, and one whose folder is gone.
         let ask = |folder: Option<String>| {
             let input = json!({ "resource": { "_tag": "workspace-file", "threadId": "t", "path": "a.html" } });
-            match site.assets.create_url(Some(&input), |_| folder) {
+            match site.assets.create_url(Some(&input), None, |_| folder) {
                 Err(Failure::Error(error)) => error["_tag"].as_str().unwrap().to_owned(),
                 _ => panic!("a thread without a folder got a URL"),
             }
@@ -438,16 +438,16 @@ mod tests {
         let (payload, _) = token.split_once('.').unwrap();
         let mut claims = crate::decode_claims(payload).unwrap();
         claims.insert("expiresAt".into(), json!(1));
-        let payload = crate::encode_claims(&claims);
+        let payload = crate::encode_claims(&claims, None);
         let signature = site.assets.signer.sign(&payload).unwrap();
         let expired = site
             .assets
-            .resolve(&format!("{payload}.{signature}"), &path);
+            .resolve(&format!("{payload}.{signature}"), &path, |_| false);
         assert!(matches!(expired, Some(Resolved::ExpiredPage)));
         // An address this server never signed says nothing.
         assert!(
             site.assets
-                .resolve(&format!("{payload}.AAAA"), &path)
+                .resolve(&format!("{payload}.AAAA"), &path, |_| false)
                 .is_none()
         );
     }

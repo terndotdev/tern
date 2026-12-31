@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	ConnectionError,
 	type ConnectionIssue,
+	endSession,
 	pair,
 	sessionKey,
 	socketUrl,
@@ -35,6 +36,16 @@ function readSession() {
 			error: "storageUnavailable" as const,
 		};
 	}
+}
+
+/**
+ * Forgets the session in this browser at once, and has the server end it. Nothing waits for
+ * the server or reads its answer, so a late one cannot touch a session paired meanwhile.
+ */
+export function forgetSession(token: string | null) {
+	if (token) void endSession(token);
+	forgetShellCache();
+	localStorage.removeItem(sessionKey);
 }
 
 const signedOut = { stored: null, token: null, canOperate: false, error: null };
@@ -179,14 +190,13 @@ export function useSession(linkCode: string | null) {
 	}, [connect, linkCode]);
 
 	function signOut() {
-		forgetShellCache();
 		exchange.current?.abort();
 		transport.current?.stop();
 		setPairing(false);
 		setRows(undefined);
 		setStatus("connecting");
 		try {
-			localStorage.removeItem(sessionKey);
+			forgetSession(session.token);
 			setSession(signedOut);
 		} catch {
 			setSession({ ...signedOut, error: "storageUnavailable" });

@@ -245,17 +245,18 @@ sequenceDiagram
 
 All **confirmed**. [The remote listener](server.md#the-remote-listener) describes the rules in full.
 
-- **A listener for remote clients.** `--listen-remote` has a router of its own (`crates/server/src/own/remote.rs`). It has the web client, pairing, tickets, `/ws`, history, assets and the device hub, and neither `/mcp` nor any administration. It binds to loopback only and speaks plain HTTP, so something in front of it has to end TLS.
+- **A listener for remote clients.** `--listen-remote` has a router of its own (`crates/server/src/own/remote.rs`). It has the web client, pairing, tickets, signing out, `/ws`, history, assets and the device hub, and neither `/mcp` nor any administration. It binds to loopback only and speaks plain HTTP, so something in front of it has to end TLS.
 - **Scopes.** Whatever a session was granted, it never administers the server there. A pairing code reads by default, `reply` is a choice, and so is `full` (`crates/server-auth/src/remote.rs`).
 - **Browser clients.** The PWA trades a code for a bearer session, then a session for a ticket that lasts 5 minutes, and opens `wss://…/ws?wsTicket=…` with it (`web/src/auth.ts`). Another site's page gets 403.
 - **Limits** on pairing, credentials and tickets, counted by the visitor's address (`crates/server-auth/src/remote/limits.rs`).
+- **Revoking a device.** The running server lists the paired devices, revokes one and makes a pairing code, for a caller on this computer alone ([Paired devices](server.md#paired-devices)). A revoked device's connections close at once, and the addresses of files it was given stop working.
+- **Signing out on the phone** ends its session on the server too, when the server can be reached (`signOut` in `web/src/session.ts`). Otherwise that session lasts until it expires or is revoked on the computer.
 
 What is missing:
 
 - **The app never starts it.** `own_args` in `crates/connections/src/front.rs` passes `--listen` alone. The flag is read once at start (`crates/server/src/main.rs`), so turning remote access on or off would restart the server and cut the turns agents are in.
 - **Nothing ends TLS.** The user has to run a proxy with a certificate.
-- **Nobody can revoke a device.** `Access::revoke` in `crates/server-auth/src/access.rs` closes a session's sockets at once, but no route, command or screen calls it for a paired device. A lost phone keeps its session until 30 days after it paired.
-- **Signing out on the phone ends nothing on the server.** `signOut` in `web/src/session.ts` deletes the session from that browser and sends no request.
+- **No screen lists or revokes devices.** The server's routes for it have no caller yet, so a lost phone still keeps its session until 30 days after it paired.
 
 ## The helper
 
@@ -315,8 +316,8 @@ The limits on guessing count by the visitor's address, so that address has to be
 
 ### Pairing, devices and turning it off
 
-- **Proposal: a list of devices in Settings**, with name, scope and last connection, all of which `auth_sessions` already keeps, and a button that revokes. The call goes to the running server. A revocation another process writes does not close open sockets (confirmed, `invalidated` in `access.rs`).
-- **Proposal: signing out on the phone revokes its own session**, through a route on the remote listener that can end the caller's session and no other.
+- **Proposal: a list of devices in Settings**, with name, scope and last connection, all of which `auth_sessions` already keeps, and a button that revokes. The routes it needs on the running server exist ([Paired devices](server.md#paired-devices)). A revocation another process writes does not close open sockets (confirmed, `invalidated` in `access.rs`).
+- **Confirmed: signing out on the phone revokes its own session**, through a route on the remote listener that can end the caller's session and no other.
 - **Proposal: off means off.** Turning public access or all remote access off stops the helper's listening, ends every connection through it, and closes the remote listener. It needs a way to open and close that listener while the server runs. Paired sessions stay until revoked, and the switch says so.
 - **Decided: no public address before a device can be revoked**, and none unless the user turns it on. **Proposal:** where it opens, tern says that anyone can reach it, and that `reply` lets a device run code on this computer.
 - **Confirmed: in route 3 the phone holds a key to the tailnet**, in [storage the page provides][src-wasm-store]. Revoking the device in tern does not remove it there. **Proposal:** the screen that revokes says so and links to the machine in Tailscale's console.

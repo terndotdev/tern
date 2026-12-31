@@ -144,11 +144,20 @@ pub fn respond(answer: access::http::Answer) -> Response<Body> {
     response
 }
 
+/// The asset and upload routes. A URL's signature opens it, for as long as the session it was made
+/// for may use the server.
+pub async fn asset(request: Request<Incoming>, own: &Own) -> Response<Body> {
+    let access = own.access.clone();
+    let live = Arc::new(move |session: &str| access.is_live(session, now_ms()));
+    super::assets::http::answer(request, own.assets.clone(), live).await
+}
+
 /// The largest body an auth route reads, and how long it waits for one.
 const AUTH_BODY_LIMIT: usize = 64 * 1024;
 const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `POST /oauth/token` and the WebSocket ticket routes.
+/// The auth routes (`access::http`) and, on the listener for this computer, the ones that
+/// administer devices (`access::admin`).
 pub async fn auth_route(
     request: Request<Incoming>,
     own: Arc<Own>,
@@ -242,13 +251,7 @@ pub(super) fn refused(
 
 /// `EnvironmentScopeRequiredError`: a session without the scope a route requires.
 pub(super) fn scope_required(scope: &str) -> Response<Body> {
-    let body = serde_json::json!({
-        "_tag": "EnvironmentScopeRequiredError",
-        "code": "insufficient_scope",
-        "requiredScope": scope,
-        "traceId": trace_id(),
-    });
-    json(StatusCode::FORBIDDEN, &body)
+    respond(access::http::Answer::scope_required(scope))
 }
 
 pub async fn history(

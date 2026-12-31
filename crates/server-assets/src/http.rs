@@ -32,18 +32,22 @@ pub fn handles(path: &str) -> bool {
     path.starts_with(ASSET_ROUTE) || path.starts_with(UPLOAD_ROUTE)
 }
 
-pub async fn answer(request: Request<Incoming>, assets: Arc<Assets>) -> Response<Body> {
+/// Whether the session with this ID may still use what it was given. It is asked off the async
+/// threads, since it reads the database.
+pub type Live = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+pub async fn answer(request: Request<Incoming>, assets: Arc<Assets>, live: Live) -> Response<Body> {
     let path = request.uri().path().to_owned();
     let mut response = if request.method() == Method::OPTIONS {
         preflight()
     } else if let Some(rest) = path.strip_prefix(ASSET_ROUTE)
         && (request.method() == Method::GET || request.method() == Method::HEAD)
     {
-        asset(&request, rest, assets).await
+        asset(&request, rest, assets, live).await
     } else if let Some(token) = path.strip_prefix(UPLOAD_ROUTE)
         && request.method() == Method::POST
     {
-        upload(request, token.to_owned(), assets).await
+        upload(request, token.to_owned(), assets, live).await
     } else {
         empty(StatusCode::NOT_FOUND)
     };
@@ -93,11 +97,19 @@ fn preflight() -> Response<Body> {
     response
 }
 
-async fn upload(request: Request<Incoming>, token: String, assets: Arc<Assets>) -> Response<Body> {
+async fn upload(
+    request: Request<Incoming>,
+    token: String,
+    assets: Arc<Assets>,
+    live: Live,
+) -> Response<Body> {
     if token.is_empty() {
         return text(StatusCode::NOT_FOUND, "Not Found");
     }
-    let Some(claims) = assets.upload_claims(&token) else {
+    let signed = assets.clone();
+    let claims =
+        tokio::task::spawn_blocking(move || signed.upload_claims(&token, |id| live(id))).await;
+    let Ok(Some(claims)) = claims else {
         return text(StatusCode::NOT_FOUND, "Not Found");
     };
     if let Some(length) = request.headers().get(header::CONTENT_LENGTH) {
@@ -122,7 +134,12 @@ async fn upload(request: Request<Incoming>, token: String, assets: Arc<Assets>) 
     }
 }
 
-async fn asset(request: &Request<Incoming>, rest: &str, assets: Arc<Assets>) -> Response<Body> {
+async fn asset(
+    request: &Request<Incoming>,
+    rest: &str,
+    assets: Arc<Assets>,
+    live: Live,
+) -> Response<Body> {
     let Some(separator) = rest.find('/').filter(|at| *at > 0) else {
         return text(StatusCode::NOT_FOUND, "Not Found");
     };
@@ -140,7 +157,10 @@ async fn asset(request: &Request<Incoming>, rest: &str, assets: Arc<Assets>) -> 
     };
     let range = (!head).then(|| header_text(header::RANGE)).flatten();
     let if_range = header_text(header::IF_RANGE);
-    let resolved = tokio::task::spawn_blocking(move || assets.resolve(&token, &relative)).await;
+    let resolved = tokio::task::spawn_blocking(move || {
+        assets.resolve(&token, &relative, |session| live(session))
+    })
+    .await;
     let Ok(Some(resolved)) = resolved else {
         return text(StatusCode::NOT_FOUND, "Not Found");
     };

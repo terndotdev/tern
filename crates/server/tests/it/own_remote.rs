@@ -20,19 +20,19 @@ use crate::own_access::{http_with, pairing_form, session_id};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
 /// The address a client dialed, which what ends TLS passes on.
-const HOST: &str = "home.example.ts.net";
-const PAGE: &str = "https://home.example.ts.net";
+pub const HOST: &str = "home.example.ts.net";
+pub const PAGE: &str = "https://home.example.ts.net";
 /// Two visitors, as what ends TLS names them.
-const PHONE: &str = "203.0.113.7";
-const STRANGER: &str = "198.51.100.9";
+pub const PHONE: &str = "203.0.113.7";
+pub const STRANGER: &str = "198.51.100.9";
 
-struct Server {
-    own: Arc<Own>,
-    local: u16,
-    remote: u16,
+pub struct Server {
+    pub own: Arc<Own>,
+    pub local: u16,
+    pub remote: u16,
 }
 
-async fn start(dir: &Path) -> TestResult<Server> {
+pub async fn start(dir: &Path) -> TestResult<Server> {
     let own = Own::open(dir, dir)?;
     let local = serve_on_loopback(own.clone()).await?.port();
     let listener = own::remote::bind("127.0.0.1:0").await?;
@@ -50,7 +50,7 @@ async fn start(dir: &Path) -> TestResult<Server> {
     Ok(Server { own, local, remote })
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
@@ -66,7 +66,7 @@ impl Server {
     }
 
     /// Asks to pair from `source`, as a page of the server does.
-    async fn pair(&self, source: &str, code: &str) -> TestResult<(u16, String, Value)> {
+    pub async fn pair(&self, source: &str, code: &str) -> TestResult<(u16, String, Value)> {
         let headers = [
             ("Host", HOST),
             ("Origin", PAGE),
@@ -78,7 +78,7 @@ impl Server {
         Ok((status, head, serde_json::from_str(&body)?))
     }
 
-    async fn token(&self, scopes: &[&str]) -> TestResult<String> {
+    pub async fn token(&self, scopes: &[&str]) -> TestResult<String> {
         let (status, _, answer) = self.pair(PHONE, &self.code(scopes)?).await?;
         assert_eq!(status, 200, "{answer}");
         Ok(answer["access_token"]
@@ -88,7 +88,7 @@ impl Server {
     }
 
     /// Opens a socket as a browser does, which cannot send its token with one.
-    async fn open_as_a_browser(&self, token: &str) -> TestResult<Socket> {
+    pub async fn open_as_a_browser(&self, token: &str) -> TestResult<Socket> {
         let bearer = format!("Bearer {token}");
         let headers = [("Host", HOST), ("Origin", PAGE), ("Authorization", &bearer)];
         let path = "/api/auth/websocket-ticket/rpc";

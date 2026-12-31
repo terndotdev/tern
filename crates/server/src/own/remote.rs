@@ -107,7 +107,7 @@ async fn answer(
         .insert("x-forwarded-proto", HeaderValue::from_static("https"));
     // An asset's address is its credential, and a page served from one has no origin.
     if assets::http::handles(request.uri().path()) {
-        return assets::http::answer(request, own.assets.clone()).await;
+        return http::asset(request, &own).await;
     }
     if !same_origin(request.headers()) {
         return plain(
@@ -119,7 +119,7 @@ async fn answer(
     if request.uri().path() == access::http::TOKEN_ROUTE {
         return pair(request, own, limits, source).await;
     }
-    let ticket = access::http::handles(request.uri().path());
+    let ticket = access::http::issues_tickets(request.uri().path());
     let response = route(request, own, peer).await;
     let limited = match response.status() {
         StatusCode::UNAUTHORIZED => limits.credential_failed(source, now_ms()),

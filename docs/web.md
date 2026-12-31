@@ -11,6 +11,10 @@ code grants the first alone, and the session opens threads but cannot reply or
 respond to approvals. To do so, sign out and pair again with a code that grants
 both. An expired or revoked session also needs a fresh pairing code.
 
+Signing out forgets the session in the browser at once, and asks the server to
+end it too. If the server cannot be reached, the session lasts there until it
+expires or is [revoked on the computer](server.md#paired-devices).
+
 The client checks the server's protocol version and fetches a fresh RPC
 ticket each time it opens a WebSocket. It subscribes to the server's shell for
 a snapshot and live changes. After a disconnect it retries with backoff and
