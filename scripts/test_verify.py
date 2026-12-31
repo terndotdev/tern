@@ -125,19 +125,67 @@ class TestEnvironment(unittest.TestCase):
                 "TERN_TOKEN": "token",
                 "XDG_CONFIG_HOME": "/home/me/.config",
             },
+            windows=False,
         )
         self.assertEqual(
             env,
             {
                 "HOME": "/scratch",
                 "PATH": "/bin",
-                "CARGO_HOME": "/home/me/.cargo",
+                "CARGO_HOME": os.path.join("/home/me", ".cargo"),
                 "CARGO_TARGET_DIR": "/target",
-                "RUSTUP_HOME": "/home/me/.rustup",
+                "RUSTUP_HOME": os.path.join("/home/me", ".rustup"),
                 "TERN_KEYCHAIN": "off",
                 "TERN_NODE": "/node",
             },
         )
+
+    def test_on_windows_the_whole_profile_is_a_scratch_one(self):
+        # With HOME alone, the tests still found the person's own accounts in USERPROFILE.
+        person = "C:\\Users\\Jo"
+        temporary = f"{person}\\AppData\\Local\\Temp"
+        with tempfile.TemporaryDirectory() as home:
+            env = verify.test_environment(
+                home,
+                {
+                    # Git Bash sets one, which cargo and rustup do not read.
+                    "HOME": "D:\\msys\\Jo",
+                    "HOMEDRIVE": "C:",
+                    "HOMEPATH": "\\Users\\Jo",
+                    "USERPROFILE": person,
+                    "APPDATA": f"{person}\\AppData\\Roaming",
+                    "LOCALAPPDATA": f"{person}\\AppData\\Local",
+                    "TEMP": temporary,
+                    "TMP": temporary,
+                    "SYSTEMROOT": "C:\\Windows",
+                },
+                windows=True,
+            )
+            self.assertEqual(
+                env,
+                {
+                    "HOME": home,
+                    "USERPROFILE": home,
+                    "APPDATA": os.path.join(home, "AppData", "Roaming"),
+                    "LOCALAPPDATA": os.path.join(home, "AppData", "Local"),
+                    "CARGO_HOME": os.path.join(person, ".cargo"),
+                    "RUSTUP_HOME": os.path.join(person, ".rustup"),
+                    "TEMP": temporary,
+                    "TMP": temporary,
+                    "SYSTEMROOT": "C:\\Windows",
+                    "TERN_KEYCHAIN": "off",
+                },
+            )
+            for name in ("APPDATA", "LOCALAPPDATA"):
+                self.assertTrue(os.path.isdir(env[name]))
+
+    def test_cargo_stays_where_its_own_variables_say(self):
+        with tempfile.TemporaryDirectory() as home:
+            for windows in (False, True):
+                own = {"CARGO_HOME": "/cargo", "RUSTUP_HOME": "/rustup"}
+                person = {"HOME": "/home/me", "USERPROFILE": "/home/me"}
+                env = verify.test_environment(home, {**own, **person}, windows=windows)
+                self.assertEqual({name: env[name] for name in own}, own)
 
 
 class RustfmtNotes(unittest.TestCase):

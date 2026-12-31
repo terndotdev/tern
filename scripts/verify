@@ -9,9 +9,10 @@ folder holds it.
            clippy on the changed crates, and once more for the app with
            tern-state built as a module of it (docs/ci.md, "The app's second
            check"). So a change to tern-state is one to the app too.
-  Stage 1  the changed crates' tests, on a scratch HOME with TERN_KEYCHAIN=off
-           and without the variables that lead to a person's own accounts. They
-           run with cargo-nextest, or with `cargo test` when it is missing.
+  Stage 1  the changed crates' tests, on a scratch HOME (on Windows a scratch
+           profile) with TERN_KEYCHAIN=off and without the variables that lead
+           to a person's own accounts. They run with cargo-nextest, or with
+           `cargo test` when it is missing.
   Stage 2  cargo check on the crates that use a changed crate, directly or
            through another, only when the change touches a `pub` item, a
            `src/lib.rs` or a crate's Cargo.toml.
@@ -67,6 +68,9 @@ PRIVATE = {
     "GH_HOST",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    # Windows' older way to name the person's profile.
+    "HOMEDRIVE",
+    "HOMEPATH",
     "SSH_AUTH_SOCK",
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
@@ -335,18 +339,31 @@ def build(command, env=None):
         return run(command, env={**(os.environ if env is None else env), **variables})[0]
 
 
-def test_environment(home, env=None):
-    """This environment with a scratch HOME, and cargo and rustup still where they are."""
+def test_environment(home, env=None, windows=sys.platform == "win32"):
+    """This environment with a scratch HOME, and cargo and rustup still where they are.
+
+    On Windows most programs never read HOME: they look for a person's files in
+    USERPROFILE, APPDATA and LOCALAPPDATA, so those lead to `home` as well. It
+    makes the last two, since Windows does not tell a program of one that is missing.
+    TEMP and TMP stay, as TMPDIR does elsewhere.
+    """
     env = os.environ if env is None else env
     kept = {
         name: value
         for name, value in env.items()
         if name in KEPT or not (name in PRIVATE or name.startswith(PRIVATE_PREFIXES))
     }
-    if env.get("HOME"):
-        kept.setdefault("CARGO_HOME", os.path.join(env["HOME"], ".cargo"))
-        kept.setdefault("RUSTUP_HOME", os.path.join(env["HOME"], ".rustup"))
+    # Where cargo and rustup look for their folders: on Windows, never in HOME.
+    person = env.get("USERPROFILE" if windows else "HOME")
+    if person:
+        kept.setdefault("CARGO_HOME", os.path.join(person, ".cargo"))
+        kept.setdefault("RUSTUP_HOME", os.path.join(person, ".rustup"))
     kept.update(HOME=home, TERN_KEYCHAIN="off")
+    if windows:
+        kept["USERPROFILE"] = home
+        for name, folder in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            kept[name] = os.path.join(home, "AppData", folder)
+            os.makedirs(kept[name], exist_ok=True)
     return kept
 
 
