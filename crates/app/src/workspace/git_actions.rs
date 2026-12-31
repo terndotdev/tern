@@ -20,7 +20,7 @@ const REPORT_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Default)]
 pub(super) struct ThreadGit {
     pub(super) reads: GitReads,
-    runs: Runs,
+    pub(super) runs: Runs,
     _report_expiry: Option<Task<()>>,
 }
 
