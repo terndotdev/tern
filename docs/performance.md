@@ -345,7 +345,7 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 **The times.** They are tern's own, from its log.
 
 - `frame-*` is from the first of the frame's two wheel events to the end of its drawing, right before it goes to the GPU. `frames-over-refresh` is the share of these over one refresh of the display.
-- `frame-p99` rests on the ten slowest frames of a pass, those in which a large row comes into view. That is too few for a verdict, so a comparison gives its change and noise, and calls it `not assessed`: in a trial with a single pass a turn, a build made 1.5 ms slower a frame was slower in the median and the p95 of `work`, and 10% faster in its p99.
+- `frame-p99` rests on just ten frames of a pass. A large row coming into view or [font fallback on Linux](#font-fallback-in-messages-on-linux) can account for them. A comparison gives the change and noise and calls it `not assessed`. In a trial with a single pass a turn, a build made 1.5 ms slower a frame was slower in the median and the p95 of `work`, and 10% faster in its p99.
 - `frames-late` counts from the end of one frame's drawing to the end of the next. So it also holds what tern did in between, such as handing the frame to the GPU, and the wait for the display. When a frame shows on the screen is in neither.
 - Where the display does not say how often it refreshes, as an X11 one never does and a virtual one may not, 60 Hz are assumed. The line under the table then says so, and so does the `view` of the result.
 - `older-page` is the median of the 25 pages, and is in no frame's time: tern reads ahead, and when the reader still gets to the top first, the wheel stands still until the page is there.
@@ -364,6 +364,37 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 How many rows there are is among the `counts`, and for `older-page` how many pages they came in, so a build that loads the conversation another way is not compared with one that does not. tern has ten minutes for all it does in one start.
 
 Only the pixels of a page's picture are looked at, as tern hands them to the GPU. For the rest it is what tern says it drew.
+
+#### Font fallback in `messages` on Linux
+
+Check that a font on the machine covers Hangul (`fc-list :lang=ko`). Without one, the CPU can spend most of a frame trying other fonts for the Korean paragraphs, even with a GPU. Keep the fonts the same on both sides of a comparison.
+
+Across the [first comparison](https://github.com/terndotdev/tern/actions/runs/52863721763) and the [second](https://github.com/terndotdev/tern/actions/runs/52880750350) for [#1792](https://github.com/terndotdev/tern/pull/1792), the same 21 of 1,000 frames took over 16.67 ms in all 16 Linux passes of the candidate. All were on the way down, after all 25 older pages had arrived. No frame of `work` did. The runs did not record the installed fonts.
+
+On 2026-12-31 a release build of `0add2375` reproduced exactly those 21 frames in both passes on Xvfb with Openbox and Mesa llvmpipe. Its isolated font directory held 22 DejaVu, 12 Liberation and 95 Noto Sans files, none covering Hangul. Two more passes sampled the UI thread every 0.5 ms. Between the wheel and the end of paint, 1,402 of 1,981 samples in those frames were in `cosmic_text::shape::shape_fallback`, including 1,058 building a HarfRust shaping plan. That fallback took 0.6% of samples in the other frames on the way down.
+
+A separate pass asked which rows were visible after each 120-pixel step. Fifteen slow frames coincided with a short Korean answer entering the view. In the other six, the answer was still below the view, within the 400 pixels GPUI measures ahead. Frames 49, 140, 322 and 413 came two or three steps before long answers 25, 50, 100 and 125. Frames 112 and 187 came four steps before short answers 38 and 56, which cost another slow frame each on entry (116 and 191). Replacing just the Korean paragraphs of those six answers with English in a test copy left the visible rows and their positions and heights unchanged through all 500 steps down. Exactly those eight frames fell below 16.67 ms in both passes. The other 13 stayed over it.
+
+Each cell gives the two passes of `tern/scrolling` without profiling. “Yes” adds one file to that directory, `NotoSansCJK-Regular.ttc`. Xvfb and a separate XWayland window running Openbox both had a 939 by 548 view at scale 1 and assumed 60 Hz. Wayland had a view of about 898 by 507 at scale 1.5 and reported 120 Hz. The Intel Lunar Lake GPU ran Mesa 26.3.3 Vulkan on Wayland and XWayland. A native Xorg session was not tested.
+
+| Display and Vulkan device | Conversation | Hangul | p99 (ms) | Over refresh | Late |
+| --- | --- | --- | ---: | ---: | ---: |
+| Xvfb, llvmpipe | `messages` | No | 20.11 / 25.40 | 2.10% / 2.10% | 12.42% / 10.42% |
+| Xvfb, llvmpipe | `messages` | Yes | 13.05 / 12.53 | 0.10% / 0.00% | 9.02% / 8.22% |
+| Xvfb, llvmpipe | `work` | No | 8.56 / 9.79 | 0.00% / 0.00% | 0.50% / 2.51% |
+| Xvfb, llvmpipe | `work` | Yes | 8.37 / 8.11 | 0.00% / 0.00% | 0.90% / 0.80% |
+| XWayland, Intel | `messages` | No | 22.32 / 22.13 | 2.30% / 2.50% | 2.61% / 2.81% |
+| XWayland, Intel | `messages` | Yes | 14.59 / 13.42 | 0.80% / 0.30% | 1.40% / 0.50% |
+| XWayland, Intel | `work` | No | 10.46 / 10.72 | 0.40% / 0.60% | 0.40% / 0.60% |
+| XWayland, Intel | `work` | Yes | 9.72 / 9.15 | 0.30% / 0.30% | 0.40% / 0.30% |
+| Wayland, Intel | `messages` | No | 19.41 / 18.14 | 5.40% / 4.10% | 30.46% / 16.03% |
+| Wayland, Intel | `messages` | Yes | 10.98 / 9.38 | 2.90% / 1.70% | 22.85% / 15.23% |
+| Wayland, Intel | `work` | No | 6.47 / 9.25 | 0.20% / 2.10% | 4.31% / 27.25% |
+| Wayland, Intel | `work` | Yes | 6.92 / 6.89 | 0.50% / 0.40% | 16.53% / 6.51% |
+
+Both XWayland passes without the font exceeded 16.67 ms at all 21 positions as well. The font changes where lines wrap, so compare the same rows too. On Xvfb the short Korean answers grew from 135 to 158 pixels. Of the 15 that entered on a slow frame, 14 still came into view during the scroll. All 14 took over 16.67 ms on entry in both passes without the font, and none did with it. Sampling the instruction pointer every 0.25 ms in two more passes each found the UI thread building a HarfRust shaping plan in 754 of 2,593 samples on those entries without the font and 3 of 860 with it.
+
+On Wayland the two passes had 21 frames over 16.67 ms in common without the font and none with it. Other frames can still miss a refresh, especially at 120 Hz.
 
 ## Isolation
 
