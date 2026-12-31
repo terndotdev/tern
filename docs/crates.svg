@@ -199,6 +199,7 @@
 <path d="M2721.5,80 C2721.5,220.0 1259.0,220.0 1259.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-devices</title></path>
 <path d="M2721.5,80 C2721.5,220.0 809.0,220.0 809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-git</title></path>
 <path d="M2721.5,80 C2721.5,220.0 1559.0,220.0 1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-notifications</title></path>
+<path d="M2721.5,80 C2721.5,220.0 1409.0,220.0 1409.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-preview</title></path>
 <path d="M2721.5,80 C2721.5,220.0 359.0,220.0 359.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-providers</title></path>
 <path d="M2721.5,80 C2721.5,220.0 1859.0,220.0 1859.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-sidebar</title></path>
 <path d="M2721.5,80 C2721.5,220.0 1109.0,220.0 1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-terminal</title></path>
