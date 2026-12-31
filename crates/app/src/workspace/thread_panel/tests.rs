@@ -1,19 +1,24 @@
-//! The conversation under and beside the pinned card, and the message rail
-//! in the pane.
+//! The conversation under and beside the pinned card, the message rail in the
+//! pane, what the panel has the server stream, and when its popover closes.
+
+use std::time::Duration;
 
 use gpui_kit::base::TextSelection;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Bounds, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px, size,
+    Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::Event;
+use tern_backend::{Backend, ConnectionStatus, Event, RecordedLive};
 use tern_connections::servers::ServerKey;
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_scheduled::testing::step_threads;
+use tern_thread_panel::sections::Section;
 use tern_ui::scroller::ScrollerState;
 
+use crate::prefs;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, answer, open_window, receive_workflows};
 
@@ -303,4 +308,182 @@ fn the_middle_in_scratch(cx: &mut TestAppContext) {
     ask(&workspace, "run-2-first-answer", 30, cx);
     assert!(cx.debug_bounds("step-bar").is_some());
     assert_middle(900., cx);
+}
+
+/// Has the server at [`SERVER`] go through a connection, as far as what it streams on it:
+/// that can be asked for once its config came.
+fn connect(workspace: &Entity<Workspace>, live: &mut RecordedLive, cx: &mut VisualTestContext) {
+    let server = ServerKey(SERVER.into());
+    let config = serde_json::from_value(json!({ "providers": [] })).unwrap();
+    live.disconnect();
+    workspace.update(cx, |this, cx| {
+        for status in [
+            ConnectionStatus::Disconnected("gone".into()),
+            ConnectionStatus::Connecting,
+            ConnectionStatus::Connected,
+        ] {
+            this.receive(&server, Event::Status(status), cx);
+        }
+    });
+    draw(cx);
+    assert_eq!(live.asked(), 0, "there is nothing to ask it on yet");
+    live.connect();
+    workspace.update(cx, |this, cx| {
+        this.receive(&server, Event::Config(config), cx)
+    });
+    draw(cx);
+}
+
+#[test]
+fn what_a_thread_uses_is_streamed_while_the_panel_shows_it() {
+    run("resources_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn resources_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (backend, mut live) = Backend::record_live();
+    let select = |this: &mut Workspace, thread: &str, cx: &mut Context<_>| {
+        this.select(Some(ThreadId(thread.into())), cx);
+    };
+    let shows = |on: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            prefs::update_thread_sections(cx, |sections| {
+                sections.set_visible(Section::Resources, on)
+            });
+        });
+        draw(cx);
+    };
+    shows(true, cx);
+    workspace.update(cx, |this, cx| {
+        this.answer_by(backend);
+        select(this, "a", cx);
+    });
+    connect(&workspace, &mut live, cx);
+    // How short the computer runs is asked for whatever shows.
+    assert_eq!(live.asked(), 1);
+    workspace.update(cx, |this, cx| this.set_thread_panel_open(true, cx));
+    draw(cx);
+    assert_eq!(live.asked(), 1);
+
+    // One that is only passed through is not asked for, and one that the window comes back
+    // to within an update goes on.
+    workspace.update(cx, |this, cx| {
+        select(this, "b", cx);
+        select(this, "a", cx);
+    });
+    draw(cx);
+    assert_eq!(live.asked(), 0);
+    workspace.update(cx, |this, cx| {
+        this.select(None, cx);
+        select(this, "b", cx);
+    });
+    draw(cx);
+    assert_eq!(live.asked(), 1);
+
+    // It ends with what shows it, and starts again with that.
+    let project = ProjectId("project".into());
+    workspace.update(cx, |this, cx| this.new_thread(project, cx));
+    draw(cx);
+    assert_eq!(live.asked(), 0);
+    workspace.update(cx, |this, cx| select(this, "b", cx));
+    draw(cx);
+    assert_eq!(live.asked(), 1);
+    for (hides, shows_again) in [
+        (
+            (|this, window, cx| this.open_settings(window, cx)) as Act,
+            (|this, window, cx| this.close_settings(window, cx)) as Act,
+        ),
+        (
+            |this, _, cx| this.set_thread_panel_open(false, cx),
+            |this, _, cx| this.set_thread_panel_open(true, cx),
+        ),
+    ] {
+        for (act, expected) in [(hides, 0), (shows_again, 1)] {
+            cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));
+            draw(cx);
+            assert_eq!(live.asked(), expected);
+        }
+    }
+    shows(false, cx);
+    assert_eq!(live.asked(), 0);
+    shows(true, cx);
+    assert_eq!(live.asked(), 1);
+
+    // Another connection knows of neither.
+    connect(&workspace, &mut live, cx);
+    assert_eq!(live.asked(), 2);
+}
+
+type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
+#[test]
+fn the_popover_closes_a_moment_after_the_pointer_left_it() {
+    run("popover_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn popover_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, _, cx) = open_thread(cx);
+    cx.update(|window, _| window.activate_window());
+    let open =
+        |cx: &VisualTestContext| workspace.read_with(cx, |this, _| this.thread_panel_shows());
+    let to = |at: Point<Pixels>, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+    };
+    let wait = |millis: u64, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        draw(cx);
+    };
+    let away = point(px(400.), px(600.));
+    workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
+    draw(cx);
+    let pin = cx.update(|window, _| window.find("thread-panel-pin").bounds());
+    let inside = pin.center();
+
+    to(inside, cx);
+    to(away, cx);
+    wait(60, cx);
+    to(inside, cx);
+    wait(500, cx);
+    assert!(open(cx), "the pointer came back in time");
+    to(away, cx);
+    wait(60, cx);
+    assert!(open(cx));
+    wait(60, cx);
+    assert!(!open(cx));
+
+    // It does so too once the user works in another window.
+    workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
+    draw(cx);
+    cx.deactivate_window();
+    wait(60, cx);
+    assert!(open(cx));
+    wait(60, cx);
+    assert!(!open(cx));
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+
+    // One that was opened again meanwhile has all of its time, and a pinned one stays.
+    for pinned in [false, true] {
+        workspace.update(cx, |this, cx| this.set_thread_panel_open(true, cx));
+        draw(cx);
+        to(inside, cx);
+        to(away, cx);
+        wait(60, cx);
+        workspace.update(cx, |this, cx| {
+            if pinned {
+                this.set_thread_panel_pinned(true, cx);
+            } else {
+                this.toggle_thread_panel(cx);
+                this.toggle_thread_panel(cx);
+            }
+        });
+        draw(cx);
+        wait(60, cx);
+        assert!(open(cx), "pinned: {pinned}");
+    }
 }
