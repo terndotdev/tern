@@ -18,11 +18,41 @@ use tern_providers::claude_profiles::{
 };
 use tern_providers::claude_switch as switching;
 use tern_providers::claude_switch_log as switch_log;
+use tokio::sync::oneshot;
 
 use tern_connections::saved::{self, TokenStore};
 use tern_core::dirs;
 
 use crate::state::{AccountStep, StepEnd, Stepped};
+
+/// Has what writes the whole list do so in the order the state asked for it. Each brings the
+/// list as it was then, so one that came late would undo the one after it.
+#[derive(Default)]
+pub struct ListWrites {
+    /// Ends as the last one does.
+    last: Option<oneshot::Receiver<()>>,
+}
+
+impl ListWrites {
+    /// `write`, once the one before it is over. It is not to be dropped on its way, as the
+    /// next one starts then.
+    pub fn in_turn<T, W>(&mut self, write: W) -> impl Future<Output = T> + Send + use<T, W>
+    where
+        W: FnOnce() -> T + Send,
+    {
+        let (over, next) = oneshot::channel();
+        let before = self.last.replace(next);
+        async move {
+            if let Some(before) = before {
+                // Nothing is ever sent: this ends as the one before drops its end.
+                let _ = before.await;
+            }
+            let written = write();
+            drop(over);
+            written
+        }
+    }
+}
 
 fn list_path() -> Option<PathBuf> {
     Some(dirs::data()?.join("claude-accounts.json"))
