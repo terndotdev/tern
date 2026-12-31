@@ -476,8 +476,7 @@ mod tests {
 
     #[test]
     fn links_are_followed_before_the_folder_is_checked() {
-        // Not a second name, which Windows may give a file instead of a link.
-        use tern_server_files::links::make_lasting as symlink;
+        use tern_server_paths::testing::link as symlink;
         let site = site();
         let inside = site.folder.join("site");
         symlink(&site.base.join("private.html"), &inside.join("leak.html")).unwrap();
@@ -505,7 +504,8 @@ mod tests {
         assert!(!site.serves(&token, "site/index.html"));
     }
 
-    // Looking at the share would have Windows sign in to its host.
+    /// Looking at the share would have Windows sign in to its host.
+    // Not on macOS, Linux: a path there names no other computer.
     #[cfg(windows)]
     #[test]
     fn a_share_is_outside_the_folder() {

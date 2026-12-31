@@ -577,10 +577,8 @@ fn a_database_tern_did_not_write_is_refused_or_loses_what_it_brought() {
     assert_eq!(bo.text(schema), fresh.text(schema));
 }
 
-#[cfg(unix)]
 #[test]
 fn an_import_writes_through_the_users_own_link() {
-    use std::os::unix::fs::symlink;
     let al = computer("al", "tern");
     al.write(".claude/CLAUDE.md", "Kept elsewhere.");
     let exported = al.export("a.tern-backup").unwrap();
@@ -588,7 +586,7 @@ fn an_import_writes_through_the_users_own_link() {
     bo.write("dotfiles/claude.md", "Bo's.");
     fs::create_dir_all(bo.home.join(".claude")).unwrap();
     let linked = bo.home.join(".claude/CLAUDE.md");
-    symlink(bo.home.join("dotfiles/claude.md"), &linked).unwrap();
+    testing::link(&bo.home.join("dotfiles/claude.md"), &linked).unwrap();
     let preview = bo.inspect(&exported.path).unwrap();
     assert_eq!(preview.agents[0].replaces, [bo.path("dotfiles/claude.md")]);
     bo.backup.import(&everything_of(&preview)).unwrap();

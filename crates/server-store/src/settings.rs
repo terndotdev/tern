@@ -1826,7 +1826,6 @@ mod tests {
         assert!(!google_profile_available(settings.path(), "work"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn google_profile_checks_never_follow_a_link_to_an_empty_folder() {
         let (dir, settings) = settings();
@@ -1834,8 +1833,13 @@ mod tests {
         std::fs::create_dir_all(state).unwrap();
         let target = dir.path().join("empty");
         std::fs::create_dir(&target).unwrap();
-        std::os::unix::fs::symlink(&target, state.join("providers")).unwrap();
+        let providers = state.join("providers");
+        tern_server_paths::testing::link(&target, &providers).unwrap();
         assert!(!google_profile_available(settings.path(), "work"));
+        // The folder itself, in the link's place, is empty.
+        tern_server_paths::links::remove(&providers).unwrap();
+        std::fs::rename(&target, &providers).unwrap();
+        assert!(google_profile_available(settings.path(), "work"));
     }
 
     #[tokio::test]

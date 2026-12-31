@@ -252,14 +252,13 @@ mod tests {
         assert!(homes.lock().is_empty());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_home_is_the_same_however_it_is_written() {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path().join("home");
         std::fs::create_dir(&home).unwrap();
         let link = scratch.path().join("link");
-        std::os::unix::fs::symlink(&home, &link).unwrap();
+        tern_server_paths::testing::link(&home, &link).unwrap();
         let homes = Arc::new(Homes::default());
         let turn = homes.turn(&home.display().to_string());
         assert!(turn.is_in(&format!("{}/", home.display())));
