@@ -577,14 +577,7 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
         desk.begin(&[page]);
         desk.act(|this, window, cx| {
             let link = "https://github.com/owner/name".to_owned();
-            tern_listings_view::link_menu::show(
-                this,
-                link,
-                true,
-                point(px(9.), px(9.)),
-                window,
-                cx,
-            );
+            this.open_link_menu(&link, point(px(9.), px(9.)), window, cx);
         });
         let menu = |desk: &mut Desk| desk.act(|this, _, _| this.listing_link_menu.is_some());
         assert!(menu(&mut desk));

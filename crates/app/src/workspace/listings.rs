@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use tern_listings::opening;
 use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
 use tern_listings_view::issues_page::IssuesPage;
-use tern_listings_view::link_menu::{self, OpenIn};
+use tern_listings_view::link_menu::{self, LinkMenu, OpenIn, OpenLink};
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_preview::links::OpenLinksWith;
 use tern_scheduled::workflows::sidebar::current_threads;
@@ -219,23 +219,50 @@ impl Workspace {
     }
 }
 
-impl link_menu::Host for Workspace {
-    fn link_menu(&mut self) -> &mut Option<LinkMenu> {
-        &mut self.listing_link_menu
-    }
-
-    fn open_link_in(
+impl Workspace {
+    /// Shows the menu of the link to `href` on the listing, at `position`.
+    pub(super) fn open_link_menu(
         &mut self,
         href: &str,
-        place: OpenIn,
+        position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let choice = match place {
-            OpenIn::Tern => OpenLinksWith::Tern,
-            OpenIn::Browser => OpenLinksWith::Browser,
-        };
-        self.open_listing_link(href, choice, false, window, cx);
+        let in_tern = OpenLinksWith::Tern
+            .tab_for(href, tern_preview_view::host::SUPPORTED)
+            .is_some();
+        let number = Unique::fresh();
+        let asks = link_menu::Asks::new(
+            self.sending(
+                |asked| asked,
+                |this, OpenLink { href, place }, window, cx| {
+                    let choice = match place {
+                        OpenIn::Tern => OpenLinksWith::Tern,
+                        OpenIn::Browser => OpenLinksWith::Browser,
+                    };
+                    this.open_listing_link(&href, choice, false, window, cx);
+                },
+                cx,
+            ),
+            self.sending(
+                move |link_menu::Closed| number,
+                |this, number, _, cx| {
+                    // Another can have opened in its place.
+                    let menu = &mut this.listing_link_menu;
+                    menu.take_if(|(open, _)| *open == number);
+                    cx.notify();
+                },
+                cx,
+            ),
+        );
+        let menu = LinkMenu::new(href.to_owned(), in_tern, position, asks, window, cx);
+        self.listing_link_menu = Some((number, menu));
+        cx.notify();
+    }
+
+    pub(super) fn render_link_menu(&self) -> Option<impl IntoElement + use<>> {
+        let (_, menu) = self.listing_link_menu.as_ref()?;
+        Some(menu.render())
     }
 }
 
@@ -305,10 +332,7 @@ pub fn install_listings(cx: &mut App) {
                     workspace.open_listing_link(href, choice, other_way, window, cx);
                 }
                 LinkClick::Menu(position) => {
-                    let in_tern = OpenLinksWith::Tern
-                        .tab_for(href, tern_preview_view::host::SUPPORTED)
-                        .is_some();
-                    link_menu::show(workspace, href.to_owned(), in_tern, position, window, cx);
+                    workspace.open_link_menu(href, position, window, cx);
                 }
             });
         },

@@ -11,10 +11,10 @@ use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_listings_view::host::{Host, LinkClick, ListProject};
 use tern_listings_view::issues_page::IssuesPage;
-use tern_listings_view::link_menu::{self, LinkMenu, OpenIn};
+use tern_listings_view::link_menu::{Asks, Closed, LinkMenu, OpenLink};
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_protocol::ids::ProjectId;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 fn main() {
     let issues = std::env::args().nth(1).as_deref() == Some("issues");
@@ -51,9 +51,7 @@ fn main() {
                     // The page lives as long as the example's window.
                     let _ = page.update(cx, |page, cx| match click {
                         LinkClick::Open { .. } => println!("open {href}"),
-                        LinkClick::Menu(position) => {
-                            link_menu::show(page, href.to_owned(), true, position, window, cx)
-                        }
+                        LinkClick::Menu(position) => page.open_menu(href, position, window, cx),
                     });
                 },
                 image: |src| ImageSource::from(src.to_owned()),
@@ -101,13 +99,35 @@ struct Shown(WeakEntity<Page>);
 
 impl Global for Shown {}
 
-impl link_menu::Host for Page {
-    fn link_menu(&mut self) -> &mut Option<LinkMenu> {
-        &mut self.menu
-    }
-
-    fn open_link_in(&mut self, href: &str, place: OpenIn, _: &mut Window, _: &mut Context<Self>) {
-        println!("open {href} in {place:?}");
+impl Page {
+    fn open_menu(
+        &mut self,
+        href: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (page, handle) = (cx.weak_entity(), window.window_handle());
+        let asks = Asks::new(
+            Sends::new(
+                page.clone(),
+                handle,
+                |asked| asked,
+                |_, OpenLink { href, place }, _, _| println!("open {href} in {place:?}"),
+            ),
+            Sends::new(
+                page,
+                handle,
+                |asked| asked,
+                |page: &mut Self, Closed, _, cx| {
+                    page.menu = None;
+                    cx.notify();
+                },
+            ),
+        );
+        let menu = LinkMenu::new(href.to_owned(), true, position, asks, window, cx);
+        self.menu = Some(menu);
+        cx.notify();
     }
 }
 
