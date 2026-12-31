@@ -65,7 +65,11 @@ impl Fixture {
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let base = crate::testing::host(&root.join("base"), settings).unwrap();
-        let environment = crate::testing::environment(&bin, &home).unwrap();
+        let mut environment = crate::testing::environment(&bin, &home).unwrap();
+        // The fake starts several programs for each answer, which a busy computer can take
+        // longer over than a probe waits for Codex.
+        let limit = PATIENCE.as_millis().to_string();
+        environment.insert("TERN_CODEX_PROBE_TIMEOUT_MS".into(), limit);
         let host = Arc::new(Host {
             base_dir: base.base_dir.clone(),
             state_dir: base.state_dir.clone(),
