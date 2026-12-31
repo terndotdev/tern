@@ -174,8 +174,16 @@ impl Session {
         let runtime = self
             .make_runtime(generation, resume, self.thread_id())
             .await?;
-        self.lock().runtime = Some(runtime.clone());
-        Ok(runtime)
+        {
+            let mut state = self.lock();
+            if !state.closed {
+                state.runtime = Some(runtime.clone());
+                return Ok(runtime);
+            }
+        }
+        // The session closed while the agent started, so nothing else would stop it.
+        runtime.close().await;
+        Err(AcpError::transport("The ACP session is closed").into())
     }
 
     /// `flavor.makeRuntime` with the handlers of `generation`, its events followed.
