@@ -77,7 +77,7 @@ impl Workspace {
     /// something else floats there. One the user opened closes. The last tab
     /// of a file with edits not saved asks first, with auto save off.
     pub(super) fn close_panel_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        if let Some(target) = self.unsaved_in_tab(tab, cx) {
+        if let Some(target) = self.unsaved_in_tab(tab) {
             let (tab, owner) = (tab.clone(), self.state.panel_owner().clone());
             self.ask_unsaved(
                 vec![target],
@@ -185,7 +185,7 @@ impl Workspace {
             PanelTab::File(path) => {
                 // Its last edits are written as it closes.
                 if let Some(file) = self.views_mut().files.remove(path) {
-                    self.flush_file(file.save_target(), cx);
+                    self.leave_file(file.save_target(), cx);
                 }
             }
             // Dropping the tab takes its page off the window and frees it.

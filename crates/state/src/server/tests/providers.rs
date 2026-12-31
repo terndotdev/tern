@@ -26,6 +26,7 @@ impl Window {
             | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
+            | Request::WriteFile(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
@@ -66,7 +67,8 @@ impl Window {
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
-            | Request::Stash(_) => {
+            | Request::Stash(_)
+            | Request::WriteFile(_) => {
                 panic!("nobody asked for a check")
             }
         });

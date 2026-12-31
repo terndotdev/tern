@@ -21,6 +21,7 @@ mod claude_setup;
 mod controls;
 mod conversation;
 mod draft;
+mod file_saves;
 mod git;
 mod limits;
 mod models;

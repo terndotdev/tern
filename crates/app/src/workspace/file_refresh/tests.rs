@@ -71,7 +71,7 @@ fn refreshing(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool
 /// the file on disk.
 fn edits(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
     workspace.read_with(cx, |this, _| {
-        let save = this.file_saves.standing(&target());
+        let save = this.state.file_saves().standing(&target());
         (save.unconfirmed.map(str::to_owned), save.changed_on_disk)
     })
 }
@@ -319,7 +319,7 @@ fn overwrite_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(lines(cx), (false, true));
     workspace.read_with(cx, |this, cx| {
-        let why = this.file_saves.standing(&target()).failure;
+        let why = this.state.file_saves().standing(&target()).failure;
         assert_eq!(why, Some(conversation_text(cx).save_refused_write));
     });
     assert_eq!(edits(&workspace, cx).0.as_deref(), Some("before typed"));

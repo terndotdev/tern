@@ -59,7 +59,7 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, Ask, Failure, Input, Launch, Link, OpeningFile, PanelChange, Picker, PlaceId,
-    ProjectMoved, ServerId, State,
+    ProjectMoved, SaveChange, ServerId, State,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -181,8 +181,7 @@ use text_selection::{TextPane, TextPanes, without_text};
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
 pub use file_saves::{
-    auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved,
-    update_when_saved,
+    close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved, update_when_saved,
 };
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
@@ -308,8 +307,6 @@ pub struct Workspace {
     /// The files asked of the server for a panel.
     panel_reads: Vec<own_panel::PanelRead>,
     app_menu: Option<app_menu::Open>,
-    /// The edits of files on their way to the server, by file.
-    file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// The number the last browser tab took.
@@ -423,6 +420,7 @@ impl Workspace {
             this.take(accounts::input(set), cx);
             let panels = own_panel::prefs_of(&prefs::get(cx));
             this.change_panels(PanelChange::Prefs(panels), cx);
+            this.change_saves(SaveChange::AutoSave(prefs::auto_save(cx)), cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -538,6 +536,7 @@ impl Workspace {
             drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             panel: own_panel::prefs_of(&prefs::get(cx)),
+            auto_save: prefs::auto_save(cx),
             model_options: prefs::get(cx).model_options,
             claude_homes: accounts::homes_here(),
             accounts: accounts::prefs_now(cx),
@@ -625,7 +624,6 @@ impl Workspace {
             message_search: None,
             panel_reads: Vec::new(),
             app_menu: None,
-            file_saves: Default::default(),
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
@@ -911,7 +909,7 @@ impl Workspace {
             .servers()
             .is_active(&ServerKey(endpoint.origin.clone()));
         let unsaved = if again {
-            self.unsaved_shown(cx)
+            self.unsaved_shown()
         } else {
             Vec::new()
         };
@@ -1009,9 +1007,6 @@ impl Workspace {
             }
         });
         self.sidebar_epoch += 1;
-        // Edits still waiting for this server go through the new connection,
-        // as the one they had stops.
-        self.rebind_file_saves(&key, &backend);
         self.runs.insert(id, Run::new(backend, follow));
         // A server it replaces stops as its backend and events drop.
         let followed = Input::ServerFollowed {

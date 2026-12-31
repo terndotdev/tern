@@ -255,7 +255,7 @@ fn returns_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(this.state.selected(), Some(&ThreadId("a".into())));
         let file = PanelTab::File(format!("{FOLDER}/one.rs"));
         assert!(this.panel().tabs().contains(&file));
-        let save = this.file_saves.standing(&target());
+        let save = this.state.file_saves().standing(&target());
         assert_eq!(save.unconfirmed, Some("edited"));
     });
     assert_eq!(

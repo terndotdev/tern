@@ -13,6 +13,7 @@ use tern_conversation_view::unsaved::{self, Answer};
 use tern_core::panel::PanelTab;
 
 use super::*;
+use crate::state::SaveChange;
 
 /// What goes on once the user answered to save or discard.
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
@@ -20,29 +21,29 @@ type Then = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
 impl Workspace {
     /// Every file with edits not saved, with auto save off: what quitting
     /// would lose.
-    pub(super) fn unsaved_files(&self, cx: &App) -> Vec<SaveTarget> {
-        if prefs::auto_save(cx) {
+    pub(super) fn unsaved_files(&self) -> Vec<SaveTarget> {
+        if self.state.auto_save() {
             return Vec::new();
         }
-        self.file_saves.unsaved()
+        self.state.file_saves().unsaved()
     }
 
     /// The files with edits not saved that a panel shows, with auto save
     /// off: what leaving the server would close.
-    pub(super) fn unsaved_shown(&self, cx: &App) -> Vec<SaveTarget> {
+    pub(super) fn unsaved_shown(&self) -> Vec<SaveTarget> {
         let shown: Vec<&SaveTarget> = self
             .all_open_files()
             .filter_map(FilePanel::save_target)
             .collect();
-        let mut unsaved = self.unsaved_files(cx);
+        let mut unsaved = self.unsaved_files();
         unsaved.retain(|target| shown.contains(&target));
         unsaved
     }
 
     /// The file `tab` shows, when it has edits not saved with auto save off
     /// and no other tab, here or in a thread put away, still shows it.
-    pub(super) fn unsaved_in_tab(&self, tab: &PanelTab, cx: &App) -> Option<SaveTarget> {
-        if prefs::auto_save(cx) {
+    pub(super) fn unsaved_in_tab(&self, tab: &PanelTab) -> Option<SaveTarget> {
+        if self.state.auto_save() {
             return None;
         }
         let file = match tab {
@@ -99,10 +100,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for target in &targets {
-            match answer {
-                Answer::Save => self.save_file(target, cx),
-                Answer::Discard => self.discard_file(target, cx),
-            }
+            let change = match answer {
+                Answer::Save => SaveChange::Save(target.clone()),
+                Answer::Discard => SaveChange::Discard(target.clone()),
+            };
+            self.change_saves(change, cx);
         }
         match answer {
             Answer::Save => self.when_saved(targets, then, cx),
@@ -120,7 +122,8 @@ impl Workspace {
             let deadline = Instant::now() + file_saves::QUIT_WAIT;
             loop {
                 let settled = this.read_with(cx, |this, _| {
-                    targets.iter().all(|target| this.file_saves.settled(target))
+                    let saves = this.state.file_saves();
+                    targets.iter().all(|target| saves.settled(target))
                 });
                 if settled.unwrap_or(true) || Instant::now() >= deadline {
                     break;
@@ -152,7 +155,7 @@ impl Workspace {
             then(self, cx);
             return;
         }
-        let unsaved = self.unsaved_shown(cx);
+        let unsaved = self.unsaved_shown();
         self.ask_unsaved(
             unsaved,
             move |this, cx| {

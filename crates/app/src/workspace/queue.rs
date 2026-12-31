@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
@@ -25,6 +26,8 @@ pub(super) struct After {
     pub(super) changed: bool,
     pub(super) moved: Vec<ProjectMoved>,
     pub(super) opening: Option<OpeningFile>,
+    pub(super) refreshed: Option<Refreshed>,
+    pub(super) reloaded: Option<Newer>,
 }
 
 impl After {
@@ -35,6 +38,8 @@ impl After {
             changed: false,
             moved: Vec::new(),
             opening: None,
+            refreshed: None,
+            reloaded: None,
         }
     }
 }
@@ -50,6 +55,9 @@ impl Workspace {
             changed: _,
             moved: _,
             opening: _,
+            // Who needs these holds the text they are about, and takes them from `apply`.
+            refreshed: _,
+            reloaded: _,
         } = self.apply(input, cx);
         // Only a server refuses, and what it says comes in by `take_in`.
         debug_assert!(refused.is_none());
@@ -67,7 +75,10 @@ impl Workspace {
             changed,
             moved,
             opening,
+            refreshed,
+            reloaded,
         } = self.apply(input, cx);
+        debug_assert!(refreshed.is_none() && reloaded.is_none());
         debug_assert!(effects.is_empty() && refused.is_none() && opening.is_none());
         debug_assert!(!changed && moved.is_empty());
     }
@@ -84,7 +95,10 @@ impl Workspace {
             changed,
             moved,
             opening,
+            refreshed,
+            reloaded,
         } = self.apply(input, cx);
+        debug_assert!(refreshed.is_none() && reloaded.is_none());
         debug_assert!(refused.is_none() && opening.is_none());
         debug_assert!(!changed && moved.is_empty());
         for effect in effects {
@@ -109,6 +123,8 @@ impl Workspace {
             changed,
             moved,
             opening,
+            refreshed,
+            reloaded,
         } = self.state.apply(input, cx.background_executor().now());
         let Open {
             connected,
@@ -134,6 +150,8 @@ impl Workspace {
             changed,
             moved,
             opening,
+            refreshed,
+            reloaded,
         }
     }
 
@@ -299,6 +317,7 @@ impl Workspace {
                     }
                 }
             },
+            Request::WriteFile(request) => self.write_file(request, cx),
             Request::Stash(request) => self.ask_git_cli(request, cx),
         }
     }
@@ -341,6 +360,7 @@ impl Workspace {
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
+            Effect::Save(effect) => self.follow_save(effect, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),

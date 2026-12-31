@@ -19,6 +19,7 @@ use tern_core::{RpcError, Unique, paths};
 use tern_protocol::project::{READ_FILE, ReadFileError, ReadFileInput, ReadFileResult};
 
 use super::*;
+use crate::state::SaveChange;
 
 #[cfg(test)]
 mod tests;
@@ -105,16 +106,17 @@ impl Workspace {
     /// Has the edits of the file at `target` written before it is read, with
     /// auto save on. Edits the user has to choose about wait for that.
     fn save_before_refresh(&mut self, target: &SaveTarget, cx: &mut Context<Self>) {
-        if prefs::auto_save(cx) && !self.file_saves.standing(target).changed_on_disk {
-            self.save_file(target, cx);
+        let choosing = self.state.file_saves().standing(target).changed_on_disk;
+        if self.state.auto_save() && !choosing {
+            self.change_saves(SaveChange::Save(target.clone()), cx);
         }
     }
 
     /// Whether auto save tried to write the edits of the file at `target` and
     /// could not.
-    fn could_not_save(&self, target: &SaveTarget, cx: &App) -> bool {
-        let standing = self.file_saves.standing(target);
-        prefs::auto_save(cx) && standing.failure.is_some() && !standing.changed_on_disk
+    fn could_not_save(&self, target: &SaveTarget) -> bool {
+        let standing = self.state.file_saves().standing(target);
+        self.state.auto_save() && standing.failure.is_some() && !standing.changed_on_disk
     }
 
     /// The server that read a file, while tern is connected to it.
@@ -170,7 +172,6 @@ impl Workspace {
         let Some(Reading { origin, path, .. }) = self.reading(id) else {
             return true;
         };
-        let auto_save = prefs::auto_save(cx);
         if let Some((target, asked)) = &edits {
             let composing = self
                 .all_open_files()
@@ -180,13 +181,9 @@ impl Workspace {
                 // An edit once the character is whole, and kept as one.
                 return true;
             }
-            match self.file_saves.refreshed(target, *asked, read, auto_save) {
+            match self.refreshed(target, *asked, read, cx) {
                 Refreshed::Show => {}
-                Refreshed::KeepEdits => {
-                    self.mark_files(target);
-                    self.pump_save(target.clone(), cx);
-                    return true;
-                }
+                Refreshed::KeepEdits => return true,
                 Refreshed::ReadAgain => return false,
             }
         }
@@ -225,7 +222,7 @@ impl Workspace {
         match (&editable, &was_editable) {
             (Some(target), _) => self.mark_files(target),
             // Read-only from now on.
-            (None, Some(target)) => self.forget_disk(target),
+            (None, Some(target)) => self.forget_disk(target, cx),
             (None, None) => {}
         }
         done
@@ -237,7 +234,7 @@ impl Workspace {
         &mut self,
         target: &SaveTarget,
         contents: &str,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> (String, bool) {
         // Another tab edits it already, since the file was asked for. Its
         // text stands until the file is read once more with its edits in view.
@@ -247,8 +244,9 @@ impl Workspace {
         }
         drop(open);
         // As it does when it opens, on edits still waiting to be written.
-        self.file_saves.read(target, contents, prefs::auto_save(cx));
-        let edits = self.file_saves.standing(target).unconfirmed;
+        let read = SaveChange::Read(target.clone(), contents.to_owned());
+        self.change_saves(read, cx);
+        let edits = self.state.file_saves().standing(target).unconfirmed;
         (edits.unwrap_or(contents).to_owned(), true)
     }
 }
@@ -332,10 +330,10 @@ async fn ask_server(
             }
         }
         let (not_saved, asked) = this
-            .update(cx, |this, cx| {
+            .update(cx, |this, _| {
                 (
-                    this.could_not_save(target, cx),
-                    this.file_saves.asked(target),
+                    this.could_not_save(target),
+                    this.state.file_saves().asked(target),
                 )
             })
             .ok()?;
