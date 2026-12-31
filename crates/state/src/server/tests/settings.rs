@@ -54,6 +54,7 @@ impl Window {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_) => None,
         });

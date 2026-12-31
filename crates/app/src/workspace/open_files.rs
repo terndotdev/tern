@@ -261,6 +261,29 @@ impl Workspace {
         self.show_file_notice(path, reason, cx);
     }
 
+    /// The server sent the bytes of an attachment, or why it could not. They are of a
+    /// file that the user opened, if `opening` says so, else of an image.
+    pub(super) fn attachment_came(
+        &mut self,
+        id: String,
+        bytes: Result<Vec<u8>, String>,
+        opening: Option<OpeningFile>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(OpeningFile { name, panel }) = opening {
+            self.attachment_opened(name, bytes, panel, cx);
+            return;
+        }
+        // Either conversation may show the image.
+        if self.side_view.read(cx).open_thread().is_some() {
+            self.side_view.update(cx, |view, cx| {
+                view.attachment_bytes(id.clone(), bytes.clone(), cx)
+            });
+        }
+        self.thread_view
+            .update(cx, |view, cx| view.attachment_bytes(id, bytes, cx));
+    }
+
     /// The server sent the bytes of a file a message carries, to show in
     /// `owner`'s panel as upstream opens one in its own, or why it could not.
     /// Its tab goes by its name, as upstream's attachment tab.

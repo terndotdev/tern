@@ -51,6 +51,11 @@ pub(super) enum Left {
         /// What the server says.
         message: String,
     },
+    /// Who opened it, if the user did, the state says.
+    Attachment {
+        id: String,
+        bytes: Result<Vec<u8>, String>,
+    },
     /// Which terminals the server runs is in the state.
     Terminals,
     Device(DeviceEvent),
@@ -171,6 +176,10 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let ended = Input::Git(GitChange::Draft(DraftChange::CheckedOut(result)));
             (on_screen.then_some(ended), Left::Nothing)
         }
+        Event::AttachmentBytes(id, bytes) => {
+            let input = on_screen.then(|| Input::AttachmentCame(id.clone()));
+            (input, Left::Attachment { id, bytes })
+        }
         // Straight to the conversation.
         Event::Thread(..)
         | Event::ThreadClosed(..)
@@ -187,7 +196,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Entries { .. }
         | Event::ContentsFound { .. }
         | Event::TurnDiff { .. }
-        | Event::AttachmentBytes(..)
         | Event::MediaBytes(..)
         | Event::MediaUrl(..)
         | Event::ScheduledTasks(_)

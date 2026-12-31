@@ -64,6 +64,7 @@ impl Window {
             | Request::FollowSetup { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. } => panic!("a visit is a command"),
         }
     }

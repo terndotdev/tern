@@ -57,7 +57,9 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Ask, Failure, Input, Link, PlaceId, ProjectMoved, ServerId, State};
+use crate::state::{
+    self, Ask, Failure, Input, Link, OpeningFile, PlaceId, ProjectMoved, ServerId, State,
+};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -313,10 +315,6 @@ pub struct Workspace {
     notice_email: Option<SharedString>,
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
-    /// The files messages carry being fetched to open, by attachment id,
-    /// with their names and whose panel asked.
-    opening_attachments:
-        std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
     /// The composer's model picker.
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
@@ -656,7 +654,6 @@ impl Workspace {
             notice: None,
             notice_email: None,
             file_notice: None,
-            opening_attachments: std::collections::HashMap::new(),
             model_picker,
             side_model_picker,
             step_agent_picker,
@@ -897,12 +894,16 @@ impl Workspace {
                 }
             }
             ThreadViewEvent::OpenAttachment(id, name) => {
-                if let Some(backend) = this.backend() {
-                    backend.load_attachment(id.clone());
-                    let owner = this.panels.on_screen().clone();
-                    this.opening_attachments
-                        .insert(id.clone(), (name.clone(), owner));
-                }
+                let opening = OpeningFile {
+                    name: name.clone(),
+                    panel: this.panels.on_screen().clone(),
+                };
+                let attachment = id.clone();
+                let open = Input::OpenAttachment {
+                    attachment,
+                    opening,
+                };
+                this.take(open, cx);
             }
             ThreadViewEvent::FollowOutput(thread, item) => {
                 if let Some(backend) = this.backend() {

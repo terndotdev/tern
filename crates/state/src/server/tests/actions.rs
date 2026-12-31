@@ -51,6 +51,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::FollowSetup { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
+        | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
     requests.collect()

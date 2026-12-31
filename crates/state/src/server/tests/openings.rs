@@ -87,6 +87,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::FollowSetup { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
+        | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
     commands.collect()
@@ -114,6 +115,7 @@ impl Window {
                 | Request::FollowSetup { .. }
                 | Request::Stash(_)
                 | Request::CloseTerminal { .. }
+                | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,
             });
         let ticket = requests.next().unwrap();

@@ -13,6 +13,7 @@ use super::super::{Effect, Failure, Input, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod actions;
+mod attachments;
 mod draft;
 mod git;
 mod models;
