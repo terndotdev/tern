@@ -28,6 +28,7 @@ use crate::workspace::test_support::{
 };
 
 mod steps;
+mod together;
 
 const OTHER: &str = "wss://other.invalid";
 /// The alert about a question of `run-1`, asked once the app runs.

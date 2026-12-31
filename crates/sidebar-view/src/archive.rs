@@ -123,6 +123,7 @@ impl ArchivePage {
         let (restore_app, menu_app) = (self.app.clone(), self.app.clone());
         h_flex()
             .id(SharedString::from(format!("archived-{}", thread.id)))
+            .debug_selector(|| format!("archived-{}", thread.id))
             .gap_2()
             .px_2()
             .py_1()
