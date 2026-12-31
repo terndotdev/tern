@@ -607,17 +607,23 @@ pub fn clean_bridge(
     home: &Path,
     scratch: &Path,
 ) -> TestResult<tern_server::bridge::Command> {
-    let mut command = source_bridge(node)?
-        .env("TMPDIR", scratch)
-        .env("npm_config_offline", "true");
+    let mut command = source_bridge(node)?.env("npm_config_offline", "true");
     let programs = node.parent().ok_or("missing Node directory")?;
     command.env.extend(clean_environment(home, &[programs])?);
+    for name in TEMPORARY {
+        command = command.env(name, scratch);
+    }
     command.clear_env = true;
     Ok(command)
 }
 
+/// The variables that name the folder for temporary files, the first on Unix and the others on
+/// Windows, which without them takes a folder of the system.
+pub const TEMPORARY: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+
 /// The variables of a user whose home is `home`, for an otherwise empty environment: only
-/// `programs` and the system's own programs are on their `PATH`.
+/// `programs` and the system's own programs are on their `PATH`, and temporary files go where
+/// they go here.
 pub fn clean_environment(home: &Path, programs: &[&Path]) -> TestResult<Vec<(OsString, OsString)>> {
     let mut path: Vec<PathBuf> = programs.iter().map(PathBuf::from).collect();
     match system_root() {
@@ -630,6 +636,11 @@ pub fn clean_environment(home: &Path, programs: &[&Path]) -> TestResult<Vec<(OsS
         ("PATH".into(), std::env::join_paths(path)?),
     ];
     environment.extend(system_root());
+    environment.extend(
+        TEMPORARY
+            .iter()
+            .filter_map(|name| Some((name.into(), std::env::var_os(name)?))),
+    );
     Ok(environment)
 }
 
@@ -668,11 +679,6 @@ pub fn in_clean_environment(
         // Whatever the registry and the login shell say of `PATH`.
         .env("TERN_INSTALLED_PATH", "off")
         .env("TERN_KEYCHAIN", "off");
-    for name in ["TMPDIR", "TEMP", "TMP"] {
-        if let Some(folder) = std::env::var_os(name) {
-            command.env(name, folder);
-        }
-    }
     Ok(())
 }
 

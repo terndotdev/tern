@@ -119,6 +119,9 @@ fn run(test: &str, stop: impl AsyncFnOnce(&Output)) -> Result<String, String> {
         ("XDG_RUNTIME_DIR", "runtime"),
         ("LOCALAPPDATA", "local"),
         ("TMPDIR", "tmp"),
+        // Windows' own two names for it. Without them it takes a folder of the system.
+        ("TMP", "tmp-windows"),
+        ("TEMP", "temp"),
         ("CLAUDE_CONFIG_DIR", "claude"),
     ] {
         let path = scratch.0.join(dir);
