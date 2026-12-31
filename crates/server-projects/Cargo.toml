@@ -16,8 +16,10 @@ jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json.workspace = true
+tern-protocol.workspace = true
 tern-server-assets.workspace = true
 tern-server-files.workspace = true
+tern-server-paths.workspace = true
 tern-server-projection.workspace = true
 tern-server-store.workspace = true
 tern-server-threads.workspace = true
@@ -25,6 +27,9 @@ tern-server-wire.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

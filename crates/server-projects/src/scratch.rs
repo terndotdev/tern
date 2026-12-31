@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Transaction;
 use serde_json::Value;
 
-use super::{Command, Failure, Projects, ROW_COLUMNS, Row, active_owner};
+use super::{Command, Failure, Projects, Row, active_owner, live_projects, same_folder};
 
 /// The title and icon upstream gives the No project when it makes it (`ensureScratchProject`).
 const SCRATCH_TITLE: &str = "No project";
@@ -54,13 +54,6 @@ pub struct Moved {
     pub files: Option<Files>,
 }
 
-/// Whether two paths name one folder, through links.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    let resolve =
-        |path: &Path| tern_server_files::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    resolve(a) == resolve(b)
-}
-
 /// Whether a live project is a No project: its folder is a base dir's `scratch`, and it keeps
 /// the title or the icon it was made with.
 fn is_no_project(row: &Row) -> bool {
@@ -74,16 +67,6 @@ fn is_no_project(row: &Row) -> bool {
     });
     Path::new(&row.workspace_root).file_name() == Some("scratch".as_ref())
         && (row.title == SCRATCH_TITLE || scratch_icon)
-}
-
-fn live_projects(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<Row>> {
-    transaction
-        .prepare(&format!(
-            "SELECT {ROW_COLUMNS} FROM projection_projects WHERE deleted_at IS NULL \
-             ORDER BY created_at ASC, project_id ASC"
-        ))?
-        .query_map([], Row::from_sql)?
-        .collect()
 }
 
 /// Live threads with a folder of their own: `(thread id, folder)`.

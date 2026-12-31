@@ -12,19 +12,21 @@
 //! `projects.ensureScratch` makes the No project (`scratch::ensure`).
 //!
 //! Only the fields tern sends are applied: a create's title and folder, a
-//! rename, new-thread defaults and a delete. Any other field upstream takes is refused with a
-//! `ProjectMutationError` and nothing is written. Deleting a project that
-//! still has threads waits for thread deletion (PR 7b) and is refused too.
+//! rename, a new folder (`relocate`), new-thread defaults and a delete. Any
+//! other field upstream takes is refused with a `ProjectMutationError` and
+//! nothing is written. Deleting a project that still has threads waits for
+//! thread deletion (PR 7b) and is refused too.
 
 pub mod folders;
 pub mod known;
+mod relocate;
 pub mod scratch;
 pub mod write_file;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -32,6 +34,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
 use crate::folders::Folder;
+use crate::relocate::NewFolder;
+use tern_protocol::project::FolderRefusal;
 use tern_server_projection::enrich::{Available, Enrichment};
 use tern_server_store::db::Database;
 use tern_server_store::settings::Settings;
@@ -56,7 +60,6 @@ const NOT_APPLIED: &[(&str, &[&str])] = &[
     (
         "project.update",
         &[
-            "workspaceRoot",
             "defaultModelSelection",
             "autoPull",
             "projectIcon",
@@ -86,6 +89,8 @@ pub struct Projects {
     folder_sync_due: Mutex<HashMap<String, i64>>,
     /// Whether Git said the base folder is in no repository (`scratch::ensure`).
     outside_repository: AtomicBool,
+    /// Where Claude Code keeps its config, a folder for each account (`relocate`).
+    claude_homes: OnceLock<Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>>,
 }
 
 /// A decoded `projects.mutate` input.
@@ -101,6 +106,7 @@ pub enum Mutation {
         command_id: String,
         project_id: String,
         title: Option<String>,
+        folder: Option<NewFolder>,
         defaults: DefaultsChanges,
     },
     Delete {
@@ -136,7 +142,6 @@ enum Command {
         command_id: String,
         project_id: String,
         title: Option<String>,
-        /// Only the server moves a project (`scratch`); tern never sends it.
         workspace_root: Option<String>,
         tracked_folders: Option<Vec<Folder>>,
         defaults: DefaultsChanges,
@@ -291,6 +296,8 @@ pub enum Failure {
         operation: &'static str,
         cause: Value,
     },
+    /// The project's folder cannot change to the one it was given.
+    Folder(FolderRefusal),
     /// Something upstream does that own mode does not apply yet: a field, or
     /// threads with work Rust does not delete yet. Nothing was written.
     NotApplied(String),
@@ -310,6 +317,7 @@ impl Failure {
         match self {
             Self::NotEmpty => format!("Project {project_id} is not empty."),
             Self::Invalid(detail) => detail.clone(),
+            Self::Folder(refusal) => refusal_text(refusal),
             Self::NotApplied(what) => format!("tern-server does not apply {what} yet."),
             _ => "Failed to mutate project.".to_owned(),
         }
@@ -319,6 +327,46 @@ impl Failure {
 impl From<rusqlite::Error> for Failure {
     fn from(error: rusqlite::Error) -> Self {
         Self::operation("dispatch-project-command", error)
+    }
+}
+
+/// What a client that does not know the refusal shows of it.
+fn refusal_text(refusal: &FolderRefusal) -> String {
+    match refusal {
+        FolderRefusal::NotFound { path } => {
+            format!("There is no folder at {path}. Move the project's folder first, then pick it.")
+        }
+        FolderRefusal::NotFolder { path } => format!("{path} is not a folder. Pick a folder."),
+        FolderRefusal::HoldsWorktrees { path } => format!(
+            "{path} holds a repository's worktrees but is not a checkout itself. Pick one of its \
+             worktrees instead."
+        ),
+        FolderRefusal::Taken { project } => format!(
+            "The project \"{project}\" has this folder. Pick another one, or remove that project \
+             first."
+        ),
+        FolderRefusal::ThreadRunning { thread } => format!(
+            "The thread \"{thread}\" is running. Wait until it is done or stop it, then try again."
+        ),
+        FolderRefusal::StepRunning { run } => format!(
+            "The workflow \"{run}\" is running a step. Wait until it is done or pause it, then try \
+             again."
+        ),
+        FolderRefusal::TerminalOpen { thread } => match thread {
+            Some(thread) => format!(
+                "A terminal of the thread \"{thread}\" is open in the project's old folder. Close \
+                 it, then try again."
+            ),
+            None => "A terminal is open in the project's old folder. Close it, then try again."
+                .to_owned(),
+        },
+        FolderRefusal::OtherRepository { is_repository } => if *is_repository {
+            "This folder is of another Git repository than the project's."
+        } else {
+            "This folder is in no Git repository, but the project's was."
+        }
+        .to_owned(),
+        FolderRefusal::Unknown => "The project's folder cannot be changed.".to_owned(),
     }
 }
 
@@ -564,6 +612,23 @@ fn read_row(
         .optional()
 }
 
+fn live_projects(transaction: &Transaction<'_>) -> rusqlite::Result<Vec<Row>> {
+    transaction
+        .prepare(&format!(
+            "SELECT {ROW_COLUMNS} FROM projection_projects WHERE deleted_at IS NULL \
+             ORDER BY created_at ASC, project_id ASC"
+        ))?
+        .query_map([], Row::from_sql)?
+        .collect()
+}
+
+/// Whether two paths name one folder, through links.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let resolve =
+        |path: &Path| tern_server_files::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    resolve(a) == resolve(b)
+}
+
 /// `findActiveByWorkspaceRoot`: roots match by exact string.
 fn active_owner(
     transaction: &Transaction<'_>,
@@ -789,6 +854,9 @@ fn latest_application_sequence(transaction: &Transaction<'_>) -> rusqlite::Resul
 /// commits nothing.
 type Refine = dyn Fn(Option<&Row>) -> Option<Command>;
 
+/// What else changes with an accepted command, in its transaction. `Err` undoes the command too.
+type Along<'a> = dyn Fn(&Transaction<'_>) -> Result<(), Failure> + 'a;
+
 /// What `commit` did.
 #[derive(Debug, PartialEq, Eq)]
 enum Committed {
@@ -812,6 +880,7 @@ impl Projects {
             enrichment,
             folder_sync_due: Mutex::default(),
             outside_repository: AtomicBool::default(),
+            claude_homes: OnceLock::new(),
         })
     }
 
@@ -856,7 +925,23 @@ impl Projects {
     /// `projects.mutate`: the project as it is after the command, or a
     /// `ProjectMutationError`.
     pub async fn mutate(self: &Arc<Self>, input: &Value) -> Result<Value, Value> {
-        let mutation = decode(input)?;
+        let mut mutation = decode(input)?;
+        let mut folder_change = None;
+        if let Mutation::Update {
+            command_id,
+            project_id,
+            title,
+            folder: folder @ Some(_),
+            ..
+        } = &mut mutation
+            && let Some(folder) = folder.take()
+        {
+            let changed = self
+                .change_folder(command_id, project_id, title.as_deref(), &folder)
+                .await
+                .map_err(|failure| error(command_id, project_id, &failure))?;
+            folder_change = Some(changed.unwrap_or_default());
+        }
         let this = self.clone();
         let blocking = mutation.clone();
         let outcome = tokio::task::spawn_blocking(move || this.run(&blocking))
@@ -869,7 +954,10 @@ impl Projects {
             }
         };
         match outcome {
-            Ok((project, first_delete)) => {
+            Ok((mut project, first_delete)) => {
+                if let Some(change) = folder_change {
+                    project["folderChange"] = json!(change);
+                }
                 if clear_overrides && first_delete {
                     self.settings.clear_project_overrides(project_id).await;
                 }
@@ -917,6 +1005,7 @@ impl Projects {
                 project_id,
                 title,
                 defaults,
+                folder: _,
             } => {
                 if self.read(project_id, false)?.is_none() {
                     return Err(Failure::NotFound);
@@ -1025,6 +1114,16 @@ impl Projects {
     /// in one transaction. A command id used before answers with the first
     /// outcome.
     fn commit(&self, initial: Command, refine: Option<&Refine>) -> Result<Committed, Failure> {
+        self.commit_with(initial, refine, None)
+    }
+
+    /// [`Self::commit`], with what changes along when this call commits the command.
+    fn commit_with(
+        &self,
+        initial: Command,
+        refine: Option<&Refine>,
+        along: Option<&Along<'_>>,
+    ) -> Result<Committed, Failure> {
         let project_id = initial.project_id().to_owned();
         let receipt = self.db.write(|transaction| {
             let project = read_row(transaction, &project_id, true)?;
@@ -1048,6 +1147,9 @@ impl Projects {
                     }
                     let sequence = append(transaction, &event)?;
                     apply(transaction, &event)?;
+                    if let Some(along) = along {
+                        along(transaction)?;
+                    }
                     transaction.execute(
                         "UPDATE orchestration_command_receipts SET result_sequence = ?2 \
                          WHERE command_id = ?1",
@@ -1237,10 +1339,22 @@ fn decode(input: &Value) -> Result<Mutation, Value> {
                     None => return fail("A project title cannot be blank."),
                 },
             };
+            let folder = match object.get("workspaceRoot") {
+                None => None,
+                Some(_) => match required("workspaceRoot") {
+                    Some(workspace_root) => Some(NewFolder {
+                        workspace_root,
+                        allow_other_repository: object.get("allowOtherRepository")
+                            == Some(&Value::Bool(true)),
+                    }),
+                    None => return fail("A project's folder cannot be blank."),
+                },
+            };
             Mutation::Update {
                 command_id,
                 project_id,
                 title,
+                folder,
                 defaults: Vec::new(),
             }
         }
@@ -1256,6 +1370,7 @@ fn decode(input: &Value) -> Result<Mutation, Value> {
                 command_id,
                 project_id,
                 title: None,
+                folder: None,
                 defaults,
             }
         }
@@ -1330,7 +1445,7 @@ fn error(command_id: &str, project_id: &str, failure: &Failure) -> Value {
             "message": format!("Project operation '{operation}' failed for {project_id}."),
             "cause": cause,
         }),
-        Failure::NotApplied(_) => Value::Null,
+        Failure::NotApplied(_) | Failure::Folder(_) => Value::Null,
     };
     let mut error = json!({
         "_tag": "ProjectMutationError",
@@ -1339,6 +1454,9 @@ fn error(command_id: &str, project_id: &str, failure: &Failure) -> Value {
     });
     if !cause.is_null() {
         error["cause"] = cause;
+    }
+    if let Failure::Folder(refusal) = failure {
+        error["folderRefusal"] = json!(refusal);
     }
     error
 }
