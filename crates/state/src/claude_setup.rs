@@ -249,6 +249,13 @@ impl State {
         }
     }
 
+    /// Forgets the install on the server at `key`, which is removed: no card would show it,
+    /// so the user could neither stop it nor begin one elsewhere.
+    pub(super) fn drop_install(&mut self, key: &ServerKey) {
+        let install = self.window.claude_install_mut();
+        install.take_if(|installing| installing.terminal.server == *key);
+    }
+
     fn end_install(&mut self, out: &mut Out) {
         if let Some(installing) = self.window.claude_install_mut().take() {
             self.close_setup_terminal(installing.terminal, out);

@@ -732,6 +732,7 @@ impl State {
             Input::ServerDropped(key) => {
                 let mut out = Out::nothing();
                 self.servers.remove(&key);
+                self.drop_install(&key);
                 self.give_back(key, Unsent::Disconnected, &mut out);
                 return out;
             }
