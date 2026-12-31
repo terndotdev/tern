@@ -3,11 +3,16 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext, Window};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    Context, Entity, Modifiers, MouseButton, MouseUpEvent, PlatformInput, TestAppContext,
+    VisualTestContext, Window, px, size,
+};
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, RecordedCall, RecordedGit};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::git_actions::{Reason, Summary};
 use tern_git::status_reads::Reread;
 use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
@@ -15,9 +20,10 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_protocol::vcs::{VCS_REFRESH_STATUS, VcsStatus};
 
-use crate::state::{GitChange, Input};
+use crate::prefs;
+use crate::state::{Ask, GitAsk, GitChange, Input};
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, snapshot, thread};
+use crate::workspace::test_support::{self, FOLDER, SERVER, open_window_with, snapshot, thread};
 
 const WORKTREE: &str = "/worktree";
 
@@ -76,7 +82,12 @@ struct Desk<'a> {
 
 /// Opens the thread `a`, whose folder is being read.
 fn desk(cx: &mut TestAppContext) -> (Desk<'_>, Read) {
-    let (workspace, cx) = open_window(cx);
+    desk_with(cx, |_| {})
+}
+
+/// [`desk`] with the preferences as `kept` leaves them.
+fn desk_with(cx: &mut TestAppContext, kept: impl FnOnce(&mut prefs::Prefs)) -> (Desk<'_>, Read) {
+    let (workspace, cx) = open_window_with(cx, kept);
     let (backend, recorded) = Backend::record_git();
     let mut desk = Desk {
         workspace,
@@ -225,9 +236,38 @@ impl Desk<'_> {
         })
     }
 
-    /// Clicks on the action that pushes.
+    /// Asks to push, as the menu of the thread panel does.
     fn push(&mut self) {
-        self.update(|this, _, cx| this.start_git_action(StackedAction::Push, "Push", cx));
+        let (kind, label) = (StackedAction::Push, "Push");
+        self.update(|this, _, cx| {
+            let ask = Ask::Git(GitAsk::Run { kind, label });
+            this.take(Input::At(this.state.place(), ask), cx);
+        });
+    }
+
+    /// Clicks on a row of the thread panel, and does `then` before what the click
+    /// sent arrives.
+    fn click(
+        &mut self,
+        row: &'static str,
+        then: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+    ) {
+        let position = self.cx.debug_bounds(row).unwrap().center();
+        let modifiers = Modifiers::default();
+        let button = MouseButton::Left;
+        self.cx.simulate_mouse_down(position, button, modifiers);
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        });
+        let workspace = self.workspace.clone();
+        self.cx.update(|window, cx| {
+            window.dispatch_event(up, cx);
+            workspace.update(cx, then);
+        });
+        self.draw();
     }
 
     /// The looks at the branch that went before an action since the last time.
@@ -520,4 +560,59 @@ fn changed_in_scratch(cx: &mut TestAppContext) {
     });
     desk.read_once(FOLDER);
     assert!(!desk.is_running());
+}
+
+#[test]
+fn a_click_in_the_thread_panel_is_for_the_thread_it_was_drawn_for() {
+    run("click_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn click_in_scratch(cx: &mut TestAppContext) {
+    let (mut desk, read) = desk_with(cx, |prefs| prefs.thread_panel_pinned = true);
+    desk.cx.simulate_resize(size(px(1400.), px(900.)));
+    desk.answer(&read, Ok(on("feature")));
+    let changes = PanelTab::Tool(ToolTab::Changes);
+    let shows_changes = |desk: &mut Desk| {
+        let changes = changes.clone();
+        desk.read(move |this| this.panel.tabs.contains(&changes))
+    };
+
+    // The window goes to another thread before the click arrives.
+    for control in ["git-action", "thread-panel-changes"] {
+        desk.click(control, |this, cx| this.select(Some(id("b")), cx));
+        desk.reads_nothing();
+        assert!(desk.checks.is_empty() && !shows_changes(&mut desk));
+        desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+        desk.reads_nothing();
+    }
+
+    desk.click("git-action", |_, _| {});
+    let check = desk.check();
+    desk.answer_check(check, "feature");
+    desk.reads_nothing();
+    let action = desk.actions.remove(0);
+    assert_eq!(action.action, StackedAction::CreatePr);
+    desk.finish(&action.action_id);
+    let read = desk.read_once(FOLDER);
+
+    // One that commits asks for the message, and goes on only then.
+    let changed = VcsStatus {
+        has_working_tree_changes: true,
+        ..on("feature")
+    };
+    desk.answer(&read, Ok(changed));
+    desk.click("git-action", |_, _| {});
+    desk.reads_nothing();
+    assert!(desk.checks.is_empty());
+    desk.cx.update(|window, cx| window.click("commit", cx));
+    desk.draw();
+    let check = desk.check();
+    desk.answer_check(check, "feature");
+    desk.reads_nothing();
+    assert_eq!(desk.actions.remove(0).action, StackedAction::CommitPushPr);
+
+    desk.click("thread-panel-changes", |_, _| {});
+    assert!(shows_changes(&mut desk));
 }

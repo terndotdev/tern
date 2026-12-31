@@ -9,31 +9,80 @@ use std::rc::Rc;
 use tern_git::git_actions::{Failed, Reason};
 use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
 use tern_git_view::text::t;
-use tern_git_view::thread_panel as git_panel;
-use tern_protocol::git::StackedAction;
+use tern_git_view::thread_panel::{
+    self as git_panel, ActionRow, Explain, Offered, Run, ShowChanges, ShowPullRequest, ShowStashes,
+    StashChanges,
+};
+use tern_ui::Sends;
 
 use super::*;
 use crate::state::{GitAction, GitAsk, GitChange, GitConfirm};
 
 impl Workspace {
-    /// Starts an action on the folder of the thread on screen, which its control
-    /// called `label`.
-    pub(super) fn start_git_action(
-        &mut self,
-        kind: StackedAction,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        self.ask_of_git(GitAsk::Run { kind, label }, cx);
+    /// What the thread panel's Git section asks by, of the thread it is drawn for.
+    pub(super) fn git_asks(&self, cx: &Context<Self>) -> git_panel::Asks {
+        git_panel::Asks::new(
+            self.on_click(
+                |this, ShowPullRequest, window, cx| this.open_pull_request(window, cx),
+                cx,
+            ),
+            self.on_click(|this, ShowChanges, _, cx| this.open_changes(None, cx), cx),
+            self.asks_of_git(
+                |Run { action, label }| GitAsk::Run {
+                    kind: action,
+                    label,
+                },
+                cx,
+            ),
+            self.asks_of_git(|Explain(reason)| GitAsk::Explain(reason), cx),
+            self.on_click(
+                |this, StashChanges, window, cx| this.ask_stash(window, cx),
+                cx,
+            ),
+            self.on_click(|this, ShowStashes, _, cx| this.open_source_control(cx), cx),
+        )
     }
 
-    /// A click where nothing starts.
-    pub(super) fn explain_git(&mut self, reason: Reason, cx: &mut Context<Self>) {
-        self.ask_of_git(GitAsk::Explain(reason), cx);
+    fn asks_of_git<T: 'static>(&self, ask: fn(T) -> GitAsk, cx: &Context<Self>) -> Sends<T> {
+        let place = self.state.place();
+        self.sending(
+            move |asked| Input::At(place, Ask::Git(ask(asked))),
+            |this, input, _, cx| this.take(input, cx),
+            cx,
+        )
     }
 
-    fn ask_of_git(&mut self, ask: GitAsk, cx: &mut Context<Self>) {
-        self.take(Input::At(self.state.place(), Ask::Git(ask)), cx);
+    /// A click on something that is not in the state yet. Like one that is, it does
+    /// nothing once the window is elsewhere than it was drawn for.
+    fn on_click<T: 'static>(
+        &self,
+        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        let place = self.state.place();
+        self.sending(
+            move |asked| (place, run, asked),
+            |this, (place, run, asked), window, cx| {
+                if place == this.state.place() {
+                    run(this, asked, window, cx);
+                }
+            },
+            cx,
+        )
+    }
+
+    fn sending<T: 'static, I: 'static>(
+        &self,
+        wrap: impl Fn(T) -> I + 'static,
+        take: fn(&mut Self, I, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it is used once the update that sends is over"
+        )]
+        let workspace = cx.weak_entity();
+        Sends::new(workspace, self.door.window(), wrap, take)
     }
 
     /// Asks the user what an action waits for: a message to commit with, or whether to
@@ -92,12 +141,12 @@ impl Workspace {
     /// The Git control of the thread on screen, a row of the thread
     /// panel's Git section: the action its folder's state suggests, with
     /// the others in its menu, or how the one running is going.
-    pub(super) fn render_git_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn git_action_row(&self, cx: &App) -> Option<ActionRow<'_>> {
         let folder = self.thread_folder()?;
         let status = self.git_status().filter(|status| status.is_repo)?;
         let runs = self.state.git_runs();
         if let Some(progress) = runs.progress(&folder) {
-            return Some(git_panel::running_action_row(progress, cx));
+            return Some(ActionRow::Running(progress));
         }
         // While the status is read again, the row keeps what it showed but
         // starts nothing until the answer.
@@ -107,13 +156,12 @@ impl Workspace {
         let stashes = self
             .offers_stashes()
             .then(|| self.stash_push_blocked(cx).is_none());
-        let row = git_panel::ActionRow {
+        Some(ActionRow::Offered(Offered {
             status,
             busy: runs.is_running(),
             unsettled,
             stashes,
             report: runs.report(&folder),
-        };
-        Some(git_panel::action_row(row, cx))
+        }))
     }
 }
