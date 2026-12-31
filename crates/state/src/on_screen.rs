@@ -12,6 +12,8 @@ pub(super) struct OnScreen {
     /// What failed last. It is here also when it is no server's, as when a file
     /// was not saved: going to another server puts either away.
     failure: Option<Failure>,
+    /// Whether it is checking its providers, for the notice above a composer.
+    checks_providers: bool,
 }
 
 impl OnScreen {
@@ -19,6 +21,7 @@ impl OnScreen {
         Self {
             awaited: Awaited::none(),
             failure: None,
+            checks_providers: false,
         }
     }
 
@@ -63,6 +66,14 @@ impl OnScreen {
 
     pub(super) fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
+    }
+
+    pub(super) fn check_providers(&mut self, on: bool) {
+        self.checks_providers = on;
+    }
+
+    pub(super) fn checks_providers(&self) -> bool {
+        self.checks_providers
     }
 
     pub(super) fn awaited(&self) -> &Awaited {

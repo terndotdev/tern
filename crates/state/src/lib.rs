@@ -30,6 +30,7 @@ use on_screen::OnScreen;
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
+use tern_core::{Answer, Ticket};
 use tern_l10n::Locale;
 use tern_notifications::Ask;
 use tern_notifications::workflows::{News, Waiting};
@@ -37,6 +38,8 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::ShellStreamItem;
+use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
 /// What reaches the window and changes what it knows.
@@ -120,6 +123,29 @@ pub enum Input {
         server: ServerId,
         asks: Option<Vec<Ask>>,
     },
+    /// How far the setup of a provider instance of the server is.
+    ProviderSetup {
+        server: ServerId,
+        instance: String,
+        progress: Progress,
+    },
+    /// The user asks the server on screen to check a provider instance, on its
+    /// card.
+    CheckProvider {
+        instance: String,
+        input: RefreshProvidersInput,
+    },
+    /// It answered [`Request::CheckProvider`], or can no longer.
+    ProviderChecked {
+        server: ServerId,
+        instance: String,
+        answer: Answer<()>,
+    },
+    /// The user asks the server on screen to check a provider instance, or all of
+    /// them, above a composer.
+    CheckProviders(Option<String>),
+    /// The server on screen ended a check of its providers.
+    ProvidersChecked(Result<(), String>),
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
     ConnectForm(Step),
@@ -143,6 +169,7 @@ pub struct Out {
     /// how, by what is on screen before anything else follows from the input. For
     /// now: that moves here with the selection and the pages.
     pub news: Vec<(ServerKey, News)>,
+    pub requests: Vec<Request>,
     pub effects: Vec<Effect>,
     /// Where the user did what the server refused, by which the window chooses
     /// where to say so. Only [`Input::CommandAnswered`] can tell it.
@@ -159,6 +186,7 @@ impl Out {
     pub fn nothing() -> Self {
         Self {
             news: Vec::new(),
+            requests: Vec::new(),
             effects: Vec::new(),
             refused: None,
             changed: false,
@@ -184,6 +212,28 @@ impl Out {
 pub struct Open {
     /// The servers the window follows, each over a connection of its own.
     pub connected: Vec<ServerId>,
+}
+
+/// Something the state asks of a server.
+pub enum Request {
+    /// To check one provider instance, and to say so itself once that is done.
+    CheckProvider {
+        server: ServerId,
+        instance: String,
+        input: RefreshProvidersInput,
+        ticket: Ticket<()>,
+    },
+    /// To check one provider instance or all of them. Its end comes as
+    /// [`Input::ProvidersChecked`].
+    CheckProviders {
+        server: ServerId,
+        instance: Option<String>,
+    },
+    /// To send how far the setup of these provider instances is, and of no others.
+    FollowSetup {
+        server: ServerId,
+        instances: Vec<String>,
+    },
 }
 
 /// Something the window does once.
@@ -243,6 +293,23 @@ impl State {
     /// changes the state.
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
         self.window.pass(now);
+        let mut out = self.change(input, now);
+        self.compare(&mut out);
+        out
+    }
+
+    /// Asks for what the state calls for now and was not asked for yet.
+    fn compare(&mut self, out: &mut Out) {
+        if let Some(server) = self.servers.active_mut()
+            && let Some(instances) = server.follow_setup()
+        {
+            let server = server.id();
+            out.requests
+                .push(Request::FollowSetup { server, instances });
+        }
+    }
+
+    fn change(&mut self, input: Input, now: Instant) -> Out {
         match input {
             Input::Language(locale) => {
                 self.window.speak(locale);
@@ -324,6 +391,63 @@ impl State {
             }
             Input::WorkersAsk { server, asks } => {
                 return self.tell(server, |server| server.news_of_workers(asks));
+            }
+            Input::ProviderSetup {
+                server: id,
+                instance,
+                progress,
+            } => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.server_mut(id)
+                    && server.take_setup(instance.clone(), progress)
+                {
+                    out.requests.push(Request::CheckProviders {
+                        server: id,
+                        instance: Some(instance),
+                    });
+                }
+                return out;
+            }
+            Input::CheckProvider { instance, input } => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.servers.active_mut()
+                    && let Some(ticket) = server.check(instance.clone())
+                {
+                    out.requests.push(Request::CheckProvider {
+                        server: server.id(),
+                        instance,
+                        input,
+                        ticket,
+                    });
+                }
+                return out;
+            }
+            Input::ProviderChecked {
+                server,
+                instance,
+                answer,
+            } => {
+                let server = self.server_mut(server);
+                let result = server.and_then(|server| server.end_check(&instance, answer));
+                if let Some(Err(reason)) = result {
+                    self.on_screen.fail(Some(reason.into()));
+                }
+            }
+            Input::CheckProviders(instance) => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.servers.active() {
+                    self.on_screen.check_providers(true);
+                    let server = server.id();
+                    out.requests
+                        .push(Request::CheckProviders { server, instance });
+                }
+                return out;
+            }
+            Input::ProvidersChecked(result) => {
+                self.on_screen.check_providers(false);
+                if let Err(reason) = result {
+                    self.on_screen.fail(Some(reason.into()));
+                }
             }
             Input::Starred(change) => {
                 if let Some(server) = self.servers.active_mut() {
@@ -407,6 +531,12 @@ impl State {
             clock: self.window.clock().ends(working),
             news: news.min(),
         }
+    }
+
+    /// Whether the server on screen checks its providers for the notice above a
+    /// composer.
+    pub fn checks_providers(&self) -> bool {
+        self.on_screen.checks_providers()
     }
 
     /// The actions on threads that wait for the server on screen to answer.

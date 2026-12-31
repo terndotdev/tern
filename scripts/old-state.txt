@@ -53,7 +53,6 @@ Workspace.open_picker
 Workspace.focus_before_picker
 Workspace.thread_view
 Workspace.sidebar_hidden
-Workspace.providers_refreshing
 Workspace.thread_panel_open
 Workspace.thread_panel_hover
 Workspace.thread_resources
@@ -126,9 +125,6 @@ Server.terminals
 Server.scheduled
 Server.workflows
 Server.coordination
-Server.provider_setup
-Server.setup_watched
-Server.card_refreshing
 Server.limits_refresh
 Server.limits_timer
 Server.reset_at

@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_core::{Shell, Unique};
+use tern_core::{Answer, Asked, Shell, Ticket, Unique};
 use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
@@ -9,6 +10,7 @@ use tern_notifications::{Ask, Notifier};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::setup::{self, Progress, SetupState};
 use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
 
@@ -82,8 +84,24 @@ pub struct Server {
     /// Decides when the workers of its coordinators notify that the thread lists
     /// leave out.
     worker_notifier: WorkerNotifier,
+    /// How far the sign-in and the install of its provider instances are, by
+    /// instance id.
+    provider_setup: HashMap<String, SetupState>,
+    /// The provider instances it checks for a card, until it answers. A connection
+    /// that drops takes the answer along, which ends the check too.
+    checked: HashMap<String, Asked<()>>,
+    /// What was last asked of it for as long as it is followed. The backend asks
+    /// again by itself on the next connection.
+    followed: Followed,
     /// `Some` while [`Self::link`] is [`Link::Connected`].
     connected: Option<Connected>,
+}
+
+/// What the window follows on a server while it is on screen. It is worked out
+/// anew after each input and asked for where it differs.
+struct Followed {
+    /// The provider instances the server sets up itself.
+    setup: Vec<String>,
 }
 
 impl Server {
@@ -98,6 +116,9 @@ impl Server {
             notifier: Notifier::default(),
             workflow_notifier: WorkflowNotifier::default(),
             worker_notifier: WorkerNotifier::default(),
+            provider_setup: HashMap::new(),
+            checked: HashMap::new(),
+            followed: Followed { setup: Vec::new() },
             connected: None,
         }
     }
@@ -254,6 +275,60 @@ impl Server {
         if let Some(config) = &mut self.config {
             config.providers = providers;
         }
+    }
+
+    pub fn provider_setup(&self) -> &HashMap<String, SetupState> {
+        &self.provider_setup
+    }
+
+    /// The provider instances it checks for a card.
+    pub fn checked(&self) -> impl Iterator<Item = &String> {
+        self.checked.keys()
+    }
+
+    /// Whether a sign-in or an install of `instance` just succeeded. The server
+    /// does not check the provider again then, as upstream's Codex setup notes.
+    pub(super) fn take_setup(&mut self, instance: String, progress: Progress) -> bool {
+        self.provider_setup
+            .entry(instance)
+            .or_default()
+            .take(progress)
+    }
+
+    /// `None` while `instance` is being checked already.
+    pub(super) fn check(&mut self, instance: String) -> Option<Ticket<()>> {
+        if self.checked.contains_key(&instance) {
+            return None;
+        }
+        let (asked, ticket) = Asked::new();
+        self.checked.insert(instance, asked);
+        Some(ticket)
+    }
+
+    /// How the check of `instance` went, if `answer` is of the one that is under
+    /// way.
+    pub(super) fn end_check(
+        &mut self,
+        instance: &str,
+        answer: Answer<()>,
+    ) -> Option<Result<(), String>> {
+        let result = self.checked.get(instance)?.open(answer)?;
+        self.checked.remove(instance);
+        Some(result)
+    }
+
+    /// The provider instances whose setup to follow from now on, in place of those
+    /// before, if they are others.
+    pub(super) fn follow_setup(&mut self) -> Option<Vec<String>> {
+        let setup = self.config().map_or_else(Vec::new, |config| {
+            setup::set_up_by_server(&config.providers, &config.settings.provider_instances)
+        });
+        let Followed { setup: before } = &mut self.followed;
+        if *before == setup {
+            return None;
+        }
+        before.clone_from(&setup);
+        Some(setup)
     }
 
     pub(super) fn take_settings(&mut self, settings: ServerSettings) {

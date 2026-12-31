@@ -216,13 +216,6 @@ struct Server {
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
-    /// Its provider instances' sign-in and install, by instance id.
-    provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
-    /// The instances whose setup the backend follows.
-    setup_watched: Vec<String>,
-    /// The provider instances a card's refresh is checking, until the
-    /// server answers.
-    card_refreshing: std::collections::HashSet<String>,
     /// Refreshes of the server's usage limits.
     limits_refresh: usage_limits::LimitsRefresh,
     limits_timer: Option<Task<()>>,
@@ -245,9 +238,6 @@ impl Server {
             scheduled: ScheduledState::Loading,
             workflows: Default::default(),
             coordination: Default::default(),
-            provider_setup: Default::default(),
-            setup_watched: Vec::new(),
-            card_refreshing: Default::default(),
             limits_refresh: Default::default(),
             limits_timer: None,
             reset_at: None,
@@ -387,9 +377,6 @@ pub struct Workspace {
     thread_view: Entity<ThreadView>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    /// Whether the active server is checking its providers again, from the
-    /// composer's provider notice.
-    providers_refreshing: bool,
     /// Whether the thread panel is open, pinned beside the conversation or
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
@@ -752,7 +739,6 @@ impl Workspace {
             stashes: stash::ThreadStashes::default(),
             thread_view,
             sidebar_hidden: false,
-            providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: Hover::new(cx),
             thread_resources: Default::default(),
@@ -1220,7 +1206,6 @@ impl Workspace {
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
-        self.providers_refreshing = false;
         self.thread_view.update(cx, ThreadView::reset);
         self.side_view.update(cx, ThreadView::reset);
     }

@@ -12,6 +12,7 @@ use super::super::{Failure, Input, Out, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod news;
+mod providers;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";

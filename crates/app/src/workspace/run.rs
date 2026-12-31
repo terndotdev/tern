@@ -43,6 +43,10 @@ impl Runs {
         self.0.get_mut(&server.id())
     }
 
+    pub(super) fn backend(&self, server: ServerId) -> Option<&Backend> {
+        self.0.get(&server).map(|run| &run.backend)
+    }
+
     /// Drops the connections nothing needs any more.
     pub(super) fn keep(&mut self, open: Open) {
         let Open { connected } = open;

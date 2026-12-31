@@ -121,7 +121,7 @@ impl Workspace {
 
     /// Looks at what the workflow runs of the server at `from`, and the agents of
     /// their steps, need of the user since the last time.
-    pub(super) fn tell_of_workflows(&mut self, from: &ServerKey, cx: &mut App) {
+    pub(super) fn tell_of_workflows(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
         let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
@@ -139,7 +139,7 @@ impl Workspace {
 
     /// Does so for the agents of the steps alone, which the server's threads
     /// say, not its runs.
-    pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut App) {
+    pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
         let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
@@ -161,7 +161,7 @@ impl Workspace {
 
     /// Looks at what the workers of the server's coordinators at `from` ask of the
     /// user since the last time.
-    pub(super) fn tell_of_workers(&mut self, from: &ServerKey, cx: &mut App) {
+    pub(super) fn tell_of_workers(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
         let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
@@ -171,7 +171,7 @@ impl Workspace {
     }
 
     /// Takes in what only news can come of, so nothing is drawn again for it.
-    fn tell_only(&mut self, input: Input, cx: &mut App) {
+    fn tell_only(&mut self, input: Input, cx: &mut Context<Self>) {
         let After {
             effects,
             refused,

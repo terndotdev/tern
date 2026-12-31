@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::state::{Counts, Effect, Out, Shown};
+use crate::state::{self, Counts, Effect, Out, Request, Shown};
 
 #[cfg(test)]
 mod tests;
@@ -48,12 +48,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Changes the state by `input`, ends the connections it no longer needs and
-    /// tells what is new. That comes before all else, as whether it shows goes by
-    /// what is on screen until then.
-    pub(super) fn apply(&mut self, input: Input, cx: &mut App) -> After {
+    /// Changes the state by `input`, ends the connections it no longer needs, tells
+    /// what is new and asks what it calls for. The news comes before all else, as
+    /// whether it shows goes by what is on screen until then.
+    pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> After {
         let Out {
             news,
+            requests,
             effects,
             refused,
             changed,
@@ -63,11 +64,63 @@ impl Workspace {
         for (server, news) in news {
             self.tell_news(&server, &news, cx);
         }
+        for request in requests {
+            self.ask(request, cx);
+        }
         After {
             effects,
             refused,
             changed,
             moved,
+        }
+    }
+
+    fn ask(&self, request: Request, cx: &mut Context<Self>) {
+        match request {
+            Request::CheckProvider {
+                server,
+                instance,
+                input,
+                ticket,
+            } => {
+                let Some(backend) = self.runs.backend(server) else {
+                    return;
+                };
+                let answer = backend.refresh_provider(input);
+                // A connection that ends first drops the answer: the check is over
+                // all the same.
+                let answer = async move { answer.await.unwrap_or(Ok(())) };
+                let job = ticket.read(answer, move |answer| Input::ProviderChecked {
+                    server,
+                    instance,
+                    answer,
+                });
+                let door = self.door.clone();
+                cx.spawn(async move |this, cx| {
+                    let Some(input) = job.0.await else {
+                        return;
+                    };
+                    door.enter(&this, cx, |this, cx| {
+                        this.take(input, cx);
+                        let shown = this.servers().active().map(state::Server::id);
+                        if shown == Some(server) {
+                            this.show_providers(cx);
+                        }
+                    })
+                    .await;
+                })
+                .detach();
+            }
+            Request::CheckProviders { server, instance } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.refresh_providers(instance);
+                }
+            }
+            Request::FollowSetup { server, instances } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.watch_provider_setup(instances);
+                }
+            }
         }
     }
 
