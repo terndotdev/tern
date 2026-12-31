@@ -44,6 +44,7 @@ pub(in crate::own::resources) async fn read() -> Readings {
     let mut command = tokio::process::Command::new("/usr/sbin/sysctl");
     command
         .args(["-n", "kern.memorystatus_vm_pressure_level"])
+        .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let memory_level = tokio::time::timeout(Duration::from_secs(1), command.output())
         .await

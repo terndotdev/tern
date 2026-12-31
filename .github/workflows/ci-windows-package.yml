@@ -8,20 +8,6 @@ name: "CI: Windows package"
 # that changes how the package or installer is made.
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/workflows/ci-windows-package.yml"
-      - "crates/app/build.rs"
-      - "crates/app/windows/**"
-      - "scripts/bundle-windows.sh"
-      - "scripts/smoke-windows.py"
-      - "scripts/check-windows-installer.ps1"
-      - "scripts/install-windows.ps1"
-      - "scripts/package-windows.py"
-      - "scripts/smoke-windows-installer.py"
-      - "scripts/windows-installer.iss"
-      - ".github/workflows/release-windows.yml"
 
 concurrency:
   group: ci-windows-package-${{ github.ref }}

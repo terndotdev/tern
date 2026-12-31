@@ -268,10 +268,15 @@ impl FrameLayout {
     }
 
     /// A `width` by `height` screen in the body `profile` draws around it,
-    /// with its buttons. The unit is the screen's.
+    /// with its buttons. The unit is the screen's. The picture of an emulator
+    /// that lies on its side comes wider than tall, so its body lies so too,
+    /// with the buttons of its right side on top.
     pub fn profile(profile: &ShapeProfile, width: f32, height: f32) -> Self {
+        if width > height {
+            return Self::profile(profile, height, width).turned(-90);
+        }
         let unit = ShapeProfile::unit(width, height);
-        let edge = (profile.bezel + PROFILE_BEVEL) * unit;
+        let edge = profile.bezel * unit;
         let body = Rect::new(0., 0., width + 2. * edge, height + 2. * edge);
         let screen = Rect::new(edge, edge, width, height);
         let (center_x, center_y) = (body.width / 2., body.height / 2.);
@@ -368,18 +373,20 @@ impl FrameLayout {
     }
 }
 
-/// The screen's height in a [`ShapeProfile`]'s unit, upstream's
+/// The screen's long side in a [`ShapeProfile`]'s unit, upstream's
 /// `SCREEN_HEIGHT`.
 const PROFILE_SCREEN_HEIGHT: f32 = 2.2;
-/// How far the body's rounded edge reaches past its face.
-const PROFILE_BEVEL: f32 = 0.012;
-/// How thick a button is, and how far it stands out past the body's
-/// bevel.
-const PROFILE_BUTTON: f32 = 0.026;
-const PROFILE_BUTTON_REACH: f32 = 0.016;
-/// How far the glass face stops short of the body's edge, its bevel
-/// included.
-pub const PROFILE_FACE_INSET: f32 = 0.019;
+/// How wide the rim along the body's edge is.
+const PROFILE_RIM: f32 = 0.008;
+/// How thick a button is, and how far it stands out past the body, which
+/// covers the rest of it.
+const PROFILE_BUTTON: f32 = 0.024;
+const PROFILE_BUTTON_REACH: f32 = 0.012;
+
+/// How round an Android screen is, as a part of its shorter side: the 14% by
+/// which upstream cuts the black that an emulator sends in its round corners
+/// (`resolveDeviceMiniPlayerCornerRadius`).
+pub const ANDROID_ROUNDNESS: f32 = 0.14;
 
 /// The edge a profile's button is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,34 +405,39 @@ pub struct ProfileButton {
     pub length: f32,
 }
 
-/// The body upstream draws around a screen whose device it has no model
-/// of, seen from the front. Its sizes are in a unit where the screen's long
+/// The body tern draws around a screen when it has no picture of the device's
+/// own, seen from the front. Its lengths are in a unit where the screen's long
 /// side is 2.2.
 ///
-/// Ported from `upstream/packages/client-runtime/src/device/shapeProfile.ts`.
+/// The kinds, their buttons and the unit are upstream's
+/// (`upstream/packages/client-runtime/src/device/shapeProfile.ts`). Its bezel
+/// is as wide as the ones Xcode has, and its corners are as round as today's
+/// devices, so a screen hardly moves when its own frame comes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShapeProfile {
+    /// How far the body reaches past the screen on each side.
     pub bezel: f32,
-    pub body_radius: f32,
-    pub screen_radius: f32,
+    /// How round the screen's corners are, as a part of its shorter side.
+    pub roundness: f32,
     pub buttons: &'static [ProfileButton],
 }
 
 impl ShapeProfile {
-    /// The radius of the body's outer corners, its bevel included.
-    pub fn outer_radius(&self) -> f32 {
-        self.body_radius + PROFILE_BEVEL
-    }
-
-    /// The radius of the glass face's corners.
-    pub fn face_radius(&self) -> f32 {
-        self.body_radius - 0.01
-    }
-
     /// How many of the screen's units one of the profile's is, for a screen
     /// `width` by `height`: the profile measures against its long side.
     pub fn unit(width: f32, height: f32) -> f32 {
         width.max(height) / PROFILE_SCREEN_HEIGHT
+    }
+
+    /// The radius of the corners of a `width` by `height` screen, in its unit.
+    pub fn screen_radius(&self, width: f32, height: f32) -> f32 {
+        self.roundness * width.min(height)
+    }
+
+    /// How wide the rim along the body's edge is for a `width` by `height`
+    /// screen, in its unit.
+    pub fn rim(width: f32, height: f32) -> f32 {
+        PROFILE_RIM * Self::unit(width, height)
     }
 }
 
@@ -438,9 +450,8 @@ const fn profile_button(edge: ProfileEdge, offset: f32, length: f32) -> ProfileB
 }
 
 pub const IOS_PHONE_SHAPE: ShapeProfile = ShapeProfile {
-    bezel: 0.055,
-    body_radius: 0.15,
-    screen_radius: 0.105,
+    bezel: 0.045,
+    roundness: 0.14,
     buttons: &[
         profile_button(ProfileEdge::Right, 0.35, 0.3),
         profile_button(ProfileEdge::Left, 0.48, 0.18),
@@ -449,9 +460,8 @@ pub const IOS_PHONE_SHAPE: ShapeProfile = ShapeProfile {
 };
 
 pub const IOS_TABLET_SHAPE: ShapeProfile = ShapeProfile {
-    bezel: 0.065,
-    body_radius: 0.105,
-    screen_radius: 0.045,
+    bezel: 0.08,
+    roundness: 0.035,
     buttons: &[
         profile_button(ProfileEdge::Top, 0.5, 0.15),
         profile_button(ProfileEdge::Right, 0.78, 0.13),
@@ -460,9 +470,8 @@ pub const IOS_TABLET_SHAPE: ShapeProfile = ShapeProfile {
 };
 
 pub const ANDROID_PHONE_SHAPE: ShapeProfile = ShapeProfile {
-    bezel: 0.035,
-    body_radius: 0.115,
-    screen_radius: 0.08,
+    bezel: 0.045,
+    roundness: ANDROID_ROUNDNESS,
     buttons: &[
         profile_button(ProfileEdge::Right, 0.2, 0.24),
         profile_button(ProfileEdge::Right, 0.65, 0.32),
@@ -654,6 +663,34 @@ mod tests {
         let upside_down = layout.turned(180);
         assert_eq!(upside_down.screen, Rect::new(22., 14., 466., 678.));
         assert_eq!(layout.turned(90).turned(90), upside_down);
+    }
+
+    // The buttons of an emulator on its side were drawn away from its body.
+    #[test]
+    fn a_profiles_buttons_stay_on_its_body_as_an_emulator_turns() {
+        let phone = (&ANDROID_PHONE_SHAPE, 1080., 2400.);
+        let tablet = (&IOS_TABLET_SHAPE, 1600., 2560.);
+        for (profile, short, long) in [phone, tablet] {
+            for (width, height) in [(short, long), (long, short)] {
+                let layout = FrameLayout::profile(profile, width, height);
+                let screen = (layout.screen.width, layout.screen.height);
+                assert_eq!(screen, (width, height));
+                let body = layout.body;
+                for button in layout.buttons.iter().flatten() {
+                    // It lies over one edge, within that edge's length.
+                    let over = |edge: f32, from: f32, to: f32| from < edge && edge < to;
+                    let (right, bottom) = (button.right(), button.bottom());
+                    let side = over(body.x, button.x, right) || over(body.right(), button.x, right);
+                    let side = side && button.y > body.y && bottom < body.bottom();
+                    let top = over(body.y, button.y, bottom);
+                    let top = top && button.x > body.x && right < body.right();
+                    assert!(side || top, "{button:?} is off {body:?}");
+                }
+            }
+        }
+        // On its side, the right side is on top.
+        let turned = FrameLayout::profile(&ANDROID_PHONE_SHAPE, 2400., 1080.);
+        assert!(turned.buttons.iter().flatten().all(|button| button.y == 0.));
     }
 
     #[test]

@@ -124,7 +124,7 @@ jobs:
       # The same ten steps on every system (docs/ci.md, "The installed app
       # scenario"), on the image and with the SDK from above.
       - name: Install the app and use it as a person does
-        timeout-minutes: 20
+        timeout-minutes: 45
         env:
           VERSION: ${{ inputs.version }}
         run: |

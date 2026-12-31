@@ -103,6 +103,15 @@ jobs:
             --package "$RUNNER_TEMP/windows-installer/tern-windows-x86_64.exe" \
             --older "$RUNNER_TEMP/baseline/tern-windows-x86_64.exe" \
             --sdk "$RUNNER_TEMP/claude-agent-sdk" --logs "$RUNNER_TEMP/installed-app-logs"
+      - name: TEMPORARY, break each step
+        timeout-minutes: 40
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/installed-app/breaks.mjs --version "$VERSION" \
+            --package "$RUNNER_TEMP/windows-installer/tern-windows-x86_64.exe" \
+            --older "$RUNNER_TEMP/baseline/tern-windows-x86_64.exe" \
+            --sdk "$RUNNER_TEMP/claude-agent-sdk" --logs "$RUNNER_TEMP/break-logs"
       - name: Keep the logs of the installed app
         if: failure()
         uses: actions/upload-artifact@v7

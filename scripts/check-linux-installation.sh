@@ -120,3 +120,9 @@ as_test_user env LANG=C.UTF-8 timeout 1200s xvfb-run -a -s "-screen 0 1600x1000x
 	sh -c 'openbox & exec "$0" "$@"' /check/node /check/scripts/smoke-installed-app.mjs \
 	--disposable-computer --package "$package" --older "$older" --version "$version" \
 	--sdk /check/claude-agent-sdk --logs /logs
+if ! grep -q 'VERSION_ID="26' /etc/os-release; then
+	as_test_user env LANG=C.UTF-8 timeout 1500s xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- \
+		sh -c 'openbox & exec "$0" "$@"' /check/node /check/scripts/installed-app/breaks.mjs \
+		--package "$package" --older "$older" --version "$version" \
+		--sdk /check/claude-agent-sdk --logs /logs
+fi

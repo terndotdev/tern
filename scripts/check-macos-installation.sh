@@ -34,3 +34,5 @@ codesign --force --options runtime --entitlements "$root/scripts/tern.entitlemen
 
 node "$root/scripts/smoke-installed-app.mjs" --disposable-computer \
 	--package "$image" --older "$work/older.dmg" --version "$version" --sdk "$sdk" --logs "$logs"
+node "$root/scripts/installed-app/breaks.mjs" \
+	--package "$image" --older "$work/older.dmg" --version "$version" --sdk "$sdk" --logs "$logs"

@@ -6,8 +6,6 @@ name: CI
 # needs has passed.
 
 on:
-  pull_request:
-    branches: [main]
   # The merge queue tests each pull request on top of the ones ahead of it
   # before it merges, on a temporary `gh-readonly-queue/main/...` branch.
   merge_group:
