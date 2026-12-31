@@ -380,6 +380,7 @@ mod tests {
     use gpui_kit::{SvgRenderer, SvgTextFont};
     use tern_conversation::mermaid::{Palette, render};
     use tern_ui::code_block::is_closed;
+    use usvg::fontdb::Database;
 
     use super::{View, shown};
 
@@ -434,6 +435,14 @@ mod tests {
             weight: "normal",
             style: "normal",
         };
+        // Without any of the fonts, as on CI's Linux, another one draws Korean
+        // as it can, or as boxes for missing letters, which nothing is sized for.
+        let mut installed = Database::new();
+        installed.load_system_fonts();
+        let has_korean = family.split(", ").any(|name| {
+            let mut names = installed.faces().flat_map(|face| &face.families);
+            names.any(|(installed, _)| installed == name)
+        });
         let mut seen = 0;
         for tag in svg.split("<rect") {
             if attribute(tag, "class") != Some("edge-label-bg") {
@@ -449,7 +458,9 @@ mod tests {
             let Ok(drawn) = renderer.measure_text_width(label, &font) else {
                 panic!("{label} is measured");
             };
-            assert!(drawn > 0. && drawn < gap, "{label}: {drawn} in {gap}");
+            if has_korean || label.is_ascii() {
+                assert!(drawn > 0. && drawn < gap, "{label}: {drawn} in {gap}");
+            }
             seen += 1;
         }
         assert_eq!(seen, labels.len());
