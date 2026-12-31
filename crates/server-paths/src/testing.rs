@@ -1,4 +1,4 @@
-//! Paths of the OS a test runs on, and files that others may use.
+//! Paths of the OS a test runs on, links, and files that others may use.
 
 use std::io;
 use std::path::Path;
@@ -11,6 +11,22 @@ pub fn local(path: &str) -> String {
     } else {
         path.to_owned()
     }
+}
+
+/// Makes `link` lead to a file or folder at `target`, and never a second name of a file. Windows
+/// lets anyone link a folder, and a file only in Developer Mode or as an administrator, which CI's
+/// runners are. Without that right it fails and says so, and the test with it.
+pub fn link(target: &Path, link: &Path) -> io::Result<()> {
+    crate::links::make_lasting(target, link).map_err(|error| {
+        if crate::links::needs_developer_mode(&error) {
+            io::Error::new(
+                error.kind(),
+                "Windows lets this account link no file. Turn on Developer Mode in Windows Settings, or run the test as an administrator.",
+            )
+        } else {
+            error
+        }
+    })
 }
 
 /// Lets every user of the computer read a file or folder, and change it too when `change` says so.
