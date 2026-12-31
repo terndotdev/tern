@@ -144,6 +144,11 @@ impl DockerPanel {
         }
     }
 
+    /// The folders it was last told.
+    pub fn folders(&self) -> &[String] {
+        &self.folders
+    }
+
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Status(CliStatus::Looking) => self.looking = true,

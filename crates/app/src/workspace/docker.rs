@@ -8,6 +8,9 @@ use super::*;
 use crate::state::Slot;
 use tern_docker_view::docker_panel::DockerPanel;
 
+#[cfg(test)]
+mod tests;
+
 impl Workspace {
     /// Shows the Docker tab, or hides it when it shows. A server on another
     /// machine has its own containers, which the local CLI cannot see.
@@ -28,9 +31,18 @@ impl Workspace {
     /// Puts the Docker tab in the panel at `slot`, of a thread on a server on this Mac.
     pub(super) fn place_docker(&mut self, slot: Slot, cx: &mut Context<Self>) {
         if self.docker.is_none() {
-            self.docker = Some(cx.new(DockerPanel::new));
+            self.docker = Some(cx.new(Self::new_docker_panel));
         }
         self.open_tab(slot, PanelTab::Tool(ToolTab::Docker), cx);
+    }
+
+    /// What draws the containers of this computer's engine. In a test it is a fake one, so
+    /// that none comes to the engine of whoever runs it.
+    fn new_docker_panel(cx: &mut Context<DockerPanel>) -> DockerPanel {
+        #[cfg(not(test))]
+        return DockerPanel::new(cx);
+        #[cfg(test)]
+        DockerPanel::on(None, tern_docker::testing::runtime(), cx)
     }
 
     /// Tells the Docker tab, if a thread's panel has it, the folders of the
