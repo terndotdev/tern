@@ -52,6 +52,8 @@ pub struct PtyHandle {
     master: Master,
     #[cfg(windows)]
     killer: windows::Killer,
+    #[cfg(windows)]
+    started: std::time::Instant,
     write_tx: std::sync::mpsc::Sender<WriteRequest>,
     exited: watch::Receiver<bool>,
     closed: watch::Sender<bool>,
@@ -138,6 +140,8 @@ impl PtyHandle {
                 master,
                 #[cfg(windows)]
                 killer,
+                #[cfg(windows)]
+                started: std::time::Instant::now(),
                 write_tx,
                 exited: exit_rx,
                 closed: closed_tx,

@@ -62,6 +62,19 @@ pub(super) fn close(master: &Master) {
         .spawn(move || drop(console));
 }
 
+/// How long after its start a shell may still be starting, and what it starts with it.
+///
+/// Windows tells a program that is just starting nothing of a console that closes, and it goes on
+/// without one for good. So does what a shell starts then: Git's `bash.exe` starts the real one.
+/// A terminal this young has no work in it to lose, so all of it ends before its console closes.
+/// In an older one, an editor opened from the shell must stay.
+///
+/// Shells missed the close up to a tenth of a second after their start, and none at three tenths,
+/// when this was measured on Windows 11 with many starting at once. Two seconds leaves room for a
+/// slower computer, and is less than a person takes to open an editor from a new terminal. Where a
+/// shell takes even longer to start, one closed meanwhile may still be left running.
+const STARTING: Duration = Duration::from_secs(2);
+
 impl PtyHandle {
     /// Closes the console and waits for the shell to end, then makes it.
     pub fn end(
@@ -71,8 +84,18 @@ impl PtyHandle {
     ) -> impl Future<Output = ()> + Send + use<> {
         let (pid, mut exited) = (self.pid, self.exited_receiver());
         let (master, killer) = (self.master.clone(), self.killer.clone());
+        let is_starting = self.started.elapsed() < STARTING;
         let (thread_id, terminal_id) = (thread_id.to_owned(), terminal_id.to_owned());
         async move {
+            if is_starting {
+                // The shell may have ended already. `killer` holds it open until the end of this,
+                // so no other program has its ID, and what it started is told by when it did.
+                let ended =
+                    tokio::task::spawn_blocking(move || tern_server_process::end_running(pid));
+                if let Err(error) = ended.await.map_err(std::io::Error::other).flatten() {
+                    tracing::warn!(thread_id, terminal_id, pid, %error, "could not end a shell as it started");
+                }
+            }
             close(&master);
             // An error means the thread that waits for the shell is gone.
             let ended = tokio::time::timeout(CLOSE_GRACE, exited.wait_for(|exited| *exited));

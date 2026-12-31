@@ -13,6 +13,7 @@ use super::streams::should_forward_stream_event;
 use super::*;
 
 mod attach;
+mod close;
 mod history;
 mod paste;
 #[cfg(windows)]

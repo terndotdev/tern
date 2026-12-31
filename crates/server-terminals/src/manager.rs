@@ -63,6 +63,8 @@ pub struct TerminalManager {
     app_version: String,
     sessions: Mutex<HashMap<SessionKey, SessionState>>,
     closed_keys: Mutex<HashSet<SessionKey>>,
+    /// The terminals being ended after their session is gone.
+    endings: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     viewers: Mutex<HashMap<String, Viewers>>,
     thread_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     subscribers: Mutex<HashMap<u64, mpsc::UnboundedSender<TerminalEvent>>>,
@@ -152,6 +154,7 @@ impl TerminalManager {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             sessions: Mutex::default(),
             closed_keys: Mutex::default(),
+            endings: Mutex::default(),
             viewers: Mutex::default(),
             thread_locks: Mutex::default(),
             subscribers: Mutex::default(),
