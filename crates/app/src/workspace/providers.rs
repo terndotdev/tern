@@ -4,9 +4,8 @@
 use super::*;
 use tern_backend::SetupCall;
 use tern_protocol::provider_setup::{AuthState, InstallState};
-use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
-use tern_providers::provider_settings::{self, Service};
+use tern_providers::setup::set_up_by_server;
 use tern_providers::shell::Shell;
 use tern_providers_view::host::{
     AccountRequest, AccountServer, Host, ProvidersShown, ProvidersState,
@@ -153,27 +152,6 @@ impl Workspace {
         })
         .detach();
     }
-}
-
-/// The instances of the three services, each account of them, that the
-/// server signs in or installs itself, whose setup tern follows.
-fn set_up_by_server(
-    providers: &[ServerProvider],
-    saved: &serde_json::Map<String, serde_json::Value>,
-) -> Vec<String> {
-    Service::ALL
-        .into_iter()
-        .flat_map(|service| tern_providers::accounts::instances(service, providers, saved))
-        .filter(|instance| {
-            provider_settings::provider(providers, &instance.id).is_some_and(|provider| {
-                provider
-                    .setup
-                    .as_ref()
-                    .is_some_and(|setup| setup.can_authenticate || setup.can_install)
-            })
-        })
-        .map(|instance| instance.id)
-        .collect()
 }
 
 /// Puts the workspace's functions where the providers views reach them.

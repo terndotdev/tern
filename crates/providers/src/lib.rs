@@ -32,6 +32,7 @@ pub mod model_options;
 pub mod model_picker;
 pub mod models;
 pub mod provider_settings;
+pub mod setup;
 pub mod shell;
 #[cfg(feature = "testing")]
 pub mod testing;
