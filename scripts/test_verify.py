@@ -260,6 +260,7 @@ class Verify(unittest.TestCase):
 
     def run_command(self, command, env=None, capture=False):
         self.commands.append(command)
+        self.env = env
         return self.failing not in command, ""
 
     def results(self, report):
@@ -274,6 +275,11 @@ class Verify(unittest.TestCase):
         self.assertEqual(rustfmt[-1], "crates/protocol/src/a.rs")
         self.assertEqual(clippy[1:4], ["clippy", "-p", "tern-protocol"])
         self.assertEqual(tests[1:5], ["nextest", "run", "-p", "tern-protocol"])
+
+    def test_a_server_in_a_test_looks_for_no_program_of_the_person_who_runs_it(self):
+        self.write("crates/protocol/src/a.rs", "pub fn a() -> u8 {\n    2\n}\n")
+        verify.verify("main")
+        self.assertEqual(self.env["TERN_INSTALLED_PATH"], "off")
 
     def test_a_public_change_checks_the_crates_that_use_it(self):
         self.write("crates/protocol/src/a.rs", "pub fn a() -> u16 {\n    1\n}\n")

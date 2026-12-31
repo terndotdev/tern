@@ -415,7 +415,10 @@ def test(changed, nextest):
         command = [cargo(), "test", *packages(changed), "--locked", "--no-fail-fast"]
     home = tempfile.mkdtemp(prefix="tern-verify-")
     try:
-        return build(command, env=test_environment(home))
+        # Benchmarks share test_environment, and time a server that looks for programs as a
+        # person's does. A test must not find that person's CLIs through the login shell or the
+        # registry.
+        return build(command, env={**test_environment(home), "TERN_INSTALLED_PATH": "off"})
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
