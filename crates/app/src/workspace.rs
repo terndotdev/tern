@@ -24,7 +24,7 @@ use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
-use tern_core::{Endpoint, Shell, command, is_settled};
+use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::present::DismissToasts;
@@ -56,7 +56,7 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Failure, Input, Link, ProjectMoved, ServerId, State};
+use crate::state::{self, Ask, Failure, Input, Link, PlaceId, ProjectMoved, ServerId, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -254,6 +254,9 @@ pub struct Workspace {
     state: State,
     /// What the views were last given of it.
     shown: crate::state::Shown,
+    /// Where the window was as it was drawn last, which is what the user sees and asks
+    /// something of.
+    place: PlaceId,
     /// When the state looks again, and the task that waits for it.
     wake: Option<(std::time::Instant, Task<()>)>,
     /// What the window needs GPUI for, which takes over the views below.
@@ -648,6 +651,7 @@ impl Workspace {
         );
         let mut this = Self {
             shown: state.shown(),
+            place: state.place(),
             state,
             wake: None,
             stage: Stage {
@@ -1640,6 +1644,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(no_node) = self.node_lock.clone() {
             return self.render_locked(&no_node, window, cx);
+        }
+        let place = self.state.place();
+        if place != self.place {
+            // Only once it is drawn: what loses the focus as the frame is worked out
+            // still speaks of the one before.
+            cx.defer_in(window, move |this, _, _| this.place = place);
         }
         self.leave_hidden_sidebar(window, cx);
         let show_workspace = !self.covers_thread();
