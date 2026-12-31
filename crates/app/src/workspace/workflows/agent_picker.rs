@@ -39,7 +39,7 @@ impl Workspace {
     /// other agent, when its button only names the one it has. `None` while the page is
     /// not open.
     fn step_agent_state(&self, cx: &App) -> Option<ModelPickerState> {
-        self.workflows_page()?;
+        self.state.workflows_page()?;
         let workflows = &self.active_run()?.old.workflows;
         let editing = workflows.open_run().and_then(|open| open.agent_edit());
         let is_planned = editing.is_some_and(|editing| editing.pick() == Some(&Pick::Planned));

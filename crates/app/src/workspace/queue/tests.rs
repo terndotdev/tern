@@ -98,7 +98,7 @@ fn clock_in_scratch(cx: &mut TestAppContext) {
             this.toggle_workflows(window, cx);
         });
     });
-    let page = workspace.read_with(cx, |this, _| this.workflows.clone().unwrap());
+    let page = workspace.read_with(cx, |this, _| this.stage.pages.workflows().unwrap().clone());
     pass(FIRST_LOOKS, cx);
     let (window, page) = (draws(&workspace, cx), draws(&page, cx));
     pass(29 - FIRST_LOOKS, cx);
@@ -136,7 +136,7 @@ fn between_in_scratch(cx: &mut TestAppContext) {
     for _ in 0..6 {
         cx.executor().advance_clock(SECOND * 2 / 5);
         cx.run_until_parked();
-        workspace.update(cx, |this, cx| this.take(Input::WentElsewhere, cx));
+        workspace.update(cx, |this, cx| this.take(Input::Notice(None), cx));
         cx.run_until_parked();
     }
     assert_eq!(window.get(), 6 + 2);

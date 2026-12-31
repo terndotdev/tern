@@ -7,7 +7,7 @@ use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
-use crate::state::{ClaudeSetupChange, Input, TabChange, TerminalAct, TerminalChange};
+use crate::state::{ClaudeSetupChange, Input, PageChange, TabChange, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -148,7 +148,7 @@ fn leave_tabs(
 
                     // As it was, for the next.
                     this.close_settings(window, cx);
-                    this.leave_page();
+                    this.leave_page(cx);
                     this.select(Some(id("a")), cx);
                     while let Some(tab) = this.panel().tabs().tabs().first().cloned() {
                         this.close_panel_tab(&tab, cx);
@@ -225,7 +225,7 @@ fn alone_in_scratch(cx: &mut TestAppContext) {
         }),
         ("beside a page that opened the panel", |this, window, cx| {
             this.open_page(Page::Issues, window, cx);
-            this.listing_panel_open = true;
+            this.change_pages(PageChange::ListingPanel(true), cx);
         }),
     ];
     cx.update(|window, cx| {

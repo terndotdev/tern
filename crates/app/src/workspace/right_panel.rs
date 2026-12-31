@@ -95,7 +95,7 @@ impl Workspace {
     pub(super) fn press_close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.propagate();
         if self.panel().tabs().active().is_none()
-            || (self.listing.is_some() && !self.listing_panel_shown())
+            || (self.state.listing().is_some() && !self.listing_panel_shown())
         {
             return;
         }
@@ -452,18 +452,18 @@ impl Workspace {
     /// open it comes back to pick what to open, with the keys on its list. The
     /// workflows have there what is to be known of the open one.
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &self.workflows {
+        if let Some(page) = self.open_workflows_page() {
             return page.update(cx, WorkflowsPage::toggle_inspector);
         }
-        if let Some(listing) = &self.listing {
+        if self.state.listing().is_some() {
             if !self.panel().tabs().is_empty() {
-                self.listing_panel_open = !self.listing_panel_shown();
-                if self.listing_panel_open && self.panel().tabs().is_collapsed() {
+                let open = !self.listing_panel_shown();
+                self.change_pages(PageChange::ListingPanel(open), cx);
+                if open && self.panel().tabs().is_collapsed() {
                     self.change_tabs(self.panel().slot(), TabChange::Toggle, cx);
-                } else if !self.listing_panel_open {
+                } else if !open && let Some(listing) = self.stage.pages.listing() {
                     listing.focus(window, cx);
                 }
-                cx.notify();
             }
             return;
         }
@@ -619,7 +619,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let header = (!in_title_bar).then(|| {
-            let buttons = match self.listing {
+            let buttons = match self.state.listing() {
                 Some(_) => Empty.into_any_element(),
                 None => self.layout_buttons(DockSurface::Tools, cx),
             };

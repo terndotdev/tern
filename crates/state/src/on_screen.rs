@@ -16,6 +16,7 @@ use super::files::FilesAsked;
 use super::git::{NewThread, Running, Stashes};
 use super::on_link::OnLink;
 use super::openings::Openings;
+use super::pages::OfServer;
 use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
 use super::side_chats::SideChatsBeside;
@@ -43,6 +44,8 @@ pub(super) struct OnScreen {
     devices: Vec<DeviceKey>,
     /// `Some` while a panel has the Docker tab.
     docker: Option<DockerId>,
+    /// The page that has the conversation's place, if that is of the server.
+    page: Option<OfServer>,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -65,6 +68,7 @@ impl OnScreen {
             files: FilesAsked::none(),
             devices: Vec::new(),
             docker: None,
+            page: None,
             on_link: None,
         }
     }
@@ -212,6 +216,14 @@ impl OnScreen {
 
     pub(super) fn docker_mut(&mut self) -> &mut Option<DockerId> {
         &mut self.docker
+    }
+
+    pub(super) fn page(&self) -> Option<&OfServer> {
+        self.page.as_ref()
+    }
+
+    pub(super) fn page_mut(&mut self) -> &mut Option<OfServer> {
+        &mut self.page
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

@@ -10,7 +10,8 @@ use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 
 use super::super::{
-    AccountPrefs, Effect, Failure, Input, Launch, LimitsChange, Out, Request, State,
+    AccountPrefs, Effect, Failure, Input, Launch, Layer, LimitsChange, ListingKind, Out,
+    PageChange, Request, State,
 };
 use super::{Link, ProjectMoved, Server, ServerId};
 
@@ -33,6 +34,7 @@ mod models;
 mod news;
 mod open_files;
 mod openings;
+mod pages;
 mod panels;
 mod providers;
 mod selection;
@@ -126,6 +128,12 @@ impl Window {
     fn server(&self, origin: &str) -> &Server {
         self.state.servers().get(&key(origin)).unwrap()
     }
+}
+
+/// The user opens a page over the thread, which leads to nothing else.
+fn another_page() -> Input {
+    let pulls = Layer::Listing(ListingKind::Pulls);
+    Input::Pages(PageChange::Open(pulls))
 }
 
 /// Goes to a new thread in `project`, for which nothing is chosen.

@@ -7,6 +7,7 @@ mod chrome;
 mod conversations;
 mod devices;
 mod modals;
+mod pages;
 mod panels;
 mod pickers;
 mod terminals;
@@ -15,6 +16,7 @@ pub(super) use chrome::Chrome;
 pub(super) use conversations::{Asker, Conversations};
 pub(super) use devices::{Devices, ShownDevice};
 pub(super) use modals::Modals;
+pub(super) use pages::{Before, PageView, Pages};
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
 pub(super) use terminals::Terminals;
@@ -22,6 +24,7 @@ pub(super) use terminals::Terminals;
 pub(super) struct Stage {
     pub(super) chrome: Chrome,
     pub(super) conversations: Conversations,
+    pub(super) pages: Pages,
     pub(super) pickers: Pickers,
     pub(super) panels: Panels,
     pub(super) devices: Devices,

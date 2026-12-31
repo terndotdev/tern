@@ -4,17 +4,17 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::performance::Pressure;
 use tern_protocol::thread_resources::{Sample, Usage};
 
-use super::super::super::{PanelAround, Said, Watch, WatchId};
+use super::super::super::{Said, Watch, WatchId};
 use super::*;
 
 fn id(id: &str) -> ThreadId {
     ThreadId(id.into())
 }
 
-fn around(covered: bool, shows_resources: bool) -> Input {
-    Input::PanelAround(PanelAround {
-        covered,
-        shows_resources,
+fn settings(open: bool) -> Input {
+    Input::Pages(match open {
+        true => PageChange::Open(Layer::Settings),
+        false => PageChange::Close(Layer::Settings),
     })
 }
 
@@ -49,7 +49,7 @@ fn window() -> (Window, ServerId) {
     window.config(server, config());
     window.take(Input::Select(Some(id("a"))));
     window.take(Input::ThreadPanel { open: true });
-    window.take(around(false, true));
+    window.take(Input::ShowsResources(true));
     (window, server)
 }
 
@@ -159,8 +159,11 @@ fn a_thread_that_the_window_passes_through_is_not_asked_about() {
 fn what_a_thread_uses_is_streamed_while_the_panel_shows_it() {
     type Change = fn() -> Input;
     let hides: [(Change, Change); 4] = [
-        (|| around(true, true), || around(false, true)),
-        (|| around(false, false), || around(false, true)),
+        (|| settings(true), || settings(false)),
+        (
+            || Input::ShowsResources(false),
+            || Input::ShowsResources(true),
+        ),
         (
             || Input::ThreadPanel { open: false },
             || Input::ThreadPanel { open: true },

@@ -2,7 +2,7 @@
 
 use gpui_kit::{Context, TestAppContext, Window};
 
-use crate::workspace::listings::ListingKind;
+use crate::state::ListingKind;
 use crate::workspace::test_support::{self, open_window};
 use crate::workspace::{ThreadId, Workspace};
 

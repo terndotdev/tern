@@ -222,7 +222,7 @@ impl Workspace {
                 old.coordination.status(&status);
                 self.sidebar_epoch += 1;
                 if active {
-                    if link_changed && let Some(listing) = &self.listing {
+                    if link_changed && let Some(listing) = self.stage.pages.listing() {
                         listing.refresh(cx);
                     }
                     self.draw_workflows(cx);
@@ -481,13 +481,13 @@ impl Workspace {
         if active {
             if changed && of_projects {
                 self.read_workflow(cx);
-                if let Some((page, _)) = &self.settings {
+                if let Some(page) = self.stage.pages.settings() {
                     page.update(cx, SettingsPage::project_thread_defaults_changed);
                 }
             }
             // An unarchive or a delete shows here first. The archive
             // has no stream of its own, so read it again.
-            if changed && self.archive.is_some() {
+            if changed {
                 self.read_archive(cx);
             }
             self.prune_picked();

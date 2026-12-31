@@ -25,7 +25,7 @@ impl Workspace {
         self.switch_server(
             server,
             move |this, cx| {
-                this.settings = None;
+                this.change_pages(PageChange::Close(Layer::Settings), cx);
                 this.select_unlisted(id, title, parent, cx);
                 this.opened_alert(cx);
             },

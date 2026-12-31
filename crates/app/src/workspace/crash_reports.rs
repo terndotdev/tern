@@ -11,8 +11,10 @@ impl Workspace {
     /// how much is open, without a name of anything.
     pub(crate) fn screen(&self) -> Screen {
         let page = match self.shown() {
-            _ if self.usage.is_some() => Page::Usage,
-            Shown::Thread if self.state.selected().is_some() && self.node_lock.is_none() => {
+            _ if self.state.is_open(Layer::Usage) => Page::Usage,
+            Shown::Thread
+                if self.state.selected().is_some() && self.state.lock_reason().is_none() =>
+            {
                 Page::Conversation
             }
             Shown::Thread => Page::NoThread,
@@ -35,7 +37,7 @@ impl Workspace {
     /// The notices above the sidebar's footer. They open pages and dialogs, so
     /// they wait while tern is held to its start screen.
     pub(super) fn sidebar_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.node_lock.is_some() {
+        if self.state.lock_reason().is_some() {
             return None;
         }
         let notices = [

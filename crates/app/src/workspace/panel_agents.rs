@@ -240,7 +240,7 @@ impl Workspace {
     fn agents_panel_opened(&self, thread: &ThreadId) -> PanelOpened {
         PanelOpened {
             // Settings and the pages take the conversation's and the panel's place.
-            visible: self.is_on_screen(thread) && self.settings.is_none() && !self.page_shows(),
+            visible: self.is_on_screen(thread) && !self.covers_thread(),
             ..PanelOpened::default()
         }
     }

@@ -140,7 +140,6 @@ impl Workspace {
         let chosen = self.state.chosen().filter(|_| carries).cloned();
         let chosen = chosen.unwrap_or_default();
         self.select(None, cx);
-        self.leave_page();
         self.take(Input::Draft { project, chosen }, cx);
         self.sync_project_search(cx);
         self.stage.conversations.main.update(cx, |view, cx| {

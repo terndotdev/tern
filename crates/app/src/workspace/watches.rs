@@ -4,23 +4,12 @@
 
 use tern_protocol::performance::{self, Mode, Pressure};
 use tern_protocol::thread_resources::{self, Sample, SubscribeInput};
-use tern_thread_panel::sections::Section;
 use tokio::sync::watch;
 
 use super::*;
-use crate::state::{PanelAround, Said, Watch, WatchId};
+use crate::state::{Said, Watch, WatchId};
 
 impl Workspace {
-    /// What decides whether the thread panel shows, from the parts that have not moved to
-    /// the state.
-    pub(super) fn panel_around(&self, cx: &App) -> PanelAround {
-        let sections = &prefs::get(cx).thread_sections;
-        PanelAround {
-            covered: self.covers_thread(),
-            shows_resources: sections.is_visible(Section::Resources),
-        }
-    }
-
     pub(super) fn watch(
         &mut self,
         server: ServerId,

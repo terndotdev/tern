@@ -90,6 +90,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
+        | Effect::WorkflowsLeft
         | Effect::Refocus(_)
         | Effect::Git(_)
         | Effect::Save(_) => panic!("nothing else goes on"),
@@ -190,7 +191,7 @@ fn a_refusal_says_where_the_user_acted_and_opens_nothing() {
 fn an_answer_opens_nothing_once_the_user_or_the_window_went_elsewhere() {
     for taken in [true, false] {
         for (elsewhere, waits) in [
-            (Input::WentElsewhere, true),
+            (another_page(), true),
             (Input::Select(Some(id("b"))), true),
             (Input::ServerLeft, false),
         ] {

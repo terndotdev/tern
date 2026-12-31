@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use tern_core::Unique;
 use tern_listings::opening;
 use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
 use tern_listings_view::issues_page::IssuesPage;
@@ -20,26 +21,16 @@ pub(super) enum Listing {
     Issues(Entity<IssuesPage>),
 }
 
-/// Which page to open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ListingKind {
-    Pulls,
-    Issues,
-}
-
 impl Listing {
-    pub(super) fn kind(&self) -> ListingKind {
+    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
-            Self::Pulls(_) => ListingKind::Pulls,
-            Self::Issues(_) => ListingKind::Issues,
+            Self::Pulls(page) => page.read(cx).focus_handle().clone(),
+            Self::Issues(page) => page.focus_handle(cx),
         }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Pulls(page) => page.read(cx).focus_handle().clone().focus(window, cx),
-            Self::Issues(page) => page.focus_handle(cx).focus(window, cx),
-        }
+        self.focus_handle(cx).focus(window, cx);
     }
 
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut App) {
@@ -67,16 +58,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.refresh_worktree_branches(Reread::Stale, cx);
-        if let Some(listing) = self
-            .listing
-            .as_ref()
-            .filter(|listing| listing.kind() == kind)
-        {
-            listing.refresh(cx);
+        let Some(id) = self.open_layer(Layer::Listing(kind), window, cx) else {
+            if let Some(listing) = self.stage.pages.listing() {
+                listing.refresh(cx);
+            }
             return;
-        }
-        self.focus_before_listing = self.replace_page(window, cx);
-        self.forget_failure(cx);
+        };
         let project = self.opening_project(cx);
         let page = match kind {
             ListingKind::Pulls => {
@@ -87,8 +74,7 @@ impl Workspace {
             }
         };
         page.focus(window, cx);
-        self.listing = Some(page);
-        cx.notify();
+        self.stage.pages.insert(id, PageView::Listing(page));
     }
 
     /// The project a page opens on, as the setting picks it: the open
@@ -124,35 +110,28 @@ impl Workspace {
 
     /// Goes back from a page to the view it replaced.
     pub(super) fn close_listing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.listing.take().is_none() {
-            return;
+        if let Some(kind) = self.state.listing() {
+            self.close_layer(Layer::Listing(kind), window, cx);
         }
-        self.reset_listing_panel();
-        let before = self.focus_before_listing.take();
-        self.give_focus_back(before, window, cx);
-        cx.notify();
     }
 
     /// Whether `kind`'s page shows.
     pub(super) fn listing_shows(&self, kind: ListingKind) -> bool {
-        self.listing.as_ref().map(Listing::kind) == Some(kind)
+        self.state.listing() == Some(kind)
     }
 
     pub(super) fn notify_listing_branches(&self, cx: &mut App) {
-        match &self.listing {
+        match self.stage.pages.listing() {
             Some(Listing::Pulls(page)) => page.update(cx, |_, cx| cx.notify()),
             Some(Listing::Issues(page)) => page.update(cx, |_, cx| cx.notify()),
             None => {}
         }
     }
 
-    pub(super) fn reset_listing_panel(&mut self) {
-        self.listing_panel_open = false;
-        self.listing_link_menu = None;
-    }
-
     pub(super) fn listing_panel_shown(&self) -> bool {
-        self.listing_panel_open && self.panel().tabs().is_shown() && !self.panel().tabs().is_empty()
+        self.state.listing_panel_open()
+            && self.panel().tabs().is_shown()
+            && !self.panel().tabs().is_empty()
     }
 
     fn open_listing_link(
@@ -166,7 +145,7 @@ impl Workspace {
         if let Some(target) =
             choice.tab_for_click(href, other_way, tern_preview_view::host::SUPPORTED)
         {
-            self.listing_panel_open = true;
+            self.change_pages(PageChange::ListingPanel(true), cx);
             self.open_in_preview(target, window, cx);
         } else {
             cx.open_url(href);
@@ -228,13 +207,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(kind) = self.state.listing() else {
+            return;
+        };
+        let layer = Layer::Listing(kind);
+        let Some(id) = self.state.layer_id(layer) else {
+            return;
+        };
         let in_tern = OpenLinksWith::Tern
             .tab_for(href, tern_preview_view::host::SUPPORTED)
             .is_some();
         let number = Unique::fresh();
         let asks = link_menu::Asks::new(
-            self.sending(
-                |asked| asked,
+            self.of_layer(
+                layer,
+                id,
                 |this, OpenLink { href, place }, window, cx| {
                     let choice = match place {
                         OpenIn::Tern => OpenLinksWith::Tern,
@@ -248,7 +235,7 @@ impl Workspace {
                 move |link_menu::Closed| number,
                 |this, number, _, cx| {
                     // Another can have opened in its place.
-                    let menu = &mut this.listing_link_menu;
+                    let menu = &mut this.stage.pages.link_menu;
                     menu.take_if(|(open, _)| *open == number);
                     cx.notify();
                 },
@@ -256,12 +243,12 @@ impl Workspace {
             ),
         );
         let menu = LinkMenu::new(href.to_owned(), in_tern, position, asks, window, cx);
-        self.listing_link_menu = Some((number, menu));
+        self.stage.pages.link_menu = Some((number, menu));
         cx.notify();
     }
 
     pub(super) fn render_link_menu(&self) -> Option<impl IntoElement + use<>> {
-        let (_, menu) = self.listing_link_menu.as_ref()?;
+        let (_, menu) = self.stage.pages.link_menu.as_ref()?;
         Some(menu.render())
     }
 }
@@ -302,10 +289,8 @@ pub fn install_listings(cx: &mut App) {
         open_thread: |thread, window, cx| {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.leave_page();
                     workspace.stage.chrome.focus_handle.focus(window, cx);
                     workspace.select(Some(thread), cx);
-                    cx.notify();
                 });
             }
         },

@@ -201,8 +201,7 @@ impl Workspace {
             let open = new_thread
                 || self.selected_thread().is_some()
                 || self.state.unlisted_title().is_some();
-            let hidden =
-                self.settings.is_some() || self.page_shows() || self.dock_hides_conversation(cx);
+            let hidden = self.covers_thread() || self.dock_hides_conversation(cx);
             (open, !hidden)
         };
         open && (on_screen || self.sidebar_hidden)

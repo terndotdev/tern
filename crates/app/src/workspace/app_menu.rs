@@ -110,7 +110,7 @@ impl Workspace {
             return;
         }
         if self.state.open_picker().is_some()
-            || self.usage.is_some()
+            || self.state.is_open(Layer::Usage)
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || window.has_active_prompt()
