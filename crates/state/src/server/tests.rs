@@ -16,6 +16,7 @@ mod news;
 mod openings;
 mod providers;
 mod selection;
+mod terminals;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";
@@ -37,7 +38,7 @@ impl Window {
     fn new() -> Self {
         let now = Instant::now();
         Self {
-            state: State::new(Locale::English, true, now),
+            state: State::new(Locale::English, true, false, now),
             began: now,
             now,
         }

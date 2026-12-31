@@ -67,8 +67,6 @@ Workspace.add_menu_open
 Workspace.app_menu
 Workspace._launcher_events
 Workspace.file_saves
-Workspace.restore_drawer_on_launch
-Workspace.refocus_after_terminal
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported
@@ -110,7 +108,6 @@ Server.usage_prompt
 Server.usage_reports
 Server.device_state
 Server.device_state_loaded
-Server.terminals
 Server.scheduled
 Server.workflows
 Server.coordination

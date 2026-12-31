@@ -22,6 +22,7 @@ mod on_screen;
 mod openings;
 mod place;
 mod server;
+mod terminals;
 
 use std::time::Instant;
 
@@ -34,6 +35,7 @@ pub use openings::Made;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
+pub use terminals::{TerminalAct, TerminalChange, TerminalId};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_core::{Answer, Ticket, is_settled};
@@ -219,6 +221,7 @@ pub enum Input {
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
     ConnectForm(Step),
+    Terminals(TerminalChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
     Failed(Failure),
@@ -282,6 +285,9 @@ impl Out {
 pub struct Open {
     /// The servers the window follows, each over a connection of its own.
     pub connected: Vec<ServerId>,
+    /// The terminals that have a view, which keeps their screen while another
+    /// thread or server shows. A shell is followed once its view is drawn.
+    pub terminals: Vec<TerminalId>,
 }
 
 /// Something the state asks of a server.
@@ -313,6 +319,13 @@ pub enum Request {
     FollowSetup {
         server: ServerId,
         instances: Vec<String>,
+    },
+    /// To end this terminal's shell, if it has not ended, and to no longer follow
+    /// it.
+    CloseTerminal {
+        server: ServerId,
+        thread: ThreadId,
+        terminal: String,
     },
 }
 
@@ -348,6 +361,9 @@ pub enum Effect {
     /// The server settled the thread on screen, which gives way to the next one.
     /// For now the window says which that is, as it goes by what the sidebar shows.
     OpenAfter(Box<Leaving>),
+    /// The user, or an agent, closed the terminal drawer on screen, or its last
+    /// terminal. The next launch leaves it closed.
+    DrawerClosed,
 }
 
 /// What the views draw that the window does not draw itself. A view draws again
@@ -394,9 +410,10 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(locale: Locale, active: bool, now: Instant) -> Self {
+    /// `drawer_was_open` says whether the last quit left the terminal drawer open.
+    pub fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
         Self {
-            window: ForWindow::new(locale, active, now),
+            window: ForWindow::new(locale, active, drawer_was_open, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
@@ -643,6 +660,7 @@ impl State {
                 }
             }
             Input::ConnectForm(step) => self.window.step_form(step),
+            Input::Terminals(change) => return self.change_terminals(change),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
             Input::Activated(active) => self.window.activate(active),
@@ -893,9 +911,12 @@ impl State {
 
     /// What has to exist now.
     pub fn open(&self) -> Open {
-        let servers = self.servers.iter();
+        let servers = || self.servers.iter().map(|(_, server)| server);
         Open {
-            connected: servers.map(|(_, server)| server.id()).collect(),
+            connected: servers().map(Server::id).collect(),
+            terminals: servers()
+                .flat_map(|server| server.shown_terminals().ids())
+                .collect(),
         }
     }
 
@@ -1035,7 +1056,7 @@ mod tests {
     /// A state, and when it began.
     fn state() -> (State, Instant) {
         let now = Instant::now();
-        (State::new(Locale::English, true, now), now)
+        (State::new(Locale::English, true, false, now), now)
     }
 
     #[test]
@@ -1056,7 +1077,7 @@ mod tests {
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
         let now = Instant::now();
-        let mut state = State::new(Locale::Korean, true, now);
+        let mut state = State::new(Locale::Korean, true, false, now);
         assert_eq!(state.locale(), Locale::Korean);
         state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
@@ -1065,7 +1086,7 @@ mod tests {
     #[test]
     fn the_window_is_active_as_it_was_last_told() {
         let now = Instant::now();
-        let mut state = State::new(Locale::English, false, now);
+        let mut state = State::new(Locale::English, false, false, now);
         assert!(!state.window_active());
         for active in [true, true, false] {
             state.apply(Input::Activated(active), now);

@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::state::{self, Counts, Effect, Out, Request, Shown};
+use crate::state::{self, Counts, Effect, Open, Out, Request, Shown};
 
 #[cfg(test)]
 mod tests;
@@ -59,9 +59,9 @@ impl Workspace {
         debug_assert!(effects.is_empty() && refused.is_none() && !changed && moved.is_empty());
     }
 
-    /// Changes the state by `input`, ends the connections it no longer needs, tells
-    /// what is new and asks what it calls for. The news comes before all else, as
-    /// whether it shows goes by what is on screen until then.
+    /// Changes the state by `input`, keeps the connections and the views there have
+    /// to be, tells what is new and asks what it calls for. The news comes before
+    /// what else follows, as whether it shows goes by what is on screen until then.
     pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> After {
         let Out {
             news,
@@ -71,7 +71,12 @@ impl Workspace {
             changed,
             moved,
         } = self.state.apply(input, cx.background_executor().now());
-        self.runs.keep(self.state.open());
+        let Open {
+            connected,
+            terminals,
+        } = self.state.open();
+        self.runs.keep(&connected);
+        self.keep_terminal_views(terminals, cx);
         for (server, news) in news {
             self.tell_news(&server, &news, cx);
         }
@@ -152,6 +157,15 @@ impl Workspace {
                     backend.watch_provider_setup(instances);
                 }
             }
+            Request::CloseTerminal {
+                server,
+                thread,
+                terminal,
+            } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    tern_terminal::server::close(backend, thread, terminal);
+                }
+            }
         }
     }
 
@@ -176,6 +190,7 @@ impl Workspace {
             Effect::Moved => self.follow_selection(cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
+            Effect::DrawerClosed => Self::remember_drawer_closed(cx),
         }
     }
 

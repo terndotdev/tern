@@ -205,8 +205,6 @@ struct Server {
     device_state: DeviceServiceState,
     /// Whether the server sent its devices yet.
     device_state_loaded: bool,
-    /// The terminals of the server's threads.
-    terminals: terminals::ServerTerminals,
     /// The server's scheduled tasks.
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
@@ -232,7 +230,6 @@ impl Server {
             usage_reports: Default::default(),
             device_state: DeviceServiceState::default(),
             device_state_loaded: false,
-            terminals: Default::default(),
             scheduled: ScheduledState::Loading,
             workflows: Default::default(),
             coordination: Default::default(),
@@ -402,11 +399,6 @@ pub struct Workspace {
     _launcher_events: [Subscription; 2],
     /// The edits of files on their way to the server, by file.
     file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
-    /// Restore the prior drawer only when its first existing terminal is available.
-    restore_drawer_on_launch: bool,
-    /// Set when the terminal on screen ended, so the next frame gives focus
-    /// to the tab beside it or the conversation.
-    refocus_after_terminal: Option<terminals::Refocus>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// The number the last browser tab took.
@@ -647,6 +639,7 @@ impl Workspace {
         let state = State::new(
             locale,
             window.is_window_active(),
+            saved_panels.terminal.mode != PanelMode::Collapsed,
             cx.background_executor().now(),
         );
         let mut this = Self {
@@ -663,6 +656,7 @@ impl Workspace {
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
                 },
+                terminals: stage::Terminals::new(),
             },
             door: Door::new(window, cx),
             node_lock: None,
@@ -732,8 +726,6 @@ impl Workspace {
             app_menu: None,
             _launcher_events: launcher_events,
             file_saves: Default::default(),
-            restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
-            refocus_after_terminal: None,
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
@@ -1658,8 +1650,8 @@ impl Render for Workspace {
         self.follow_thread_resources(cx);
         self.follow_performance(cx);
         if show_workspace {
-            self.restore_terminal_drawer();
-            if let Some(place) = self.refocus_after_terminal.take() {
+            self.restore_terminal_drawer(cx);
+            if let Some(place) = self.stage.terminals.refocus.take() {
                 self.refocus_terminal(place, window, cx);
             }
         }

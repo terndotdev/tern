@@ -10,90 +10,56 @@
 //! find bar go with it.
 //!
 //! The drawer's tabs and a panel terminal's header are
-//! `tern_terminal_view::surfaces`; this keeps the thread's terminals and
-//! their views, and what the controls on them do.
+//! `tern_terminal_view::surfaces`. Which terminals there are and where each
+//! shows is in the state, their views in the stage; this is what the controls
+//! on them do, and where the keys go.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use tern_core::panel::PanelTab;
 use tern_panel_view::docks;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
-use tern_protocol::terminal::{AttachEvent, MetadataEvent};
-use tern_terminal::{Sessions, Toggled};
+use tern_protocol::terminal::AttachEvent;
+use tern_terminal::Sessions;
 
+use super::stage::Refocus;
 use super::*;
+use crate::state::{TerminalAct, TerminalChange, TerminalId};
 use tern_terminal_view::surfaces::{self, Host, Side};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
 #[cfg(test)]
 mod tests;
 
-/// A server's terminals: which each thread has, and the views of those
-/// shown so far.
-#[derive(Default)]
-pub(super) struct ServerTerminals {
-    pub(super) sessions: Sessions,
-    views: HashMap<(ThreadId, String), (Entity<TerminalView>, Subscription)>,
-}
-
-impl ServerTerminals {
-    /// How many of the thread's terminals run a process.
-    pub(super) fn running(&self, thread: &ThreadId) -> usize {
-        self.sessions.running(thread)
-    }
-
-    /// Takes in that the project in the folder `old` is in `new` now, where
-    /// the terminals that did not find the old one start.
-    pub(super) fn follow_folder(&self, old: &str, new: &str, cx: &mut App) {
-        for (view, _) in self.views.values() {
-            view.update(cx, |view, cx| view.follow_folder(old, new, cx));
-        }
-    }
-}
-
-/// Where a terminal that ended showed, so the next frame gives focus to
-/// what took its place there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Refocus {
-    Drawer,
-    Panel,
-}
-
 impl Workspace {
-    pub(super) fn drawer_is_open(&self) -> bool {
-        self.state.draft().is_none()
-            && self
-                .state
-                .selected()
-                .zip(self.active_run())
-                .is_some_and(|(thread, run)| run.old.terminals.is_open(thread))
+    /// The terminals of the server on screen.
+    pub(super) fn terminals(&self) -> Option<&Sessions> {
+        self.servers().active().map(state::Server::terminals)
     }
 
-    fn terminals_mut(&mut self) -> Option<&mut ServerTerminals> {
-        self.active_run_mut().map(|run| &mut run.old.terminals)
+    pub(super) fn drawer_is_open(&self) -> bool {
+        let shown = self.state.selected().zip(self.terminals());
+        shown.is_some_and(|(thread, terminals)| terminals.is_open(thread))
+    }
+
+    /// The thread on screen, if a shell can start in its folder.
+    fn thread_for_a_shell(&self) -> Option<ThreadId> {
+        self.thread_folder()?;
+        self.state.selected().cloned()
+    }
+
+    fn act_on_terminals(&mut self, thread: ThreadId, act: TerminalAct, cx: &mut Context<Self>) {
+        let act = TerminalChange::Act { thread, act };
+        self.take(Input::Terminals(act), cx);
     }
 
     /// Shows the selected thread's terminals, starting one if it has none,
     /// or puts them away still running.
     pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.state.selected().cloned() else {
-            return;
-        };
-        if self.state.draft().is_some() || self.thread_folder().is_none() {
-            return;
+        if let Some(thread) = self.thread_for_a_shell() {
+            self.act_on_terminals(thread, TerminalAct::Toggle, cx);
+            self.show_terminal(window, cx);
         }
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        match terminals.sessions.toggle(&thread) {
-            Toggled::Opened { .. } => self.show_terminal(window, cx),
-            Toggled::Closed => {
-                self.remember_drawer_closed(cx);
-                self.focus_after_collapse(window, cx);
-            }
-        }
-        cx.notify();
     }
 
     /// Starts another terminal where the focused one shows, as upstream's
@@ -108,18 +74,10 @@ impl Workspace {
 
     /// Starts another terminal in the selected thread's drawer and shows it.
     pub(super) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.state.selected().cloned() else {
-            return;
-        };
-        if self.state.draft().is_some() || self.thread_folder().is_none() {
-            return;
+        if let Some(thread) = self.thread_for_a_shell() {
+            self.act_on_terminals(thread, TerminalAct::New, cx);
+            self.show_terminal(window, cx);
         }
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        terminals.sessions.open_new(&thread);
-        self.show_terminal(window, cx);
-        cx.notify();
     }
 
     /// Runs a code block's shell command in a terminal of the selected
@@ -131,49 +89,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread) = self.state.selected().cloned() else {
+        let Some(thread) = self.thread_for_a_shell() else {
             return;
         };
-        if self.state.draft().is_some() || self.thread_folder().is_none() {
-            return;
-        }
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        terminals.sessions.open_for_command(&thread);
+        self.act_on_terminals(thread, TerminalAct::ForCommand, cx);
         if let Some(view) = self.ensure_terminal_view(cx) {
-            self.remember_drawer_open(cx);
+            Self::remember_drawer_open(cx);
             view.update(cx, |view, cx| {
                 view.type_command(command, cx);
                 view.focus(window, cx);
             });
         }
-        cx.notify();
     }
 
     /// Ends the focused terminal, wherever it shows, else the drawer's on
     /// screen. Focus goes to what takes its place.
     pub(super) fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(thread), Some(key)) = (
-            self.state.selected().cloned(),
-            self.servers().active_key().cloned(),
-        ) else {
+        let Some(thread) = self.state.selected().cloned() else {
             return;
         };
-        let (id, place) = match self.focused_terminal(window, cx) {
-            Some(focused) => focused,
-            None => {
-                let Some(id) = self
-                    .active_run()
-                    .and_then(|run| run.old.terminals.sessions.active(&thread))
-                    .map(str::to_owned)
-                else {
-                    return;
-                };
-                (id, Refocus::Drawer)
-            }
+        let focused = self.focused_terminal(window, cx);
+        let Some((id, place)) = focused.or_else(|| {
+            let id = self.terminals()?.active(&thread)?.to_owned();
+            Some((id, Refocus::Drawer))
+        }) else {
+            return;
         };
-        self.close_terminal(&key, &thread, &id, cx);
+        self.close_terminal(thread, id, cx);
         self.refocus_terminal(place, window, cx);
     }
 
@@ -189,64 +131,58 @@ impl Workspace {
             return;
         };
         if let Some((id, Refocus::Panel)) = self.focused_terminal(window, cx) {
-            let next = self.active_run().and_then(|run| {
-                let sessions = &run.old.terminals.sessions;
-                sessions
-                    .step_in_panel(&thread, &id, delta)
-                    .map(str::to_owned)
+            let next = self.terminals().and_then(|terminals| {
+                let next = terminals.step_in_panel(&thread, &id, delta);
+                next.map(str::to_owned)
             });
             if let Some(next) = next {
                 self.show_panel_terminal(&next, window, cx);
             }
             return;
         }
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        terminals.sessions.step(&thread, delta);
+        self.act_on_terminals(thread, TerminalAct::Step(delta), cx);
         self.show_terminal(window, cx);
-        cx.notify();
     }
 
     fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.state.selected().cloned() else {
-            return;
-        };
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        if terminals.sessions.select(&thread, id) {
+        if let Some(thread) = self.thread_with_terminal(id, Refocus::Drawer) {
+            self.act_on_terminals(thread, TerminalAct::Select(id.to_owned()), cx);
             self.show_terminal(window, cx);
-            cx.notify();
         }
     }
 
-    /// Ends a terminal of a thread on `server` and takes its tab away. The
-    /// conversation takes focus back when the drawer closes with it.
-    fn close_terminal(
+    /// The thread on screen, if it has the terminal `id` in `place`. It may have
+    /// ended or moved since its control was drawn.
+    fn thread_with_terminal(&self, id: &str, place: Refocus) -> Option<ThreadId> {
+        let thread = self.state.selected()?;
+        let terminals = self.terminals()?;
+        terminals.tab(thread, id)?;
+        let is_there = terminals.in_panel(thread, id) == (place == Refocus::Panel);
+        is_there.then(|| thread.clone())
+    }
+
+    /// Ends a terminal of a thread of the server on screen.
+    fn close_terminal(&mut self, thread: ThreadId, id: String, cx: &mut Context<Self>) {
+        if let Some(server) = self.servers().active().map(state::Server::id) {
+            self.end_terminal(server, thread, id, cx);
+        }
+    }
+
+    /// Ends a terminal and takes its tab away.
+    fn end_terminal(
         &mut self,
-        server: &ServerKey,
-        thread: &ThreadId,
-        id: &str,
+        server: ServerId,
+        thread: ThreadId,
+        terminal: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(run) = self.run_mut(server) else {
-            return;
+        let ended = TerminalChange::Ended {
+            server,
+            thread,
+            terminal,
         };
-        let terminals = &mut run.old.terminals;
-        let drawer_open = terminals.is_open(thread);
-        terminals.sessions.close(thread, id);
-        let drawer_closed = drawer_open && !terminals.is_open(thread);
-        terminals.views.remove(&(thread.clone(), id.to_owned()));
-        tern_terminal::server::close(&run.backend, thread.clone(), id.to_owned());
-        if drawer_closed
-            && self.state.selected() == Some(thread)
-            && self.servers().is_active(server)
-        {
-            self.remember_drawer_closed(cx);
-        }
+        self.take(Input::Terminals(ended), cx);
         self.sync_panel_terminals();
-        cx.notify();
     }
 
     /// Gives focus to what takes an ended terminal's place: in the drawer
@@ -271,33 +207,24 @@ impl Workspace {
 
     /// The selected thread's terminal with focus, and where it shows.
     pub(super) fn focused_terminal(&self, window: &Window, cx: &App) -> Option<(String, Refocus)> {
-        let thread = self.state.selected()?;
-        let terminals = &self.active_run()?.old.terminals;
-        let (_, id) = terminals
-            .views
-            .iter()
-            .find(|((owner, _), (view, _))| {
-                owner == thread && view.focus_handle(cx).contains_focused(window, cx)
-            })
-            .map(|(key, _)| key)?;
-        let place = if terminals.sessions.in_panel(thread, id) {
+        let focused = self.stage.terminals.focused(window, cx)?;
+        let (thread, id) = self.state.terminal(focused)?.key;
+        let shown = self.shown_terminal(id) == Some(focused);
+        let place = if self.terminals()?.in_panel(thread, id) {
             Refocus::Panel
         } else {
             Refocus::Drawer
         };
-        Some((id.clone(), place))
+        shown.then(|| (id.clone(), place))
     }
 
     /// Makes the panel's terminal tabs the selected thread's, as its
     /// terminals in the panel come and go and as another thread shows.
     pub(super) fn sync_panel_terminals(&mut self) {
-        let panel = match self.state.selected() {
-            Some(thread) => self
-                .active_run()
-                .map(|run| run.old.terminals.sessions.panel(thread).to_vec())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
+        let shown = self.state.selected().zip(self.terminals());
+        let panel = shown.map_or_else(Vec::new, |(thread, terminals)| {
+            terminals.panel(thread).to_vec()
+        });
         let empty_launcher = self.panel.tabs.is_empty() && self.panel.tabs.is_shown();
         self.panel.tabs.show_terminals(&panel);
         if empty_launcher && self.panel.tabs.is_empty() {
@@ -308,18 +235,19 @@ impl Workspace {
     /// Starts a terminal in the selected thread as a panel tab, as
     /// upstream's "Terminal" in the panel's launcher, and gives it focus.
     pub(super) fn open_terminal_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.state.selected().cloned() else {
+        let Some(thread) = self.thread_for_a_shell() else {
             return;
         };
-        if self.state.draft().is_some() || self.thread_folder().is_none() {
-            return;
-        }
-        let Some(terminals) = self.terminals_mut() else {
-            return;
+        let act = TerminalAct::ToPanel {
+            terminal: None,
+            fresh: true,
         };
-        let id = terminals.sessions.open_new_in_panel(&thread);
+        self.act_on_terminals(thread.clone(), act, cx);
         self.sync_panel_terminals();
-        self.show_panel_terminal(&id, window, cx);
+        let started = self.terminals().and_then(|all| all.panel(&thread).last());
+        if let Some(id) = started.cloned() {
+            self.show_panel_terminal(&id, window, cx);
+        }
     }
 
     /// Shows the selected thread's panel terminal `id` in the panel and
@@ -345,18 +273,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread) = self.state.selected().cloned() else {
+        let Some(thread) = self.thread_with_terminal(id, Refocus::Drawer) else {
             return;
         };
-        let Some(terminals) = self.terminals_mut() else {
-            return;
+        let act = TerminalAct::ToPanel {
+            terminal: Some(id.to_owned()),
+            fresh: false,
         };
-        if !terminals.sessions.move_to_panel(&thread, id) {
-            return;
-        }
-        if !terminals.is_open(&thread) {
-            self.remember_drawer_closed(cx);
-        }
+        self.act_on_terminals(thread, act, cx);
         self.sync_panel_terminals();
         self.show_panel_terminal(id, window, cx);
     }
@@ -369,64 +293,49 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(thread) = self.state.selected().cloned() else {
-            return;
-        };
-        let Some(terminals) = self.terminals_mut() else {
-            return;
-        };
-        if !terminals.sessions.move_to_drawer(&thread, id) {
-            return;
+        if let Some(thread) = self.thread_with_terminal(id, Refocus::Panel) {
+            self.act_on_terminals(thread, TerminalAct::ToDrawer(id.to_owned()), cx);
+            self.sync_panel_terminals();
+            self.show_terminal(window, cx);
         }
-        self.sync_panel_terminals();
-        self.show_terminal(window, cx);
-        cx.notify();
     }
 
     /// Ends the selected thread's panel terminal `id`, as closing its tab
     /// does. When its tab showed, the next frame gives focus to what shows
     /// in its place.
     pub(super) fn close_panel_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(thread), Some(key)) = (
-            self.state.selected().cloned(),
-            self.servers().active_key().cloned(),
-        ) else {
+        let Some(thread) = self.state.selected().cloned() else {
             return;
         };
-        let shown = self
-            .panel
-            .tabs
-            .is_active(&PanelTab::Terminal(id.to_owned()));
-        self.close_terminal(&key, &thread, id, cx);
+        let tab = PanelTab::Terminal(id.to_owned());
+        let shown = self.panel.tabs.is_active(&tab);
+        self.close_terminal(thread, id.to_owned(), cx);
         if shown {
-            self.refocus_after_terminal = Some(Refocus::Panel);
+            self.stage.terminals.refocus = Some(Refocus::Panel);
         }
     }
 
-    /// Makes the view of the selected thread's terminal on screen, if it
-    /// has none yet, and gives it focus.
+    /// Gives focus to the drawer's terminal on screen, or to the conversation
+    /// while the drawer is closed.
     fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.ensure_terminal_view(cx) {
             Some(view) => {
-                self.remember_drawer_open(cx);
+                Self::remember_drawer_open(cx);
                 view.update(cx, |view, cx| view.focus(window, cx));
             }
             None => self.focus_after_collapse(window, cx),
         }
     }
 
-    /// The view of the terminal the selected thread shows, made the first
-    /// time it shows.
+    /// The view of the terminal the selected thread's drawer shows, made the
+    /// first time it shows.
     pub(super) fn ensure_terminal_view(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
-        let thread = self.state.selected().cloned()?;
-        let sessions = &self.active_run()?.old.terminals.sessions;
-        if !sessions.is_open(&thread) {
-            return None;
-        }
-        let id = sessions.active(&thread)?.to_owned();
+        let thread = self.state.selected()?;
+        let terminals = self.terminals().filter(|all| all.is_open(thread))?;
+        let id = terminals.active(thread)?.to_owned();
         self.terminal_view(&id, cx)
     }
 
@@ -438,52 +347,61 @@ impl Workspace {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
-        let thread = self.state.selected().cloned()?;
-        let folder = self.thread_folder()?;
-        let worktree = self
-            .selected_thread()
-            .and_then(|thread| thread.worktree_path.clone());
-        let key = self.servers().active_key()?.clone();
-        let run = self.active_run_mut()?;
-        run.old.terminals.sessions.tab(&thread, id)?;
-        let id = id.to_owned();
-        if let Some((view, _)) = run.old.terminals.views.get(&(thread.clone(), id.clone())) {
-            return Some(view.clone());
+        self.thread_folder()?;
+        if self.shown_terminal(id).is_none() {
+            // It is drawn, or is about to be.
+            let shows = TerminalChange::Shows(id.to_owned());
+            self.take_quietly(Input::Terminals(shows), cx);
         }
-        let backend = run.backend.clone();
-        let view = cx
-            .new(|cx| TerminalView::new(thread.clone(), id.clone(), folder, worktree, backend, cx));
-        let (closing_thread, closing_id) = (thread.clone(), id.clone());
-        let events = cx.subscribe(&view, move |this, _, event, cx| match event {
-            TerminalEvent::Exited => {
-                let thread_on_screen = this.servers().is_active(&key)
-                    && this.state.selected() == Some(&closing_thread);
-                let in_drawer = thread_on_screen
-                    && this
-                        .active_run()
-                        .and_then(|run| run.old.terminals.sessions.active(&closing_thread))
-                        == Some(closing_id.as_str());
-                let in_panel = thread_on_screen
-                    && this
-                        .panel
-                        .tabs
-                        .is_active(&PanelTab::Terminal(closing_id.clone()));
-                this.close_terminal(&key, &closing_thread, &closing_id, cx);
-                // The next frame moves focus on, to the next tab or the composer.
-                if in_drawer {
-                    this.refocus_after_terminal = Some(Refocus::Drawer);
-                } else if in_panel {
-                    this.refocus_after_terminal = Some(Refocus::Panel);
-                }
-            }
-            TerminalEvent::CommandRunning(_) => {}
-        });
-        self.active_run_mut()?
-            .old
-            .terminals
-            .views
-            .insert((thread, id), (view.clone(), events));
-        Some(view)
+        let shown = self.shown_terminal(id)?;
+        self.stage.terminals.view(shown).cloned()
+    }
+
+    /// The selected thread's terminal `id`, if it showed.
+    fn shown_terminal(&self, id: &str) -> Option<TerminalId> {
+        let key = (self.state.selected()?.clone(), id.to_owned());
+        self.servers().active()?.shown_terminal(&key)
+    }
+
+    /// Has a view for each terminal of `open` and for no other.
+    pub(super) fn keep_terminal_views(&mut self, open: Vec<TerminalId>, cx: &mut Context<Self>) {
+        for id in self.stage.terminals.keep(open) {
+            let Some(terminal) = self.state.terminal(id) else {
+                continue;
+            };
+            let Some(backend) = self.runs.backend(terminal.server) else {
+                continue;
+            };
+            let (thread, name) = terminal.key.clone();
+            let (folder, backend) = (terminal.folder.to_owned(), backend.clone());
+            let worktree = terminal.worktree.map(str::to_owned);
+            let view = cx.new(|cx| TerminalView::new(thread, name, folder, worktree, backend, cx));
+            let events = cx.subscribe(&view, move |this, _, event, cx| match event {
+                TerminalEvent::Exited => this.terminal_exited(id, cx),
+                TerminalEvent::CommandRunning(_) => {}
+            });
+            self.stage.terminals.insert(id, view, events);
+        }
+    }
+
+    /// The shell of a terminal ended, on screen or not.
+    fn terminal_exited(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        let Some(terminal) = self.state.terminal(id) else {
+            return;
+        };
+        let (server, (thread, name)) = (terminal.server, terminal.key.clone());
+        let on_screen = self.shown_terminal(&name) == Some(id);
+        let active = self.terminals().and_then(|all| all.active(&thread));
+        let in_drawer = on_screen && active == Some(name.as_str());
+        let tab = PanelTab::Terminal(name.clone());
+        let in_panel = on_screen && self.panel.tabs.is_active(&tab);
+        self.end_terminal(server, thread, name, cx);
+        // The next frame moves focus on, to the next tab or the composer.
+        if in_drawer {
+            self.stage.terminals.refocus = Some(Refocus::Drawer);
+        } else if in_panel {
+            self.stage.terminals.refocus = Some(Refocus::Panel);
+        }
     }
 
     /// Takes an item of a terminal's stream from `from`, whichever server is
@@ -503,10 +421,9 @@ impl Workspace {
             view.update(cx, |view, cx| view.receive(event, cx));
             return;
         }
-        let Some(run) = self.run(from) else {
-            return;
-        };
-        if let Some((view, _)) = run.old.terminals.views.get(&(thread, terminal)) {
+        let server = self.servers().get(from);
+        let shown = server.and_then(|server| server.shown_terminal(&(thread, terminal)));
+        if let Some(view) = shown.and_then(|id| self.stage.terminals.view(id)) {
             view.update(cx, |view, cx| view.receive(event, cx));
         }
     }
@@ -525,8 +442,9 @@ impl Workspace {
     ) {
         let key = (thread, terminal);
         if let Some(project) = self.project_in(from, folder)
-            && let Some(run) = self.run(from)
-            && let Some((view, _)) = run.old.terminals.views.get(&key)
+            && let Some(server) = self.servers().get(from)
+            && let Some(shown) = server.shown_terminal(&key)
+            && let Some(view) = self.stage.terminals.view(shown)
         {
             let change = cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.change_project_folder(project.clone(), window, cx);
@@ -538,41 +456,27 @@ impl Workspace {
         self.receive_terminal(from, thread, terminal, AttachEvent::Error { message }, cx);
     }
 
-    /// Follows the server's list of terminals, so those started before
-    /// tern launched get tabs.
-    pub(super) fn receive_terminal_metadata(
-        &mut self,
-        from: &ServerKey,
-        event: MetadataEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(run) = self.run_mut(from) else {
+    /// Tells the terminals of the server at `from` where they start, once a project
+    /// of it is in another folder.
+    pub(super) fn follow_terminal_folders(&self, from: &ServerKey, cx: &mut App) {
+        let Some(server) = self.servers().get(from) else {
             return;
         };
-        let terminals = &mut run.old.terminals;
-        terminals.sessions.apply(&event);
-        // A terminal the server ended elsewhere goes with its tab, and is
-        // not followed again after a reconnect.
-        let sessions = &terminals.sessions;
-        let gone: Vec<(ThreadId, String)> = terminals
-            .views
-            .keys()
-            .filter(|(thread, id)| !sessions.tabs(thread).iter().any(|tab| &tab.id == id))
-            .cloned()
-            .collect();
-        for (thread, id) in gone {
-            terminals.views.remove(&(thread.clone(), id.clone()));
-            tern_terminal::server::close(&run.backend, thread, id);
-        }
-        if self.servers().is_active(from) {
-            self.ensure_terminal_view(cx);
-            self.sync_panel_terminals();
-            cx.notify();
+        for (id, folder) in server.terminal_folders() {
+            if let Some(view) = self.stage.terminals.view(id) {
+                view.update(cx, |view, cx| view.follow_folder(folder, cx));
+            }
         }
     }
 
-    fn remember_drawer_open(&mut self, cx: &mut App) {
-        self.restore_drawer_on_launch = false;
+    /// What follows once the state has the terminals the server on screen runs,
+    /// those started before tern launched too.
+    pub(super) fn terminals_listed(&mut self, cx: &mut Context<Self>) {
+        self.ensure_terminal_view(cx);
+        self.sync_panel_terminals();
+    }
+
+    fn remember_drawer_open(cx: &mut App) {
         if prefs::get(cx).panels.terminal.mode == PanelMode::Collapsed {
             prefs::update_panels(
                 |panels| panels.set_mode(Surface::Terminal, PanelMode::Expanded),
@@ -581,40 +485,28 @@ impl Workspace {
         }
     }
 
-    pub(super) fn remember_drawer_closed(&mut self, cx: &mut App) {
-        self.restore_drawer_on_launch = false;
+    pub(super) fn remember_drawer_closed(cx: &mut App) {
         prefs::update_panels(
             |panels| panels.set_mode(Surface::Terminal, PanelMode::Collapsed),
             cx,
         );
     }
 
-    /// Wait for the server's terminal list before restoring an open drawer
-    /// for the selected thread.
-    pub(super) fn restore_terminal_drawer(&mut self) {
-        if !self.restore_drawer_on_launch
-            || self.state.draft().is_some()
-            || self.thread_folder().is_none()
-        {
-            return;
-        }
-        let Some(thread) = self.state.selected().cloned() else {
-            return;
-        };
-        if let Some(terminals) = self.terminals_mut()
-            && terminals.sessions.restore_drawer(&thread)
-        {
-            self.restore_drawer_on_launch = false;
+    /// Opens the drawer of the thread on screen as the last quit left it, once
+    /// the server's list has a terminal for it.
+    pub(super) fn restore_terminal_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.state.restores_drawer() {
+            // The frame being drawn shows it.
+            self.take_quietly(Input::Terminals(TerminalChange::DrawerRestored), cx);
         }
     }
 
     /// The drawer of the selected thread, while it is open.
     pub(super) fn render_terminal_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let thread = self.state.selected().cloned()?;
         let view = self.ensure_terminal_view(cx)?;
-        let sessions = &self.active_run()?.old.terminals.sessions;
-        let tabs: Vec<_> = sessions.drawer_tabs(&thread).into_iter().cloned().collect();
-        let active = sessions.active(&thread).map(str::to_owned);
+        let (thread, terminals) = self.state.selected().zip(self.terminals())?;
+        let tabs: Vec<_> = terminals.drawer_tabs(thread).into_iter().cloned().collect();
+        let active = terminals.active(thread).map(str::to_owned);
         let tools = side(prefs::get(cx).panels.tools.dock);
         let dock_buttons = docks::layout_buttons(self, Surface::Terminal, cx);
         Some(surfaces::render_drawer(
@@ -629,13 +521,9 @@ impl Workspace {
 
     /// The name of the selected thread's terminal `id` on its tab.
     pub(super) fn terminal_label(&self, id: &str, cx: &App) -> SharedString {
-        let label = self
-            .state
-            .selected()
-            .zip(self.active_run())
-            .and_then(|(thread, run)| run.old.terminals.sessions.tab(thread, id))
-            .map(|tab| &tab.label);
-        surfaces::label(label, cx)
+        let shown = self.state.selected().zip(self.terminals());
+        let tab = shown.and_then(|(thread, terminals)| terminals.tab(thread, id));
+        surfaces::label(tab.map(|tab| &tab.label), cx)
     }
 
     /// The panel tab of the selected thread's terminal `id`: a header with
@@ -670,11 +558,8 @@ impl Host for Workspace {
     }
 
     fn close_drawer_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(key), Some(thread)) = (
-            self.servers().active_key().cloned(),
-            self.state.selected().cloned(),
-        ) {
-            self.close_terminal(&key, &thread, id, cx);
+        if let Some(thread) = self.state.selected().cloned() {
+            self.close_terminal(thread, id.to_owned(), cx);
             self.show_terminal(window, cx);
         }
     }
@@ -697,12 +582,5 @@ impl Host for Workspace {
 
     fn move_terminal_to_drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         Workspace::move_terminal_to_drawer(self, id, window, cx);
-    }
-}
-
-impl ServerTerminals {
-    /// Whether `thread` shows its drawer.
-    pub(super) fn is_open(&self, thread: &ThreadId) -> bool {
-        self.sessions.is_open(thread)
     }
 }

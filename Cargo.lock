@@ -10533,6 +10533,7 @@ dependencies = [
  "tern-protocol",
  "tern-providers",
  "tern-sidebar",
+ "tern-terminal",
 ]
 
 [[package]]

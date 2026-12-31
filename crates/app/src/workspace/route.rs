@@ -13,10 +13,13 @@ use tern_devices::server::DeviceEvent;
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
+use tern_protocol::terminal::AttachEvent;
 use tern_providers::setup::Progress;
 use tern_terminal::server::TerminalEvent;
+use tokio::sync::oneshot;
 
 use super::*;
+use crate::state::TerminalChange;
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -34,7 +37,22 @@ pub(super) enum Left {
     ProviderSetup(String),
     /// The state has all of it.
     Nothing,
-    Terminal(TerminalEvent),
+    TerminalStream {
+        thread: ThreadId,
+        terminal: String,
+        event: AttachEvent,
+        /// Dropped once the screen has the event, by which the backend reads on.
+        read: Option<oneshot::Sender<()>>,
+    },
+    TerminalFolderMissing {
+        thread: ThreadId,
+        terminal: String,
+        folder: String,
+        /// What the server says.
+        message: String,
+    },
+    /// Which terminals the server runs is in the state.
+    Terminals,
     Device(DeviceEvent),
     #[cfg(target_os = "macos")]
     MacApp(MacAppEvent),
@@ -51,7 +69,7 @@ pub(super) fn route(
 ) -> (Option<Input>, Left) {
     match incoming {
         Incoming::Backend(event) => backend(server, *event, on_screen),
-        Incoming::Terminal(event) => (terminal(&event), Left::Terminal(event)),
+        Incoming::Terminal(event) => terminal(server, event),
         Incoming::Device(event) => (device(&event), Left::Device(event)),
         #[cfg(target_os = "macos")]
         Incoming::MacApp(event) => (mac_app(&event), Left::MacApp(event)),
@@ -175,12 +193,41 @@ fn link(status: &ConnectionStatus) -> Option<Link> {
     }
 }
 
-fn terminal(event: &TerminalEvent) -> Option<Input> {
+fn terminal(server: ServerId, event: TerminalEvent) -> (Option<Input>, Left) {
     match event {
         // Straight to the terminal's screen.
-        TerminalEvent::Attach { .. } | TerminalEvent::FolderMissing { .. } => None,
-        // Not moved yet.
-        TerminalEvent::Metadata(_) => None,
+        TerminalEvent::Attach {
+            thread,
+            terminal,
+            event,
+            read,
+        } => {
+            let left = Left::TerminalStream {
+                thread,
+                terminal,
+                event,
+                read,
+            };
+            (None, left)
+        }
+        TerminalEvent::FolderMissing {
+            thread,
+            terminal,
+            folder,
+            message,
+        } => {
+            let left = Left::TerminalFolderMissing {
+                thread,
+                terminal,
+                folder,
+                message,
+            };
+            (None, left)
+        }
+        TerminalEvent::Metadata(event) => {
+            let listed = TerminalChange::Listed { server, event };
+            (Some(Input::Terminals(listed)), Left::Terminals)
+        }
     }
 }
 
