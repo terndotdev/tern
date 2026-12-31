@@ -30,6 +30,11 @@ impl Error {
                 "Project \"{}\" ({}) is not a Git repository.",
                 project.title, project.workspace_root
             ),
+            "ThreadLaunchFolderMissingError" => format!(
+                "The folder of the project \"{}\" does not exist: {}. If you moved it, choose \
+                 Change Folder… in the project's menu and pick where it is now.",
+                project.title, project.workspace_root
+            ),
             "ThreadLaunchBaseRefError" => format!(
                 "Base ref \"{}\" does not resolve to a commit in project \"{}\" ({}).",
                 field("baseRef"),
@@ -50,7 +55,9 @@ impl Error {
         };
         if matches!(
             tag,
-            "ThreadLaunchNotRepositoryError" | "ThreadLaunchBaseRefError"
+            "ThreadLaunchNotRepositoryError"
+                | "ThreadLaunchBaseRefError"
+                | "ThreadLaunchFolderMissingError"
         ) {
             fields.push(("workspaceRoot", json!(project.workspace_root)));
         }
@@ -77,12 +84,26 @@ pub(super) fn revision(ref_name: &str) -> &str {
     if ref_name == "-" { "@{-1}" } else { ref_name }
 }
 
+/// Whether nothing is at `folder`. One that cannot be looked at counts as there.
+async fn is_missing(folder: &str) -> bool {
+    let looked = tokio::fs::metadata(folder).await;
+    looked.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 impl Worktrees {
     /// `checkWorktreeBase`: `Ok` when the launch may make its worktree, or the launch error
     /// that refuses it. A check Git cannot answer lets the launch go on, as upstream's does.
     pub async fn check_base(&self, project: &Project<'_>, base: &Base<'_>) -> Result<()> {
         let cwd = project.workspace_root;
         let base_ref = base.base_ref;
+        // Git cannot start in a folder that is not there, so it would say nothing of it.
+        if is_missing(cwd).await {
+            return Err(Error::launch(
+                "ThreadLaunchFolderMissingError",
+                project,
+                &[],
+            ));
+        }
         let (root, has_base_commit, local_branches) = tokio::join!(
             self.repository_root(cwd),
             async {

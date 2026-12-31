@@ -191,7 +191,7 @@ A project keeps its folder by its path. After the user moves or renames it, `pro
 - **Another repository** is refused the same way until the user says it is right (`allowOtherRepository`). The old folder is usually gone, so the server knows the repository by the checkpoints of the project's threads, the worktrees it lists, the hosted repository it last saw, and, when the old folder is still there, by a shared history. A project that nothing says was in Git is not asked about. A folder of another repository is no move: only the project's own folder changes.
 - **An older server** does not say `projectFolderChange` among its capabilities, and tern asks to update it instead of sending the change. The answer to a change carries `folderChange`, and one without it does not count as done.
 
-A turn whose project folder is not there fails with the code `project_folder_missing`, so a client can offer the change on it.
+A turn whose project folder is not there fails with the code `project_folder_missing`, which the app offers the change on.
 
 ## Thread resource samples
 

@@ -67,7 +67,7 @@ impl TerminalError {
             Self::CwdNotFound { cwd } => json!({
                 "_tag": "TerminalCwdNotFoundError",
                 "cwd": cwd,
-                "message": format!("Terminal folder does not exist: {cwd}. Restore the folder at this path before retrying."),
+                "message": format!("Terminal folder does not exist: {cwd}. If you moved the project, choose Change Folder… in its menu. Otherwise restore the folder at this path, then try again."),
             }),
             Self::CwdNotDirectory { cwd } => json!({
                 "_tag": "TerminalCwdNotDirectoryError",
