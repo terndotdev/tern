@@ -29,7 +29,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, CoordinationEvent, WorkflowEvent};
-use tern_core::{RpcError, Shell, Unique};
+use tern_core::{RpcError, Shared, Shell, Unique};
 use tern_protocol::coordination::{CoordinationItem, CoordinationStatus};
 use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
 use tern_protocol::scheduled_task::ScheduledTaskList;
@@ -42,14 +42,15 @@ use tern_protocol::workflow::{
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
-use tern_scheduled::workflows::shown::WorkflowsOf;
+use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, step_of};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
 use tern_scheduled_view::workflows::{
-    Host, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage, planned_agent,
+    Around, Content, Drawn, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage,
+    planned_agent,
 };
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_ui::Sends;
@@ -272,7 +273,8 @@ struct Example {
     came: usize,
     tasks: ScheduledTaskList,
     page: Entity<WorkflowsPage>,
-    /// The page's way here.
+    /// What the page shows, and its way to it and to here.
+    content: Entity<Content>,
     link: Rc<Link>,
     /// Another one for each server the buttons connect to.
     followed: Unique,
@@ -291,11 +293,12 @@ impl Example {
         for task in &mut tasks.tasks {
             task.thread_id = Some(ThreadId(THREAD.into()));
         }
+        let content = cx.new(|_| Content::default());
         let followed = Unique::fresh();
-        let link = link(of(followed), window.window_handle(), cx);
+        let link = link(of(followed), &content, window.window_handle(), cx);
         let page = cx.new(|cx| WorkflowsPage::new(link.clone(), window, cx));
         page.focus_handle(cx).focus(window, cx);
-        Self {
+        let example = Self {
             server: Server::Connected,
             reply: Reply::Takes,
             workflows: Server::Connected.workflows(),
@@ -303,6 +306,7 @@ impl Example {
             came: 0,
             tasks,
             page,
+            content,
             link,
             followed,
             shell: Shell {
@@ -314,7 +318,9 @@ impl Example {
             sidebar_hidden: false,
             muted: HashSet::new(),
             said: "".into(),
-        }
+        };
+        example.drawn(cx);
+        example
     }
 
     fn connect(&mut self, server: Server, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,7 +329,7 @@ impl Example {
         self.coordination = server.coordination();
         self.came = 0;
         self.followed = Unique::fresh();
-        self.link = link(of(self.followed), window.window_handle(), cx);
+        self.link = link(of(self.followed), &self.content, window.window_handle(), cx);
         self.drawn(cx);
         self.page.update(cx, |page, cx| {
             page.ask_by(&self.link, cx);
@@ -426,8 +432,55 @@ impl Example {
         .detach();
     }
 
+    fn shown(&self) -> Option<ShownWorkflows> {
+        Some(ShownWorkflows {
+            of: of(self.followed),
+            workflows: Shared::new(self.workflows.clone()?),
+            coordination: Shared::new(self.coordination.clone()),
+            steps: Shared::new(self.shell.clone()),
+            muted: Shared::new(self.muted.clone()),
+            is_on: self.server != Server::Off,
+            autonomy: WorkflowAutonomy::default(),
+            thread: self.thread.clone(),
+            folds: self.folds.clone(),
+        })
+    }
+
+    fn around(&self) -> Around {
+        let choice = |server: Server, name: &'static str| ServerChoice {
+            key: name.into(),
+            name: name.into(),
+            active: self.server == server,
+        };
+        // Without a server there is no list for the sidebar.
+        let list_place = match (self.workflows.is_some(), self.sidebar_hidden) {
+            (false, _) => ListPlace::Page,
+            (true, false) => ListPlace::Sidebar,
+            (true, true) => ListPlace::Hidden,
+        };
+        Around {
+            is_local: true,
+            servers: vec![
+                choice(Server::Connected, "This Mac"),
+                choice(Server::Empty, "Build machine"),
+            ],
+            list_place,
+            projects: vec![Project {
+                key: testing::PROJECT.into(),
+                name: "tern".into(),
+                is_none: false,
+                ids: vec![ProjectId(testing::PROJECT.into())],
+            }],
+            current_project: None,
+        }
+    }
+
+    /// Gives the page what is here now.
     fn drawn(&self, cx: &mut Context<Self>) {
-        App::notify(cx, self.page.entity_id());
+        self.content.update(cx, |content, cx| {
+            content.surround(self.around());
+            content.show(self.shown(), cx);
+        });
         cx.notify();
     }
 
@@ -475,7 +528,12 @@ fn of(followed: Unique) -> WorkflowsOf {
 }
 
 /// The page's way to the example, for as long as it shows `of`.
-fn link(of: WorkflowsOf, window: AnyWindowHandle, cx: &mut Context<Example>) -> Rc<Link> {
+fn link(
+    of: WorkflowsOf,
+    content: &Entity<Content>,
+    window: AnyWindowHandle,
+    cx: &mut Context<Example>,
+) -> Rc<Link> {
     let named = of.clone();
     let asks = Sends::new(
         cx.weak_entity(),
@@ -483,131 +541,46 @@ fn link(of: WorkflowsOf, window: AnyWindowHandle, cx: &mut Context<Example>) -> 
         move |ask| (named.clone(), ask),
         Example::take,
     );
-    let host = Rc::new(ExampleHost(cx.weak_entity()));
-    Rc::new(Link::new(Some(of), host, asks))
+    let example = cx.weak_entity();
+    let drawn = Rc::new(Drawn {
+        agent_picker: Box::new(move |cx| agent_picker(&example, cx)),
+        badge: |_, _| None,
+    });
+    Rc::new(Link::new(Some(of), content.clone(), asks, drawn))
 }
 
-/// What the page reads of the example.
-struct ExampleHost(WeakEntity<Example>);
-
-impl Host for ExampleHost {
-    fn of(&self, cx: &App) -> Option<WorkflowsOf> {
-        Some(of(self.0.upgrade()?.read(cx).followed))
-    }
-
-    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
-        self.0.upgrade()?.read(cx).workflows.as_ref()
-    }
-
-    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
-        self.0.upgrade().map(|example| &example.read(cx).shell)
-    }
-
-    fn is_local(&self, _: &App) -> bool {
-        true
-    }
-
-    fn is_on(&self, cx: &App) -> bool {
-        let shown = self.0.upgrade().map(|example| example.read(cx).server);
-        shown != Some(Server::Off)
-    }
-
-    fn autonomy(&self, _: &App) -> WorkflowAutonomy {
-        WorkflowAutonomy::default()
-    }
-
-    fn servers(&self, cx: &App) -> Vec<ServerChoice> {
-        let shown = self.0.upgrade().map(|example| example.read(cx).server);
-        let choice = |server: Server, name: &'static str| ServerChoice {
-            key: name.into(),
-            name: name.into(),
-            active: shown == Some(server),
-        };
-        vec![
-            choice(Server::Connected, "This Mac"),
-            choice(Server::Empty, "Build machine"),
-        ]
-    }
-
-    fn list_place(&self, cx: &App) -> ListPlace {
-        self.0.upgrade().map_or(ListPlace::Page, |example| {
-            let example = example.read(cx);
-            // Without a server there is no list for the sidebar.
-            match (example.workflows.is_some(), example.sidebar_hidden) {
-                (false, _) => ListPlace::Page,
-                (true, false) => ListPlace::Sidebar,
-                (true, true) => ListPlace::Hidden,
-            }
-        })
-    }
-
-    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
-        self.0.upgrade().map(|example| &example.read(cx).folds)
-    }
-
-    fn projects(&self, _: &App) -> Vec<Project> {
-        vec![Project {
-            key: testing::PROJECT.into(),
-            name: "tern".into(),
-            is_none: false,
-            ids: vec![ProjectId(testing::PROJECT.into())],
-        }]
-    }
-
-    fn badge(&self, _: &Project, _: &App) -> Option<AnyElement> {
-        None
-    }
-
-    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
-        self.0.upgrade()?.read(cx).thread.as_ref()
-    }
-
-    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
-        let example = self.0.upgrade()?.read(cx);
-        example.workflows.is_some().then_some(&example.coordination)
-    }
-
-    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
-        let example = self.0.upgrade();
-        example.is_some_and(|example| example.read(cx).muted.contains(run))
-    }
-
-    /// A menu in place of the app's model picker, which is another crate's.
-    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        let workflows = self.workflows(cx)?;
-        let (models, picked) = (testing::models(), workflows.picked_agent().cloned());
-        let named = models.iter().find(|model| {
-            let picked = picked.as_ref();
-            picked.is_some_and(|picked| model.is(picked))
+/// A menu in place of the app's model picker, which is another crate's.
+fn agent_picker(example: &WeakEntity<Example>, cx: &App) -> Option<AnyElement> {
+    let shown = example.upgrade()?;
+    let workflows = shown.read(cx).workflows.as_ref()?;
+    let (models, picked) = (testing::models(), workflows.picked_agent().cloned());
+    let named = models.iter().find(|model| {
+        let picked = picked.as_ref();
+        picked.is_some_and(|picked| model.is(picked))
+    });
+    let label = named.map_or_else(|| planned_agent(cx).into(), |model| model.name.clone());
+    let example = example.clone();
+    let picker = Button::new("agent-picker")
+        .outline()
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .disabled(!workflows.can_pick_agent())
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            models.iter().fold(menu, |menu, model| {
+                let (example, agent) = (example.clone(), model.selection());
+                menu.item(
+                    PopupMenuItem::new(model.name.clone()).on_click(move |_, _, cx| {
+                        let pick = AgentEditing::Pick(Pick::Agent(agent.clone()));
+                        // The window's content outlives the menu.
+                        let _ = example.update(cx, |example, cx| {
+                            example.change(|workflows| workflows.edit_agent(pick), cx);
+                        });
+                    }),
+                )
+            })
         });
-        let label = named.map_or_else(|| planned_agent(cx).into(), |model| model.name.clone());
-        let example = self.0.clone();
-        let picker = Button::new("agent-picker")
-            .outline()
-            .small()
-            .label(label)
-            .dropdown_caret(true)
-            .disabled(!workflows.can_pick_agent())
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                models.iter().fold(menu, |menu, model| {
-                    let (example, agent) = (example.clone(), model.selection());
-                    menu.item(
-                        PopupMenuItem::new(model.name.clone()).on_click(move |_, _, cx| {
-                            let pick = AgentEditing::Pick(Pick::Agent(agent.clone()));
-                            // The window's content outlives the menu.
-                            let _ = example.update(cx, |example, cx| {
-                                example.change(|workflows| workflows.edit_agent(pick), cx);
-                            });
-                        }),
-                    )
-                })
-            });
-        Some(picker.into_any_element())
-    }
-
-    fn current_project(&self, _: &App) -> Option<ProjectId> {
-        None
-    }
+    Some(picker.into_any_element())
 }
 
 impl Example {
@@ -744,11 +717,8 @@ impl Example {
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (workflows, coordination) = (self.workflows.as_ref(), Some(&self.coordination));
         let page = self.page.clone();
-        let inspector = page.update(cx, |page, cx| {
-            page.render_inspector(workflows, coordination, window, cx)
-        });
+        let inspector = page.update(cx, |page, cx| page.render_inspector(window, cx));
         let has_inspector = page.read(cx).has_inspector();
         let thread = ThreadId(THREAD.into());
         let tasks = self.tasks.clone();

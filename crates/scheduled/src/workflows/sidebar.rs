@@ -116,7 +116,7 @@ pub enum Fold {
 }
 
 /// What of the list the user showed or hid.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Folds(HashMap<Fold, bool>);
 
 impl Folds {

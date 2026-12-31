@@ -537,7 +537,7 @@ impl Workspace {
                 scheduled,
             } = &shown;
             if *workflows != self.shown.workflows {
-                self.show_workflows(cx);
+                self.show_workflows(workflows.clone(), cx);
             } else if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
             }

@@ -18,7 +18,7 @@ use tern_protocol::workflow::{
 use super::{Failure, has_ended};
 
 /// The runs that ended before those of a snapshot.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Older {
     runs: Vec<WorkflowRun>,
     /// Where the first page goes on, behind the runs the server sends by itself.

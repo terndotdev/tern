@@ -10,18 +10,16 @@ use std::rc::Rc;
 
 use tern_core::Unique;
 use tern_notifications_view::mutes;
-use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
-use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
-use tern_scheduled::coordination::Coordination;
 use tern_scheduled::workflows::doing::Doing;
-use tern_scheduled::workflows::shown::WorkflowsOf;
-use tern_scheduled::workflows::sidebar::Folds;
+use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{names, step_of};
 use tern_scheduled_view::workflows::{
-    Host, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage, failure_note,
+    Around, Drawn, Link, PageAsk, ServerChoice, WorkflowsPage, failure_note,
 };
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_sidebar_view::card::{Badge, project_badge};
@@ -139,18 +137,56 @@ impl Workspace {
         }
         let named = of.clone();
         let asks = self.sending(move |ask| (named.clone(), ask), Self::on_workflows_page, cx);
-        let host = Rc::new(WorkspaceHost::new(cx));
-        let link = Rc::new(Link::new(of, host, asks));
+        let picker = self.stage.pickers.step_agent.clone();
+        let drawn = Rc::new(Drawn {
+            agent_picker: Box::new(move |cx| picker.read(cx).render_control(picker.clone(), cx)),
+            badge: |project, cx| {
+                let badge = match project.is_none {
+                    true => Badge::NoProject,
+                    false => Badge::Project(&project.name),
+                };
+                Some(project_badge(badge, cx).into_any_element())
+            },
+        });
+        let content = self.stage.pages.workflows_content.clone();
+        let link = Rc::new(Link::new(of, content, asks, drawn));
         self.stage.pages.workflows_link = Some(link.clone());
         link
     }
 
-    /// Draws the page again for what it shows now, which can be of another server.
-    pub(super) fn show_workflows(&mut self, cx: &mut Context<Self>) {
+    /// Gives the page and the bar over a step what they show now.
+    pub(super) fn show_workflows(&mut self, shown: Option<ShownWorkflows>, cx: &mut Context<Self>) {
+        let content = &self.stage.pages.workflows_content;
+        content.update(cx, |content, cx| content.show(shown, cx));
+        let last = self.stage.pages.workflows_link.clone();
         let link = self.workflows_link(cx);
-        if let Some(page) = self.stage.pages.workflows() {
+        let is_last = last.is_some_and(|last| Rc::ptr_eq(&last, &link));
+        if let Some(page) = self.stage.pages.workflows().filter(|_| !is_last) {
             page.update(cx, |page, cx| page.ask_by(&link, cx));
         }
+    }
+
+    /// Gives the page what it goes by of the rest of the window, before that is drawn.
+    pub(super) fn surround_workflows(&mut self, cx: &mut Context<Self>) {
+        if self.stage.pages.workflows().is_none() {
+            return;
+        }
+        let servers = self.server_names().into_iter();
+        let servers = servers.map(|(key, name)| ServerChoice {
+            active: self.servers().is_active(&key),
+            key: key.0,
+            name: name.into(),
+        });
+        let project = self.screen_project();
+        let around = Around {
+            is_local: self.on_this_mac(),
+            servers: servers.collect(),
+            list_place: self.workflow_list_place(),
+            projects: self.listed_projects(cx),
+            current_project: project.map(|project| project.id.clone()),
+        };
+        let content = &self.stage.pages.workflows_content;
+        content.update(cx, |content, _| content.surround(around));
     }
 
     /// Does what was asked on the page, or by the bar over a step, while the server `of` was
@@ -181,7 +217,6 @@ impl Workspace {
             PageAsk::ToggleMute(run) => self.toggle_run_mute(&run, cx),
             PageAsk::Fold { fold, open } => {
                 self.change_pages(PageChange::Fold { fold, open }, cx);
-                self.draw_workflows(cx);
             }
             PageAsk::OpenThread(thread) => self.open_workflow_thread(thread, window, cx),
             PageAsk::ShowServer(key) => self.switch_server(ServerKey(key), |_, _| {}, cx),
@@ -288,7 +323,7 @@ impl Workspace {
         Some(keys.child(page).into_any_element())
     }
 
-    /// Draws the page again, whose content the workspace holds.
+    /// Draws the page again, as what it says of the time is old.
     pub(super) fn draw_workflows(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.stage.pages.workflows() {
             App::notify(cx, page.entity_id());
@@ -305,10 +340,7 @@ impl Workspace {
         let page = self
             .open_workflows_page()
             .filter(|_| !self.state.is_open(Layer::Settings))?;
-        let (workflows, coordination) = (self.state.workflows(), self.state.coordination());
-        page.update(cx, |page, cx| {
-            page.render_inspector(workflows, coordination, window, cx)
-        })
+        page.update(cx, |page, cx| page.render_inspector(window, cx))
     }
 
     /// Shows on the page what it is to open with: the server that became
@@ -346,109 +378,5 @@ impl Workspace {
         let link = self.stage.pages.workflows_link.as_ref()?;
         let bar = step_bar::step_bar(link, workflows, step, &thread.id, threads, cx);
         Some(bar)
-    }
-}
-
-/// What the page reads of the workspace that shows it, which outlives it.
-struct WorkspaceHost(WeakEntity<Workspace>);
-
-impl WorkspaceHost {
-    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-    fn new(cx: &Context<Workspace>) -> Self {
-        Self(cx.weak_entity())
-    }
-}
-
-impl Host for WorkspaceHost {
-    fn of(&self, cx: &App) -> Option<WorkflowsOf> {
-        self.0.upgrade()?.read(cx).state.workflows_of()
-    }
-
-    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
-        self.0.upgrade()?.read(cx).state.workflows()
-    }
-
-    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
-        let server = self.0.upgrade()?.read(cx).servers().active()?;
-        Some(server.shell())
-    }
-
-    fn is_local(&self, cx: &App) -> bool {
-        let workspace = self.0.upgrade();
-        workspace.is_some_and(|workspace| workspace.read(cx).on_this_mac())
-    }
-
-    fn is_on(&self, cx: &App) -> bool {
-        are_on(cx)
-    }
-
-    fn autonomy(&self, cx: &App) -> WorkflowAutonomy {
-        let settings = settings(cx);
-        let autonomy = settings.and_then(|settings| settings.workflow_autonomy);
-        autonomy.unwrap_or_default()
-    }
-
-    fn servers(&self, cx: &App) -> Vec<ServerChoice> {
-        let Some(workspace) = self.0.upgrade() else {
-            return Vec::new();
-        };
-        let workspace = workspace.read(cx);
-        workspace
-            .server_names()
-            .into_iter()
-            .map(|(key, name)| ServerChoice {
-                active: workspace.servers().is_active(&key),
-                key: key.0,
-                name: name.into(),
-            })
-            .collect()
-    }
-
-    fn list_place(&self, cx: &App) -> ListPlace {
-        let workspace = self.0.upgrade();
-        workspace.map_or(ListPlace::Page, |workspace| {
-            workspace.read(cx).workflow_list_place()
-        })
-    }
-
-    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
-        Some(self.0.upgrade()?.read(cx).state.workflow_folds())
-    }
-
-    fn projects(&self, cx: &App) -> Vec<Project> {
-        let workspace = self.0.upgrade();
-        workspace.map_or_else(Vec::new, |workspace| workspace.read(cx).listed_projects(cx))
-    }
-
-    fn badge(&self, project: &Project, cx: &App) -> Option<AnyElement> {
-        let badge = match project.is_none {
-            true => Badge::NoProject,
-            false => Badge::Project(&project.name),
-        };
-        Some(project_badge(badge, cx).into_any_element())
-    }
-
-    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
-        self.0.upgrade()?.read(cx).state.selected()
-    }
-
-    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
-        self.0.upgrade()?.read(cx).state.coordination()
-    }
-
-    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
-        let workspace = self.0.upgrade();
-        let run = workspace.and_then(|workspace| workspace.read(cx).scoped_run(run));
-        run.is_some_and(|run| mutes::is_muted(&run.key(), cx))
-    }
-
-    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        self.0.upgrade()?.read(cx).render_step_agent_picker(cx)
-    }
-
-    fn current_project(&self, cx: &App) -> Option<ProjectId> {
-        let workspace = self.0.upgrade()?;
-        let project = workspace.read(cx).screen_project()?;
-        Some(project.id.clone())
     }
 }

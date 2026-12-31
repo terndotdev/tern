@@ -1,10 +1,10 @@
-//! How the page asks the app for something, and what it reads of it. Its parts, its menus
-//! and its dialogs share one [`Link`], and so does the bar over a step.
+//! What the page was given last, and how it asks the app for something. Its parts, its
+//! menus and its dialogs share one [`Link`], and so does the bar over a step.
 
 use std::rc::Rc;
 
 use gpui_kit::*;
-use tern_core::Shell;
+use tern_core::{Shared, Shell};
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -13,7 +13,7 @@ use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::{Startable, Unready};
-use tern_scheduled::workflows::shown::WorkflowsOf;
+use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::Browsing;
@@ -46,9 +46,10 @@ pub struct Project {
 }
 
 /// Where the page's list is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ListPlace {
     /// On the page, beside what is open: the app's sidebar has no place for it.
+    #[default]
     Page,
     /// In the app's sidebar ([`super::WorkflowsPage::aside`]).
     Sidebar,
@@ -57,43 +58,38 @@ pub enum ListPlace {
     Hidden,
 }
 
-/// What the page reads from the app, which draws it again after each change.
-pub trait Host {
-    /// Which server is on screen. `None` without one.
-    fn of(&self, cx: &App) -> Option<WorkflowsOf>;
-    /// Its workflows. `None` without a server.
-    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
-    /// Its threads and their projects. `None` without a server.
-    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell>;
-    /// Whether it runs on this computer, which has its folders.
-    fn is_local(&self, cx: &App) -> bool;
-    /// Whether it starts runs and goes on with them, which is its setting
-    /// ([`super::setting`]).
-    fn is_on(&self, cx: &App) -> bool;
-    /// What its workflows do without a person, which are its settings too. As little as
-    /// there is where the server does not say.
-    fn autonomy(&self, cx: &App) -> WorkflowAutonomy;
+/// What else of the app the page goes by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Around {
+    /// Whether the server on screen runs on this computer, which has its folders.
+    pub is_local: bool,
     /// The servers tern follows, in their order.
-    fn servers(&self, cx: &App) -> Vec<ServerChoice>;
-    /// Where the page's list is.
-    fn list_place(&self, cx: &App) -> ListPlace;
-    /// What of the list the user folded, which outlasts the page.
-    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds>;
-    /// The projects of the server as the thread list has them, in its order.
-    fn projects(&self, cx: &App) -> Vec<Project>;
-    /// The mark of one of them.
-    fn badge(&self, project: &Project, cx: &App) -> Option<AnyElement>;
-    /// The thread on screen, or under the page.
-    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId>;
-    /// The server's coordinators with their workers. `None` without a server.
-    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination>;
-    /// Whether the app tells nothing of `run`.
-    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool;
-    /// The app's model picker, as the button that opens it. It is on
-    /// `Workflows::picked_agent`, and disabled unless `Workflows::can_pick_agent`.
-    fn agent_picker(&self, cx: &App) -> Option<AnyElement>;
+    pub servers: Vec<ServerChoice>,
+    pub list_place: ListPlace,
+    /// The projects of that server as the thread list has them, in its order.
+    pub projects: Vec<Project>,
     /// The project the user came to the page from, if one was open.
-    fn current_project(&self, cx: &App) -> Option<ProjectId>;
+    pub current_project: Option<ProjectId>,
+}
+
+/// What the page shows. The app keeps it, also while there is no page.
+#[derive(Default)]
+pub struct Content {
+    shown: Option<ShownWorkflows>,
+    around: Around,
+}
+
+impl Content {
+    /// `None` without a server, and while nothing shows any of it.
+    pub fn show(&mut self, shown: Option<ShownWorkflows>, cx: &mut Context<Self>) {
+        self.shown = shown;
+        cx.notify();
+    }
+
+    /// Draws nothing again: the app says this as it draws the page.
+    pub fn surround(&mut self, around: Around) {
+        self.around = around;
+    }
 }
 
 /// What the page asks of the app.
@@ -125,93 +121,134 @@ pub enum PageAsk {
     Close,
 }
 
+/// Draws the app's model picker, unless there is nothing to pick for.
+type AgentPicker = Box<dyn Fn(&App) -> Option<AnyElement>>;
+
+/// What the app draws in the page.
+pub struct Drawn {
+    /// Its model picker, as the button that opens it. It is on `Workflows::picked_agent`,
+    /// and disabled unless `Workflows::can_pick_agent`.
+    pub agent_picker: AgentPicker,
+    /// The mark of a project of the list.
+    pub badge: fn(&Project, &App) -> Option<AnyElement>,
+}
+
 /// The way of the page to what it shows of one server, and to the app. Menus and dialogs
 /// can outlast that server's time on screen: then there is nothing to show through theirs,
 /// until it is back, and the app does nothing that is asked through it.
 pub struct Link {
     of: Option<WorkflowsOf>,
-    host: Rc<dyn Host>,
+    content: Entity<Content>,
     asks: Sends<PageAsk>,
+    drawn: Rc<Drawn>,
 }
 
 impl Link {
     /// `asks` is to drop what comes once the server on screen is not the one `of` names, but
     /// for a form, which hears that ([`FormAsks::offline`]).
-    pub fn new(of: Option<WorkflowsOf>, host: Rc<dyn Host>, asks: Sends<PageAsk>) -> Self {
-        Self { of, host, asks }
+    pub fn new(
+        of: Option<WorkflowsOf>,
+        content: Entity<Content>,
+        asks: Sends<PageAsk>,
+        drawn: Rc<Drawn>,
+    ) -> Self {
+        Self {
+            of,
+            content,
+            asks,
+            drawn,
+        }
     }
 
     pub fn of(&self) -> Option<&WorkflowsOf> {
         self.of.as_ref()
     }
 
-    /// Whether its server is still the one on screen.
-    pub(crate) fn is_shown(&self, cx: &App) -> bool {
-        self.of.is_some() && self.host.of(cx) == self.of
+    pub(super) fn content(&self) -> &Entity<Content> {
+        &self.content
     }
 
-    fn shown(&self, cx: &App) -> Option<&dyn Host> {
-        self.is_shown(cx).then_some(&*self.host)
+    fn shown<'a>(&self, cx: &'a App) -> Option<&'a ShownWorkflows> {
+        let shown = self.content.read(cx).shown.as_ref();
+        shown.filter(|shown| Some(&shown.of) == self.of.as_ref())
+    }
+
+    /// Whether its server is still the one on screen.
+    pub(crate) fn is_shown(&self, cx: &App) -> bool {
+        self.shown(cx).is_some()
     }
 
     pub(crate) fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
-        self.shown(cx)?.workflows(cx)
+        self.shown(cx).map(|shown| &*shown.workflows)
     }
 
     pub(super) fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
-        self.shown(cx)?.coordination(cx)
+        self.shown(cx).map(|shown| &*shown.coordination)
     }
 
+    /// The two, for whoever changes something of the page meanwhile.
+    pub(super) fn held(&self, cx: &App) -> Option<(Shared<Workflows>, Shared<Coordination>)> {
+        let shown = self.shown(cx)?;
+        Some((shown.workflows.clone(), shown.coordination.clone()))
+    }
+
+    /// The threads of the steps, with every project of their server.
     pub(super) fn steps<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
-        self.shown(cx)?.shell(cx)
+        self.shown(cx).map(|shown| &*shown.steps)
     }
 
     pub(super) fn is_on(&self, cx: &App) -> bool {
-        self.host.is_on(cx)
+        self.shown(cx).is_some_and(|shown| shown.is_on)
     }
 
     pub(super) fn autonomy(&self, cx: &App) -> WorkflowAutonomy {
-        self.host.autonomy(cx)
+        self.shown(cx)
+            .map_or_else(WorkflowAutonomy::default, |shown| shown.autonomy)
     }
 
     pub(super) fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
-        self.host.folds(cx)
+        self.shown(cx).map(|shown| &shown.folds)
     }
 
     pub(super) fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
-        self.host.shown_thread(cx)
+        self.shown(cx)?.thread.as_ref()
     }
 
     pub(super) fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
-        self.host.is_muted(run, cx)
+        self.shown(cx)
+            .is_some_and(|shown| shown.muted.contains(run))
+    }
+
+    fn around<'a>(&self, cx: &'a App) -> &'a Around {
+        &self.content.read(cx).around
     }
 
     pub(super) fn is_local(&self, cx: &App) -> bool {
-        self.host.is_local(cx)
+        self.around(cx).is_local
     }
 
-    pub(super) fn servers(&self, cx: &App) -> Vec<ServerChoice> {
-        self.host.servers(cx)
+    pub(super) fn servers<'a>(&self, cx: &'a App) -> &'a [ServerChoice] {
+        &self.around(cx).servers
     }
 
     pub(super) fn list_place(&self, cx: &App) -> ListPlace {
-        self.host.list_place(cx)
+        self.around(cx).list_place
     }
 
-    pub(super) fn projects(&self, cx: &App) -> Vec<Project> {
-        self.host.projects(cx)
+    pub(super) fn projects<'a>(&self, cx: &'a App) -> &'a [Project] {
+        &self.around(cx).projects
     }
 
     pub(super) fn current_project(&self, cx: &App) -> Option<ProjectId> {
-        self.host.current_project(cx)
+        self.around(cx).current_project.clone()
     }
 
     pub(super) fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        self.host.agent_picker(cx)
+        (self.drawn.agent_picker)(cx)
     }
 
     pub(super) fn badge(&self, project: &Project, cx: &App) -> Option<AnyElement> {
-        self.host.badge(project, cx)
+        (self.drawn.badge)(project, cx)
     }
 
     fn ask(&self, ask: PageAsk, cx: &mut App) {
