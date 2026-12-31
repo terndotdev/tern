@@ -393,7 +393,6 @@ pub(super) fn connect_error(target: &str, stderr: &str) -> Option<String> {
 mod tests {
     use std::ffi::OsStr;
     use std::path::Path;
-    use std::time::Duration;
 
     use crate::hub::ProcessLimits;
     use crate::process::Processes;
@@ -428,7 +427,7 @@ mod tests {
                     OsStr::new("/bin/sh"),
                     &[OsStr::new("-c"), OsStr::new(&command)],
                     ProcessLimits {
-                        timeout: Duration::from_secs(10),
+                        timeout: crate::PATIENCE,
                         max_output_bytes: 64 * 1024,
                     },
                 )

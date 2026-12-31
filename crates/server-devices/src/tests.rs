@@ -323,7 +323,7 @@ async fn saved_device_flags_apply_to_the_live_subscription() {
     service.settings.update(&json!({ "patch": {
         "enableDeviceSupport": true, "enableAgentDeviceAccess": true, "deviceOnboardingCompleted": true,
     }})).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let state = stream.next().await.unwrap();
             if state["devices"]
@@ -346,7 +346,7 @@ async fn saved_device_flags_apply_to_the_live_subscription() {
         }}))
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let state = stream.next().await.unwrap();
             if state["hostStatus"] == "disabled" {

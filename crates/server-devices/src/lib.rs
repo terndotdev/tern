@@ -522,5 +522,10 @@ fn initial_status(settings: &Value) -> HostStatus {
     }
 }
 
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+#[cfg(test)]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg(test)]
 mod tests;

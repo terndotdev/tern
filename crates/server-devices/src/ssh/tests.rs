@@ -13,7 +13,7 @@ use crate::host::DeviceHost;
 use crate::hub::{HubCommands, ProcessLimits};
 use crate::process::Processes;
 use crate::registry::Registry;
-use crate::{DeviceService, Request};
+use crate::{DeviceService, PATIENCE, Request};
 
 const SSH: &str = r#"#!/usr/bin/python3
 import http.server
@@ -354,7 +354,7 @@ async fn forwards_use_a_dedicated_connection_and_reconnect_after_exit() {
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
     assert_eq!(client.request(request).await.unwrap().status(), 200);
-    tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let forward = host
                 .inner
@@ -406,7 +406,7 @@ async fn saved_ssh_hosts_feed_device_calls_and_survive_unrelated_edits() {
     )
     .unwrap();
     settings.reload();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let state = stream.next().await.unwrap();
             if state["hosts"][0]["id"] == "remote" {
@@ -473,7 +473,7 @@ async fn remote_command_quotes_each_argument() {
             "adb",
             &["shell", "one'two", "space and ;"],
             ProcessLimits {
-                timeout: Duration::from_secs(3),
+                timeout: PATIENCE,
                 max_output_bytes: 8192,
             },
         )
@@ -626,7 +626,7 @@ async fn failed_agent_starts_leave_no_forward_and_a_retry_discovers_a_new_endpoi
     for failure in ["exit", "malformed"] {
         let marker = fixture.log.with_extension(format!("log.{failure}"));
         fs::write(&marker, "").unwrap();
-        let (a, b) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (a, b) = tokio::time::timeout(PATIENCE, async {
             tokio::join!(host.agent_binding("one"), host.agent_binding("two"))
         })
         .await
