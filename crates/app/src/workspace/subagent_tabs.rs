@@ -158,7 +158,7 @@ impl Workspace {
 
 impl subagent_tab::Host for Workspace {
     fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_handle.focus(window, cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
         self.open_subagent_in_main_view(child, cx);
     }
 

@@ -273,7 +273,7 @@ pub fn install_listings(cx: &mut App) {
             if let Some(workspace) = workspace(cx) {
                 workspace.update(cx, |workspace, cx| {
                     workspace.leave_page();
-                    workspace.focus_handle.focus(window, cx);
+                    workspace.stage.chrome.focus_handle.focus(window, cx);
                     workspace.select(Some(thread), cx);
                     cx.notify();
                 });

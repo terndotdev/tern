@@ -117,7 +117,7 @@ impl Workspace {
                 let this = workspace.read(cx);
                 match this.settings.as_ref().map(|(page, _)| page.clone()) {
                     Some(page) => page.update(cx, |page, cx| page.keep_focus(window, cx)),
-                    None => this.focus_handle.clone().focus(window, cx),
+                    None => this.stage.chrome.focus_handle.clone().focus(window, cx),
                 }
             });
         });
@@ -150,8 +150,8 @@ impl Workspace {
         };
         v_flex()
             .on_action(cx.listener(Self::toggle_app_menu))
-            .track_focus(&self.focus_handle)
-            .child(self.presence.pointer_listener())
+            .track_focus(&self.stage.chrome.focus_handle)
+            .child(self.stage.chrome.presence.pointer_listener())
             .size_full()
             .bg(cx.theme().background)
             .child(title_bar)

@@ -29,7 +29,6 @@ Workspace.focus_before_usage
 Workspace.usage_reset
 Workspace.visits
 Workspace._pending_visit
-Workspace.focus_handle
 Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.file_focus
@@ -122,11 +121,7 @@ Workspace.side_chat_asked
 Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
-Workspace._language_changes
 Workspace.window_active
-Workspace._window_activation
-Workspace._focus_lost
-Workspace.presence
 
 Server.token
 Server.backend

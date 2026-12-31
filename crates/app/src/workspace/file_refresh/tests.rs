@@ -243,7 +243,9 @@ fn button_and_keys_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(edits(&workspace, cx), (None, false));
 
         // The keys do nothing without the focus in the file.
-        workspace.update_in(cx, |this, window, cx| window.focus(&this.focus_handle, cx));
+        workspace.update_in(cx, |this, window, cx| {
+            window.focus(&this.stage.chrome.focus_handle, cx)
+        });
         cx.simulate_keystrokes(primary_key!("r"));
         server.idle(cx);
         click_in_file(&workspace, cx);

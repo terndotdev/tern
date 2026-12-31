@@ -46,7 +46,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
             let server = this.servers.remove(&ServerKey(SERVER.into())).unwrap();
             this.servers.insert(here(), server);
             this.select(Some(ThreadId("a".into())), cx);
-            this.focus_handle.focus(window, cx);
+            this.stage.chrome.focus_handle.focus(window, cx);
         });
     });
     draw(cx);
@@ -481,7 +481,13 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let keys = serde_json::json!({"app.menu": "f9", "sidebar.toggle": "ctrl-shift-b"});
         keymap::set(Overrides::read(Some(&keys), keymap::commands()), cx);
-        workspace.read(cx).focus_handle.clone().focus(window, cx);
+        workspace
+            .read(cx)
+            .stage
+            .chrome
+            .focus_handle
+            .clone()
+            .focus(window, cx);
     });
     draw(cx);
     keys("ctrl-shift-b f10", cx);

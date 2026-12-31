@@ -146,6 +146,7 @@ mod scheduled;
 mod settings;
 mod side_chat;
 mod sidebar;
+mod stage;
 mod stash;
 mod subagent_tabs;
 mod terminals;
@@ -163,6 +164,7 @@ mod workflows;
 use dialogs::*;
 use events::{Channel, Incoming};
 use menus::FileAction;
+use stage::{Chrome, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -248,6 +250,8 @@ pub struct Workspace {
     /// What the window knows, which takes over the fields below step by step
     /// (docs/state.md).
     state: State,
+    /// What the window needs GPUI for, which takes over the views below.
+    stage: Stage,
     /// Every server tern follows. The active one is the one the window works
     /// on: the thread on screen, the pickers and the shortcuts are its.
     servers: Servers<Server>,
@@ -305,8 +309,6 @@ pub struct Workspace {
     visits: VisitTracker,
     /// A visit held back by the throttle.
     _pending_visit: Option<Task<()>>,
-    /// Holds focus when no field does, so shortcuts still reach the workspace.
-    focus_handle: FocusHandle,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -503,14 +505,9 @@ pub struct Workspace {
     _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
-    _language_changes: Subscription,
     /// Whether the window is the one the user works in, where they see
     /// for themselves what notifications would say.
     window_active: bool,
-    _window_activation: Subscription,
-    _focus_lost: Subscription,
-    /// How the window is, which each backend reports to its server.
-    presence: Watcher,
 }
 
 impl Workspace {
@@ -671,11 +668,20 @@ impl Workspace {
             if this.take_given_back() {
                 this.focus_shown(window, cx);
             } else if panel_changed {
-                window.focus(&this.focus_handle, cx);
+                window.focus(&this.stage.chrome.focus_handle, cx);
             }
         });
         let mut this = Self {
             state: State::new(locale),
+            stage: Stage {
+                chrome: Chrome {
+                    focus_handle,
+                    presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
+                    _window_activation: window_activation,
+                    _language_changes: language_changes,
+                    _focus_lost: focus_lost,
+                },
+            },
             connect_form,
             node_lock: None,
             servers: Servers::default(),
@@ -702,7 +708,6 @@ impl Workspace {
             mode_picker_focus: cx.focus_handle(),
             open_picker: None,
             focus_before_picker: None,
-            focus_handle,
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
             file_focus: cx.focus_handle(),
@@ -832,11 +837,7 @@ impl Workspace {
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
-            _language_changes: language_changes,
             window_active: window.is_window_active(),
-            _window_activation: window_activation,
-            _focus_lost: focus_lost,
-            presence: Watcher::new(window, cx, |this: &Self| &this.presence),
         };
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
@@ -1119,7 +1120,7 @@ impl Workspace {
         let started = Backend::start(
             endpoint,
             || tern_connections_view::front::route(key.origin(), cx),
-            self.presence.presence.subscribe(),
+            self.stage.chrome.presence.presence.subscribe(),
             Sink::new(&channel.0, |event| Incoming::Backend(Box::new(event))),
         );
         self.finish_start(key, token, started.map(|backend| (backend, channel)), cx)
@@ -1475,7 +1476,7 @@ impl Workspace {
         if self.open_notified(identifier, cx) {
             self.close_usage(window, cx);
             self.focus_before_settings = None;
-            self.focus_handle.focus(window, cx);
+            self.stage.chrome.focus_handle.focus(window, cx);
             if !window.is_window_active() {
                 window.activate_window();
             }
@@ -1721,7 +1722,7 @@ impl Workspace {
         // The settings and the archive make way for it.
         self.settings = None;
         self.focus_before_settings = None;
-        self.focus_handle.focus(window, cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
     }
 
@@ -1905,7 +1906,7 @@ impl Render for Workspace {
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::toggle_app_menu))
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.stage.chrome.focus_handle)
             // Before anything in the panel sees the key, as it is the
             // shortcut's.
             .capture_key_down(
@@ -1922,7 +1923,7 @@ impl Render for Workspace {
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
                 |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
-            .child(self.presence.pointer_listener())
+            .child(self.stage.chrome.presence.pointer_listener())
             .child(self.text_panes.listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {

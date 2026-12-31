@@ -34,7 +34,7 @@ impl Workspace {
         if let Some(listing) = &self.listing {
             listing.focus(window, cx);
         } else if self.dock_hides_conversation(cx) {
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.stage.chrome.focus_handle, cx);
         } else {
             self.thread_view
                 .update(cx, |view, cx| view.focus_composer(window, cx));

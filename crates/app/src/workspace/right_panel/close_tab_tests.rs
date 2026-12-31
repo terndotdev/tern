@@ -155,7 +155,7 @@ fn the_key_does_nothing_outside_the_panel() {
 fn outside_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_thread(cx);
     open_file(&workspace, "one.rs", cx);
-    focus(&workspace, |this| &this.focus_handle, cx);
+    focus(&workspace, |this| &this.stage.chrome.focus_handle, cx);
     press(cx);
     assert_eq!(tabs(&workspace, cx), [file("one.rs")]);
     assert!(shown(&workspace, cx));
