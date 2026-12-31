@@ -8,7 +8,7 @@ use tern_sidebar::awaited::Origin;
 use tern_sidebar::command::{archive_thread, pin_thread, settle_thread};
 use tern_sidebar::undo::{Action, NOTICE_FOR};
 
-use super::super::super::Ask;
+use super::super::super::{Ask, Notice};
 use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -65,7 +65,6 @@ fn effects(out: Out) -> Vec<String> {
         Effect::Open(thread) => format!("open {}", thread.0),
         Effect::OpenAfter(_) => "open the next".into(),
         Effect::ThreadDeleted(thread) => format!("deleted {}", thread.0),
-        Effect::TitleAsked => "title asked".into(),
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::OpenDraft { .. }
@@ -394,4 +393,24 @@ fn what_was_asked_of_a_place_the_window_has_left_is_dropped() {
             assert!(sent(window.take(Input::At(drawn, ask))).is_empty());
         }
     }
+}
+
+#[test]
+fn a_notice_goes_as_another_title_is_asked_for_but_not_with_the_server() {
+    let (mut window, _) = window();
+    let notice = Notice {
+        says: "Switched to a@example.invalid".into(),
+        email: Some("a@example.invalid".into()),
+    };
+    window.take(Input::Notice(Some(notice.clone())));
+    assert!(window.ask_title().is_some());
+    assert_eq!(window.state.notice(), None);
+    window.take(Input::Notice(Some(notice.clone())));
+    // The title is on its way already.
+    assert!(window.ask_title().is_none());
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerDropped(key(HOME)));
+    assert_eq!(window.state.notice(), Some(&notice));
+    window.take(Input::Notice(None));
+    assert_eq!(window.state.notice(), None);
 }

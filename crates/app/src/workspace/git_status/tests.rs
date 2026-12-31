@@ -468,8 +468,8 @@ fn unsettled_in_scratch(cx: &mut TestAppContext) {
     let read = desk.read_once(FOLDER);
     desk.push();
     desk.reads_nothing();
-    let notice = desk.read(|this| this.notice.clone());
-    assert_eq!(notice.as_deref(), Some("Reading the repository."));
+    let notice = desk.read(|this| this.state.notice().cloned());
+    assert_eq!(notice, Some("Reading the repository.".into()));
     desk.answer(&read, Err("gone".into()));
     assert_eq!(desk.shown().1, Some(Reason::ReadFailed));
     desk.reads_nothing();

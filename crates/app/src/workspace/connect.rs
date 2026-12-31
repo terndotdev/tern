@@ -26,14 +26,12 @@ impl Host for Workspace {
         self.servers().contains(key)
     }
 
-    fn show_notice(&mut self, notice: SharedString) {
-        self.notice = Some(notice);
+    fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>) {
+        self.say(notice.as_str(), cx);
     }
 
-    fn withdraw_notice(&mut self, notice: &SharedString) {
-        if self.notice.as_ref() == Some(notice) {
-            self.notice = None;
-        }
+    fn withdraw_notice(&mut self, notice: &SharedString, cx: &mut Context<Self>) {
+        self.unsay(notice, cx);
     }
 
     fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
@@ -120,7 +118,7 @@ mod tests {
                 let current = this.servers().active().unwrap();
                 assert!(this.backend().unwrap().same_backend(&backend));
                 assert_eq!(current.token(), "old");
-                assert_eq!(this.notice.as_deref(), Some(message.as_str()));
+                assert_eq!(this.state.notice(), Some(&message.as_str().into()));
             })
         });
     }
@@ -186,7 +184,7 @@ mod tests {
                 for key in &keys {
                     this.receive(key, Event::Status(ConnectionStatus::Unencrypted), cx);
                 }
-                let notice = this.notice.clone().unwrap();
+                let notice = this.state.notice().unwrap().says.clone();
                 for key in &keys {
                     let server = this.servers().get(key).unwrap();
                     assert_eq!(server.link(), &Link::Unencrypted);

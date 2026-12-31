@@ -366,7 +366,7 @@ impl Workspace {
             Ok(result) => {
                 let notice = view::reset_notice(&result, cx);
                 self.answer_page_reset(&notice);
-                self.notice = Some(notice.into());
+                self.say(notice, cx);
                 // The windows it emptied show once read again.
                 self.refresh_limits(cx);
             }

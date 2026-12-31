@@ -59,7 +59,6 @@ fn opens(out: Out) -> Vec<String> {
         Effect::NoProjectRefused(Refusal::TooOld) => "too old".into(),
         Effect::NoProjectRefused(Refusal::Failed(reason)) => reason,
         other @ (Effect::Moved
-        | Effect::TitleAsked
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue

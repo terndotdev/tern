@@ -393,15 +393,15 @@ fn notice_in_scratch(cx: &mut TestAppContext) {
     use tern_sidebar_view::footer::Host as _;
     let (mut desk, [_, other]) = desk(cx);
     let [said, another] = ["one", "two"].map(SharedString::from);
-    desk.update(|this, _, _| this.show_notice(said.clone()));
+    desk.update(|this, _, cx| this.show_notice(said.clone(), cx));
     desk.update(|this, _, cx| this.switch_to(&other.key, cx));
     assert!(desk.shows_notice());
     // Whoever said something takes back that alone.
-    desk.update(|this, _, _| this.withdraw_notice(&another));
+    desk.update(|this, _, cx| this.withdraw_notice(&another, cx));
     assert!(desk.shows_notice());
-    desk.update(|this, _, _| this.withdraw_notice(&said));
+    desk.update(|this, _, cx| this.withdraw_notice(&said, cx));
     assert!(!desk.shows_notice());
-    desk.update(|this, _, _| this.show_notice(said));
+    desk.update(|this, _, cx| this.show_notice(said, cx));
     desk.update(|this, _, cx| this.dismiss_notice(cx));
     assert!(!desk.shows_notice());
 }

@@ -110,7 +110,7 @@ impl Workspace {
             Ok(None) => return false,
             Ok(Some(checked)) => checked,
             Err(Unverified) => {
-                self.notice = Some(retry.into());
+                self.say(retry, cx);
                 cx.notify();
                 return true;
             }
@@ -132,7 +132,7 @@ impl Workspace {
                 // can still be borrowed while handling the original key or click.
                 let ready = workspace.update(cx, |this, cx| {
                     if !pending.valid(this, cx) {
-                        this.notice = Some(retry.into());
+                        this.say(retry, cx);
                         cx.notify();
                         return false;
                     }
@@ -154,7 +154,7 @@ impl Workspace {
                                     cx,
                                 );
                             } else {
-                                this.notice = Some(retry.into());
+                                this.say(retry, cx);
                                 cx.notify();
                             }
                         });

@@ -87,9 +87,7 @@ impl Workspace {
         self.file_notice = None;
         // The start screen says it.
         let notice = front::no_node_notice(cx);
-        if self.notice.as_ref() == Some(&notice) {
-            self.notice = None;
-        }
+        self.unsay(&notice, cx);
         let reason = t(cx).not_connected;
         let keys: Vec<ServerKey> = self.servers().keys().cloned().collect();
         for key in keys {

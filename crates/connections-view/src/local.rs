@@ -53,7 +53,7 @@ pub fn add_local<H: Host>(this: &mut H, cx: &mut Context<H>) {
         let _ = this.update(cx, |this, cx| {
             this.step_form(Step::SavingLocal(false), cx);
             if let Err(error) = result {
-                this.show_notice((t(cx).connected_but_unsaved)(&error.to_string()).into());
+                this.show_notice((t(cx).connected_but_unsaved)(&error.to_string()).into(), cx);
             }
             prefs::set_local_dismissed(&endpoint.origin, false, cx);
             if this.following_any() {

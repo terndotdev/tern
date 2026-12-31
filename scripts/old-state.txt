@@ -22,8 +22,6 @@ Workspace.panel_focus
 Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
-Workspace.notice
-Workspace.notice_email
 Workspace.file_notice
 Workspace.beside_target
 Workspace.subagent_overrides
