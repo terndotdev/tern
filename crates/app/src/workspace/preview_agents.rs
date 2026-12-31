@@ -2,7 +2,6 @@
 //! of the window's threads asks; the tab of the thread's own panel does it, in
 //! front of the user when that thread is on screen. A thread that is not stays
 //! off it: its tab opens in its panel, and shows once the user goes there.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::time::{Duration, Instant};
 
@@ -15,27 +14,24 @@ use tern_preview_view::panel::{AgentUse, PreviewPanel};
 use tern_preview_view::render::render;
 use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::preview_automation::{
-    ColorScheme, Operation, Readiness, ReportInput, ReportedTab, Request, RequestItem, Size,
-    Status, Tab,
+    ColorScheme, Operation, Readiness, Request, Size, Status, Tab,
 };
 
 use super::*;
-use crate::state::{BrowserChange, BrowserPage, BrowserRefusal, BrowserUse, TabChange};
+use crate::state::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, TabChange};
 
 pub(super) const OTHER_SERVER: &str = "tern's window is on another server now, so this thread has no panel there. Ask the user to open the thread in tern.";
 pub(super) const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a tab in. Ask the user to open the thread in tern.";
 pub(super) const GONE: &str = "tern's window closed before this finished.";
+const PAIRED_AGAIN: &str = "tern was connected to this thread's server anew before it could do this, so nothing was done. Try again.";
+const TOO_LATE: &str = "The time for this was up before tern's window was free to do it, so nothing was done. Try again.";
 const NO_TAB: &str = "This thread has no browser tab open. Open one with preview_open.";
 const A_WINDOW: &str = "A page opened this window and may be waiting for it, so it goes only where its own page leads, and no script of yours runs in it. Read it with preview_snapshot and use preview_act in it, or go on in the tab it came from.";
 const UNSUPPORTED: &str =
     "This platform has no web view tern can show, so there is no preview browser here.";
 
-/// The tabs last told to a server.
-#[derive(Default)]
-pub(super) struct Reported(Option<(ServerKey, ReportInput)>);
-
 /// What a request came to, before the tab's state is read for the answer.
-pub(super) enum Done {
+enum Done {
     /// The tab's state says it all.
     Seen,
     /// What is selected now, beside the state.
@@ -46,99 +42,183 @@ pub(super) enum Done {
     Value(Value),
 }
 
-pub(super) type Doing = Task<Result<Done, String>>;
+type Doing = Task<Result<Done, String>>;
 
 /// Keep the browser through the final status read, including when another
 /// request for the same tab finishes first.
-pub(super) type Started = (Option<BrowserPage>, Doing, Option<AgentUse>);
+type Started = (Option<BrowserPage>, Doing, Option<AgentUse>);
 
-/// The browser tab a request is about, and what it has to work with.
-#[derive(Clone, Copy)]
-pub(super) struct Asked<'a> {
-    pub(super) thread: &'a ThreadId,
+/// What an agent asked for, until something begins that can be answered.
+struct Asked {
+    by: Asker,
+    on: Subject,
+    operation: Operation,
+}
+
+/// Who hears what came of a request.
+struct Asker {
+    /// The server that asked. It gets the answer wherever the window is by then.
+    server: ServerId,
+    backend: Backend,
+    /// What the server calls the request.
+    request: String,
+}
+
+/// What a request is about.
+struct Subject {
+    thread: ThreadId,
     /// The tab it names, or none for the one the agent works in.
-    pub(super) tab: Option<&'a str>,
-    /// The file the request opens, by its path on the server's computer, and
-    /// where the server serves it, when that is another computer.
-    pub(super) served: Option<(&'a str, &'a str)>,
-    pub(super) deadline: Instant,
+    tab: Option<String>,
+    /// When the agent is told that it took too long. It counts from when the request came,
+    /// also where the window took it in only later.
+    deadline: Instant,
+    served: Served,
+}
+
+/// Where the server of a request serves the file that it opens.
+enum Served {
+    /// It was not asked. It is only where the file is on another computer.
+    Unasked,
+    /// It serves no such files.
+    Nowhere,
+    At {
+        /// On the server's computer.
+        path: String,
+        url: String,
+    },
 }
 
 impl Workspace {
-    /// Applies what `from`'s server sent about its agents' browser tabs.
+    /// Has the window do what an agent of `server` asks, which `came` then.
     pub(super) fn receive_preview_request(
         &mut self,
-        from: &ServerKey,
-        item: RequestItem,
+        server: ServerId,
+        request: Request,
+        came: Instant,
         cx: &mut Context<Self>,
     ) {
-        let request = match item {
-            RequestItem::Ready => {
-                // The next frame tells the server of the tabs again.
-                if self.servers().is_active(from) {
-                    self.previews_reported = Reported::default();
-                    cx.notify();
-                }
-                return;
-            }
-            RequestItem::Request(request) => request,
-        };
-        let Some(backend) = self.run(from).map(|run| run.backend.clone()) else {
+        let Some(backend) = self.runs.backend(server).cloned() else {
             return;
         };
-        let (window, active) = (self.door.window(), self.servers().is_active(from));
-        let from = from.clone();
+        let Request {
+            request_id,
+            thread_id,
+            tab_id,
+            operation,
+            timeout_ms,
+        } = request;
+        let asked = Asked {
+            by: Asker {
+                server,
+                backend,
+                request: request_id,
+            },
+            on: Subject {
+                thread: thread_id,
+                tab: tab_id,
+                deadline: came + Duration::from_millis(timeout_ms),
+                served: Served::Unasked,
+            },
+            operation,
+        };
+        self.begin_in_turn(asked, cx);
+    }
+
+    /// Has `asked` begin once the update is over, after those that came before it. It
+    /// needs the window, which is under update while an event is taken in.
+    fn begin_in_turn(&self, asked: Asked, cx: &mut Context<Self>) {
+        self.sending(|asked| asked, Self::begin_request, cx)
+            .send(asked, cx);
+    }
+
+    /// Begins what `asked` says, or goes on with it now that the server said where its file
+    /// is. Whatever was waited for until now, the server, the time and the tab are looked at
+    /// here again, right before something is done.
+    fn begin_request(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let Asked { by, on, operation } = asked;
+        let now = cx.background_executor().now();
+        if let Some(refusal) = self.state.refuses_agent(by.server, on.deadline, now) {
+            return by.answer(Err(why(refusal)), cx);
+        }
+        let operation = match operation {
+            // The panel's other tabs need no web view.
+            Operation::OpenPanel { panel } => {
+                let doing = self.open_agents_panel(&on.thread, panel, window, cx);
+                return cx
+                    .spawn(async move |this, cx| {
+                        let outcome = match doing {
+                            Ok(doing) => {
+                                panel_agents::finish(&this, &on.thread, doing, on.deadline, cx)
+                                    .await
+                            }
+                            Err(why) => Err(why),
+                        };
+                        by.respond(outcome).await;
+                    })
+                    .detach();
+            }
+            operation => operation,
+        };
+        if !tern_preview_view::host::SUPPORTED && operation != Operation::Status {
+            return by.answer(Err(UNSUPPORTED.to_owned()), cx);
+        }
+        if matches!(on.served, Served::Unasked)
+            && let Some(path) = self.file_elsewhere(&operation)
+        {
+            return self.ask_where_served(Asked { by, on, operation }, path, cx);
+        }
+        let started = match self.start_preview_request(&on, operation, window, cx) {
+            Ok(started) => started,
+            Err(why) => return by.answer(Err(why), cx),
+        };
         cx.spawn(async move |this, cx| {
-            let id = request.request_id.clone();
-            let outcome = if active {
-                carry_out(this, window, (&from, &backend), request, cx).await
-            } else {
-                Err(OTHER_SERVER.to_owned())
-            };
-            automation::respond(&backend, id, outcome).await;
+            let outcome = finish(&this, &on.thread, started, cx).await;
+            by.respond(outcome).await;
         })
         .detach();
     }
 
-    /// Tells the server on screen which browser tabs its threads have, when
-    /// that changed, so agents' requests come to the window that has them.
-    pub(super) fn report_previews(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let now = self.servers().active_key().cloned().map(|key| {
-            let tabs = self
-                .state
-                .panels()
-                .filter_map(|(owner, panel)| match owner {
-                    Owner::Thread(thread) => Some((thread, panel)),
-                    _ => None,
-                })
-                .flat_map(|(thread, panel)| {
-                    panel.browser_pages().map(|page| ReportedTab {
-                        thread_id: thread.clone(),
-                        tab_id: page.name(),
-                    })
-                })
-                .collect();
-            let report = ReportInput {
-                active: window.is_window_active(),
-                thread_id: self.state.selected().cloned(),
-                tabs,
+    /// The file that `operation` opens, by its path on the computer of the server on
+    /// screen, where that is another one.
+    fn file_elsewhere(&self, operation: &Operation) -> Option<String> {
+        let (Operation::Open {
+            address: Some(address),
+            ..
+        }
+        | Operation::Navigate { address, .. }) = operation
+        else {
+            return None;
+        };
+        let place = tern_preview::address::Place {
+            folder: None,
+            this_mac: self.on_this_mac(),
+        };
+        automation::file_elsewhere(address, place)
+    }
+
+    /// Asks the server where it serves the file at `path` that `asked` opens, and goes on
+    /// with that once it said.
+    fn ask_where_served(&self, asked: Asked, path: String, cx: &mut Context<Self>) {
+        let Asked {
+            by,
+            mut on,
+            operation,
+        } = asked;
+        let door = self.door.clone();
+        cx.spawn(async move |this, cx| {
+            on.served = match where_served(&by.backend, &on, &path, cx).await {
+                Ok(Some(url)) => Served::At { path, url },
+                Ok(None) => Served::Nowhere,
+                Err(why) => return by.respond(Err(why)).await,
             };
-            (key, report)
-        });
-        if self.previews_reported.0 == now {
-            return;
-        }
-        let before = std::mem::replace(&mut self.previews_reported.0, now.clone());
-        // The server the window left has none of its tabs any more.
-        let left = before
-            .filter(|(key, _)| now.as_ref().is_none_or(|(now, _)| now != key))
-            .map(|(key, _)| (key, ReportInput::default()));
-        for (key, report) in left.into_iter().chain(now) {
-            if let Some(run) = self.run(&key) {
-                let told = automation::report(&run.backend, report);
-                cx.background_spawn(told).detach();
+            let (backend, request) = (by.backend.clone(), by.request.clone());
+            let asked = Asked { by, on, operation };
+            let begins = door.enter(&this, cx, |this, cx| this.begin_in_turn(asked, cx));
+            if begins.await.is_none() {
+                automation::respond(&backend, request, Err(GONE.to_owned())).await;
             }
-        }
+        })
+        .detach();
     }
 
     /// What draws `page` of `thread`, while it is open.
@@ -158,32 +238,37 @@ impl Workspace {
         Some(window.clone())
     }
 
-    /// Starts `operation` on the browser tab `asked` names. Answers the tab it
-    /// is on, and the work, which answers something only for a snapshot.
-    pub(super) fn start_preview_request(
+    /// Starts `operation` on what the request is about. Answers the page it is on, and
+    /// the work, which answers something only for a snapshot.
+    fn start_preview_request(
         &mut self,
-        asked: Asked<'_>,
+        on: &Subject,
         operation: Operation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Started, String> {
-        let Asked {
+        let Subject {
             thread,
-            tab: asked,
-            served,
+            tab,
             deadline,
-        } = asked;
+            served,
+        } = on;
+        let (name, deadline) = (tab.as_deref(), *deadline);
+        let served = match served {
+            Served::At { path, url } => Some((path.as_str(), url.as_str())),
+            Served::Unasked | Served::Nowhere => None,
+        };
         // A page may have opened or closed a window since.
         self.note_browser_windows(cx);
         let page_for = |this: &Self, wanted| {
-            let page = this.state.browser_page_for(thread, asked, wanted);
+            let page = this.state.browser_page_for(thread, name, wanted);
             page.map_err(why)
         };
         let served_at = served.map(|(_, url)| url);
         let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, page) = match operation {
             Operation::Status => {
-                let found = self.state.browser_page(thread, asked).map_err(why)?;
+                let found = self.state.browser_page(thread, name).map_err(why)?;
                 let activity = found
                     .and_then(|page| self.thread_preview(thread, page, cx))
                     .map(|panel| panel.update(cx, |panel, cx| panel.agent_use(window, cx)));
@@ -216,7 +301,7 @@ impl Workspace {
                 show,
                 reuse,
             } => {
-                let found = self.state.browser_page(thread, asked).map_err(why)?;
+                let found = self.state.browser_page(thread, name).map_err(why)?;
                 // Nothing opens for an address that will not.
                 let address = address
                     .map(|address| self.reachable(thread, &address, served_at))
@@ -341,7 +426,7 @@ impl Workspace {
     }
 
     /// What `thread`'s tabs are now, about the one with `page`.
-    pub(super) fn preview_status(
+    fn preview_status(
         &mut self,
         thread: &ThreadId,
         page: Option<BrowserPage>,
@@ -385,13 +470,16 @@ impl Workspace {
 }
 
 /// Why an agent cannot do what it asks of the browser tabs, for the agent.
-fn why(refusal: BrowserRefusal) -> String {
+fn why(refusal: AgentRefusal) -> String {
     match refusal {
-        BrowserRefusal::NoTab => NO_TAB.to_owned(),
-        BrowserRefusal::NoSuchTab(name) => {
+        AgentRefusal::OtherServer => OTHER_SERVER.to_owned(),
+        AgentRefusal::NewConnection => PAIRED_AGAIN.to_owned(),
+        AgentRefusal::TooLate => TOO_LATE.to_owned(),
+        AgentRefusal::NoTab => NO_TAB.to_owned(),
+        AgentRefusal::NoSuchTab(name) => {
             format!("This thread has no browser tab {name}. Call preview_status to see its tabs.")
         }
-        BrowserRefusal::InWindow => A_WINDOW.to_owned(),
+        AgentRefusal::InWindow => A_WINDOW.to_owned(),
     }
 }
 
@@ -462,96 +550,45 @@ fn in_tab(
     cx.background_spawn(async move { done.await.map(|()| Done::Seen) })
 }
 
-/// Asks the server of `thread` where it serves the file at `path` on its own
+impl Asker {
+    /// Tells the server what came of what it asked.
+    fn respond(self, outcome: Result<Value, String>) -> impl Future<Output = ()> {
+        automation::respond(&self.backend, self.request, outcome)
+    }
+
+    fn answer(self, outcome: Result<Value, String>, cx: &App) {
+        cx.background_spawn(self.respond(outcome)).detach();
+    }
+}
+
+/// Asks the server behind `backend` where it serves the file at `path` on its own
 /// computer. Nothing when it serves no files.
-async fn ask_served(
+async fn where_served(
     backend: &Backend,
-    thread: &ThreadId,
+    on: &Subject,
     path: &str,
-    deadline: Instant,
     cx: &AsyncApp,
 ) -> Result<Option<String>, String> {
-    let asset = CreateAssetUrlInput::workspace_file(thread.as_str(), path);
+    let asset = CreateAssetUrlInput::workspace_file(on.thread.as_str(), path);
     let answer = backend.asset_url(asset);
-    let left = deadline.saturating_duration_since(Instant::now());
-    let timer = cx.background_executor().timer(left);
+    let executor = cx.background_executor();
+    let left = on.deadline.saturating_duration_since(executor.now());
     tokio::select! {
         answer = answer => automation::served(path, answer.map_err(|_| GONE)?),
-        () = timer => Err(format!(
+        () = executor.timer(left) => Err(format!(
             "This thread's server did not say in time where it serves {path}. Try again."
         )),
     }
 }
 
-/// Does `request` of the server `from` and answers what the tabs are then, or
-/// the page it read.
-async fn carry_out(
-    this: WeakEntity<Workspace>,
-    window: AnyWindowHandle,
-    (from, backend): (&ServerKey, &Backend),
-    request: Request,
+/// Waits for what was `started` for an agent of `thread` and answers what the
+/// tabs are then, or the page it read.
+async fn finish(
+    this: &WeakEntity<Workspace>,
+    thread: &ThreadId,
+    (page, doing, _activity): Started,
     cx: &mut AsyncApp,
 ) -> Result<Value, String> {
-    let Request {
-        thread_id: thread,
-        tab_id: asked,
-        operation,
-        timeout_ms,
-        ..
-    } = request;
-    let operation = match operation {
-        // The panel's other tabs need no web view.
-        Operation::OpenPanel { panel } => {
-            return panel_agents::carry_out(this, window, thread, panel, timeout_ms, cx).await;
-        }
-        operation => operation,
-    };
-    if !tern_preview_view::host::SUPPORTED && operation != Operation::Status {
-        return Err(UNSUPPORTED.to_owned());
-    }
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let elsewhere = match &operation {
-        Operation::Open {
-            address: Some(address),
-            ..
-        }
-        | Operation::Navigate { address, .. } => this
-            .read_with(cx, |this, _| {
-                let place = tern_preview::address::Place {
-                    folder: None,
-                    this_mac: this.on_this_mac(),
-                };
-                automation::file_elsewhere(address, place)
-            })
-            .map_err(|_| GONE)?,
-        _ => None,
-    };
-    let served = match elsewhere {
-        Some(path) => ask_served(backend, &thread, &path, deadline, cx)
-            .await?
-            .map(|url| (path, url)),
-        None => None,
-    };
-    let (page, doing, _activity) = window
-        .update(cx, |_, window, cx| {
-            this.update(cx, |this, cx| {
-                // The window may have gone to another server while this one answered.
-                if !this.servers().is_active(from) {
-                    return Err(OTHER_SERVER.to_owned());
-                }
-                let asked = Asked {
-                    thread: &thread,
-                    tab: asked.as_deref(),
-                    served: served
-                        .as_ref()
-                        .map(|(path, url)| (path.as_str(), url.as_str())),
-                    deadline,
-                };
-                this.start_preview_request(asked, operation, window, cx)
-            })
-        })
-        .and_then(|started| started)
-        .map_err(|_| GONE)??;
     let selected = match doing.await? {
         Done::Seen => None,
         Done::Selected(selected) => Some(selected),
@@ -565,8 +602,8 @@ async fn carry_out(
         .update(cx, |this, cx| {
             this.note_browser_windows(cx);
             // A close leaves the thread on another of its tabs.
-            let page = page.or_else(|| this.state.browser_page(&thread, None).ok().flatten());
-            let panel = page.and_then(|page| this.thread_preview(&thread, page, cx));
+            let page = page.or_else(|| this.state.browser_page(thread, None).ok().flatten());
+            let panel = page.and_then(|page| this.thread_preview(thread, page, cx));
             let size = panel.map(|panel| panel.update(cx, |panel, cx| panel.agent_size(cx)));
             (page, size)
         })
@@ -576,7 +613,7 @@ async fn carry_out(
         None => None,
     };
     let mut status = this
-        .update(cx, |this, cx| this.preview_status(&thread, page, cx))
+        .update(cx, |this, cx| this.preview_status(thread, page, cx))
         .map_err(|_| GONE)?;
     status.selected = selected;
     status.viewport = size.map(|(width, height)| Size { width, height });

@@ -79,6 +79,7 @@ impl Window {
                 Request::Git { request, .. } => statuses.push(request),
                 Request::Dispatch { .. }
                 | Request::WriteFile(_)
+                | Request::TellBrowsers { .. }
                 | Request::ReadFile { .. }
                 | Request::SearchFiles { .. }
                 | Request::StopSearch { .. }

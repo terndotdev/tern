@@ -3,15 +3,17 @@
 //! is there keeps its page. Whether its web view is loaded, the view decides.
 
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use tern_core::Unique;
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolLayout};
 use tern_preview::profiles::Profile;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::preview_automation::{ReportInput, ReportedTab};
 
 use super::panels::Panel;
-use super::{Reply, State};
+use super::{Out, Reply, Request, Server, ServerId, State};
 
 /// A page an agent works in: a browser tab's, or that of a window the tab's page
 /// opened, such as a sign-in's.
@@ -143,9 +145,16 @@ pub struct OpenedBrowser {
     pub new_in: Option<Profile>,
 }
 
-/// Why an agent can not do in the browser tabs of its thread what it asks for.
+/// Why an agent cannot do in the panel of its thread what it asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BrowserRefusal {
+pub enum AgentRefusal {
+    /// The window works on another server than the agent's.
+    OtherServer,
+    /// The agent's server was paired again, and the tabs from before went with the
+    /// connection from before.
+    NewConnection,
+    /// The time that its request had is up.
+    TooLate,
     /// The thread has no browser tab.
     NoTab,
     /// It has none by this name.
@@ -252,13 +261,85 @@ impl Panel {
 }
 
 impl State {
+    /// Why nothing can be done any more, or right now, for an agent of `server` whose
+    /// request has time until `deadline`.
+    pub fn refuses_agent(
+        &self,
+        server: ServerId,
+        deadline: Instant,
+        now: Instant,
+    ) -> Option<AgentRefusal> {
+        if self.key_of(server).is_none() {
+            Some(AgentRefusal::NewConnection)
+        } else if self.servers.active().map(Server::id) != Some(server) {
+            Some(AgentRefusal::OtherServer)
+        } else if now >= deadline {
+            Some(AgentRefusal::TooLate)
+        } else {
+            None
+        }
+    }
+
+    /// Which browser tabs the threads of the server on screen have, for that to send what
+    /// their agents ask to the window that has them.
+    fn browser_report(&self) -> Option<(ServerId, ReportInput)> {
+        let server = self.servers.active()?;
+        let of_threads = self.panels().filter_map(|(owner, panel)| match owner {
+            Owner::Thread(thread) => Some((thread, panel)),
+            Owner::Nothing | Owner::Draft(_) => None,
+        });
+        let tabs = of_threads.flat_map(|(thread, panel)| {
+            panel.browser_pages().map(|page| ReportedTab {
+                thread_id: thread.clone(),
+                tab_id: page.name(),
+            })
+        });
+        let report = ReportInput {
+            active: self.window.active(),
+            thread_id: self.selected().cloned(),
+            tabs: tabs.collect(),
+        };
+        Some((server.id(), report))
+    }
+
+    /// Whether a server knows of other browser tabs than there are, for which
+    /// [`Input::UpdateEnded`](super::Input::UpdateEnded) is to come.
+    pub fn browsers_lag(&self) -> bool {
+        *self.window.browsers_told() != self.browser_report()
+    }
+
+    /// Tells the server on screen of its browser tabs, and the one that the window left that
+    /// it has none any more. It is looked at once an update is over, so a server that the
+    /// window left and came back to within one only hears what is so in the end.
+    pub(super) fn tell_browsers(&mut self, out: &mut Out) {
+        let now = self.browser_report();
+        if *self.window.browsers_told() == now {
+            return;
+        }
+        let before = std::mem::replace(self.window.browsers_told_mut(), now.clone());
+        let left = before.filter(|(server, _)| {
+            // One that is removed or was paired again meanwhile is not there to hear.
+            now.as_ref().map(|(now, _)| now) != Some(server) && self.key_of(*server).is_some()
+        });
+        let left = left.map(|(server, _)| (server, ReportInput::default()));
+        let told = left.into_iter().chain(now);
+        out.requests
+            .extend(told.map(|(server, report)| Request::TellBrowsers { server, report }));
+    }
+
+    /// `server` began to follow the browser tabs anew, so it knows of none.
+    pub(super) fn browsers_followed(&mut self, server: ServerId) {
+        let told = self.window.browsers_told_mut();
+        told.take_if(|(told, _)| *told == server);
+    }
+
     /// The page of `thread` that its agent calls `name`, or else the one it works in, if the
     /// thread has any.
     pub fn browser_page(
         &self,
         thread: &ThreadId,
         name: Option<&str>,
-    ) -> Result<Option<BrowserPage>, BrowserRefusal> {
+    ) -> Result<Option<BrowserPage>, AgentRefusal> {
         let panel = self.panel_of(&Owner::Thread(thread.clone()));
         let Some(name) = name else {
             return Ok(panel.and_then(Panel::agents_page));
@@ -266,7 +347,7 @@ impl State {
         let mut pages = panel.into_iter().flat_map(Panel::browser_pages);
         let page = pages.find(|page| page.name() == name);
         page.map(Some)
-            .ok_or_else(|| BrowserRefusal::NoSuchTab(name.to_owned()))
+            .ok_or_else(|| AgentRefusal::NoSuchTab(name.to_owned()))
     }
 
     /// The same for something that takes a page.
@@ -275,11 +356,11 @@ impl State {
         thread: &ThreadId,
         name: Option<&str>,
         wanted: BrowserUse,
-    ) -> Result<BrowserPage, BrowserRefusal> {
+    ) -> Result<BrowserPage, AgentRefusal> {
         let page = self.browser_page(thread, name)?;
-        let page = page.ok_or(BrowserRefusal::NoTab)?;
+        let page = page.ok_or(AgentRefusal::NoTab)?;
         if page.window.is_some() && wanted == BrowserUse::Lead {
-            return Err(BrowserRefusal::InWindow);
+            return Err(AgentRefusal::InWindow);
         }
         Ok(page)
     }

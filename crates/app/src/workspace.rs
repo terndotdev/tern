@@ -297,7 +297,6 @@ pub struct Workspace {
     app_menu: Option<app_menu::Open>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
-    previews_reported: preview_agents::Reported,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
     /// The devices the selected thread shows, in the panel or apart from it.
@@ -594,7 +593,6 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
-            previews_reported: Default::default(),
             text_panes: Default::default(),
             device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
@@ -947,7 +945,13 @@ impl Workspace {
         self.follow_mac_app(&key, &backend, Sink::new(&to, Incoming::MacApp), cx);
         tern_terminal::server::follow(&backend, Sink::new(&to, Incoming::Terminal));
         tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
-        tern_preview::automation::follow(&backend, Sink::new(&to, Incoming::PreviewRequest));
+        tern_preview::automation::follow(
+            &backend,
+            Sink::new(&to, |item| Incoming::PreviewRequest {
+                item,
+                came: std::time::Instant::now(),
+            }),
+        );
         let (id, door) = (ServerId::fresh(), self.door.clone());
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
@@ -1457,7 +1461,6 @@ impl Render for Workspace {
             .then(|| self.render_terminal_drawer(cx))
             .flatten();
         self.sync_previews(tools.is_some(), window, cx);
-        self.report_previews(window, cx);
         let inspector = self.render_workflow_inspector(window, cx);
         let beside = tools.is_some() || inspector.is_some();
         let layout = self.arrange_docks(beside, drawer.is_some(), window, cx);

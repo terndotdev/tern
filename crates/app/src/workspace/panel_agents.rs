@@ -3,9 +3,8 @@
 //! the keys stay where the user has them. A thread that is not on screen stays
 //! off it: its tab waits in its panel, and takes in what it shows as the
 //! thread comes on screen, as every tab put away does.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::Value;
 use tern_connections::servers::ServerThread;
@@ -32,7 +31,7 @@ use crate::state::{DeviceChange, NoSideChat, Slot, TabChange, TerminalAct, Termi
 mod tests;
 
 /// A request under way.
-enum Doing {
+pub(super) enum Doing {
     Done(PanelOpened),
     /// The server reads the file.
     File(Reading),
@@ -41,7 +40,7 @@ enum Doing {
 }
 
 /// A file on its way to the panel.
-struct Reading {
+pub(super) struct Reading {
     from: ServerKey,
     cwd: String,
     /// Its absolute path, which names its tab.
@@ -50,24 +49,15 @@ struct Reading {
     answer: oneshot::Receiver<Result<ReadFileResult, RpcError>>,
 }
 
-/// Shows `panel` in `thread`'s panel and answers a [`PanelOpened`].
-pub(super) async fn carry_out(
-    this: WeakEntity<Workspace>,
-    window: AnyWindowHandle,
-    thread: ThreadId,
-    panel: PanelTarget,
-    timeout_ms: u64,
+/// Waits for what [`Workspace::open_agents_panel`] began in `thread`'s panel and answers a
+/// [`PanelOpened`].
+pub(super) async fn finish(
+    this: &WeakEntity<Workspace>,
+    thread: &ThreadId,
+    doing: Doing,
+    deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<Value, String> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let doing = window
-        .update(cx, |_, window, cx| {
-            this.update(cx, |this, cx| {
-                this.open_agents_panel(&thread, panel, window, cx)
-            })
-        })
-        .and_then(|started| started)
-        .map_err(|_| GONE)??;
     let opened = match doing {
         Doing::Done(opened) => opened,
         Doing::File(reading) => {
@@ -82,12 +72,12 @@ pub(super) async fn carry_out(
                 .await
                 .unwrap_or(Err(RpcError::Interrupted))
                 .map_err(|error| unread(&path, &error))?;
-            if Instant::now() > deadline {
+            if cx.background_executor().now() > deadline {
                 // The agent was told so already; nothing opens behind its back.
                 return Err("The file took too long to read.".to_owned());
             }
             this.update(cx, |this, cx| {
-                this.show_agents_file(&thread, &from, &cwd, path, line, &read, cx)
+                this.show_agents_file(thread, &from, &cwd, path, line, &read, cx)
             })
             .map_err(|_| GONE)??
         }
@@ -96,7 +86,7 @@ pub(super) async fn carry_out(
                 .await
                 .map_err(|_| OTHER_SERVER)?
                 .map_err(|why| format!("The side chat did not start: {why}"))?;
-            this.update(cx, |this, cx| this.show_agents_side_chat(&thread, cx))
+            this.update(cx, |this, cx| this.show_agents_side_chat(thread, cx))
                 .map_err(|_| GONE)?
                 .ok_or("The side chat was closed as it opened.")?
         }
@@ -109,7 +99,8 @@ pub(super) async fn carry_out(
 const WORK_BOARD_GONE: &str = "There is no work board any more: tern removed it. The sidebar lists the threads, and the Pull Requests and Issues pages, which the user opens from the sidebar's footer, list the project's pull requests and issues with the agent state of the threads on them.";
 
 impl Workspace {
-    fn open_agents_panel(
+    /// Shows `panel` in `thread`'s panel, or begins what that takes.
+    pub(super) fn open_agents_panel(
         &mut self,
         thread: &ThreadId,
         panel: PanelTarget,

@@ -1,5 +1,7 @@
 //! What the backend reports, applied to the workspace.
 
+use std::time::Instant;
+
 use super::*;
 use crate::state::Effect;
 use crate::state::Reply;
@@ -28,7 +30,12 @@ pub(super) enum Incoming {
     /// The local servers the browser offers.
     Preview(PreviewEvent),
     /// What agents ask of the browser tabs.
-    PreviewRequest(RequestItem),
+    PreviewRequest {
+        item: RequestItem,
+        /// When that was, as an agent waits only so long. The window may be busy for longer
+        /// before it takes this in, as while a dialog of the system is open.
+        came: Instant,
+    },
 }
 
 /// One server's channel. It ends once every source has gone.
@@ -115,7 +122,9 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             Left::MacApp(event) => self.receive_mac_app(&from, event, cx),
             Left::Preview(event) => self.receive_preview(&from, event, cx),
-            Left::PreviewRequest(item) => self.receive_preview_request(&from, item, cx),
+            Left::PreviewRequest { request, came } => {
+                self.receive_preview_request(server, request, came, cx);
+            }
         }
         for effect in effects {
             self.carry_out(effect, cx);

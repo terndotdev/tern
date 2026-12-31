@@ -50,7 +50,7 @@ pub use accounts::{
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
 pub use beside::{Beside, BesideConversation, Target};
-pub use browsers::{BrowserChange, BrowserPage, BrowserRefusal, BrowserUse, OpenedBrowser};
+pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{
     ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
 };
@@ -97,6 +97,7 @@ use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use tern_protocol::preview_automation::ReportInput;
 use tern_protocol::project::SearchContentsInput;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
@@ -333,6 +334,9 @@ pub enum Input {
     Panel(PanelChange),
     Subagents(SubagentChange),
     SideChats(SideChatChange),
+    /// This server sends from now on what agents ask of the browser tabs, on a connection on
+    /// which it was not told yet which there are.
+    BrowsersFollowed(ServerId),
     /// How the press of the shortcut that closes the panel's tab goes on.
     CloseTabPress(Press),
     Git(GitChange),
@@ -357,8 +361,9 @@ pub enum Input {
     /// An update of the window is over, so what shows now stays. What a server streams only
     /// while it shows follows here, and the terminal in front in the panel gets its view,
     /// and not with each input: a thread that the window passed through is not asked about,
-    /// and one that it came back to goes on. It comes where [`State::watches_lag`] or
-    /// [`State::panel_terminal_lags`].
+    /// and one that it came back to goes on. The servers hear then as well which browser tabs
+    /// there are. It comes where [`State::watches_lag`], [`State::panel_terminal_lags`] or
+    /// [`State::browsers_lag`].
     UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
@@ -560,6 +565,11 @@ pub enum Request {
     Git {
         server: ServerId,
         request: GitRequest,
+    },
+    /// To take in which browser tabs its threads have here.
+    TellBrowsers {
+        server: ServerId,
+        report: ReportInput,
     },
     /// To write a file. The answer comes as [`SaveChange::Answered`].
     WriteFile(WriteRequest),
@@ -1089,6 +1099,7 @@ impl State {
             Input::Panel(change) => return self.change_panels(change, now),
             Input::Subagents(change) => return self.change_subagents(change),
             Input::SideChats(change) => return self.change_side_chats(change, now),
+            Input::BrowsersFollowed(server) => self.browsers_followed(server),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
@@ -1113,7 +1124,9 @@ impl State {
             }
             Input::UpdateEnded => {
                 self.show_panel_terminal();
-                return self.follow_watches();
+                let mut out = self.follow_watches();
+                self.tell_browsers(&mut out);
+                return out;
             }
             Input::Woke(time) => {
                 let mut out = Out::nothing();

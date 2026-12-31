@@ -8,12 +8,14 @@
 //! does what is [`Left`] of an event the state takes a part of
 //! ([`Workspace::take_in`]).
 
+use std::time::Instant;
+
 use tern_core::RpcError;
 use tern_devices::server::DeviceEvent;
 #[cfg(target_os = "macos")]
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
-use tern_protocol::preview_automation::RequestItem;
+use tern_protocol::preview_automation::{Request, RequestItem};
 use tern_protocol::project::{ReadFileError, ReadFileResult, SearchContentsResult};
 use tern_protocol::terminal::AttachEvent;
 use tern_providers::setup::Progress;
@@ -69,7 +71,11 @@ pub(super) enum Left {
     #[cfg(target_os = "macos")]
     MacApp(MacAppEvent),
     Preview(PreviewEvent),
-    PreviewRequest(RequestItem),
+    PreviewRequest {
+        request: Request,
+        /// As in [`Incoming`].
+        came: Instant,
+    },
 }
 
 /// What `incoming` changes in the state, and what is left of it. `on_screen` says
@@ -86,7 +92,7 @@ pub(super) fn route(
         #[cfg(target_os = "macos")]
         Incoming::MacApp(event) => (mac_app(&event), Left::MacApp(event)),
         Incoming::Preview(event) => (preview(&event), Left::Preview(event)),
-        Incoming::PreviewRequest(item) => (preview_request(&item), Left::PreviewRequest(item)),
+        Incoming::PreviewRequest { item, came } => preview_request(server, item, came),
     }
 }
 
@@ -325,9 +331,10 @@ fn preview(event: &PreviewEvent) -> Option<Input> {
     }
 }
 
-fn preview_request(item: &RequestItem) -> Option<Input> {
+fn preview_request(server: ServerId, item: RequestItem, came: Instant) -> (Option<Input>, Left) {
     match item {
-        // Not moved yet.
-        RequestItem::Ready | RequestItem::Request(_) => None,
+        RequestItem::Ready => (Some(Input::BrowsersFollowed(server)), Left::Nothing),
+        // The window does it, with its own answer.
+        RequestItem::Request(request) => (None, Left::PreviewRequest { request, came }),
     }
 }

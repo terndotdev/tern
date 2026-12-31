@@ -64,6 +64,7 @@ impl Window {
             | Request::Git { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::TellBrowsers { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. } => None,
