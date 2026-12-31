@@ -70,6 +70,14 @@ impl Workspace {
         self.change_tabs(self.panel().slot(), change, cx);
     }
 
+    /// Has the Files tab that opened last wait for the file at `path`, as a click on its row
+    /// does.
+    pub(super) fn await_file_here(&mut self, path: &str, _: &mut Context<Self>) {
+        let (_, name) = path.rsplit_once('/').unwrap();
+        let tab = self.views_mut().files_tabs.last_mut().unwrap();
+        tab.pending = Some((path.to_owned(), name.to_owned()));
+    }
+
     /// Has the new thread of the project start as `thread`, which it becomes once that
     /// shows.
     pub(super) fn starts_as(&mut self, thread: &str, cx: &mut Context<Self>) {
