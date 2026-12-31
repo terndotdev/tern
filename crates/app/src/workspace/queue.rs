@@ -200,6 +200,11 @@ impl Workspace {
                     backend.watch_provider_setup(instances);
                 }
             }
+            Request::FollowConversation { server, thread } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.open_thread(thread);
+                }
+            }
             Request::CloseTerminal {
                 server,
                 thread,
@@ -352,12 +357,19 @@ impl Workspace {
             let Shown {
                 half_minutes,
                 toolbar,
+                conversation,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
             }
             if *toolbar != self.shown.toolbar {
                 self.show_toolbar(toolbar.clone(), cx);
+            }
+            if *conversation != self.shown.conversation {
+                self.stage
+                    .conversations
+                    .main
+                    .update(cx, |view, cx| view.show(conversation, cx));
             }
             self.shown = shown;
         }

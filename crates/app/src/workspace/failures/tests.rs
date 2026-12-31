@@ -449,10 +449,12 @@ fn ask_aside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Refus
     let (backend, mut sent) = Backend::record_dispatches();
     let view = workspace.update(cx, |this, cx| {
         this.answer_by(backend);
+        let forks = serde_json::json!({ "providers": [], "environment": {
+            "environmentId": "home", "capabilities": { "sideChats": true },
+        } });
+        let forks = serde_json::from_value(forks).unwrap();
+        this.receive(&server(SERVER), Event::Config(forks), cx);
         this.select(Some(id("a")), cx);
-        this.stage.conversations.main.update(cx, |view, _| {
-            view.set_side_chat_support(Some(true));
-        });
         this.stage.conversations.main.clone()
     });
     write(&view, QUESTION, cx);

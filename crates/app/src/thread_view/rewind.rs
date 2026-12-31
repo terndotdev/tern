@@ -7,7 +7,7 @@ use tern_conversation_view::rewind_dialog;
 
 impl ThreadView {
     /// Whether the thread's provider can rewind, as the server says.
-    pub fn set_rewind_supported(&mut self, supported: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_rewind_supported(&mut self, supported: bool, cx: &mut Context<Self>) {
         if self.rewind_supported != supported {
             self.rewind_supported = supported;
             self.set_rows(cx);

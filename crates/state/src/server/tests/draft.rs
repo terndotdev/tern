@@ -39,6 +39,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::FollowConversation { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Stash(_) => None,

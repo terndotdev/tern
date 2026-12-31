@@ -1181,32 +1181,12 @@ impl Workspace {
             }
         }
         self.show_providers(cx);
-        self.sync_rewind(cx);
-        // `/side` asks the server to fork a side chat, which not every
-        // server can.
-        let side_chats = self.side_chat_support();
-        let no_project = self.offers_no_project();
-        self.stage.conversations.main.update(cx, |view, cx| {
-            view.set_side_chat_support(side_chats);
-            view.set_offers_no_project(no_project, cx);
-        });
-    }
-
-    /// Whether the active server forks side chats, once it said so.
-    fn side_chat_support(&self) -> Option<bool> {
-        let environment = &self.server_config()?.environment;
-        Some(
-            environment
-                .as_ref()
-                .is_some_and(|environment| environment.capabilities.side_chats),
-        )
     }
 
     /// Shows what the active server's providers are now.
     fn apply_providers(&mut self, cx: &mut Context<Self>) {
         if self.server_config().is_some() {
             self.show_providers(cx);
-            self.sync_rewind(cx);
         }
     }
 
@@ -1361,16 +1341,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the thread view whether the selected thread's provider can
-    /// rewind.
-    fn sync_rewind(&mut self, cx: &mut Context<Self>) {
-        let supported = self.state.can_rewind();
-        self.stage
-            .conversations
-            .main
-            .update(cx, |view, cx| view.set_rewind_supported(supported, cx));
-    }
-
     /// Keeps the server's settings where the menu bar reads them.
     fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
         cx.set_global(ServerSettingsShown(Some(settings)));
@@ -1406,15 +1376,6 @@ impl Workspace {
         if let Some(backend) = self.backend() {
             backend.update_settings(patch);
         }
-    }
-
-    /// Tells the thread view about the selected thread as the shell has it.
-    fn sync_shell_thread(&mut self, cx: &mut Context<Self>) {
-        let thread = self.selected_thread().cloned();
-        self.stage
-            .conversations
-            .main
-            .update(cx, |view, cx| view.set_shell_thread(thread, cx));
     }
 
     /// The folder the selected thread works in: its worktree, else its

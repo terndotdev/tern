@@ -7,7 +7,7 @@ use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
 use tern_notifications::{Ask, Notifier};
-use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
 use tern_providers::models::Models;
@@ -16,9 +16,9 @@ use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
 use tern_terminal::Sessions;
 
-use super::Out;
 use super::connected::Connected;
 use super::terminals::{TerminalId, TerminalKey, Terminals};
+use super::{Out, Request};
 
 #[cfg(test)]
 mod tests;
@@ -109,6 +109,8 @@ pub struct Server {
 struct Followed {
     /// The provider instances the server sets up itself.
     setup: Vec<String>,
+    /// The thread of the main conversation, whose items it streams.
+    conversation: Option<ThreadId>,
 }
 
 impl Server {
@@ -132,7 +134,10 @@ impl Server {
             provider_setup: HashMap::new(),
             checked: HashMap::new(),
             terminals: Terminals::new(),
-            followed: Followed { setup: Vec::new() },
+            followed: Followed {
+                setup: Vec::new(),
+                conversation: None,
+            },
             connected: None,
         }
     }
@@ -182,6 +187,12 @@ impl Server {
 
     pub fn offers_no_project(&self) -> bool {
         self.no_project_folder().is_some()
+    }
+
+    /// Whether it forks side chats, once it said what it can.
+    pub fn forks_side_chats(&self) -> Option<bool> {
+        let environment = self.config()?.environment.as_ref();
+        Some(environment.is_some_and(|environment| environment.capabilities.side_chats))
     }
 
     pub fn is_no_project(&self, project: &ProjectShell) -> bool {
@@ -371,18 +382,33 @@ impl Server {
         &mut self.terminals
     }
 
-    /// The provider instances whose setup to follow from now on, in place of those
-    /// before, if they are others.
-    pub(super) fn follow_setup(&mut self) -> Option<Vec<String>> {
-        let setup = self.config().map_or_else(Vec::new, |config| {
+    /// Has it send from now on what the window calls for while it is on screen, where
+    /// that differs from what it was asked last: the setup of its provider instances, and
+    /// the items of `thread`, that of the main conversation.
+    ///
+    /// A connection that comes back calls for neither. The backend has them sent anew
+    /// before it says that it is connected, and asking for the thread once more would cut
+    /// its stream off and start another.
+    pub(super) fn follow(&mut self, thread: Option<&ThreadId>, out: &mut Out) {
+        let server = self.id;
+        let instances = self.config().map_or_else(Vec::new, |config| {
             setup::set_up_by_server(&config.providers, &config.settings.provider_instances)
         });
-        let Followed { setup: before } = &mut self.followed;
-        if *before == setup {
-            return None;
+        let Followed {
+            setup,
+            conversation,
+        } = &mut self.followed;
+        if *setup != instances {
+            setup.clone_from(&instances);
+            out.requests
+                .push(Request::FollowSetup { server, instances });
         }
-        before.clone_from(&setup);
-        Some(setup)
+        if conversation.as_ref() != thread {
+            *conversation = thread.cloned();
+            let thread = conversation.clone();
+            out.requests
+                .push(Request::FollowConversation { server, thread });
+        }
     }
 
     pub(super) fn take_settings(&mut self, settings: ServerSettings) {

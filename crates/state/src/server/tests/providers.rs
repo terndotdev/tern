@@ -20,6 +20,7 @@ impl Window {
             | Request::MakeNoProject { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::FollowConversation { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
@@ -51,6 +52,7 @@ impl Window {
             Request::FollowSetup { server, instances } => (server, instances),
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::FollowConversation { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::CloseTerminal { .. }

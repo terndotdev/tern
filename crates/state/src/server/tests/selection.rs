@@ -62,6 +62,7 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::FollowConversation { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
