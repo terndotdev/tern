@@ -32,8 +32,8 @@ pub use clock::Counts;
 pub use failure::Failure;
 use for_window::ForWindow;
 pub use git::{
-    GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest, StashChange, StashEnded,
-    StashPlace, StashRequest, Threads,
+    DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
+    StashChange, StashEnded, StashPlace, StashRequest, Threads,
 };
 use jiff::Timestamp;
 use on_screen::OnScreen;
@@ -45,6 +45,7 @@ pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalI
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_core::{Answer, Ticket, is_settled};
+use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
@@ -393,6 +394,8 @@ pub enum Effect {
 pub struct Shown {
     /// For the times ago on the Workflows page: another number each half minute.
     pub half_minutes: u64,
+    /// The line under the composer of the new thread on screen, and the place it is of.
+    pub toolbar: Option<(PlaceId, Toolbar)>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -467,6 +470,7 @@ impl State {
         }
         self.follow_git(out);
         self.follow_stashes();
+        self.follow_draft(out);
     }
 
     fn change(&mut self, input: Input, now: Instant) -> Out {
@@ -961,6 +965,7 @@ impl State {
     pub fn shown(&self) -> Shown {
         Shown {
             half_minutes: self.window.clock().half_minutes(),
+            toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
         }
     }
 

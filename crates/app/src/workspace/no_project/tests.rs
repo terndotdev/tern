@@ -131,12 +131,15 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
 
         // It works in a folder of its own, so there is no workspace or
         // branch to choose, whatever new threads start with.
-        assert!(!this.draft_offers_git());
-        assert_eq!(this.git.draft.folder(), None);
+        assert!(!this.draft_offers_git(cx));
+        assert_eq!(this.state.new_thread().folder(), None);
         // Nor does it look into the folders of the other threads.
         assert_eq!(this.composer_folder(), None);
         assert_eq!(
-            tern_git::branches::strategy(this.git.draft.choice(), this.git.draft.refs()),
+            tern_git::branches::strategy(
+                this.state.new_thread().choice(),
+                this.state.new_thread().refs()
+            ),
             Some(WorkspaceStrategy::Root { branch: None })
         );
     });

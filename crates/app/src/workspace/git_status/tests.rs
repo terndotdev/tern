@@ -158,7 +158,10 @@ impl Desk<'_> {
                 RecordedGit::Call(call) if call.method == VCS_REFRESH_STATUS => {
                     self.checks.push(call);
                 }
-                RecordedGit::Call(_) => {}
+                RecordedGit::Call(_)
+                | RecordedGit::SwitchRef { .. }
+                | RecordedGit::CreateRef { .. }
+                | RecordedGit::FindRefs(..) => {}
             }
         }
         reads

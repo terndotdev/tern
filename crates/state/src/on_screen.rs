@@ -8,7 +8,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::Failure;
 use super::actions::Actions;
-use super::git::{Running, Stashes};
+use super::git::{NewThread, Running, Stashes};
 use super::on_link::OnLink;
 use super::openings::Openings;
 use super::place::{OnThread, Place, PlaceId};
@@ -26,6 +26,7 @@ pub(super) struct OnScreen {
     checks_providers: bool,
     git: Running,
     stashes: Stashes,
+    new_thread: NewThread,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -41,6 +42,7 @@ impl OnScreen {
             checks_providers: false,
             git: Running::none(),
             stashes: Stashes::none(),
+            new_thread: NewThread::new(),
             on_link: None,
         }
     }
@@ -66,9 +68,12 @@ impl OnScreen {
     }
 
     /// Goes to `place`, where the user stays: what would have opened after the
-    /// thread they left does not.
+    /// thread they left does not. Another new thread has nothing of the one before.
     pub(super) fn go(&mut self, place: Place) {
         self.actions.stay();
+        if place.draft().is_some() {
+            self.new_thread = NewThread::new();
+        }
         self.place = place;
         self.stay = PlaceId::fresh();
     }
@@ -129,6 +134,14 @@ impl OnScreen {
 
     pub(super) fn stashes_mut(&mut self) -> &mut Stashes {
         &mut self.stashes
+    }
+
+    pub(super) fn new_thread(&self) -> &NewThread {
+        &self.new_thread
+    }
+
+    pub(super) fn new_thread_mut(&mut self) -> &mut NewThread {
+        &mut self.new_thread
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

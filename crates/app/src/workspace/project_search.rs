@@ -75,7 +75,9 @@ impl Workspace {
         let Some((panel, _)) = &self.panel.project_search else {
             return;
         };
-        let folder = self.thread_folder().or_else(|| self.draft_root());
+        let folder = self
+            .thread_folder()
+            .or_else(|| self.state.draft_root().map(str::to_owned));
         panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
     }
 

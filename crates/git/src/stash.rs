@@ -370,11 +370,6 @@ impl Stashes {
             .take_if(|(ran_in, _, _)| Some(&*ran_in) != self.folder.as_ref());
     }
 
-    /// Reads the stashes of `folder`. The list shown stays until the answer.
-    pub fn start_read(&mut self, folder: Option<String>) {
-        self.folder = folder;
-    }
-
     /// Takes in the list, or why it could not be read.
     pub fn finish_read(&mut self, list: Result<Vec<Stash>, String>) {
         self.list = Some(list);
@@ -747,7 +742,7 @@ mod tests {
     fn another_folder_forgets_the_list_but_keeps_how_its_own_command_ended() {
         let op = Op::Entry(Action::Pop, "aaa".into());
         let mut stashes = Stashes::default();
-        stashes.start_read(Some("/project".into()));
+        stashes.follow(Some("/project".into()));
         stashes.finish_read(Ok(Vec::new()));
         stashes.start(op.clone());
         // The command ends in its folder while another thread shows.

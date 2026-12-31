@@ -5,12 +5,13 @@
 use std::time::{Duration, Instant};
 
 use tern_core::{Job, RpcError};
+use tern_git::branches::Refs;
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
 use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    self, Counts, Effect, GitChange, GitEffect, GitRequest, Open, Out, Request, Shown,
+    self, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Request, Shown,
 };
 
 #[cfg(test)]
@@ -235,6 +236,32 @@ impl Workspace {
                         backend.run_git_action(*input);
                     }
                 }
+                GitRequest::ReadRefs { folder, ticket } => {
+                    let backend = self.runs.backend(server);
+                    let answer = backend.map(|backend| backend.find_refs(folder));
+                    let answer = async move {
+                        let answered = match answer {
+                            Some(answer) => answer.await.ok(),
+                            None => None,
+                        };
+                        let interrupted = || Err(RpcError::Interrupted.to_string());
+                        answered.unwrap_or_else(interrupted).map(Refs::from)
+                    };
+                    let job = ticket.read(answer, |answer| {
+                        Input::Git(GitChange::Draft(DraftChange::RefsRead(answer)))
+                    });
+                    self.run_job(job, cx);
+                }
+                GitRequest::CheckOut { folder, branch } => {
+                    if let Some(backend) = self.runs.backend(server) {
+                        backend.switch_ref(folder, branch);
+                    }
+                }
+                GitRequest::CreateBranch { folder, branch } => {
+                    if let Some(backend) = self.runs.backend(server) {
+                        backend.create_ref(folder, branch);
+                    }
+                }
             },
             Request::Stash(request) => self.ask_git_cli(request, cx),
         }
@@ -288,6 +315,10 @@ impl Workspace {
                     self.stash_changes_read(&oid, &changes, cx);
                 }
                 GitEffect::StashEnded(ended) => self.stash_ended(*ended, cx),
+                GitEffect::CheckoutFailed(reason) => {
+                    let t = tern_git_view::text::t(cx);
+                    self.fail((t.could_not_switch_branch)(&reason), cx);
+                }
             },
         }
     }
@@ -305,9 +336,15 @@ impl Workspace {
         }
         let shown = self.state.shown();
         if shown != self.shown {
-            let Shown { half_minutes } = &shown;
+            let Shown {
+                half_minutes,
+                toolbar,
+            } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
+            }
+            if *toolbar != self.shown.toolbar {
+                self.show_toolbar(toolbar.clone(), cx);
             }
             self.shown = shown;
         }

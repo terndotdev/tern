@@ -1,9 +1,11 @@
 //! Where the new thread on screen works: what is chosen for it, the branches
 //! of that folder as they are read, and the checkout under way for it.
 
+use std::rc::Rc;
+
 use tern_protocol::server::ThreadEnvMode;
 
-use crate::branches::{Choice, Refs, Workspace};
+use crate::branches::{Choice, PreviousWorktree, Refs, Workspace};
 
 #[cfg(test)]
 mod tests;
@@ -24,11 +26,50 @@ pub struct Draft {
 #[derive(Debug)]
 struct Read {
     folder: String,
-    answer: Option<Refs>,
+    /// Shared with the value the line draws, as a repository can have many.
+    answer: Option<Rc<Refs>>,
     error: Option<String>,
 }
 
+/// What the line under the composer of a new thread shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toolbar {
+    /// Where the new thread works and on which branch.
+    pub choice: Choice,
+    /// The worktree of the project's latest thread, other than the one
+    /// chosen, which the thread can work in again.
+    pub previous: Option<PreviousWorktree>,
+    /// Whether there is a folder whose branches could be listed.
+    pub has_folder: bool,
+    /// The branches listed, once they arrived.
+    pub refs: Option<Rc<Refs>>,
+    /// Whether the branches are being read for a folder with no answer and
+    /// no error yet.
+    pub first_read: bool,
+    /// Whether a read of the branches is under way.
+    pub reading: bool,
+    /// Why the last read of the branches failed.
+    pub error: Option<String>,
+    /// Whether a branch is being checked out for the thread.
+    pub checking_out: bool,
+}
+
 impl Draft {
+    /// What the line shows of it. `reading` says whether a read of the branches is
+    /// under way.
+    pub fn toolbar(&self, previous: Option<PreviousWorktree>, reading: bool) -> Toolbar {
+        Toolbar {
+            choice: self.choice.clone(),
+            previous,
+            has_folder: self.read.is_some(),
+            refs: self.read.as_ref().and_then(|read| read.answer.clone()),
+            first_read: self.is_first_read(),
+            reading,
+            error: self.read_error().map(str::to_owned),
+            checking_out: self.is_checking_out(),
+        }
+    }
+
     /// Where the new thread works, and on which branch.
     pub fn choice(&self) -> &Choice {
         &self.choice
@@ -74,7 +115,7 @@ impl Draft {
 
     /// The branches listed, once they arrived.
     pub fn refs(&self) -> Option<&Refs> {
-        self.read.as_ref()?.answer.as_ref()
+        self.read.as_ref()?.answer.as_deref()
     }
 
     /// The folder whose branches are listed or being read.
@@ -83,14 +124,14 @@ impl Draft {
     }
 
     /// Whether nothing is known of the folder's branches yet.
-    pub fn is_first_read(&self) -> bool {
+    fn is_first_read(&self) -> bool {
         self.read
             .as_ref()
             .is_some_and(|read| read.answer.is_none() && read.error.is_none())
     }
 
     /// Why the branches could not be read the last time.
-    pub fn read_error(&self) -> Option<&str> {
+    fn read_error(&self) -> Option<&str> {
         self.read.as_ref()?.error.as_deref()
     }
 
@@ -114,7 +155,7 @@ impl Draft {
         };
         match result {
             Ok(answer) => {
-                read.answer = Some(answer);
+                read.answer = Some(Rc::new(answer));
                 read.error = None;
             }
             Err(error) => read.error = Some(error),
