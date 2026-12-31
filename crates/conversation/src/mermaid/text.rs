@@ -6,6 +6,7 @@
 //! came out narrower than such a label. A diagram with none of those keeps the
 //! renderer's own layout.
 
+use selkie::diagrams::DiagramType;
 use selkie::layout::{CharacterSizeEstimator, NodeShape, NodeSizeConfig, SizeEstimator};
 use unicode_width::UnicodeWidthChar;
 
@@ -32,6 +33,11 @@ const LETTER: f64 = 0.6;
 /// How wide a wide letter is, in the font's size. The fonts draw Hangul at
 /// 0.87 to 1, and Chinese and Japanese at 1.
 const WIDE_LETTER: f64 = 1.;
+
+/// Stands behind a wide letter while the renderer reads and lays out a
+/// diagram, so that it counts for more than one ([`spaced`]). A control
+/// character, which no diagram holds: an SVG may not have one.
+const SPACER: char = '\u{1}';
 
 /// The fonts to draw the diagram `source` in, or `None` for the renderer's own.
 pub(super) fn fonts(source: &str) -> Option<&'static str> {
@@ -129,6 +135,44 @@ fn stand_in(text: &str) -> String {
     lines.join("\n")
 }
 
+/// `source` with [`SPACER`]s behind its wide letters, for the kinds of diagram
+/// whose layout is the renderer's own and counts letters. The others leave
+/// enough room, or a fixed one. [`unspaced`] takes them out of the drawing.
+pub(super) fn spaced(kind: DiagramType, source: &str) -> Option<String> {
+    // How many letters, as the kind counts them, a wide one is as wide as.
+    let letters = match kind {
+        // Drawn at 16 pixels, and counted as 9.
+        DiagramType::Sequence => 16. / 9.,
+        DiagramType::State | DiagramType::Git => WIDE_LETTER / LETTER,
+        // A class's members are drawn at 16 pixels, and counted at 12.
+        DiagramType::Class => 16. / (12. * LETTER),
+        _ => return None,
+    };
+    has_wide(source).then(|| {
+        let mut spaced = String::with_capacity(source.len() * 2);
+        // Spacers still to come. Each run of wide letters starts over, so a
+        // name gets the same ones wherever the diagram has it.
+        let mut owed = 0.;
+        for letter in source.chars() {
+            spaced.push(letter);
+            if is_wide(letter) {
+                owed += letters - 1.;
+                while owed > 0. {
+                    spaced.push(SPACER);
+                    owed -= 1.;
+                }
+            } else {
+                owed = 0.;
+            }
+        }
+        spaced
+    })
+}
+
+pub(super) fn unspaced(svg: &str) -> String {
+    svg.replace(SPACER, "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +248,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_name_is_spaced_the_same_wherever_it_is() {
+        let source = "class 주문관리 {\n}\n주문관리 --> a주문관리 : 주문";
+        let Some(spaced) = spaced(DiagramType::Class, source) else {
+            panic!("a class diagram counts letters");
+        };
+        let Some(name) = spaced.split(' ').nth(1) else {
+            panic!("the class has a name");
+        };
+        assert_eq!(spaced.matches(name).count(), 3, "{spaced:?}");
+        // Four letters drawn at 16 pixels and counted at 7.2.
+        assert_eq!(name.chars().count(), 9);
+        assert_eq!(unspaced(&spaced), source);
+    }
+
+    #[test]
+    fn only_a_layout_that_counts_letters_is_spaced() {
+        assert_eq!(super::spaced(DiagramType::Sequence, "A->>B: hi"), None);
+        assert_eq!(super::spaced(DiagramType::Flowchart, "A[주문]"), None);
+        assert_eq!(super::spaced(DiagramType::Pie, "\"주문\" : 1"), None);
     }
 }

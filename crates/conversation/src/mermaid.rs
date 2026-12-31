@@ -73,7 +73,9 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
         // the app's, so directives are left out.
         let source = remove_directives(source);
         let kind = detect_type(&source).ok()?;
-        let diagram = parse(kind, &source).ok()?;
+        let diagram = text::spaced(kind, &source)
+            .and_then(|spaced| parse(kind, &spaced).ok())
+            .or_else(|| parse(kind, &source).ok())?;
         let svg = match &diagram {
             Diagram::Flowchart(db) => {
                 flowchart::render(db, &config, text::has_wide(&source)).map(style::flowchart)
@@ -83,7 +85,8 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
                 .map(style::sequence),
             _ => render_with_config(&diagram, &config).ok(),
         }?;
-        Some(style::font(svg, &config.theme.font_family))
+        let svg = style::font(svg, &config.theme.font_family);
+        Some(text::unspaced(&svg))
     }))
     .ok()?
 }
@@ -307,6 +310,7 @@ graph TD
                 svg.contains(&format!("\ntext {{ font-family: {fonts}; }}")),
                 "{source:?}"
             );
+            assert!(!svg.contains('\u{1}'), "{source:?}");
         }
         let latin = render("stateDiagram-v2\n  [*] --> A", &palette(false)).unwrap_or_default();
         assert!(latin.contains("\ntext { font-family: trebuchet ms, "));
@@ -323,6 +327,28 @@ graph TD
         assert!(near(gap("flowchart LR\n  A[Order] -->|OK| B"), 22.4));
         assert!(near(gap("flowchart LR\n  A[주문] -->|OK| B"), 27.2));
         assert!(near(gap("flowchart LR\n  A[Order] -->|있음| B"), 40.));
+    }
+
+    /// How wide the drawing of `source` is.
+    fn drawn_width(source: &str) -> f64 {
+        let svg = render(source, &palette(false)).unwrap_or_default();
+        let width = svg.split_once(" width=\"").map(|(_, rest)| rest);
+        let width = width.and_then(|rest| rest.split_once('"')?.0.parse().ok());
+        width.unwrap_or_else(|| panic!("{source:?} draws with a width"))
+    }
+
+    // A long Korean message ran across the lines of its sender and receiver.
+    #[test]
+    fn a_layout_that_counts_letters_leaves_room_for_korean_ones() {
+        let message = |text: &str| format!("sequenceDiagram\n  A->>B: {text}");
+        let member = |text: &str| format!("classDiagram\n  class A {{\n    +{text}\n  }}");
+        for diagram in [message, member] {
+            let empty = drawn_width(&diagram("a"));
+            let korean = "주문을접수하고결제요청을바로보냅니다".repeat(2);
+            let letters = korean.chars().count();
+            let grown = drawn_width(&diagram(&korean)) - empty;
+            assert!(grown > drawn_width(&diagram(&"a".repeat(letters))) - empty);
+        }
     }
 
     #[test]
