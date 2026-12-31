@@ -29,6 +29,9 @@ use crate::transport::{self, ReachError};
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Why a request ended that did not go on after [`Connection::finish`].
+const LET_GO: &str = "tern no longer follows the server";
+
 /// Whether the server still answers, as upstream's `RpcClient` pinger tells:
 /// any frame shows it is alive, and it is silent only when a ping went
 /// unanswered past the timeout. A tick that comes late, as when the Mac
@@ -193,6 +196,32 @@ impl Connection {
         tag: &str,
         payload: impl Serialize,
     ) -> Result<T, RpcError> {
+        self.request(tag, payload, false).await
+    }
+
+    /// The same for a call that goes on to its answer after [`Self::finish`], such as one
+    /// that writes what the user typed.
+    pub async fn call_to_end<T: DeserializeOwned>(
+        &self,
+        tag: &str,
+        payload: impl Serialize,
+    ) -> Result<T, RpcError> {
+        self.request(tag, payload, true).await
+    }
+
+    /// Ends every call and stream as if the connection closed, but those of
+    /// [`Self::call_to_end`], and takes no others from now on. It counts for all clones.
+    pub fn finish(&self) {
+        // The task may be gone already, and all it carried with it.
+        let _ = self.commands.send(Command::Finish);
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        tag: &str,
+        payload: impl Serialize,
+        to_end: bool,
+    ) -> Result<T, RpcError> {
         let payload = encode(payload)?;
         let (reply, response) = oneshot::channel();
         let id = self.next_id();
@@ -201,6 +230,7 @@ impl Connection {
             tag: tag.to_owned(),
             payload,
             reply,
+            to_end,
         })?;
         let mut waiting = InterruptOnDrop {
             id,
@@ -361,6 +391,8 @@ enum Command {
         tag: String,
         payload: Value,
         reply: oneshot::Sender<Result<Value, RpcError>>,
+        /// Whether it goes on after [`Command::Finish`].
+        to_end: bool,
     },
     Subscribe {
         id: RequestId,
@@ -377,19 +409,30 @@ enum Command {
     Ack {
         id: RequestId,
     },
+    /// Ends all but the calls that go on to their end, and takes no others.
+    Finish,
 }
 
 enum Pending {
     Call(oneshot::Sender<Result<Value, RpcError>>),
     Stream(mpsc::UnboundedSender<Result<Value, RpcError>>),
     PacedStream(mpsc::UnboundedSender<Result<Value, RpcError>>),
+    /// A call that goes on after [`Command::Finish`].
+    CallToEnd(oneshot::Sender<Result<Value, RpcError>>),
 }
 
 impl Pending {
+    fn goes_on(&self) -> bool {
+        match self {
+            Self::CallToEnd(_) => true,
+            Self::Call(_) | Self::Stream(_) | Self::PacedStream(_) => false,
+        }
+    }
+
     fn fail(self, error: RpcError) {
         // A receiver that is gone no longer wants the outcome.
         match self {
-            Self::Call(reply) => drop(reply.send(Err(error))),
+            Self::Call(reply) | Self::CallToEnd(reply) => drop(reply.send(Err(error))),
             Self::Stream(items) | Self::PacedStream(items) => drop(items.send(Err(error))),
         }
     }
@@ -414,6 +457,7 @@ async fn run<S>(
     // ping still unanswered.
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut heartbeat = Heartbeat::new(Instant::now());
+    let mut finishing = false;
 
     let reason = loop {
         let outgoing = tokio::select! {
@@ -421,7 +465,11 @@ async fn run<S>(
             // can count them as missing.
             biased;
             command = commands.recv() => match command {
-                Some(command) => start(command, &mut pending).into_iter().collect(),
+                Some(Command::Finish) => {
+                    finishing = true;
+                    finish(&mut pending)
+                }
+                Some(command) => start(command, &mut pending, finishing).into_iter().collect(),
                 None => {
                     // No handle is left to read a reply, so say goodbye and stop.
                     let _ = sink.send(Message::Close(None)).await;
@@ -463,7 +511,7 @@ async fn run<S>(
     // see its sender disappear as if the stream had ended successfully.
     commands.close();
     while let Some(command) = commands.recv().await {
-        let _ = start(command, &mut pending);
+        let _ = start(command, &mut pending, finishing);
     }
     for (_, request) in pending.drain() {
         request.fail(closed(&reason));
@@ -489,16 +537,41 @@ where
     sink.flush().await.map_err(|error| error.to_string())
 }
 
+/// Ends what does not go on once the connection is let go, and returns the messages that
+/// tell the server.
+fn finish(pending: &mut HashMap<RequestId, Pending>) -> Vec<ClientMessage> {
+    pending
+        .extract_if(|_, request| !request.goes_on())
+        .map(|(request_id, request)| {
+            request.fail(closed(LET_GO));
+            ClientMessage::Interrupt { request_id }
+        })
+        .collect()
+}
+
 /// Registers a command and returns the message that puts it on the wire, if
-/// it needs one.
-fn start(command: Command, pending: &mut HashMap<RequestId, Pending>) -> Option<ClientMessage> {
+/// it needs one. While the connection is `finishing`, only what goes on to its end is
+/// taken.
+fn start(
+    command: Command,
+    pending: &mut HashMap<RequestId, Pending>,
+    finishing: bool,
+) -> Option<ClientMessage> {
     let (id, tag, payload, request) = match command {
         Command::Call {
             id,
             tag,
             payload,
             reply,
+            to_end: false,
         } => (id, tag, payload, Pending::Call(reply)),
+        Command::Call {
+            id,
+            tag,
+            payload,
+            reply,
+            to_end: true,
+        } => (id, tag, payload, Pending::CallToEnd(reply)),
         Command::Subscribe {
             id,
             tag,
@@ -525,7 +598,13 @@ fn start(command: Command, pending: &mut HashMap<RequestId, Pending>) -> Option<
                 .remove(&id)
                 .map(|_| ClientMessage::Interrupt { request_id: id });
         }
+        // The task takes it itself, unless the connection is closed already.
+        Command::Finish => return None,
     };
+    if finishing && !request.goes_on() {
+        request.fail(closed(LET_GO));
+        return None;
+    }
     pending.insert(id, request);
     Some(ClientMessage::Request {
         id,
@@ -566,7 +645,9 @@ fn receive(
         }
         ServerMessage::Exit { request_id, exit } => {
             match (pending.remove(&request_id), outcome(exit)) {
-                (Some(Pending::Call(reply)), result) => drop(reply.send(result)),
+                (Some(Pending::Call(reply) | Pending::CallToEnd(reply)), result) => {
+                    drop(reply.send(result))
+                }
                 // Dropping the sender ends the stream.
                 (Some(Pending::Stream(_) | Pending::PacedStream(_)), Ok(_)) | (None, _) => {}
                 (Some(request), Err(error)) => request.fail(error),
@@ -648,6 +729,7 @@ mod tests {
                 tag: "second".into(),
                 payload: json!("private test payload"),
                 reply,
+                to_end: false,
             })
             .unwrap();
         let mut queued = connection
@@ -764,12 +846,14 @@ mod tests {
                 tag: "projects.searchContents".to_owned(),
                 payload: json!({}),
                 reply,
+                to_end: false,
             },
             &mut pending,
+            false,
         );
-        let first = start(Command::Cancel { id }, &mut pending);
+        let first = start(Command::Cancel { id }, &mut pending, false);
         assert!(matches!(first, Some(ClientMessage::Interrupt { request_id }) if request_id == id));
         // An answer that came first leaves nothing to interrupt.
-        assert!(start(Command::Cancel { id }, &mut pending).is_none());
+        assert!(start(Command::Cancel { id }, &mut pending, false).is_none());
     }
 }
