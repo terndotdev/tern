@@ -416,6 +416,12 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Whether this run and `other` lie along each other, and are not spread
+    /// apart later.
+    fn lies_along(&self, other: &Run) -> bool {
+        along(self.from, self.to, other.from, other.to) && !self.meets_beside(other)
+    }
+
     /// Whether this run and `other` end on the same side of a node, where
     /// they are spread apart once every route is taken.
     fn meets_beside(&self, other: &Run) -> bool {
@@ -458,38 +464,67 @@ impl<'a> Placed<'a> {
     /// earliest. Runs into the same side of a node do not count as running
     /// along each other, as they are spread apart along it.
     fn choose<'e>(&self, edge: &'e Edge) -> Option<&'e Candidate> {
-        let candidates = &edge.plan.candidates;
-        candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| clear(&candidate.points, &edge.others))
-            .min_by_key(|(index, candidate)| {
-                let (overlaps, crossings) =
-                    self.tangles(&runs(candidate, edge.source, edge.target));
-                (
-                    overlaps,
-                    crossings,
-                    self.shared(edge.source, edge.target, candidate.ports),
-                    *index,
-                )
-            })
-            .map(|(_, candidate)| candidate)
-            .or_else(|| candidates.get(edge.plan.fallback))
-    }
-
-    /// How many runs of the routes taken `runs` run along, and how many
-    /// they cross.
-    fn tangles(&self, runs: &[Run]) -> (usize, usize) {
-        let mut count = (0, 0);
-        for run in runs {
-            for taken in &self.runs {
-                count.0 += usize::from(
-                    along(run.from, run.to, taken.from, taken.to) && !run.meets_beside(taken),
-                );
-                count.1 += usize::from(crosses(run.from, run.to, taken.from, taken.to));
+        let mut best: Option<((usize, usize, usize), &Candidate)> = None;
+        for candidate in &edge.plan.candidates {
+            let least = best.map(|(least, _)| least);
+            if least == Some((0, 0, 0)) {
+                break;
+            }
+            if clear(&candidate.points, &edge.others)
+                && let Some(fewer) = self.tangles(edge, candidate, least)
+            {
+                best = Some((fewer, candidate));
             }
         }
-        count
+        best.map(|(_, candidate)| candidate)
+    }
+
+    /// How many runs of the routes taken `candidate` runs along, how many it
+    /// crosses, and how many of their ports it shares, or `None` as soon as
+    /// that is no better than `least`.
+    fn tangles(
+        &self,
+        edge: &Edge,
+        candidate: &Candidate,
+        least: Option<(usize, usize, usize)>,
+    ) -> Option<(usize, usize, usize)> {
+        let better = |found| least.is_none_or(|least| found < least);
+        let shared = self.shared(edge.source, edge.target, candidate.ports);
+        let runs = runs(candidate, edge.source, edge.target);
+        let mut found = (0, 0, shared);
+        for taken in self.near(&candidate.points, Point::new(NEAR, NEAR)) {
+            for run in &runs {
+                found.0 += usize::from(run.lies_along(taken));
+                found.1 += usize::from(crosses(run.from, run.to, taken.from, taken.to));
+            }
+            if !better(found) {
+                return None;
+            }
+        }
+        better(found).then_some(found)
+    }
+
+    /// The runs of the routes taken in the box around `points`, `reach`
+    /// further out. Most are nowhere near, which is quicker to tell here than
+    /// for each run between the points.
+    fn near(&self, points: &[Point], reach: Point) -> impl Iterator<Item = &Run<'a>> {
+        let none = (
+            Point::new(f64::MAX, f64::MAX),
+            Point::new(f64::MIN, f64::MIN),
+        );
+        let (low, high) = points.iter().fold(none, |(low, high), p| {
+            (
+                Point::new(low.x.min(p.x), low.y.min(p.y)),
+                Point::new(high.x.max(p.x), high.y.max(p.y)),
+            )
+        });
+        self.runs.iter().filter(move |run| {
+            let (a, b) = (run.from, run.to);
+            a.x.max(b.x) >= low.x - reach.x
+                && a.x.min(b.x) <= high.x + reach.x
+                && a.y.max(b.y) >= low.y - reach.y
+                && a.y.min(b.y) <= high.y + reach.y
+        })
     }
 
     /// How many of `ports`, on `source` and `target`, a route taken meets.
@@ -830,17 +865,19 @@ fn loop_back(from: &Node, to: &Node, below: bool, spread: f64, others: &[Node]) 
 
 /// Whether `points` keep clear of `others`.
 fn clear(points: &[Point], others: &[Node]) -> bool {
-    points.windows(2).all(|run| {
-        let (a, b) = (run[0], run[1]);
-        let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
-        let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
-        others.iter().all(|node| {
-            x1 < node.left - MARGIN
-                || x0 > node.right + MARGIN
-                || y1 < node.top - MARGIN
-                || y0 > node.bottom + MARGIN
-        })
-    })
+    points
+        .windows(2)
+        .all(|run| !others.iter().any(|node| run_meets(run, node, MARGIN)))
+}
+
+/// Whether `run`, its two ends, lies behind `node` or no further from it than
+/// `margin`.
+fn run_meets(run: &[Point], node: &Node, margin: f64) -> bool {
+    let (a, b) = (run[0], run[1]);
+    a.x.max(b.x) >= node.left - margin
+        && a.x.min(b.x) <= node.right + margin
+        && a.y.max(b.y) >= node.top - margin
+        && a.y.min(b.y) <= node.bottom + margin
 }
 
 /// `points` without repeats and without points in the middle of a straight
