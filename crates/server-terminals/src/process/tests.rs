@@ -216,7 +216,7 @@ async fn reads_foreground_process_group_for_live_pty_child() {
     let cwd = std::env::current_dir().unwrap();
     let (pty, _rx) = crate::pty::PtyHandle::spawn(
         Path::new("/bin/sh"),
-        &["-c".into(), "sleep 1".into()],
+        &["-c".into(), "sleep 600".into()],
         &cwd,
         &[("PATH".into(), "/usr/bin:/bin".into())],
         crate::viewers::Grid { cols: 80, rows: 24 },

@@ -529,11 +529,11 @@ mod tests {
     #[tokio::test]
     async fn write_bytes_does_not_block_current_thread_runtime() {
         let cwd = std::env::current_dir().unwrap();
-        let (pty, _rx) = PtyHandle::spawn(
+        let (pty, mut rx) = PtyHandle::spawn(
             Path::new("/bin/sh"),
             &[
                 "-c".into(),
-                "stty -icanon -echo 2>/dev/null || true; sleep 10".into(),
+                "stty -icanon -echo; printf ready; exec sleep 600".into(),
             ],
             &cwd,
             &[("PATH".into(), "/usr/bin:/bin".into())],
@@ -541,20 +541,27 @@ mod tests {
         )
         .unwrap();
 
+        // Until `stty` ran, the terminal drops input past a line's length instead of taking no more.
+        let mut output = String::new();
+        while !output.contains("ready") {
+            match tokio::time::timeout(crate::testing::WAIT, rx.recv()).await {
+                Ok(Some(PtyEvent::Output(chunk))) => output.push_str(&chunk),
+                ended => panic!("the program did not get ready: {ended:?}, {output:?}"),
+            }
+        }
+
         let pty_writer = pty.clone();
         let blocked_write = tokio::spawn(async move {
             let payload = vec![b'x'; 512 * 1024];
             let _ = pty_writer.write_bytes(payload).await;
         });
 
-        // Verify the single-threaded runtime makes progress immediately while write_bytes is pending.
-        let tick = tokio::time::timeout(Duration::from_millis(200), async {
-            tokio::task::yield_now().await;
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        })
-        .await;
+        // The program reads nothing for minutes, so a write that held the runtime's one thread
+        // would be over by the time anything else runs on it.
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(
-            tick.is_ok(),
+            !blocked_write.is_finished(),
             "Tokio runtime worker was blocked by PTY write"
         );
 

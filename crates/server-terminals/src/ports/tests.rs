@@ -168,7 +168,7 @@ async fn cancelling_subscribe_mid_initial_scan_releases_the_retain_count() {
         let discovery = discovery.clone();
         async move { discovery.subscribe(Vec::new()).await }
     });
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(crate::testing::WAIT, async {
         while discovery.retain_count.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;
         }
