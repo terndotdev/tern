@@ -34,6 +34,16 @@ pub fn kept(udid: &str, chosen: &Option<String>, cx: &App) -> Option<Arc<DeviceA
     Some(art.clone())
 }
 
+/// Keeps `art` as what was read of `udid` with the Xcode at `chosen`.
+#[cfg(test)]
+pub(crate) fn keep(udid: &str, chosen: Option<&str>, art: Arc<DeviceArt>, cx: &mut App) {
+    let developer_dir = crate::xcode::developer_dir(chosen);
+    let cache = cx.default_global::<Cache>();
+    let chosen = chosen.map(str::to_owned);
+    cache.developer_dirs.insert(chosen, developer_dir.clone());
+    cache.art.insert((udid.to_owned(), developer_dir), art);
+}
+
 /// How simulator `udid` looks with the Xcode setting `chosen`: what is kept
 /// while it is current, else read from Xcode, and kept from then on.
 pub async fn read(udid: String, chosen: Option<String>, cx: &mut AsyncApp) -> Arc<DeviceArt> {
