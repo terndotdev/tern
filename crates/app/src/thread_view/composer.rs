@@ -44,6 +44,7 @@ impl ThreadView {
             cx.emit(ThreadViewEvent::Send {
                 place,
                 question: self.question().map(|shown| shown.active.key()),
+                editing: self.talk.editing().cloned(),
                 alternate,
             });
         }
@@ -300,7 +301,11 @@ impl card::Host for ThreadView {
     }
 
     fn save_queued_edit(&mut self, cx: &mut Context<Self>) {
-        self.send(cx);
+        // The button can still be there for a moment as the edit is over. What the composer
+        // holds then was not to go.
+        if self.talk.editing().is_some() {
+            self.send(cx);
+        }
     }
 
     fn send_clicked(&mut self, modifiers: Modifiers, _: &mut Window, cx: &mut Context<Self>) {

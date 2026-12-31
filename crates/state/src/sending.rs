@@ -20,7 +20,7 @@ use tern_git::branches;
 use tern_protocol::command::{
     Command, LaunchThread, started_subagent_message, started_subagent_thread,
 };
-use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 use tern_providers::provider_settings::TurnSdk;
 use tern_sidebar::awaited::Origin;
@@ -38,6 +38,8 @@ pub struct SendAsk {
     pub place: DraftPlace,
     /// The question that showed, which this answers.
     pub question: Option<QuestionKey>,
+    /// The run whose queued message the composer held to edit, which this saves.
+    pub editing: Option<RunId>,
     pub held: Draft<File>,
     /// The text of that, where an input method still composes in it, which the question has
     /// not heard of.
@@ -174,9 +176,12 @@ impl State {
     /// this order, as each goes before those under it.
     pub(super) fn send_held(&mut self, pane: Pane, ask: SendAsk, now: Instant) -> Out {
         let mut out = Out::nothing();
-        // What was drawn for another place or question does nothing here.
+        // What was drawn for another place, question or edit does nothing here.
         let question = self.on_screen.talks().of(pane).question();
-        if self.draft_place(pane).as_ref() != Some(&ask.place) || question != ask.question {
+        if self.draft_place(pane).as_ref() != Some(&ask.place)
+            || question != ask.question
+            || self.editing(pane) != ask.editing.as_ref()
+        {
             return out;
         }
         let refused = self.send_as(pane, ask, now, &mut out);
@@ -196,6 +201,7 @@ impl State {
         let SendAsk {
             place,
             question,
+            editing,
             held,
             composed,
             mode,
@@ -208,7 +214,7 @@ impl State {
             return Ok(());
         }
         let aside = aside::parse(&held.text).map(str::to_owned);
-        if self.editing(pane).is_some() {
+        if editing.is_some() {
             if aside.is_some() {
                 return Err(CannotSend::SideChatNotQueued);
             }

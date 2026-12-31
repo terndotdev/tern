@@ -197,10 +197,12 @@ pub enum ThreadViewEvent {
     },
     /// The user sends what the composer holds, the other way from the setting during a run
     /// when `alternate`. The composer is read as this is heard, so that what went is not sent
-    /// again. It goes from `place`, as the answer to `question` where one showed.
+    /// again. It goes from `place`, as the answer to `question` where one showed, or saves
+    /// the message of the run `editing`.
     Send {
         place: DraftPlace,
         question: Option<QuestionKey>,
+        editing: Option<RunId>,
         alternate: bool,
     },
     /// The server's copies of these messages show now.

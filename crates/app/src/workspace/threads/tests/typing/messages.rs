@@ -194,6 +194,16 @@ fn twice_in_scratch(cx: &mut TestAppContext) {
     twice(&mut desk, &view, true);
     assert_eq!(desk.said_once().text, "Now");
 
+    // What was typed before an edit is back as that is saved, and is not sent with it.
+    let queued = snapshot("a", &queue(&[("first", "One")]));
+    desk.hears("a", [queued]);
+    desk.type_in(&view, "Mine");
+    begin_edit(&mut desk, &view, "first");
+    desk.type_in(&view, "One, at length");
+    twice(&mut desk, &view, false);
+    assert_eq!(desk.said(), []);
+    assert_eq!(desk.shows(&view).0, "Mine");
+
     // One side chat starts, whose question goes once.
     desk.type_in(&view, "/side Is it so?");
     twice(&mut desk, &view, false);
@@ -427,4 +437,28 @@ fn counted_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     // Nothing else comes for a while where it waits for the Claude Agent SDK.
     assert!(counts(&mut desk));
+}
+
+#[test]
+fn the_button_that_saves_an_edit_sends_nothing_once_that_is_over() {
+    run("messages::over_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn over_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.type_in(&view, "Mine");
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    begin_edit(&mut desk, &view, "first");
+    let started = Told {
+        runs: vec![("first", "running", "One")],
+        ..Told::default()
+    };
+    desk.hears("a", [snapshot("a", &started)]);
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.save_queued_edit(cx)));
+    assert_eq!(desk.said(), []);
+    assert_eq!(desk.shows(&view).0, "Mine");
 }

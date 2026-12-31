@@ -120,6 +120,7 @@ impl Window {
         let ask = SendAsk {
             place: self.state.talk(pane).place.unwrap(),
             question: shown.question.map(|shown| shown.active.key()),
+            editing: shown.editing,
             held,
             composed: None,
             mode,
@@ -356,6 +357,7 @@ fn a_question_is_answered_only_by_what_was_sent_for_it() {
     let ask = |window: &Window, question| SendAsk {
         place: place.clone(),
         question,
+        editing: None,
         held: text("Because"),
         composed: None,
         mode: DispatchMode::Auto,

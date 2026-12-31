@@ -665,6 +665,7 @@ impl Workspace {
             ThreadViewEvent::Send {
                 place,
                 question,
+                editing,
                 alternate,
             } => {
                 let (held, mode, next) = view.read(cx).offer(*alternate, cx);
@@ -672,6 +673,7 @@ impl Workspace {
                 let ask = Box::new(SendAsk {
                     place: place.clone(),
                     question: question.clone(),
+                    editing: editing.clone(),
                     held: this.stage.conversations.pictures.give_draft(held),
                     composed,
                     mode,

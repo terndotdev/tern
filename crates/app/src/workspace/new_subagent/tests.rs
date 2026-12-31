@@ -60,6 +60,7 @@ fn start(
     let ask = SendAsk {
         place: DraftPlace::NewSubagent(id("a")),
         question: None,
+        editing: None,
         held: Draft {
             text: "Check the tests".into(),
             attachments: Vec::new(),
