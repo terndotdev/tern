@@ -4,7 +4,6 @@
 
 use gpui_kit::{Entity, VisualTestContext, Window};
 use jiff::Timestamp;
-use tern_conversation_view::side_chat::Host as _;
 use tern_core::command::delete_thread;
 use tern_core::panel::PanelTab;
 use tern_protocol::shell::SettledOverride;

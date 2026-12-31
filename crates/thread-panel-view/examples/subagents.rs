@@ -19,7 +19,9 @@ use tern_thread_panel::agents::{AgentGroups, Fold, SubagentsFold};
 use tern_thread_panel::card::CARD_WIDTH;
 use tern_thread_panel::testing;
 use tern_thread_panel_view::agents::{self, Agents, Asks, ShowSubagent, StopSubagent};
-use tern_thread_panel_view::subagent_tab;
+use tern_thread_panel_view::subagent_tab::{
+    self, CloseSubagent, NewSubagentTab, ShowInMainView, SubagentTab,
+};
 use tern_ui::Sends;
 use tern_ui::text;
 
@@ -75,27 +77,8 @@ impl Example {
     }
 }
 
-impl subagent_tab::Host for Example {
-    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
-        mark(driver, size, cx)
-    }
-
-    fn stop_subagent(&mut self, command: Command, _: &mut Context<Self>) {
-        stop(&command);
-    }
-
-    fn show_in_main_view(&mut self, child: ThreadId, _: &mut Window, _: &mut Context<Self>) {
-        println!("Would open {} in the main view", child.0);
-    }
-
-    fn close_subagent(&mut self, _: Option<&ThreadId>, cx: &mut Context<Self>) {
-        self.opened = None;
-        cx.notify();
-    }
-}
-
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let parent = testing::parent();
         let agents = Agents {
             groups: AgentGroups::collect(&parent, &self.subagents, &[]),
@@ -111,18 +94,37 @@ impl Render for Example {
                 .child(body)
         });
         let conversation = div().p_3().text_sm().child("The conversation shows here.");
+        let conversation = conversation.into_any_element();
+        let close = asks(|this, _: CloseSubagent| this.opened = None, window, cx);
         let tab = match &self.opened {
             Some(child) => {
-                let summary = agents::summary(Some(&parent), child, &self.subagents, &[], &[], cx);
-                subagent_tab::tab(child, summary, conversation, cx)
+                let show = |_: &mut Self, ShowInMainView(child)| {
+                    println!("Would open {} in the main view", child.0);
+                };
+                let tab = SubagentTab {
+                    child: child.clone(),
+                    summary: agents::summary(Some(&parent), child, &self.subagents, &[], &[], cx),
+                    mark,
+                    conversation,
+                    asks: subagent_tab::Asks::new(
+                        asks(|_, StopSubagent(command)| stop(&command), window, cx),
+                        asks(show, window, cx),
+                        close,
+                    ),
+                };
+                subagent_tab::tab(tab, cx)
             }
-            None => subagent_tab::new_tab(
-                "New subagent",
-                None,
-                Some("Refactor the settings page".into()),
-                conversation,
-                cx,
-            ),
+            None => {
+                let tab = NewSubagentTab {
+                    title: "New subagent",
+                    driver: None,
+                    parent: Some("Refactor the settings page".into()),
+                    mark,
+                    conversation,
+                    close,
+                };
+                subagent_tab::new_tab(tab, cx)
+            }
         };
         let theme = cx.theme();
         h_flex()

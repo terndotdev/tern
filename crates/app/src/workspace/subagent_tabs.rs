@@ -6,8 +6,12 @@
 //! `tern_thread_panel_view::subagent_tab` draws the tab's header.
 
 use tern_core::panel::PanelTab;
-use tern_protocol::command::Command;
-use tern_thread_panel_view::subagent_tab;
+use tern_providers_view::usage::provider_icon;
+use tern_thread_panel_view::agents::StopSubagent;
+use tern_thread_panel_view::subagent_tab::{
+    self, Asks, CloseSubagent, ShowInMainView, SubagentTab,
+};
+use tern_ui::Sends;
 
 use super::*;
 
@@ -131,34 +135,40 @@ impl Workspace {
     }
 
     /// The subagent's tab: its header over its conversation.
-    pub(super) fn render_subagent_tab(
-        &self,
-        child: &ThreadId,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let summary = self.subagent_summary(child, cx);
-        subagent_tab::tab(child, summary, self.side_view.clone(), cx)
+    pub(super) fn render_subagent_tab(&self, child: &ThreadId, cx: &Context<Self>) -> AnyElement {
+        let tab = SubagentTab {
+            child: child.clone(),
+            summary: self.subagent_summary(child, cx),
+            mark: provider_icon,
+            conversation: self.side_view.clone().into_any_element(),
+            asks: Asks::new(
+                self.on_click(
+                    |this, StopSubagent(command), _, cx| {
+                        this.send(command, Origin::Conversation, cx);
+                    },
+                    cx,
+                ),
+                self.on_click(
+                    |this, ShowInMainView(child), window, cx| {
+                        this.stage.chrome.focus_handle.focus(window, cx);
+                        this.open_subagent_in_main_view(child, cx);
+                    },
+                    cx,
+                ),
+                self.closes_subagent(cx),
+            ),
+        };
+        subagent_tab::tab(tab, cx)
     }
-}
 
-impl subagent_tab::Host for Workspace {
-    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
-        tern_providers_view::usage::provider_icon(driver, size, cx)
-    }
-
-    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.send(command, Origin::Conversation, cx);
-    }
-
-    fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.stage.chrome.focus_handle.focus(window, cx);
-        self.open_subagent_in_main_view(child, cx);
-    }
-
-    fn close_subagent(&mut self, child: Option<&ThreadId>, cx: &mut Context<Self>) {
-        let tab = child.map_or(PanelTab::NewSubagent, |child| {
-            PanelTab::Subagent(child.clone())
-        });
-        self.close_panel_tab(&tab, cx);
+    /// Lets the tab of a subagent, or the one that starts a new one, be closed.
+    pub(super) fn closes_subagent(&self, cx: &Context<Self>) -> Sends<CloseSubagent> {
+        self.on_click(
+            |this, CloseSubagent(child), _, cx| {
+                let tab = child.map_or(PanelTab::NewSubagent, PanelTab::Subagent);
+                this.close_panel_tab(&tab, cx);
+            },
+            cx,
+        )
     }
 }
