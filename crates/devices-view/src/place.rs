@@ -7,12 +7,23 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 use tern_devices::device::TouchPhase;
+use tern_devices::device_frame::Rect;
 
 /// Asks to float the screen a panel shows over the conversation.
 pub struct Float;
 
 /// Asks to show the screen a panel shows in a window of its own.
 pub struct OpenWindow;
+
+/// An element that takes `rect` of its parent.
+pub(crate) fn placed(rect: Rect) -> Div {
+    div()
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.width))
+        .h(px(rect.height))
+}
 
 /// One place a screen is drawn in.
 #[derive(Clone, Default)]

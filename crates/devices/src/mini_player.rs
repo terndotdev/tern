@@ -14,7 +14,8 @@ use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
 use crate::DeviceKey;
-use crate::device_frame::ANDROID_ROUNDNESS;
+use crate::device::fit;
+use crate::device_frame::{ANDROID_ROUNDNESS, FrameLayout, Rect};
 use crate::seat::{Identity, Seat};
 
 /// The space kept between the player and the edges of its area.
@@ -540,6 +541,54 @@ pub fn corner_radii(screen: [f32; 4]) -> [f32; 4] {
     screen.map(|radius| radius.max(CORNER_RADIUS))
 }
 
+/// Where what a card shows is on it, from the card's top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Card {
+    /// Whether the device's frame is drawn around the screen. The card has no
+    /// ground of its own then: what it lies over shows around the device.
+    pub framed: bool,
+    /// The device's body, whose edges the card is resized from. Its buttons
+    /// reach past it. The screen when it has no frame.
+    pub body: Rect,
+    pub screen: Rect,
+    /// The radii of the screen's corners, clockwise from the top left.
+    pub radii: [f32; 4],
+}
+
+impl Card {
+    /// The screen alone, which fills a card of `size`.
+    pub fn bare(size: Size, radii: [f32; 4]) -> Self {
+        let screen = Rect::new(0., 0., size.width, size.height);
+        Self {
+            framed: false,
+            body: screen,
+            screen,
+            radii,
+        }
+    }
+
+    /// A device in its frame, laid out as it is turned, in the middle of a
+    /// card of `size` and as big as fits. The card has the frame's shape but
+    /// while it is resized as the device turns. `radii` are in the layout's
+    /// unit.
+    pub fn framed(shown: &FrameLayout, size: Size, radii: [f32; 4]) -> Self {
+        let (width, height) = fit(shown.aspect(), size.width, size.height);
+        let scale = if shown.width > 0. {
+            width / shown.width
+        } else {
+            0.
+        };
+        let (dx, dy) = ((size.width - width) / 2., (size.height - height) / 2.);
+        let place = |rect: Rect| rect.scaled(scale).moved(dx, dy);
+        Self {
+            framed: true,
+            body: place(shown.body),
+            screen: place(shown.screen),
+            radii: radii.map(|radius| radius * scale),
+        }
+    }
+}
+
 /// A band of a picture with round corners: its rows from `top` to `bottom`,
 /// between `left` and `right`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,6 +715,7 @@ fn fit_width(wanted: f32, aspect: f32, room: Size, min: f32) -> Size {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_frame::{self, Align, ChromeButton, Insets};
 
     const AREA: Area = Area {
         width: 1000.,
@@ -1025,6 +1075,86 @@ mod tests {
     #[test]
     fn the_card_rounds_at_least_as_much_as_its_default() {
         assert_eq!(corner_radii([0., 30., 30., 8.]), [12., 30., 30., 12.]);
+    }
+
+    /// A phone with a button on each side, whose frame is wider at the bottom.
+    fn framed_phone() -> FrameLayout {
+        let button = |edge| ChromeButton {
+            image: "B".into(),
+            edge,
+            align: Align::Leading,
+            along: 100.,
+            inset: 8.,
+            on_top: false,
+        };
+        let (left, right) = (
+            button(device_frame::Edge::Left),
+            button(device_frame::Edge::Right),
+        );
+        let bezel = Insets {
+            left: 20.,
+            top: 20.,
+            right: 20.,
+            bottom: 40.,
+        };
+        FrameLayout::framed(bezel, 400., 800., &[(&left, 18., 60.), (&right, 18., 60.)])
+    }
+
+    #[test]
+    fn a_framed_card_keeps_the_frames_shape_within_the_same_sizes() {
+        let upright = framed_phone();
+        for degrees in [0, 90, -90, 180] {
+            let shown = upright.turned(degrees);
+            for width in [None, Some(1.), Some(350.), Some(5000.)] {
+                let frame = layout(&player(None, width), shown.aspect(), WITH_COMPOSER);
+                assert!(frame.width >= MIN_SIZE.width && frame.height >= MIN_SIZE.height);
+                assert!(frame.x >= EDGE_GAP && frame.y >= EDGE_GAP);
+                assert!(frame.x + frame.width <= WITH_COMPOSER.width - EDGE_GAP);
+                assert!(frame.y + frame.height <= 650. - EDGE_GAP);
+
+                let card = Card::framed(&shown, frame.size(), [50.; 4]);
+                // The device fills the card, but for less than a point, as a
+                // card's size is in whole ones.
+                let scale = frame.width / shown.width;
+                assert!((card.screen.width - shown.screen.width * scale).abs() < 1.);
+                assert!((card.screen.height - shown.screen.height * scale).abs() < 1.);
+                assert!((card.radii[0] - 50. * scale).abs() < 1.);
+                // The bezel is around the screen, and the buttons reach past
+                // the body to the card's edges.
+                let (body, screen) = (card.body, card.screen);
+                assert!(body.x < screen.x && screen.right() < body.right());
+                assert!(body.y < screen.y && screen.bottom() < body.bottom());
+                let across = body.x > 3. && body.right() < frame.width - 3.;
+                let down = body.y > 3. && body.bottom() < frame.height - 3.;
+                assert_eq!((across, down), (degrees % 180 == 0, degrees % 180 != 0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_that_turns_during_a_resize_stays_whole_in_the_middle_of_its_card() {
+        let shown = framed_phone().turned(90);
+        // The card is still as tall as it was.
+        let size = Size {
+            width: 300.,
+            height: 600.,
+        };
+        let card = Card::framed(&shown, size, [50.; 4]);
+        assert_eq!(card.body.x, 0.);
+        assert_eq!(card.body.right(), size.width);
+        assert!((card.body.y + card.body.bottom() - size.height).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_screen_without_a_frame_fills_its_card() {
+        let size = Size {
+            width: 300.,
+            height: 600.,
+        };
+        let card = Card::bare(size, [30.; 4]);
+        assert_eq!(card.screen, Rect::new(0., 0., 300., 600.));
+        assert_eq!(card.body, card.screen);
+        assert!(!card.framed);
     }
 
     #[test]

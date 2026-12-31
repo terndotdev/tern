@@ -224,7 +224,7 @@ fn page(path: &Path) -> Option<CFRetained<CGPDFPage>> {
     CGPDFDocument::page(Some(&document), 1)
 }
 
-/// What a picture draws around the screen, over `background`.
+/// What a picture draws around the screen, over the `background` if any.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Art {
     /// Nothing: the background alone, past the screen's outline.
@@ -247,8 +247,10 @@ pub struct Overlay {
     /// left, for when there is no outline.
     pub radii: [f32; 4],
     /// The page's color, red, green, blue and alpha, which fills the screen's
-    /// corners outside its outline and outside the device's body.
-    pub background: [f32; 4],
+    /// corners outside its outline and outside the device's body. None over the
+    /// conversation, which shows there: the screen under such a picture has
+    /// round corners of its own.
+    pub background: Option<[f32; 4]>,
     /// The size of the picture in pixels, turned.
     pub width: u32,
     pub height: u32,
@@ -330,17 +332,12 @@ fn draw_frame(context: &CGContext, overlay: &Overlay) {
     let layout = &overlay.layout;
     // The screen's rectangle reaches past its rounded outline, and past the
     // round outer corners of a bezel as thin as the iPhone's.
-    let [red, green, blue, alpha] = overlay.background.map(CGFloat::from);
-    CGContext::set_rgb_fill_color(c, red, green, blue, alpha);
-    // A point wider, so the video's edge does not peek past it.
-    let screen = layout.screen;
-    let cover = Rect::new(
-        screen.x - 1.,
-        screen.y - 1.,
-        screen.width + 2.,
-        screen.height + 2.,
-    );
-    CGContext::fill_rect(c, cg_rect(cover));
+    if let Some(background) = overlay.background {
+        let [red, green, blue, alpha] = background.map(CGFloat::from);
+        CGContext::set_rgb_fill_color(c, red, green, blue, alpha);
+        // A point wider, so the video's edge does not peek past it.
+        CGContext::fill_rect(c, cg_rect(layout.screen.grown(1.)));
+    }
     match &overlay.art {
         Art::Bare => {}
         Art::Chrome(loaded) => {

@@ -48,8 +48,18 @@ impl Rect {
         )
     }
 
-    fn moved(self, dx: f32, dy: f32) -> Rect {
+    pub(crate) fn moved(self, dx: f32, dy: f32) -> Rect {
         Rect::new(self.x + dx, self.y + dy, self.width, self.height)
+    }
+
+    /// This rectangle, `by` longer on every side.
+    pub fn grown(self, by: f32) -> Rect {
+        Rect::new(
+            self.x - by,
+            self.y - by,
+            self.width + 2. * by,
+            self.height + 2. * by,
+        )
     }
 
     pub fn scaled(self, scale: f32) -> Rect {
