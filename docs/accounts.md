@@ -10,7 +10,8 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | Which account to switch to and when | `crates/providers/src/claude_switch.rs` |
 | The switch tern owes, the runs that wait for it, and what the log says of it | `crates/providers/src/claude_auto_switch.rs` |
 | Which Claude instances a switch moves, the home Claude runs with, and the files the sign-in watch reads | `crates/providers/src/claude_homes.rs` |
-| Asking the servers, telling the user, and the timers | `crates/app/src/workspace/accounts.rs` |
+| Which account Claude runs with, the step under way and the checks | `crates/state/src/accounts.rs` and its folder |
+| Doing on the disk and asking the servers what that says, telling the user, adding an account, and the timers of a switch | `crates/app/src/workspace/accounts.rs` |
 | Checking the limits of the accounts not in use | `crates/providers/src/claude_usage.rs`, `crates/server-providers/src/drivers/claude/accounts.rs` |
 | What runs in each Claude home on the server | `crates/server-claude/src/homes.rs` |
 | The list on disk, and removing tern's old sign-ins | `crates/app/src/claude_accounts.rs` |
@@ -153,7 +154,7 @@ The button turns until both end, and a press meanwhile asks nothing. It checks t
 - **The probe is never stopped on its way.** Claude Code may be renewing the sign-in, and the new refresh token works once, so a probe killed between the renewal and the save would sign the account out. This probe ends as a finished query does (`finish` in `claude.probe`): its input closes and Claude Code exits by itself. Only one that has not exited 15 seconds after it answered is told to stop, and 10 seconds later killed. One that has not answered after 5 minutes hangs rather than renews, and ends the same way. The client going or the 60 seconds it waits for an answer (`ANSWER_WAIT`) leave the probe running. When the server stops, it gives the adapter 10 seconds, which the adapter spends waiting for the probe. A probe still running then is not killed: its input closes with the adapter, and Claude Code exits by itself.
 - **One at a time in a folder, and none beside a turn.** A second check of a folder waits for the first. While a turn runs in the folder, or a subagent it left in the background works on, the check is refused at once. A turn that starts during a check waits for it, up to 30 seconds, and the server's own check of the folder waits for it up to its own time limit. The server goes by what it runs itself and reads no credential to tell; a `claude` the user runs in the folder in a terminal is not seen, and Claude Code handles that as it does two of its own.
 
-**What tern makes of it** (`Workspace::check_claude_accounts` in the app):
+**What tern makes of it** (`State::check_accounts` in `tern-state`):
 
 - The folder's `.claude.json` must name the account before and after the check, and the email Claude Code reports must be the account's, so limits of a sign-in changed meanwhile never go to the wrong account.
 - A reading goes through `Accounts::record`, so the thread panel, automatic switching and the comparison below see it. Automatic switching looks again once the last check ended. A reading older than the one kept never replaces it, and an account step or a save that ran while a reading came in keeps the newer one (`Account::merge_limits`).
