@@ -268,12 +268,12 @@ class Killed(unittest.TestCase):
     def kill(self, goes_after):
         """Kills a launch whose server is gone after so many looks, and says what it printed
         and how many were left."""
-        tern = app.App.__new__(app.App)
-        tern.child, tern.reader = mock.Mock(pid=1), mock.Mock()
-        tern.child.poll.return_value = 0
-        tern.started_too = {2: "tern-server"}
         left = iter([[{2: (5, "tern-server")}]] * goes_after)
-        tern.processes = mock.Mock(read=lambda pid: next(left, []))
+        processes = mock.Mock(read=lambda pid: next(left, []))
+        with mock.patch.object(app.subprocess, "Popen") as started:
+            started.return_value.poll.return_value = 0
+            tern = app.App("tern", mock.Mock(), processes)
+        tern.started_too = {2: "tern-server"}
         with mock.patch.object(app.os, "kill") as killed, mock.patch.object(app.time, "sleep"):
             with contextlib.redirect_stderr(io.StringIO()) as printed:
                 tern.kill()

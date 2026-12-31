@@ -344,7 +344,7 @@ class App:
         except subprocess.TimeoutExpired:
             raise self.failed(f"it did not end in {STOP_SECONDS} seconds") from None
         for pid, name in list(self.started_too.items()):
-            if not self.ends(pid, name, deadline):
+            if not self.gone(pid, name, deadline):
                 raise self.failed(f"its {name} still ran {STOP_SECONDS} seconds after it ended")
             del self.started_too[pid]
 
@@ -361,13 +361,13 @@ class App:
             with contextlib.suppress(benchmark.Invalid, OSError):  # It ended by itself.
                 if self.runs(pid, name):
                     os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-                    if not self.ends(pid, name, deadline):
+                    if not self.gone(pid, name, deadline):
                         print(f"{name} ({pid}) still runs though it was killed", file=sys.stderr)
         with contextlib.suppress(OSError):
             self.child.stdin.close()
         self.reader.join(STOP_SECONDS)
 
-    def ends(self, pid, name, deadline):
+    def gone(self, pid, name, deadline):
         """Waits for the process it started to be gone, and says whether it was by `deadline`."""
         while self.runs(pid, name):
             if time.monotonic() >= deadline:
