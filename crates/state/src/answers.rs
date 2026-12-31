@@ -57,6 +57,8 @@ pub enum AnswerAsk {
     Step {
         question: QuestionKey,
         step: Step,
+        /// The text, where an input method still composes in it, which it does not tell of.
+        composed: Option<String>,
         files: Vec<File>,
     },
     /// Their answer was refused, and the composer holds no files now, nor text if `text` says
@@ -256,12 +258,16 @@ impl Answers {
             AnswerAsk::Step {
                 question,
                 step,
+                composed,
                 files,
             } => {
                 let active = match step {
                     Step::Next => self.open(facts, &question)?,
                     Step::Previous => self.shows(facts, &question)?,
                 };
+                if let Some(text) = composed {
+                    self.questions.type_answer(&pending, &text);
+                }
                 let files = ComposerAttachments::from_items(files);
                 self.questions.set_attached(&pending, files.any_ready());
                 let index = match step {

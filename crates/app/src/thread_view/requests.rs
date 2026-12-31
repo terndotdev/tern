@@ -59,15 +59,17 @@ impl ThreadView {
 
     /// Hands the answer to the question shown over, and has the composer hold that of the one
     /// at `step` from it.
-    fn leave_question(&mut self, step: AnswerStep, _: &mut Window, cx: &mut Context<Self>) {
+    fn leave_question(&mut self, step: AnswerStep, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(shown), Some(stream)) = (self.question(), self.talk.stream()) else {
             return;
         };
         let question = shown.active.key();
+        let composed = self.text_composed(window, cx);
         cx.emit(ThreadViewEvent::LeaveQuestion {
             stream,
             question,
             step,
+            composed,
             files: self.held.attachments.items().to_vec(),
         });
     }
