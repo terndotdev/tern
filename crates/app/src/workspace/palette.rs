@@ -448,7 +448,7 @@ impl Host for Workspace {
     /// Opens a thread chosen in the palette, telling the server the query
     /// that picked it, so the thread ranks first for it next time.
     fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>) {
-        self.settings = None;
+        self.change_pages(PageChange::Close(Layer::Settings), cx);
         let picked = tern_search::palette::picked_query(query);
         self.visit_query = (!picked.is_empty()).then_some(picked);
         self.select(Some(thread), cx);
@@ -457,7 +457,7 @@ impl Host for Workspace {
     }
 
     fn open_picked_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        self.settings = None;
+        self.change_pages(PageChange::Close(Layer::Settings), cx);
         self.new_thread(project, cx);
     }
 

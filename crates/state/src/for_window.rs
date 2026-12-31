@@ -21,10 +21,10 @@ use super::clock::{Clock, Counts};
 use super::file_saves::Writer;
 use super::files::FileNotice;
 use super::notice::Notice;
+use super::pages::OverServers;
 use super::panels::PanelPrefs;
 use super::server::ServerId;
 use super::subagents::Subagents;
-use super::watches::PanelAround;
 
 /// How the window is as it opens.
 pub struct Launch {
@@ -95,7 +95,9 @@ pub(super) struct ForWindow {
     /// Whether the thread panel is open, pinned beside the conversation or as a popover
     /// under the top bar's button. It stays as it is from thread to thread.
     thread_panel_open: bool,
-    panel_around: PanelAround,
+    /// Whether the user has the thread panel show how much the thread uses, as the
+    /// preferences say. It does not until the window says so.
+    shows_resources: bool,
     panel_prefs: PanelPrefs,
     /// How the panel was at the last quit, if it was open, until the first thread shows.
     panel_at_launch: Option<PanelMode>,
@@ -130,6 +132,7 @@ pub(super) struct ForWindow {
     /// Which browser tabs a server was last told of. It outlasts the stay on that server,
     /// which has none once the window works on another.
     browsers_told: Option<(ServerId, ReportInput)>,
+    pages: OverServers,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -170,7 +173,7 @@ impl ForWindow {
             connect_form: Form::new(),
             restores_drawer: drawer_was_open,
             thread_panel_open,
-            panel_around: PanelAround::UNTOLD,
+            shows_resources: false,
             panel_prefs: panel,
             panel_at_launch: Some(panel.mode).filter(|mode| *mode != PanelMode::Collapsed),
             close_tab_press: Press::default(),
@@ -188,6 +191,7 @@ impl ForWindow {
             google_sign_in: SignInWatch::default(),
             user_devices: UserDevices::default(),
             browsers_told: None,
+            pages: OverServers::none(),
         }
     }
 
@@ -265,12 +269,12 @@ impl ForWindow {
         self.thread_panel_open
     }
 
-    pub(super) fn surround_panel(&mut self, around: PanelAround) {
-        self.panel_around = around;
+    pub(super) fn show_resources(&mut self, show: bool) {
+        self.shows_resources = show;
     }
 
-    pub(super) fn panel_around(&self) -> PanelAround {
-        self.panel_around
+    pub(super) fn shows_resources(&self) -> bool {
+        self.shows_resources
     }
 
     pub(super) fn prefer_panel(&mut self, prefs: PanelPrefs) {
@@ -388,6 +392,15 @@ impl ForWindow {
 
     pub(super) fn browsers_told_mut(&mut self) -> &mut Option<(ServerId, ReportInput)> {
         &mut self.browsers_told
+    }
+
+    /// The pages that stay open as the window goes to another server.
+    pub(super) fn pages(&self) -> &OverServers {
+        &self.pages
+    }
+
+    pub(super) fn pages_mut(&mut self) -> &mut OverServers {
+        &mut self.pages
     }
 
     pub(super) fn clock(&self) -> &Clock {

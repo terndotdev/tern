@@ -195,6 +195,7 @@ impl Window {
                     | Effect::DrawerClosed
                     | Effect::Accounts(_)
                     | Effect::HeldBack(_)
+                    | Effect::WorkflowsLeft
                     | Effect::Refocus(_)
                     | Effect::Git(_)
                     | Effect::Save(_)) => {

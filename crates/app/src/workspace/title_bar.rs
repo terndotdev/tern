@@ -23,11 +23,10 @@ impl Workspace {
         // GPUI stores the menus on Linux and Windows but only macOS draws them.
         let menu =
             cfg!(any(target_os = "linux", windows)).then(|| self.render_app_menu(window, cx));
-        if self.settings.is_some() {
+        if self.state.is_open(Layer::Settings) {
             return top_bar::over_page(px(SETTINGS_COLUMN), menu, close_when_saved, cx);
         }
-        let page_shows =
-            self.archive.is_some() || self.listing.is_some() || self.workflows.is_some();
+        let page_shows = self.page_shows() && self.state.lock_reason().is_none();
         let shown = TopBar {
             menu,
             sidebar: top_bar::Sidebar {
@@ -49,20 +48,20 @@ impl Workspace {
                 });
                 self.title_bar_panel(tabs, cx)
             },
-            locked: self.node_lock.is_some(),
+            locked: self.state.lock_reason().is_some(),
             // They are of the thread that a page has the place of.
             tools: (!page_shows).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),
                 terminal: Tool {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
                     action: Box::new(ToggleTerminal),
-                    open: self.node_lock.is_none() && self.drawer_is_open(),
+                    open: self.state.lock_reason().is_none() && self.drawer_is_open(),
                     disabled: self.state.draft().is_some() || self.thread_folder().is_none(),
                 },
                 changes: Tool {
                     tooltip: git_text(cx).changes,
                     action: Box::new(ToggleChanges),
-                    open: self.node_lock.is_none()
+                    open: self.state.lock_reason().is_none()
                         && (self.panel().tabs()).is_active(&PanelTab::Tool(ToolTab::Changes)),
                     disabled: false,
                 },
@@ -147,9 +146,9 @@ impl Workspace {
     }
 
     fn title_bar_panel(&self, tabs: Option<PanelTabs>, cx: &App) -> Panel {
-        let page = self.workflows.as_ref().map(|page| page.read(cx));
-        let listing = self.listing.is_some();
-        let (dock, open) = if self.node_lock.is_some() {
+        let page = self.open_workflows_page().map(|page| page.read(cx));
+        let listing = self.state.listing().is_some();
+        let (dock, open) = if self.state.lock_reason().is_some() {
             (prefs::get(cx).panels.tools.dock, false)
         } else if listing {
             (Dock::Right, self.listing_panel_shown())

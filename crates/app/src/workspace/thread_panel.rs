@@ -60,8 +60,7 @@ impl Workspace {
     /// Whether the screen shows a thread, or a new one, that the panel can
     /// be about.
     fn thread_panel_available(&self) -> bool {
-        self.settings.is_none()
-            && !self.page_shows()
+        !self.covers_thread()
             && (self.state.draft().is_some()
                 || self.selected_thread().is_some()
                 || self.state.unlisted_title().is_some())

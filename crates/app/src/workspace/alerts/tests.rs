@@ -170,7 +170,7 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     });
     let page = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
-            let page = workspace.read(cx).workflows.clone().unwrap();
+            let page = workspace.read(cx).stage.pages.workflows().unwrap().clone();
             gpui_kit::Focusable::focus_handle(page.read(cx), cx).contains_focused(window, cx)
         })
     };

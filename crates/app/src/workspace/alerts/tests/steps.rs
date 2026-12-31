@@ -302,7 +302,7 @@ fn list_in_scratch(cx: &mut TestAppContext) {
             };
             this.receive(&ServerKey(OTHER.into()), Event::Settings(settings), cx);
             this.open_workflows(window, cx);
-            assert!(this.lists_workflows(cx));
+            assert!(this.state.lists_workflows());
         });
     });
     send(&workspace, 2, step(Some(("one", "command"))), cx);
@@ -310,6 +310,6 @@ fn list_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         assert!(this.open_notified(STEP, cx));
         assert_eq!(this.shown(), Shown::Thread);
-        assert!(this.lists_workflows(cx));
+        assert!(this.state.lists_workflows());
     });
 }

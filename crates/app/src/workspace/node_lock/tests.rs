@@ -21,7 +21,7 @@ use tern_updater_view::updater::testing::{found, tried_to_download};
 
 use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
-use crate::state::Input;
+use crate::state::{Input, Layer};
 use crate::workspace::test_support::{self, FOLDER, SERVER};
 use crate::workspace::{Links, Workspace};
 
@@ -104,9 +104,9 @@ fn draw(cx: &mut VisualTestContext) {
 fn locked(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     let shown = cx.debug_bounds("node-lock").is_some();
     workspace.read_with(cx, |this, cx| {
-        let locked = this.node_lock.is_some();
+        let locked = this.state.lock_reason().is_some();
         assert_eq!(locked, is_locked(cx));
-        assert_eq!(locked && this.settings.is_none(), shown);
+        assert_eq!(locked && !this.state.is_open(Layer::Settings), shown);
         locked
     })
 }
@@ -138,7 +138,7 @@ fn open_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// Types `text` in the settings' search, as far as it takes it.
 fn search(text: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        let (page, _) = workspace.read(cx).settings.as_ref().unwrap();
+        let page = workspace.read(cx).stage.pages.settings().unwrap();
         let page = page.clone();
         page.update(cx, |page, cx| page.focus_search(window, cx));
     });
@@ -227,7 +227,7 @@ fn returns_in_scratch(cx: &mut TestAppContext) {
     start_with(missing(), &workspace, cx);
     assert!(locked(&workspace, cx));
     workspace.read_with(cx, |this, _| {
-        assert!(this.usage.is_none() && this.archive.is_none());
+        assert_eq!(this.state.layers().count(), 0);
     });
     assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
     for action in shortcuts {
@@ -281,7 +281,7 @@ fn settings_in_scratch(cx: &mut TestAppContext) {
     // The other settings make way for the start screen.
     start_with(node("v18.13.0"), &workspace, cx);
     assert!(locked(&workspace, cx));
-    workspace.read_with(cx, |this, _| assert!(this.settings.is_none()));
+    workspace.read_with(cx, |this, _| assert!(!this.state.is_open(Layer::Settings)));
 
     let button = cx.debug_bounds("node-settings").unwrap().center();
     cx.simulate_click(button, Default::default());

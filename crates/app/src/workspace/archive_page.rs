@@ -7,22 +7,21 @@ use std::rc::Rc;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL, ProjectShell};
 use tern_sidebar_view::archive::{Answer, ArchivePage, Host};
 
+use super::stage::PageView;
 use super::*;
+use crate::state::Layer;
 
 impl Workspace {
     /// Shows the archive in place of the conversation and its panel.
     pub(super) fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archive.is_some() {
+        let Some(id) = self.open_layer(Layer::Archive, window, cx) else {
             return;
-        }
-        self.forget_failure(cx);
-        self.focus_before_archive = self.replace_page(window, cx);
+        };
         let host = Rc::new(WorkspaceHost(cx.weak_entity()));
         let page = cx.new(|cx| ArchivePage::new(host, cx));
-        self.archive = Some(page.clone());
-        self.read_archive(cx);
         page.focus_handle(cx).focus(window, cx);
-        cx.notify();
+        self.stage.pages.insert(id, PageView::Archive(page));
+        self.read_archive(cx);
     }
 
     /// Asks the active server for its archived threads.
@@ -32,29 +31,22 @@ impl Workspace {
         })
     }
 
-    /// Read again after a shell change, keeping the last snapshot in place.
+    /// Reads it again if it is open, keeping the last snapshot in place.
     pub(super) fn read_archive(&mut self, cx: &mut Context<Self>) {
-        let answer = self.ask_archive();
-        if let Some(page) = &self.archive {
+        if let Some(page) = self.stage.pages.archive() {
+            let answer = self.ask_archive();
             page.update(cx, |page, cx| page.read(answer, cx));
         }
     }
 
     /// Goes back from the archive to the view it replaced.
     pub(super) fn close_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archive.take().is_none() {
-            return;
-        }
-        let before = self.focus_before_archive.take();
-        self.give_focus_back(before, window, cx);
-        cx.notify();
+        self.close_layer(Layer::Archive, window, cx);
     }
 
     /// Opens the archive, or goes back from it.
     pub(super) fn toggle_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archive.is_some() {
-            self.close_archive(window, cx);
-        } else {
+        if !self.close_layer(Layer::Archive, window, cx) {
             self.open_archive(window, cx);
         }
     }

@@ -88,8 +88,8 @@ fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
         let width = workspace.read(cx).sidebar_width(window, cx);
         gpui_kit::px(width)
     });
-    workspace.read_with(cx, |this, cx| On {
-        tab: this.sidebar_tab(cx),
+    workspace.read_with(cx, |this, _| On {
+        tab: this.sidebar_tab(),
         shown: this.shown(),
         list: list.map(|list| {
             let aside = !this.sidebar_hidden && list.right() <= edge;
@@ -390,7 +390,7 @@ fn focus_in_scratch(cx: &mut TestAppContext) {
     search(cx);
     hide(true, &workspace, cx);
     cx.update(|window, cx| {
-        let page = workspace.read(cx).workflows.clone().unwrap();
+        let page = workspace.read(cx).stage.pages.workflows().unwrap().clone();
         assert!(page.focus_handle(cx).is_focused(window));
     });
     // Beside the thread of a step, where the page is not drawn. The panel that comes
@@ -447,7 +447,7 @@ fn given_back_in_scratch(cx: &mut TestAppContext) {
     set_hidden(true, cx);
     act(|this, window, cx| this.close_settings(window, cx), cx);
     cx.update(|window, cx| {
-        let page = workspace.read(cx).workflows.clone().unwrap();
+        let page = workspace.read(cx).stage.pages.workflows().unwrap().clone();
         assert!(page.focus_handle(cx).is_focused(window));
     });
     // From the page to the conversation, beside which the threads had it. In the

@@ -10536,9 +10536,11 @@ dependencies = [
  "tern-preview",
  "tern-protocol",
  "tern-providers",
+ "tern-scheduled",
  "tern-sidebar",
  "tern-terminal",
  "tern-thread-panel",
+ "tern-usage",
 ]
 
 [[package]]

@@ -8,7 +8,6 @@ use std::rc::Rc;
 use tern_protocol::server::{GET_SETTINGS, UPDATE_SETTINGS, UpdateSettingsInput};
 use tern_providers::usage_access::{self, Source, Subject};
 use tern_providers_view::limits::{self as view, Section};
-use tern_usage::limits::ResetStatus;
 
 use super::*;
 use crate::state::{AccessId, AccountChange, LimitsChange, LimitsRequest, Looked};
@@ -131,11 +130,7 @@ impl Workspace {
         if let Some(backend) = self.backend() {
             backend.consume_reset_credit(instance.clone(), credit_id);
             if from_page {
-                self.usage_reset = Some(ResetStatus {
-                    instance,
-                    outcome: None,
-                });
-                cx.notify();
+                self.change_pages(PageChange::ResetAsked { instance }, cx);
             }
         }
     }
@@ -181,28 +176,17 @@ impl Workspace {
         match result {
             Ok(result) => {
                 let notice = view::reset_notice(&result, cx);
-                self.answer_page_reset(&notice);
+                self.change_pages(PageChange::ResetAnswered(notice.to_string()), cx);
                 self.say(notice, cx);
                 // The windows it emptied show once read again.
                 self.refresh_limits(cx);
             }
             Err(error) => {
-                self.answer_page_reset(&error);
+                self.change_pages(PageChange::ResetAnswered(error.clone()), cx);
                 self.fail(error, cx);
             }
         }
         cx.notify();
-    }
-
-    /// Shows on the Usage page what the reset it asked for did.
-    fn answer_page_reset(&mut self, outcome: &str) {
-        if let Some(status) = self
-            .usage_reset
-            .as_mut()
-            .filter(|status| status.outcome.is_none())
-        {
-            status.outcome = Some(outcome.to_owned());
-        }
     }
 }
 

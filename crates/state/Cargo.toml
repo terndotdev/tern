@@ -26,9 +26,11 @@ tern-notifications.workspace = true
 tern-preview.workspace = true
 tern-protocol.workspace = true
 tern-providers.workspace = true
+tern-scheduled.workspace = true
 tern-sidebar.workspace = true
 tern-terminal.workspace = true
 tern-thread-panel.workspace = true
+tern-usage.workspace = true
 
 [dev-dependencies]
 tern-git = { workspace = true, features = ["testing"] }

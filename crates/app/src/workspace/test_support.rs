@@ -203,15 +203,21 @@ pub(super) fn receive_workflows(
     this.receive(key, Event::Workflows(runs), cx);
 }
 
-/// Has the server at [`SERVER`] say whether it runs workflows.
+/// Has the server at [`SERVER`] say whether it runs workflows, after what it can run at
+/// all, which a server says first.
 pub(super) fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
     let settings = ServerSettings {
         workflows_enabled: on,
         workflow_autonomy: Some(WorkflowAutonomy::default()),
         ..ServerSettings::default()
     };
+    let key = ServerKey(SERVER.into());
     workspace.update(cx, |this, cx| {
-        this.receive(&ServerKey(SERVER.into()), Event::Settings(settings), cx)
+        if this.servers().get(&key).unwrap().config().is_none() {
+            let config = serde_json::from_value(json!({ "providers": [] })).unwrap();
+            this.set_config(&key, config, cx);
+        }
+        this.receive(&key, Event::Settings(settings), cx)
     });
 }
 

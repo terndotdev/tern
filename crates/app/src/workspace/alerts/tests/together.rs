@@ -104,7 +104,7 @@ impl<'a> Desk<'a> {
         self.send(vec![running]);
         self.cx.update(|window, cx| {
             self.workspace.update(cx, |this, cx| {
-                this.settings = None;
+                this.close_settings(window, cx);
                 this.close_usage(window, cx);
                 this.select(Some(ThreadId("a".into())), cx);
                 match over {

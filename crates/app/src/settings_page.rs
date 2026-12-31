@@ -861,6 +861,10 @@ impl SettingsPage {
         self.focus_handle.focus(window, cx);
     }
 
+    pub(crate) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
+    }
+
     /// Takes focus, unless something of the page that is still drawn has it.
     pub fn keep_focus(&self, window: &mut Window, cx: &mut App) {
         let searching = self.search.focus_handle(cx).is_focused(window);

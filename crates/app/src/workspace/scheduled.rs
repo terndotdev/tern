@@ -40,7 +40,7 @@ impl Workspace {
     /// when `new` says so.
     pub fn open_scheduled_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
-        if let Some((page, _)) = &self.settings {
+        if let Some(page) = self.stage.pages.settings() {
             page.update(cx, |page, cx| page.show_scheduled_tasks(new, window, cx));
         }
     }
@@ -50,8 +50,7 @@ impl Workspace {
         if !self.shell().threads.iter().any(|row| row.id == thread) {
             return;
         }
-        self.settings = None;
-        self.focus_before_settings = None;
+        self.change_pages(PageChange::Close(Layer::Settings), cx);
         self.stage.chrome.focus_handle.focus(window, cx);
         self.select(Some(thread), cx);
     }

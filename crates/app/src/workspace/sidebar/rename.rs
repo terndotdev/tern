@@ -21,8 +21,8 @@ impl Workspace {
     /// The one thread the sidebar shows as selected. There is none while
     /// several are picked, a search or folded group hides the row, or the
     /// workflows have the threads' place.
-    fn selected_sidebar_thread(&self, cx: &App) -> Option<&ThreadShell> {
-        if self.sidebar_tab(cx) != Tab::Threads {
+    fn selected_sidebar_thread(&self) -> Option<&ThreadShell> {
+        if self.sidebar_tab() != Tab::Threads {
             return None;
         }
         let thread = match self.picked.threads() {
@@ -39,14 +39,14 @@ impl Workspace {
     /// run shows as the selected one, as an open thread does.
     fn selected_for_rename(&self, window: &Window, cx: &App) -> Option<Selected<'_>> {
         let workflows = &self.active_run()?.old.workflows;
-        let page = self.workflows.as_ref();
+        let page = self.open_workflows_page();
         let page = page.filter(|_| self.shown() == Shown::Workflows);
         if !self.sidebar_focus.is_focused(window) {
             let run = page?.read(cx).selected_run(workflows, window)?;
             return Some(Selected::Run(run));
         }
-        match self.sidebar_tab(cx) {
-            Tab::Threads => self.selected_sidebar_thread(cx).map(Selected::Thread),
+        match self.sidebar_tab() {
+            Tab::Threads => self.selected_sidebar_thread().map(Selected::Thread),
             Tab::Workflows => {
                 let open = page.and(workflows.open_run())?;
                 Some(Selected::Run(open.id().clone()))
@@ -111,7 +111,7 @@ impl Workspace {
             && !event.keystroke.modifiers.modified()
             && !event.is_held
             && self.sidebar_focus.is_focused(window)
-            && let Some(thread) = self.selected_sidebar_thread(cx)
+            && let Some(thread) = self.selected_sidebar_thread()
         {
             self.click_thread(thread.id.clone(), Modifiers::default(), window, cx);
             cx.stop_propagation();

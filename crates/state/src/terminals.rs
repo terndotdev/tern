@@ -29,7 +29,7 @@ pub enum TerminalChange {
         event: MetadataEvent,
     },
     /// This one shows in the drawer of the thread on screen, so it has a view from now
-    /// on. For now the window says so, until the pages are in the state.
+    /// on. For now the window says so.
     Shows(String),
     /// The window draws the thread on screen, whose drawer opens again as the last
     /// quit left it ([`State::restores_drawer`]). For now, as above.

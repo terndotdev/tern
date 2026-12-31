@@ -13,7 +13,7 @@ enum FindSurface {
     Conversation,
     Sidebar,
     Settings,
-    Listing(listings::ListingKind),
+    Listing(ListingKind),
     Workflows,
     File,
     Changes,
@@ -76,7 +76,7 @@ enum FindCover {
     /// The archive, which has nothing to find in.
     Archive,
     Workflows,
-    Listing(listings::ListingKind),
+    Listing(ListingKind),
     MaximizedDock,
 }
 
@@ -112,20 +112,20 @@ fn find_surface(
 
 impl Workspace {
     fn find_cover(&self, window: &mut Window, cx: &mut App) -> Option<FindCover> {
-        if self.usage.is_some()
+        if self.state.is_open(Layer::Usage)
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || window.has_active_prompt()
         {
             Some(FindCover::Modal)
-        } else if self.settings.is_some() {
+        } else if self.state.is_open(Layer::Settings) {
             Some(FindCover::Settings)
-        } else if self.archive.is_some() {
+        } else if self.state.is_open(Layer::Archive) {
             Some(FindCover::Archive)
-        } else if self.workflows.is_some() {
+        } else if self.state.is_open(Layer::Workflows) {
             Some(FindCover::Workflows)
-        } else if let Some(listing) = &self.listing {
-            Some(FindCover::Listing(listing.kind()))
+        } else if let Some(kind) = self.state.listing() {
+            Some(FindCover::Listing(kind))
         } else if self.dock_hides_conversation(cx) {
             Some(FindCover::MaximizedDock)
         } else {
@@ -137,7 +137,8 @@ impl Workspace {
     /// longer reaches the workspace. A panel can also move focus to a
     /// control that has yet to draw while it handles its own Find key.
     pub(crate) fn find_on_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() || self.listing.is_some() || self.workflows.is_some() {
+        let searches = |(layer, _)| !matches!(layer, Layer::Archive | Layer::Usage);
+        if self.state.layers().any(searches) {
             self.find_in_thread(window, cx);
         }
     }
@@ -155,17 +156,17 @@ impl Workspace {
             FindSurface::Blocked => {}
             FindSurface::Panel => cx.propagate(),
             FindSurface::Settings => {
-                if let Some((page, _)) = &self.settings {
+                if let Some(page) = self.stage.pages.settings() {
                     page.update(cx, |page, cx| page.focus_search(window, cx));
                 }
             }
             FindSurface::Listing(_) => {
-                if let Some(listing) = &self.listing {
+                if let Some(listing) = self.stage.pages.listing() {
                     listing.focus_search(window, cx);
                 }
             }
             // The sidebar searches what it lists.
-            FindSurface::Sidebar if self.lists_workflows(cx) => {
+            FindSurface::Sidebar if self.state.lists_workflows() => {
                 self.focus_workflow_search(window, cx);
             }
             FindSurface::Sidebar => self.focus_thread_search(window, cx),
@@ -207,7 +208,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIND_CONTEXTS, FindCover, FindSurface, find_surface, listings::ListingKind};
+    use super::{FIND_CONTEXTS, FindCover, FindSurface, ListingKind, find_surface};
 
     fn surface(contexts: &[&str]) -> FindSurface {
         route(contexts, None)

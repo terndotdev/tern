@@ -61,32 +61,23 @@ impl Workspace {
     /// Shows the active server's workflows in place of the conversation and
     /// its panel. The page that a thread has the place of comes back as it was.
     pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // What covers the whole window makes way for it.
-        self.close_usage(window, cx);
-        if self.settings.is_some() {
-            self.close_settings(window, cx);
-        }
-        if self.workflows.is_some() {
+        let Some(id) = self.open_layer(Layer::Workflows, window, cx) else {
             return;
-        }
-        self.forget_failure(cx);
-        let behind = self.take_workflows_list();
-        self.focus_before_workflows = self.replace_page(window, cx);
+        };
         // The last page can have gone with it open.
         self.set_step_agent_picker_open(false, window, cx);
+        let behind = self.stage.pages.workflows().cloned();
         let page = behind.unwrap_or_else(|| {
             let host = Self::workflows_host(cx);
             cx.new(|cx| WorkflowsPage::new(host, window, cx))
         });
         page.focus_handle(cx).focus(window, cx);
-        self.workflows = Some(page);
-        cx.notify();
+        self.stage.pages.insert(id, PageView::Workflows(page));
     }
 
     /// Opens the workflows, or goes back from them.
     pub(super) fn toggle_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.settings.is_some() || self.usage.is_some();
-        if self.workflows.is_some() && !covered {
+        if self.state.layers().last().map(|(layer, _)| layer) == Some(Layer::Workflows) {
             self.close_workflows(window, cx);
         } else {
             self.open_workflows(window, cx);
@@ -96,18 +87,14 @@ impl Workspace {
     /// Goes back from the workflows to the view they replaced, with the threads in
     /// the sidebar.
     pub(super) fn close_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_behind = self.take_workflows_list().is_some();
-        if self.workflows.take().is_none() {
-            if was_behind {
-                self.stage.chrome.focus_handle.focus(window, cx);
-                cx.notify();
-            }
+        if self.close_layer(Layer::Workflows, window, cx) {
             return;
         }
-        self.leave_workflows();
-        let before = self.focus_before_workflows.take();
-        self.give_focus_back(before, window, cx);
-        cx.notify();
+        // A thread can have the page's place.
+        if self.state.workflows_page().is_some() {
+            self.change_pages(PageChange::Close(Layer::Workflows), cx);
+            self.stage.chrome.focus_handle.focus(window, cx);
+        }
     }
 
     /// Opens a run of the active server on the page.
@@ -121,7 +108,7 @@ impl Workspace {
         self.follow_workflow_run(Some(run));
         self.show_workflows_anew(cx);
         // It may have been open, without the keys.
-        if let Some(page) = &self.workflows {
+        if let Some(page) = self.open_workflows_page() {
             page.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
@@ -184,7 +171,7 @@ impl Workspace {
     /// Reads the workflow that is open in the active server's library, unless
     /// it was read. What to ask can depend on anything that the server sent.
     pub(super) fn read_workflow(&mut self, cx: &mut Context<Self>) {
-        if self.workflows.is_none() {
+        if !self.state.is_open(Layer::Workflows) {
             return;
         }
         let sample = self.workflow_sample();
@@ -395,7 +382,7 @@ impl Workspace {
             return;
         };
         let active = self.servers().is_active(key);
-        let page = self.workflows.as_ref();
+        let page = self.open_workflows_page();
         let page = page.filter(|_| active && self.shown() == Shown::Workflows);
         if page.is_some_and(|page| page.read(cx).tells_of(command, &run.old.workflows, cx)) {
             return;
@@ -449,7 +436,7 @@ impl Workspace {
 
     /// The page, which has the rename key for the open run.
     pub(super) fn render_workflows_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let page = self.workflows.clone()?;
+        let page = self.open_workflows_page()?.clone();
         let keys = div()
             .size_full()
             .on_action(
@@ -464,7 +451,7 @@ impl Workspace {
     /// Draws the page again, whose content the workspace holds.
     pub(super) fn draw_workflows(&mut self, cx: &mut Context<Self>) {
         self.show_step_agent(cx);
-        if let Some(page) = self.workflows_page() {
+        if let Some(page) = self.stage.pages.workflows() {
             App::notify(cx, page.entity_id());
         }
     }
@@ -477,9 +464,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let page = self
-            .workflows
-            .as_ref()
-            .filter(|_| self.settings.is_none())?;
+            .open_workflows_page()
+            .filter(|_| !self.state.is_open(Layer::Settings))?;
         let (workflows, coordination) = match self.active_run() {
             Some(run) => (Some(&run.old.workflows), Some(&run.old.coordination)),
             None => (None, None),
@@ -492,7 +478,7 @@ impl Workspace {
     /// Shows on the page what it is to open with: the server that became
     /// active, or the run that was opened from elsewhere.
     pub(super) fn show_workflows_anew(&self, cx: &mut Context<Self>) {
-        if let Some(page) = &self.workflows {
+        if let Some(page) = self.open_workflows_page() {
             page.update(cx, WorkflowsPage::arrive);
         }
     }
@@ -575,7 +561,7 @@ impl Host for WorkspaceHost {
     fn open_setting(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |workspace, cx| {
             workspace.open_settings(window, cx);
-            if let Some((page, _)) = &workspace.settings {
+            if let Some(page) = workspace.stage.pages.settings() {
                 page.update(cx, |page, cx| page.show_labs(window, cx));
             }
         });
@@ -607,12 +593,12 @@ impl Host for WorkspaceHost {
     fn list_place(&self, cx: &App) -> ListPlace {
         let workspace = self.0.upgrade();
         workspace.map_or(ListPlace::Page, |workspace| {
-            workspace.read(cx).workflow_list_place(cx)
+            workspace.read(cx).workflow_list_place()
         })
     }
 
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
-        Some(self.0.upgrade()?.read(cx).workflow_folds())
+        Some(self.0.upgrade()?.read(cx).state.workflow_folds())
     }
 
     fn fold(&self, fold: Fold, open: bool, cx: &mut App) {
