@@ -1,6 +1,7 @@
 //! Which pages are open, which lies over which, and what of them ends with what.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use tern_connections::node::NoNode;
 use tern_core::Ticket;
@@ -300,9 +301,9 @@ impl Window {
 
     /// The threads that the archive shows, once it was read.
     fn archived(&self) -> Option<Vec<String>> {
-        let projects = self.archive().projects?.into_iter();
-        let threads = projects.flat_map(|project| project.threads);
-        Some(threads.map(|thread| thread.title).collect())
+        let projects = self.archive().projects?;
+        let threads = projects.iter().flat_map(|project| &project.threads);
+        Some(threads.map(|thread| thread.title.clone()).collect())
     }
 }
 
@@ -343,6 +344,26 @@ fn the_archive_is_read_with_each_change_of_the_rows_and_shows_the_last_answer() 
     window.take(open(Layer::Archive));
     window.take(Input::ArchiveRead(late.answer(Ok(archived("late")))));
     assert_eq!(window.archived(), None);
+}
+
+#[test]
+fn what_the_archive_lists_is_worked_out_again_only_as_it_or_the_rows_change() {
+    let (mut window, home) = window();
+    let (_, first) = read(window.take(open(Layer::Archive))).unwrap();
+    window.take(Input::ArchiveRead(first.answer(Ok(archived("first")))));
+    let listed = |window: &Window| window.archive().projects.unwrap();
+    let before = listed(&window);
+    window.take(Input::Activated(false));
+    window.take(open(Layer::Settings));
+    window.shell(home, json!({ "kind": "synchronized" }));
+    assert!(Arc::ptr_eq(&before, &listed(&window)));
+
+    let (_, next) = read(window.shell_out(home, step(2, true))).unwrap();
+    let with_rows = listed(&window);
+    assert!(!Arc::ptr_eq(&before, &with_rows));
+    window.take(Input::ArchiveRead(next.answer(Ok(archived("next")))));
+    assert!(!Arc::ptr_eq(&with_rows, &listed(&window)));
+    assert_eq!(window.archived().unwrap(), ["next"]);
 }
 
 #[test]

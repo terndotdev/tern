@@ -172,7 +172,7 @@ impl Render for ArchivePage {
             }
             None | Some(_) => None,
         };
-        let projects = projects.iter().flatten();
+        let projects = projects.iter().flat_map(|projects| projects.iter());
         let groups: Vec<_> = projects
             .map(|project| self.render_project(project, cx))
             .collect();
