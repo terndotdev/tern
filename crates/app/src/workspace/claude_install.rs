@@ -12,6 +12,9 @@ use tern_providers::provider_settings::{self, Service};
 use tern_providers_view::host::{ClaudeInstallShown, InstallShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
+#[cfg(test)]
+mod tests;
+
 /// Where a terminal for signing in or installing opens when the server names
 /// no folder of its own.
 pub(super) fn home_or_root() -> String {
