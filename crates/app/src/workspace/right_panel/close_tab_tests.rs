@@ -95,11 +95,11 @@ fn repeat(cx: &mut VisualTestContext) {
 }
 
 fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
-    workspace.read_with(cx, |this, _| this.panel.tabs.tabs().to_vec())
+    workspace.read_with(cx, |this, _| this.panel().tabs.tabs().to_vec())
 }
 
 fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |this, _| this.panel.tabs.is_shown())
+    workspace.read_with(cx, |this, _| this.panel().tabs.is_shown())
 }
 
 #[test]

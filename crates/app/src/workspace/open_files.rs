@@ -62,7 +62,8 @@ impl Workspace {
                 file_panel::open_in_browser(std::path::Path::new(&file.path), window, cx)
             }
             OpenHtmlWith::Browser => {
-                self.open_as(Opening::BrowserFromServer, file, folder, window, cx)
+                let owner = self.panels.on_screen().clone();
+                self.open_as(Opening::BrowserFromServer, file, folder, owner, window, cx)
             }
         }
     }
@@ -79,7 +80,8 @@ impl Workspace {
         let here = self.is_here(&file.path);
         let browser_tab = tern_preview_view::host::SUPPORTED;
         let opening = file_open::opening(&file, folder.as_deref(), here, browser_tab);
-        self.open_as(opening, file, folder, window, cx);
+        let owner = self.panels.on_screen().clone();
+        self.open_as(opening, file, folder, owner, window, cx);
     }
 
     /// Opens `file`, picked in a Files tab of the thread working in
@@ -94,14 +96,17 @@ impl Workspace {
     ) {
         let here = self.is_here(&file.path);
         let opening = file_open::files_tab_opening(&file.path, folder.as_deref(), here);
-        self.open_as(opening, file, folder, window, cx);
+        let owner = self.panels.on_screen().clone();
+        self.open_as(opening, file, folder, owner, window, cx);
     }
 
+    /// Opens `file` as `opening` says, one that shows in the file panel in `owner`'s.
     fn open_as(
         &mut self,
         opening: Opening,
         file: FileLink,
         folder: Option<String>,
+        owner: Owner,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -136,14 +141,14 @@ impl Workspace {
                 Ok(page) => self.open_in_preview(page, window, cx),
                 // A tab cannot open it, such as one on a network share on
                 // Windows.
-                Err(_) => self.show_source(file, folder, true, window, cx),
+                Err(_) => self.show_source(file, folder, true, owner, window, cx),
             },
-            Opening::TabFromServer => self.ask_for_page(file, folder, window, cx),
-            Opening::PanelHere => self.read_here(file, self.panels.on_screen().clone(), cx),
+            Opening::TabFromServer => self.ask_for_page(file, folder, owner, window, cx),
+            Opening::PanelHere => self.read_here(file, owner, cx),
             Opening::PanelFromServer => {
                 // A path that is already absolute needs no folder.
                 let cwd = folder.unwrap_or_else(|| "/".into());
-                self.read_for_panel(cwd, file.path, file.line);
+                self.read_for_panel_of(owner, cwd, file.path, file.line);
             }
         }
     }
@@ -155,11 +160,12 @@ impl Workspace {
         file: FileLink,
         folder: Option<String>,
         here: bool,
+        owner: Owner,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let opening = file_open::source_opening(&file.path, folder.as_deref(), here);
-        self.open_as(opening, file, folder, window, cx);
+        self.open_as(opening, file, folder, owner, window, cx);
     }
 
     /// Asks the server where it serves `file`, an HTML file on its computer,
@@ -168,11 +174,12 @@ impl Workspace {
         &mut self,
         file: FileLink,
         folder: Option<String>,
+        owner: Owner,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Some(backend), Some(thread)) = (self.backend(), self.state.selected()) else {
-            return self.show_source(file, folder, false, window, cx);
+            return self.show_source(file, folder, false, owner, window, cx);
         };
         let page = if file_open::inside(&file.path, folder.as_deref()) {
             // This URL also serves what the page loads from the folder.
@@ -182,7 +189,6 @@ impl Workspace {
         };
         let backend = backend.clone();
         let answer = backend.asset_url(page.clone());
-        let owner = self.panels.on_screen().clone();
         cx.spawn_in(window, async move |this, cx| {
             let url = answer
                 .await
@@ -212,8 +218,8 @@ impl Workspace {
             Some((url, backend, page)) => {
                 self.open_served_in_preview(owner, &file.path, url, (backend, page), window, cx)
             }
-            None => self.on_panel_of(owner, cx, |this, cx| {
-                this.show_source(file, folder, false, window, cx)
+            None => self.on_panel_of(owner.clone(), cx, |this, _, cx| {
+                this.show_source(file, folder, false, owner, window, cx)
             }),
         }
     }
@@ -232,7 +238,9 @@ impl Workspace {
                         let panel =
                             FilePanel::new(path.clone(), line, read.contents, read.truncated)
                                 .read_from(file_panel::Origin::ThisComputer);
-                        this.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
+                        this.on_panel_of(owner, cx, |this, slot, cx| {
+                            this.open_file(slot, path, panel, cx);
+                        });
                     }
                     Err(ReadError::Binary) => {
                         let reason = conversation_text(cx).not_text;
@@ -301,7 +309,9 @@ impl Workspace {
         match result.map(String::from_utf8) {
             Ok(Ok(contents)) => {
                 let panel = FilePanel::new(path.clone(), None, contents, false);
-                self.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
+                self.on_panel_of(owner, cx, |this, slot, cx| {
+                    this.open_file(slot, path, panel, cx);
+                });
             }
             Ok(Err(_)) => self.show_file_notice(path, conversation_text(cx).not_text, cx),
             Err(error) => self.show_file_notice(path, error, cx),

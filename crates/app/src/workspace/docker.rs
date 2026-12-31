@@ -5,6 +5,7 @@
 use tern_core::panel::{PanelTab, ToolTab};
 
 use super::*;
+use crate::state::Slot;
 use tern_docker_view::docker_panel::DockerPanel;
 
 impl Workspace {
@@ -12,26 +13,24 @@ impl Workspace {
     /// machine has its own containers, which the local CLI cannot see.
     pub(super) fn toggle_docker(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Docker);
-        if self.panel.tabs.is_active(&tab) {
+        if self.panel().tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
             return;
         }
         if !self.on_this_mac() {
             return;
         }
-        self.place_docker(cx);
+        self.place_docker(self.panel().slot, cx);
         self.sync_docker(cx);
         cx.notify();
     }
 
-    /// Puts the Docker tab in the panel of a thread on a server on this Mac.
-    pub(super) fn place_docker(&mut self, cx: &mut Context<Self>) {
+    /// Puts the Docker tab in the panel at `slot`, of a thread on a server on this Mac.
+    pub(super) fn place_docker(&mut self, slot: Slot, cx: &mut Context<Self>) {
         if self.docker.is_none() {
             self.docker = Some(cx.new(DockerPanel::new));
         }
-        self.panel
-            .tabs
-            .open(PanelTab::Tool(ToolTab::Docker), &prefs::get(cx).panel_tools);
+        self.open_tab(slot, PanelTab::Tool(ToolTab::Docker), cx);
     }
 
     /// Tells the Docker tab, if a thread's panel has it, the folders of the

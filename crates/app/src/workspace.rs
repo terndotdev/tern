@@ -81,7 +81,6 @@ use tern_devices_view::mini_player::Host as _;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
 use tern_git_view::text::t as git_text;
 use tern_search_view::palette::{FilePicker, Host as _};
-use tern_search_view::search_panel::SearchPanel;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_interface::{
     JumpToThread1, JumpToThread2, JumpToThread3, JumpToThread4, JumpToThread5, JumpToThread6,
@@ -309,10 +308,9 @@ pub struct Workspace {
     sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
-    /// The panel beside the conversation, of what is on screen.
-    panel: own_panel::ThreadPanel,
-    /// The panels of the active server's other threads.
-    panels: tern_core::panel::owners::Panels<own_panel::ThreadPanel>,
+    /// The panels beside the conversation of the active server's threads, the one on
+    /// screen among them.
+    panels: tern_core::panel::owners::Panels<own_panel::Panel>,
     /// How the panel was at the last quit, if it was open, until the first
     /// thread shows.
     panel_on_launch: Option<PanelMode>,
@@ -414,11 +412,11 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
-        let mut panel = own_panel::ThreadPanel::default();
+        let mut panels = tern_core::panel::owners::Panels::<own_panel::Panel>::new();
         let panel_on_launch =
             Some(saved_panels.tools.mode).filter(|mode| *mode != PanelMode::Collapsed);
         if panel_on_launch.is_some() {
-            panel.tabs.toggle_collapsed();
+            panels.shown_mut().tabs.toggle_collapsed();
         }
         let panel_launcher =
             cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, launcher::label, cx));
@@ -638,8 +636,7 @@ impl Workspace {
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
-            panel,
-            panels: Default::default(),
+            panels,
             panel_on_launch,
             panel_reads: Vec::new(),
             app_menu: None,
@@ -667,6 +664,7 @@ impl Workspace {
             side_chat_asked: None,
             _unseen_changes: unseen_changes,
         };
+        this.keep_panel_views();
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
         }

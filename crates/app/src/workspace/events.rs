@@ -333,9 +333,10 @@ impl Workspace {
             } => {
                 let owner = self.take_reader(&cwd, &path, line);
                 match result {
-                    Ok(file) => self.on_panel_of(owner, cx, |this, cx| {
-                        let panel = this.read_file_panel(from, &cwd, path.clone(), line, &file, cx);
-                        this.open_file(path, panel, cx);
+                    Ok(file) => self.on_panel_of(owner, cx, |this, slot, cx| {
+                        let read = (cwd.as_str(), path.clone(), line, &file);
+                        let panel = this.read_file_panel(slot, from, read, cx);
+                        this.open_file(slot, path, panel, cx);
                     }),
                     Err(error) => self.file_read_failed(path, line, error, owner, cx),
                 }
@@ -365,7 +366,8 @@ impl Workspace {
                 result,
             } => {
                 // Each takes only what it asked for, on screen or not.
-                for (panel, _) in self.all_panels().filter_map(|own| own.changes.as_ref()) {
+                let views = self.all_views();
+                for (panel, _) in views.filter_map(|views| views.changes.as_ref()) {
                     panel.update(cx, |panel, cx| {
                         panel.receive(&thread, range, result.clone(), cx)
                     });

@@ -22,6 +22,11 @@ fn select(this: &mut Workspace, id: &str, cx: &mut Context<Workspace>) {
     this.select(Some(ThreadId(id.into())), cx);
 }
 
+/// How many panels wait for their thread to show again.
+fn put_away(this: &Workspace) -> usize {
+    this.panels.iter().count() - 1
+}
+
 /// The server's answer to a file the panel asked for.
 fn arrive(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
     let read = Event::FileRead {
@@ -63,15 +68,15 @@ fn own_panel_in_scratch(cx: &mut TestAppContext) {
             open(this, "two.rs", cx);
             this.open_files_tab(window, cx);
             this.open_changes(None, cx);
-            this.panel.tabs.activate(&file_tab("one.rs"));
+            this.panel_mut().tabs.activate(&file_tab("one.rs"));
             prefs::update_panels(
                 |panels| panels.set_mode(Surface::Tools, PanelMode::Maximized),
                 cx,
             );
-            let left = this.panel.tabs.clone();
+            let left = this.panel().tabs.clone();
 
             select(this, "b", cx);
-            assert!(this.panel.tabs.is_empty() && !this.panel.tabs.is_shown());
+            assert!(this.panel().tabs.is_empty() && !this.panel().tabs.is_shown());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Collapsed);
             open(this, "other.rs", cx);
             // Put away, and kept so.
@@ -79,22 +84,22 @@ fn own_panel_in_scratch(cx: &mut TestAppContext) {
 
             // The new thread has a panel of its own too.
             this.new_thread(ProjectId("project".into()), cx);
-            assert!(this.panel.tabs.is_empty() && !this.panel.tabs.is_shown());
+            assert!(this.panel().tabs.is_empty() && !this.panel().tabs.is_shown());
             open(this, "draft.rs", cx);
 
             select(this, "a", cx);
-            assert_eq!(this.panel.tabs, left);
-            assert_eq!(this.panel.files.len(), 2);
-            assert_eq!(this.panel.files_tabs.len(), 1);
-            assert!(this.panel.changes.is_some());
+            assert_eq!(this.panel().tabs, left);
+            assert_eq!(this.views().unwrap().files.len(), 2);
+            assert_eq!(this.views().unwrap().files_tabs.len(), 1);
+            assert!(this.views().unwrap().changes.is_some());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Maximized);
 
             select(this, "b", cx);
-            assert_eq!(this.panel.tabs.tabs(), [file_tab("other.rs")]);
-            assert!(this.panel.tabs.is_collapsed());
+            assert_eq!(this.panel().tabs.tabs(), [file_tab("other.rs")]);
+            assert!(this.panel().tabs.is_collapsed());
 
             this.new_thread(ProjectId("project".into()), cx);
-            assert_eq!(this.panel.tabs.tabs(), [file_tab("draft.rs")]);
+            assert_eq!(this.panel().tabs.tabs(), [file_tab("draft.rs")]);
         });
     });
 }
@@ -114,22 +119,27 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
             this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
             select(this, "b", cx);
             arrive(this, "late.rs", cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             assert_eq!(this.state.selected(), Some(&ThreadId("b".into())));
             select(this, "a", cx);
-            assert!(this.panel.tabs.is_active(&file_tab("late.rs")));
+            assert!(this.panel().tabs.is_active(&file_tab("late.rs")));
         });
     });
 }
 
 /// The views of the panel on screen, by what they are.
 fn views(this: &Workspace) -> Vec<EntityId> {
-    let trees = this.panel.files_tabs.iter().map(|tab| {
+    let trees = this.views().unwrap().files_tabs.iter().map(|tab| {
         let (tree, _) = this.files_tree(tab.id).unwrap();
         tree.entity_id()
     });
-    let changes = this.panel.changes.iter().map(|(view, _)| view.entity_id());
-    let search = this.panel.project_search.iter();
+    let changes = this
+        .views()
+        .unwrap()
+        .changes
+        .iter()
+        .map(|(view, _)| view.entity_id());
+    let search = this.views().unwrap().project_search.iter();
     let search = search.map(|(view, _)| view.entity_id());
     trees.chain(changes).chain(search).collect()
 }
@@ -155,30 +165,33 @@ fn started_in_scratch(cx: &mut TestAppContext) {
             this.new_thread(project(), cx);
             open(this, "draft.rs", cx);
             open_views(this, window, cx);
-            let (tabs, held) = (this.panel.tabs.clone(), views(this));
+            let (tabs, held) = (this.panel().tabs.clone(), views(this));
             assert_eq!(held.len(), 3);
+            let slot = this.panel().slot;
             this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
 
             this.panels.start(project(), ThreadId("c".into()));
             // The user looks elsewhere until the server lists it.
             select(this, "a", cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             this.change_shell(|shell| shell.threads.push(thread("c")), cx);
             select(this, "c", cx);
-            assert_eq!(this.panel.tabs, tabs);
+            assert_eq!(this.panel().tabs, tabs);
             assert_eq!(views(this), held);
-            assert_eq!(this.panel.files.len(), 1);
+            assert_eq!(this.panel().slot, slot);
+            assert_eq!(this.views().unwrap().files.len(), 1);
 
             // What the new thread asked for opens where its panel went.
             select(this, "a", cx);
             arrive(this, "late.rs", cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             select(this, "c", cx);
-            assert!(this.panel.tabs.is_active(&file_tab("late.rs")));
+            assert!(this.panel().tabs.is_active(&file_tab("late.rs")));
 
             // The next new thread of the project has a panel of its own.
             this.new_thread(project(), cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
+            assert_ne!(this.panel().slot, slot);
         });
     });
 }
@@ -196,19 +209,19 @@ fn launch_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            assert!(this.panel.tabs.is_shown());
+            assert!(this.panel().tabs.is_shown());
             select(this, "a", cx);
-            assert!(this.panel.tabs.is_shown() && this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_shown() && this.panel().tabs.is_empty());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Maximized);
             select(this, "b", cx);
-            assert!(!this.panel.tabs.is_shown());
+            assert!(!this.panel().tabs.is_shown());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Collapsed);
             select(this, "a", cx);
-            assert!(this.panel.tabs.is_shown());
+            assert!(this.panel().tabs.is_shown());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Maximized);
             // The first thread took the panel of the empty screen along.
             this.select(None, cx);
-            assert!(!this.panel.tabs.is_shown());
+            assert!(!this.panel().tabs.is_shown());
         });
     });
 }
@@ -266,23 +279,23 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             open(this, "other.rs", cx);
             this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
             this.receive(&server, removed(1, "a"), cx);
-            assert_eq!(this.panels.away().count(), 0);
-            assert_eq!(this.panel.tabs.tabs(), [file_tab("other.rs")]);
+            assert_eq!(put_away(this), 0);
+            assert_eq!(this.panel().tabs.tabs(), [file_tab("other.rs")]);
             // The one on screen goes too, and a file it asked for opens
             // nowhere.
             this.receive(&server, removed(2, "b"), cx);
             assert_eq!(this.state.selected(), None);
             arrive(this, "late.rs", cx);
-            assert!(this.panel.tabs.is_empty());
-            assert_eq!(this.panels.away().count(), 0);
+            assert!(this.panel().tabs.is_empty());
+            assert_eq!(put_away(this), 0);
         });
         workspace.update(cx, |this, cx| {
             this.new_thread(ProjectId("project".into()), cx);
             open(this, "draft.rs", cx);
             this.switch_to(&server, cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             this.new_thread(ProjectId("project".into()), cx);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
         });
     });
 }
@@ -327,17 +340,17 @@ fn unlisted_in_scratch(cx: &mut TestAppContext) {
             select(this, "a", cx);
             this.open_changes(None, cx);
             select(this, "b", cx);
-            assert_eq!(this.panels.away().count(), 2);
+            assert_eq!(put_away(this), 2);
             this.receive(&server, removed(1, "a"), cx);
-            assert_eq!(this.panels.away().count(), 2);
+            assert_eq!(put_away(this), 2);
 
             this.receive(&server, listed(2, "a"), cx);
             this.receive(&server, Event::Shell(ShellStreamItem::Synchronized), cx);
             this.receive(&server, listed(3, "b"), cx);
-            assert_eq!(this.panels.away().count(), 2);
+            assert_eq!(put_away(this), 2);
             // The panel of a subagent goes with that of its thread.
             this.receive(&server, removed(4, "a"), cx);
-            assert_eq!(this.panels.away().count(), 0);
+            assert_eq!(put_away(this), 0);
         });
     });
 }

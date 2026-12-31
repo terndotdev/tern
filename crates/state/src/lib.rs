@@ -27,6 +27,7 @@ mod notice;
 mod on_link;
 mod on_screen;
 mod openings;
+mod panels;
 mod place;
 mod server;
 mod settings;
@@ -56,6 +57,7 @@ use jiff::Timestamp;
 pub use notice::Notice;
 use on_screen::OnScreen;
 pub use openings::Made;
+pub use panels::Slot;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{

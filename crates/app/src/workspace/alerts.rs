@@ -108,9 +108,7 @@ impl Workspace {
         notify::show(alerts, key, &focus, cx);
         // The start screen that tern is held to has nowhere for one to lead.
         if self.node_lock.is_none() {
-            let pages = self
-                .panels_by_owner()
-                .flat_map(|(_, panel)| &panel.previews);
+            let pages = self.all_views().flat_map(|views| &views.previews);
             let passing: Vec<_> = pages
                 .flat_map(|(_, page, _)| page.read(cx).popup_windows())
                 .collect();

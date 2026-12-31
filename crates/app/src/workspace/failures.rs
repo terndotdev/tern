@@ -188,7 +188,7 @@ impl Workspace {
             );
             let on_screen = tab
                 .as_ref()
-                .is_some_and(|tab| self.tool_panel_has_room() && self.panel.tabs.is_active(tab));
+                .is_some_and(|tab| self.tool_panel_has_room() && self.panel().tabs.is_active(tab));
             (tab.is_some(), on_screen)
         } else {
             // What `render_main` draws the conversation for.

@@ -53,8 +53,8 @@ fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Places {
                 Source::MacApp => None,
             }),
             window: window.zip(this.floating.window()),
-            tabs: this.panel.tabs.tabs().to_vec(),
-            active: this.panel.tabs.active().cloned(),
+            tabs: this.panel().tabs.tabs().to_vec(),
+            active: this.panel().tabs.active().cloned(),
         }
     })
 }
@@ -137,7 +137,7 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
                 }
                 Apart::Window => {
                     this.toggle_window(phone, cx);
-                    if this.panel.tabs.is_shown() {
+                    if this.panel().tabs.is_shown() {
                         this.toggle_right_panel(window, cx);
                     }
                 }
@@ -318,8 +318,8 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
                     if this.in_window(&phone) {
                         this.toggle_window(phone, cx);
                     }
-                    if this.panel.tabs.contains(&device("phone").tab()) {
-                        this.let_go(&device("phone").tab(), cx);
+                    if this.panel().tabs.contains(&device("phone").tab()) {
+                        this.let_go(this.panel().slot, &device("phone").tab(), cx);
                     }
                 });
             };
@@ -430,7 +430,7 @@ fn add_in_scratch(cx: &mut TestAppContext) {
     };
     let emit = |workspace: &Entity<Workspace>, event, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            let list = this.panel.devices.as_ref().unwrap().0.clone();
+            let list = this.views().unwrap().devices.as_ref().unwrap().0.clone();
             list.update(cx, |_, cx| cx.emit(event));
         });
     };
@@ -852,7 +852,7 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
                 by_user,
                 "{case}"
             );
-            this.let_go(&device("emulator-5556").tab(), cx);
+            this.let_go(this.panel().slot, &device("emulator-5556").tab(), cx);
         });
     }
 }

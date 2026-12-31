@@ -213,7 +213,7 @@ fn button_and_keys_in_scratch(cx: &mut TestAppContext) {
                 workspace.update(cx, |this, cx| this.open_files_tab(window, cx))
             });
             // A click in the tree opens the file beside it.
-            let id = workspace.read_with(cx, |this, _| this.panel.files_tabs[0].id);
+            let id = workspace.read_with(cx, |this, _| this.views().unwrap().files_tabs[0].id);
             let picked = tern_explorer_view::panel::FilesEvent::Open("one.rs".into());
             cx.update(|window, cx| {
                 workspace.update(cx, |this, cx| this.files_event(id, &picked, window, cx))
@@ -222,7 +222,7 @@ fn button_and_keys_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| open(this, &path(), "before", cx));
         server.skip(cx);
         let own_tab = PanelTab::File(path());
-        let shown = workspace.read_with(cx, |this, _| this.panel.tabs.is_active(&own_tab));
+        let shown = workspace.read_with(cx, |this, _| this.panel().tabs.is_active(&own_tab));
         assert_ne!(shown, in_files_tab);
 
         // The old text shows until the new one is there, and the buttons
@@ -596,7 +596,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| this.close_panel_tab(&tab, cx));
     read.answer(Ok(file("too late", false)));
     draw(cx);
-    assert!(workspace.read_with(cx, |this, _| this.panel.tabs.is_empty()));
+    assert!(workspace.read_with(cx, |this, _| this.panel().tabs.is_empty()));
 
     // Opened again meanwhile, it keeps what it opened with.
     workspace.update(cx, |this, cx| open(this, &path(), "before", cx));
@@ -619,7 +619,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
     });
     read.answer(Ok(file("too late", false)));
     draw(cx);
-    assert!(workspace.read_with(cx, |this, _| this.panel.tabs.is_empty()));
+    assert!(workspace.read_with(cx, |this, _| this.panel().tabs.is_empty()));
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn this_computer_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         let file = FilePanel::new(path.clone(), None, "before".into(), false)
             .read_from(Origin::ThisComputer);
-        this.open_file(path.clone(), file, cx);
+        this.open_file(this.panel().slot, path.clone(), file, cx);
     });
     draw(cx);
     click(REFRESH, cx);

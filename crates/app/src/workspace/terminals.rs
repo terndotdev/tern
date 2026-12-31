@@ -213,7 +213,7 @@ impl Workspace {
         match keys {
             Refocus::Drawer => self.show_terminal(window, cx),
             Refocus::Tab(id) => self.show_panel_terminal(&id, window, cx),
-            Refocus::Panel => match self.panel.tabs.active().cloned() {
+            Refocus::Panel => match self.panel().tabs.active().cloned() {
                 Some(PanelTab::Terminal(id)) => self.show_panel_terminal(&id, window, cx),
                 _ => self
                     .stage
@@ -245,10 +245,10 @@ impl Workspace {
         let panel = shown.map_or_else(Vec::new, |(thread, terminals)| {
             terminals.panel(thread).to_vec()
         });
-        let empty_launcher = self.panel.tabs.is_empty() && self.panel.tabs.is_shown();
-        self.panel.tabs.show_terminals(&panel);
-        if empty_launcher && self.panel.tabs.is_empty() {
-            self.panel.tabs.toggle_collapsed();
+        let empty_launcher = self.panel().tabs.is_empty() && self.panel().tabs.is_shown();
+        self.panel_mut().tabs.show_terminals(&panel);
+        if empty_launcher && self.panel().tabs.is_empty() {
+            self.panel_mut().tabs.toggle_collapsed();
         }
     }
 
@@ -266,7 +266,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.panel.tabs.activate(&PanelTab::Terminal(id.to_owned()));
+        self.panel_mut()
+            .tabs
+            .activate(&PanelTab::Terminal(id.to_owned()));
         if let Some(view) = self.terminal_view(id, cx) {
             view.update(cx, |view, cx| view.focus(window, cx));
         }
@@ -282,7 +284,7 @@ impl Workspace {
             return;
         };
         let tab = PanelTab::Terminal(id.to_owned());
-        let shown = self.panel.tabs.is_active(&tab);
+        let shown = self.panel().tabs.is_active(&tab);
         self.end_terminal(server, thread, id.to_owned(), cx);
         if shown {
             self.stage.terminals.refocus = Some(Refocus::Panel);
@@ -416,7 +418,7 @@ impl Workspace {
         let active = self.terminals().and_then(|all| all.active(&thread));
         let in_drawer = on_screen && active == Some(name.as_str());
         let tab = PanelTab::Terminal(name.clone());
-        let in_panel = on_screen && self.panel.tabs.is_active(&tab);
+        let in_panel = on_screen && self.panel().tabs.is_active(&tab);
         self.end_terminal(server, thread, name, cx);
         // The next frame moves focus on, to the next tab or the composer.
         if in_drawer {
