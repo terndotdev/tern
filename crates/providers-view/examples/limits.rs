@@ -7,7 +7,6 @@
 //! shows its model groups, or a notice when the button under the section picks
 //! a server that does not save it. Reading the limits again does nothing.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
@@ -236,7 +235,7 @@ fn allow(handle: AnyWindowHandle, example: WeakEntity<Example>, instance: String
         return;
     };
     cx.spawn(async move |cx| {
-        let (_, notice) = usage_access::grant(&Cell::new(0), async { server.answer() }, async {
+        let (_, notice) = usage_access::grant(|| 0, async { server.answer() }, async {
             Ok(ServerSettings::default())
         })
         .await;

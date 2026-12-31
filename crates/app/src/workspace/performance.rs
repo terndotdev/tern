@@ -18,7 +18,7 @@ impl Workspace {
         let target = self.backend().and_then(Backend::session);
         if let Some((page, _)) = &self.settings {
             let name = self
-                .servers
+                .servers()
                 .active_key()
                 .and_then(|key| self.server_name(key));
             page.update(cx, |page, cx| {

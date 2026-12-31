@@ -10520,10 +10520,13 @@ dependencies = [
 name = "tern-state"
 version = "1.20261231.1"
 dependencies = [
+ "jiff",
  "serde_json",
+ "tern-connections",
  "tern-core",
  "tern-l10n",
  "tern-protocol",
+ "tern-providers",
  "tern-sidebar",
 ]
 

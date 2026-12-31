@@ -1,7 +1,6 @@
 //! Wires [`tern_providers_view::model_picker::ModelPicker`] to [`Workspace`].
 
 use tern_protocol::server::{FavoriteChange, ModelFavorite};
-use tern_providers::model_picker as logic;
 use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPickerState};
 
 use super::*;
@@ -84,9 +83,9 @@ pub(super) fn new(
 impl Workspace {
     /// The models the user starred on the active server.
     pub(super) fn favorites(&self) -> &[ModelFavorite] {
-        self.servers
+        self.servers()
             .active()
-            .and_then(|server| server.config.as_ref())
+            .and_then(|server| server.config())
             .and_then(|config| config.settings.favorites.as_deref())
             .unwrap_or_default()
     }
@@ -184,28 +183,16 @@ impl Workspace {
         let Some(backend) = self.backend() else {
             return;
         };
+        let change = FavoriteChange {
+            provider: choice.instance_id.clone(),
+            model: choice.slug.clone(),
+            favorite,
+        };
         backend.update_settings(SettingsPatch {
-            set_model_favorites: Some(vec![FavoriteChange {
-                provider: choice.instance_id.clone(),
-                model: choice.slug.clone(),
-                favorite,
-            }]),
+            set_model_favorites: Some(vec![change.clone()]),
             ..SettingsPatch::default()
         });
-        if let Some(config) = self
-            .servers
-            .active_mut()
-            .and_then(|server| server.config.as_mut())
-        {
-            let starred = config.settings.favorites.as_deref().unwrap_or_default();
-            config.settings.favorites = Some(logic::set_favorite(
-                starred,
-                &choice.instance_id,
-                &choice.slug,
-                favorite,
-            ));
-        }
-        cx.notify();
+        self.take(Input::Starred(change), cx);
     }
 
     /// Sets option `id` of the main view's current model to `value`.

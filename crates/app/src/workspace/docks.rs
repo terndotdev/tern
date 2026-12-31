@@ -69,7 +69,7 @@ impl Workspace {
 
     /// The thread on screen, or the new one, as the panel's sizes name it.
     fn beside_thread(&self) -> Beside {
-        let Some(server) = self.servers.active_key() else {
+        let Some(server) = self.servers().active_key() else {
             return Beside::Nothing;
         };
         let server = server.origin().to_owned();
@@ -95,10 +95,10 @@ impl Workspace {
         present: &HashSet<ThreadId>,
         cx: &mut App,
     ) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.servers().get(from) else {
             return;
         };
-        let projects = &server.shell.projects;
+        let projects = &server.shell().projects;
         // It can be one the thread list never had.
         let on_screen = self.beside_thread();
         let stays = |beside: &Beside| match beside {

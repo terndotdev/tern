@@ -62,7 +62,7 @@ impl Workspace {
     ) {
         let (side, fork) = side_chat::fork(parent.clone());
         self.side_chats.begin(parent.clone(), side.clone(), draft);
-        let server = self.servers.active_key().cloned();
+        let server = self.servers().active_key().cloned();
         if let Some(backend) = self.backend() {
             backend.dispatch(fork);
         }
@@ -129,11 +129,11 @@ impl Workspace {
     /// screen and no other, and the conversation beside the thread follows
     /// the tabs.
     pub(super) fn sync_side_chats(&mut self, cx: &mut Context<Self>) {
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         if let Some((started, replaced)) = self.side_chats.take_started(&shell.threads) {
             self._side_chat_wait = None;
             if let (Closed::DeleteIfUnused(old), Some(backend)) =
-                (replaced, active_backend(&self.runs, &self.servers))
+                (replaced, active_backend(&self.runs, &self.state))
             {
                 backend.dispatch(command::delete_thread_if_unused(old));
             }
@@ -156,7 +156,7 @@ impl Workspace {
                 );
             }
         }
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         // Until the shell is whole, a thread it does not list yet may still
         // be there.
         if shell.synchronized {
@@ -218,7 +218,7 @@ impl side_chat_view::Host for Workspace {
         };
         let closed = self
             .side_chats
-            .close(&parent, &active_shell(&self.servers).threads);
+            .close(&parent, &active_shell(&self.state).threads);
         if let (Closed::DeleteIfUnused(side), Some(backend)) = (closed, self.backend()) {
             backend.dispatch(command::delete_thread_if_unused(side));
         }

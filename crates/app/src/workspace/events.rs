@@ -6,11 +6,10 @@ use tern_devices::server::DeviceEvent;
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
-use tern_protocol::shell::ShellStreamItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
-use super::route::route;
+use super::route::{Left, route};
 use crate::state::Out;
 
 /// What comes over one server's channel, by the source that sent it. Each source
@@ -37,24 +36,31 @@ pub(super) type Channel = (
 );
 
 impl Workspace {
-    /// Applies what came over the channel of the server at `from`: the state
-    /// takes its part first, then the old code what is left, and what the state's
-    /// part leads to comes last.
-    pub(super) fn take_in(&mut self, from: &ServerKey, incoming: Incoming, cx: &mut Context<Self>) {
-        if !self.servers.contains(from) {
-            // A server removed meanwhile.
+    /// Applies what came over the channel of `server`: the state takes its part
+    /// first, then the old code what is left, and what the state's part leads to
+    /// comes last.
+    pub(super) fn take_in(&mut self, server: ServerId, incoming: Incoming, cx: &mut Context<Self>) {
+        let Some(from) = self.state.key_of(server).cloned() else {
+            // A server removed or paired again meanwhile.
             return;
-        }
-        let Out { effects, refused } = match route(&incoming, self.servers.is_active(from)) {
-            Some(input) => {
-                cx.notify();
-                self.state.apply(input, cx.background_executor().now())
-            }
-            None => Out::nothing(),
         };
-        match incoming {
-            Incoming::Backend(event) => self.receive_backend(from, *event, refused, cx),
-            Incoming::Terminal(event) => match event {
+        let on_screen = self.servers().is_active(&from);
+        let (input, left) = route(server, incoming, on_screen);
+        let Out {
+            effects,
+            refused,
+            changed,
+            moved,
+        } = input.map_or_else(Out::nothing, |input| self.apply(input, cx));
+        match left {
+            Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
+            Left::Shell {
+                of_projects,
+                synchronized,
+            } => self.shell_came(&from, of_projects, synchronized, changed, moved, cx),
+            Left::Config => self.config_came(&from, cx),
+            Left::Providers => self.providers_came(&from, cx),
+            Left::Terminal(event) => match event {
                 // A terminal keeps running while its server or thread is not on screen.
                 TerminalEvent::Attach {
                     thread,
@@ -62,7 +68,7 @@ impl Workspace {
                     event,
                     read,
                 } => {
-                    self.receive_terminal(from, thread, terminal, event, cx);
+                    self.receive_terminal(&from, thread, terminal, event, cx);
                     // The screen has the output now; the backend may read on.
                     drop(read);
                 }
@@ -71,16 +77,14 @@ impl Workspace {
                     terminal,
                     folder,
                     message,
-                } => self.terminal_folder_missing(from, thread, terminal, &folder, message, cx),
-                TerminalEvent::Metadata(event) => self.receive_terminal_metadata(from, event, cx),
+                } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
+                TerminalEvent::Metadata(event) => self.receive_terminal_metadata(&from, event, cx),
             },
-            Incoming::Device(event) => {
-                self.receive_device(from, self.servers.is_active(from), event, cx)
-            }
+            Left::Device(event) => self.receive_device(&from, on_screen, event, cx),
             #[cfg(target_os = "macos")]
-            Incoming::MacApp(event) => self.receive_mac_app(from, event, cx),
-            Incoming::Preview(event) => self.receive_preview(from, event, cx),
-            Incoming::PreviewRequest(item) => self.receive_preview_request(from, item, cx),
+            Left::MacApp(event) => self.receive_mac_app(&from, event, cx),
+            Left::Preview(event) => self.receive_preview(&from, event, cx),
+            Left::PreviewRequest(item) => self.receive_preview_request(&from, item, cx),
         }
         for effect in effects {
             self.carry_out(effect, cx);
@@ -89,22 +93,27 @@ impl Workspace {
 
     /// Applies what the server at `from` reported, or what comes to the same.
     pub(super) fn receive(&mut self, from: &ServerKey, event: Event, cx: &mut Context<Self>) {
-        self.take_in(from, Incoming::Backend(Box::new(event)), cx);
+        let server = self.servers().get(from).map(state::Server::id);
+        if let Some(server) = server {
+            self.take_in(server, Incoming::Backend(Box::new(event)), cx);
+        }
     }
 
     /// Applies what the state left of `event`, from the server at `from`. Only
     /// the active server's news reaches the conversation and the panels; the
     /// others keep their rows and connection for the sidebar. `refused` is
     /// where the user did what the server refused, if the state knew.
+    /// `link_changed` says whether the server became reachable or no longer is.
     fn receive_backend(
         &mut self,
         from: &ServerKey,
         event: Event,
         refused: Option<Origin>,
+        link_changed: bool,
         cx: &mut Context<Self>,
     ) {
-        let active = self.servers.is_active(from);
-        let Some(server) = self.servers.get_mut(from) else {
+        let active = self.servers().is_active(from);
+        let Some(server) = self.state.servers().get(from) else {
             // A server removed meanwhile.
             return;
         };
@@ -115,7 +124,7 @@ impl Workspace {
             Event::Status(ConnectionStatus::Unauthorized) => {
                 // The token will not work again: the server has to be paired anew.
                 let local = from.origin() == tern_connections_view::local::local_origin(cx);
-                let token = (!local).then(|| server.token.clone());
+                let token = (!local).then(|| server.token().to_owned());
                 let name = self
                     .server_names()
                     .into_iter()
@@ -124,7 +133,7 @@ impl Workspace {
                     .unwrap_or_default();
                 self.drop_server(from, cx);
                 let t = servers_text(cx);
-                if self.servers.is_empty() {
+                if self.servers().is_empty() {
                     self.connect_form.error = Some(t.session_rejected.into());
                 } else {
                     self.notice = Some((t.server_session_rejected)(&name).into());
@@ -152,8 +161,6 @@ impl Workspace {
             }
             Event::Status(status) => {
                 let connected = status == ConnectionStatus::Connected;
-                let connection_changed =
-                    connected != (server.status == ConnectionStatus::Connected);
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
                     self.thread_view.update(cx, ThreadView::reset);
@@ -170,18 +177,17 @@ impl Workspace {
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
                 let usage_changed =
-                    connection_changed || unencrypted || status == ConnectionStatus::Unauthorized;
+                    link_changed || unencrypted || status == ConnectionStatus::Unauthorized;
                 old.workflows.status(&status);
                 old.coordination.status(&status);
-                server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
-                    if self.status() != Some(&ConnectionStatus::Connected) {
+                    if !self.is_connected() {
                         self.forget_git_reads();
                     }
                     // Whether a change can reach the server shows on the AI services.
                     self.show_providers(cx);
-                    if connection_changed && let Some(listing) = &self.listing {
+                    if link_changed && let Some(listing) = &self.listing {
                         listing.refresh(cx);
                     }
                     self.draw_workflows(cx);
@@ -201,151 +207,8 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            Event::Shell(item) => {
-                let project_change = matches!(
-                    item,
-                    ShellStreamItem::Snapshot { .. }
-                        | ShellStreamItem::ProjectUpdated { .. }
-                        | ShellStreamItem::ProjectRemoved { .. }
-                );
-                if matches!(item, ShellStreamItem::Synchronized) {
-                    old.workflow_notifier.threads_sent(true);
-                }
-                let folders: Vec<_> = if project_change {
-                    let projects = server.shell.projects.iter();
-                    projects
-                        .map(|project| (project.id.clone(), project.workspace_root.clone()))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let changed = server.shell.apply(item);
-                if project_change {
-                    server.name_no_project(self.state.locale());
-                }
-                if server.shell.synchronized {
-                    static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-                    crate::perf::mark_once(&SYNCED, || {
-                        format!("sidebar filled, {} threads", server.shell.threads.len())
-                    });
-                }
-                // A thread that is gone takes its floating player along.
-                let present: Option<std::collections::HashSet<ThreadId>> =
-                    (changed && server.shell.synchronized).then(|| {
-                        server
-                            .shell
-                            .threads
-                            .iter()
-                            .map(|thread| thread.id.clone())
-                            .collect()
-                    });
-                self.follow_project_folders(from, folders, cx);
-                self.sidebar_epoch += 1;
-                // Any server's thread can notify, as its row changes.
-                self.tell_of_threads(from, Timestamp::now(), cx);
-                self.tell_of_steps(from, cx);
-                self.claude_runs_changed(from, cx);
-                if let Some(present) = &present {
-                    self.drop_players_of_gone_threads(from, present);
-                }
-                if active {
-                    if changed && project_change {
-                        self.apply_draft_workspace_default();
-                        self.sync_draft_refs(cx);
-                        self.read_workflow(cx);
-                        if let Some((page, _)) = &self.settings {
-                            page.update(cx, SettingsPage::project_thread_defaults_changed);
-                        }
-                    }
-                    // An unarchive or a delete shows here first. The archive
-                    // has no stream of its own, so read it again.
-                    if changed && self.archive.is_some() {
-                        self.read_archive(cx);
-                    }
-                    self.prune_picked();
-                    self.sync_shell_thread(cx);
-                    self.open_launched(cx);
-                    self.open_no_project(cx);
-                    self.sync_started_subagents(cx);
-                    self.sync_side_chats(cx);
-                    self.settle_regenerations();
-                    self.track_visit(cx);
-                    self.sync_pull_request(cx);
-                    self.sync_docker(cx);
-                    self.sync_project_search(cx);
-                    self.sync_files_tabs(cx);
-                    self.sync_stashes(cx);
-                    self.sync_git();
-                    if let Some(selected) = &self.selected
-                        && self.opened_subagent_title.is_none()
-                        && !self
-                            .shell()
-                            .threads
-                            .iter()
-                            .any(|thread| &thread.id == selected)
-                    {
-                        self.select(None, cx);
-                    }
-                    if changed {
-                        self.drop_gone_panels(cx);
-                    }
-                }
-                // Once a gone thread is off the screen.
-                if let Some(present) = &present {
-                    self.drop_gone_panel_sizes(from, present, cx);
-                }
-                cx.notify();
-                return;
-            }
-            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-            Event::Config(mut config) => {
-                #[cfg(debug_assertions)]
-                tern_providers::debug_limits::add(&mut config.providers);
-                old.remember_usage(&config.providers);
-                server.note_settings();
-                old.check_usage_prompt(&config.settings);
-                old.check_limits_prompt(&config.providers);
-                old.workflows.config(&config);
-                old.coordination.config(&config);
-                server.config = Some(config);
-                server.name_no_project(self.state.locale());
-                self.tell_of_workflows(from, cx);
-                self.tell_of_workers(from, cx);
-                self.sync_model_options(from);
-                self.limits_arrived(from, cx);
-                self.sidebar_epoch += 1;
-                if active {
-                    self.apply_config(cx);
-                    self.read_workflow(cx);
-                    self.draw_workflows(cx);
-                }
-                // The server's name may have come with it.
-                cx.notify();
-                return;
-            }
-            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-            Event::Providers(mut providers) => {
-                #[cfg(debug_assertions)]
-                tern_providers::debug_limits::add(&mut providers);
-                old.remember_usage(&providers);
-                old.check_limits_prompt(&providers);
-                if let Some(config) = &mut server.config {
-                    config.providers = providers;
-                    self.limits_arrived(from, cx);
-                    self.sidebar_epoch += 1;
-                    if active {
-                        self.apply_providers(cx);
-                    }
-                }
-                cx.notify();
-                return;
-            }
             Event::Settings(settings) => {
-                server.note_settings();
                 old.check_usage_prompt(&settings);
-                if let Some(config) = &mut server.config {
-                    config.settings = settings.clone();
-                }
                 if active {
                     // Hidden models and the user's order are settings.
                     self.apply_providers(cx);
@@ -574,11 +437,10 @@ impl Workspace {
                 self.command_taken(&command, sequence, cx);
                 return;
             }
+            // Moved into the state, which leaves something else of them.
+            Event::Shell(_) | Event::Config(_) | Event::Providers(_) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
-            | Event::Shell(_)
-            | Event::Config(_)
-            | Event::Providers(_)
             | Event::LimitsRefreshed(_)
             | Event::Settings(_)
             | Event::ScheduledTasks(_)
@@ -596,6 +458,136 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What follows once the state has a change of a server's rows. `changed` says
+    /// whether one is another now, and `moved` which projects have another folder.
+    fn shell_came(
+        &mut self,
+        from: &ServerKey,
+        of_projects: bool,
+        synchronized: bool,
+        changed: bool,
+        moved: Vec<ProjectMoved>,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.servers().is_active(from);
+        let Some(server) = self.state.servers().get(from) else {
+            return;
+        };
+        if synchronized && let Some(run) = self.runs.of_mut(server) {
+            run.old.workflow_notifier.threads_sent(true);
+        }
+        let shell = server.shell();
+        if shell.synchronized {
+            static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            crate::perf::mark_once(&SYNCED, || {
+                format!("sidebar filled, {} threads", shell.threads.len())
+            });
+        }
+        // A thread that is gone takes its floating player along.
+        let present: Option<std::collections::HashSet<ThreadId>> = (changed && shell.synchronized)
+            .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
+        self.follow_project_folders(from, moved, cx);
+        self.sidebar_epoch += 1;
+        // Any server's thread can notify, as its row changes.
+        self.tell_of_threads(from, Timestamp::now(), cx);
+        self.tell_of_steps(from, cx);
+        self.claude_runs_changed(from, cx);
+        if let Some(present) = &present {
+            self.drop_players_of_gone_threads(from, present);
+        }
+        if active {
+            if changed && of_projects {
+                self.apply_draft_workspace_default();
+                self.sync_draft_refs(cx);
+                self.read_workflow(cx);
+                if let Some((page, _)) = &self.settings {
+                    page.update(cx, SettingsPage::project_thread_defaults_changed);
+                }
+            }
+            // An unarchive or a delete shows here first. The archive
+            // has no stream of its own, so read it again.
+            if changed && self.archive.is_some() {
+                self.read_archive(cx);
+            }
+            self.prune_picked();
+            self.sync_shell_thread(cx);
+            self.open_launched(cx);
+            self.open_no_project(cx);
+            self.sync_started_subagents(cx);
+            self.sync_side_chats(cx);
+            self.settle_regenerations();
+            self.track_visit(cx);
+            self.sync_pull_request(cx);
+            self.sync_docker(cx);
+            self.sync_project_search(cx);
+            self.sync_files_tabs(cx);
+            self.sync_stashes(cx);
+            self.sync_git();
+            if let Some(selected) = &self.selected
+                && self.opened_subagent_title.is_none()
+                && !self
+                    .shell()
+                    .threads
+                    .iter()
+                    .any(|thread| &thread.id == selected)
+            {
+                self.select(None, cx);
+            }
+            if changed {
+                self.drop_gone_panels(cx);
+            }
+        }
+        // Once a gone thread is off the screen.
+        if let Some(present) = &present {
+            self.drop_gone_panel_sizes(from, present, cx);
+        }
+    }
+
+    /// What follows once the state has a server's config.
+    fn config_came(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
+        let Some(server) = self.state.servers().get(from) else {
+            return;
+        };
+        let (Some(config), Some(Run { old, .. })) = (server.config(), self.runs.of_mut(server))
+        else {
+            return;
+        };
+        old.remember_usage(&config.providers);
+        old.check_usage_prompt(&config.settings);
+        old.check_limits_prompt(&config.providers);
+        old.workflows.config(config);
+        old.coordination.config(config);
+        self.tell_of_workflows(from, cx);
+        self.tell_of_workers(from, cx);
+        self.sync_model_options(from);
+        self.limits_arrived(from, cx);
+        self.sidebar_epoch += 1;
+        if self.servers().is_active(from) {
+            self.apply_config(cx);
+            self.read_workflow(cx);
+            self.draw_workflows(cx);
+        }
+    }
+
+    /// What follows once the state has a server's providers.
+    fn providers_came(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
+        let Some(server) = self.state.servers().get(from) else {
+            return;
+        };
+        let (Some(config), Some(Run { old, .. })) = (server.config(), self.runs.of_mut(server))
+        else {
+            // Its config says them again.
+            return;
+        };
+        old.remember_usage(&config.providers);
+        old.check_limits_prompt(&config.providers);
+        self.limits_arrived(from, cx);
+        self.sidebar_epoch += 1;
+        if self.servers().is_active(from) {
+            self.apply_providers(cx);
+        }
+    }
+
     fn rejected_cleanup_failed(
         &mut self,
         from: &ServerKey,
@@ -603,13 +595,14 @@ impl Workspace {
         error: &std::io::Error,
         cx: &mut Context<Self>,
     ) {
-        if self.servers.contains(from) {
+        if self.servers().contains(from) {
             // The user already paired again while cleanup was pending.
             return;
         }
         let t = servers_text(cx);
         let failure = (t.session_remove_failed)(&error.to_string());
-        if self.servers.is_empty() && self.connect_form.error.as_deref() == Some(t.session_rejected)
+        if self.servers().is_empty()
+            && self.connect_form.error.as_deref() == Some(t.session_rejected)
         {
             self.connect_form.error = Some(format!("{} {failure}", t.session_rejected).into());
         } else {

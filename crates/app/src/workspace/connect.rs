@@ -15,11 +15,11 @@ impl Host for Workspace {
     }
 
     fn following_any(&self) -> bool {
-        !self.servers.is_empty()
+        !self.servers().is_empty()
     }
 
     fn follows(&self, key: &ServerKey) -> bool {
-        self.servers.contains(key)
+        self.servers().contains(key)
     }
 
     fn show_notice(&mut self, notice: SharedString) {
@@ -57,11 +57,11 @@ impl Host for Workspace {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::Root;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 
     use super::{
-        Backend, ConnectionStatus, Event, ServerKey, Workspace, local_server, prefs, saved,
-        test_support,
+        Backend, ConnectionStatus, Event, Incoming, Link, ServerKey, Workspace, local_server,
+        prefs, saved, test_support,
     };
 
     #[test]
@@ -97,7 +97,7 @@ mod tests {
                     this.finish_start(key.clone(), "new".into(), failure(), cx)
                         .is_none()
                 );
-                assert!(this.servers.is_empty());
+                assert!(this.servers().is_empty());
                 let message = this.connect_form.error.as_ref().unwrap().to_string();
                 assert!(message.contains("restart tern"));
                 assert!(!message.contains("private detail"));
@@ -112,13 +112,53 @@ mod tests {
                     this.finish_start(key.clone(), "new".into(), failure(), cx)
                         .is_none()
                 );
-                assert!(this.servers.is_active(&key));
-                let current = this.servers.active().unwrap();
+                assert!(this.servers().is_active(&key));
+                let current = this.servers().active().unwrap();
                 assert!(this.backend().unwrap().same_backend(&backend));
-                assert_eq!(current.token, "old");
+                assert_eq!(current.token(), "old");
                 assert_eq!(this.notice.as_deref(), Some(message.as_str()));
             })
         });
+    }
+
+    #[test]
+    fn a_server_paired_again_hears_nothing_of_the_connection_before() {
+        test_support::run_in_scratch(&format!("{}::paired_again_in_scratch", module_path!()));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn paired_again_in_scratch(cx: &mut TestAppContext) {
+        let (workspace, cx) = test_support::open_window(cx);
+        let key = ServerKey(test_support::SERVER.into());
+        let status = |status| Incoming::Backend(Box::new(Event::Status(status)));
+        let before = test_support::follow_channel(&workspace, cx);
+        let late = workspace.update(cx, |this, _| this.id_of(&key));
+        // It waits in the channel as the server is paired again.
+        let sent = before.send(status(ConnectionStatus::Disconnected("late".into())));
+        assert!(sent.is_ok(), "the window follows the server");
+        let after = test_support::follow_channel(&workspace, cx);
+        cx.run_until_parked();
+        let link = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |this, _| {
+                this.servers().get(&key).unwrap().link().clone()
+            })
+        };
+        assert_eq!(link(cx), Link::Connected);
+        assert!(before.is_closed(), "the connection before ended");
+        // Also when it was taken from the channel before.
+        workspace.update(cx, |this, cx| {
+            this.take_in(late, status(ConnectionStatus::Connecting), cx);
+            assert!(this.run(&key).is_some());
+        });
+        assert_eq!(link(cx), Link::Connected);
+        assert!(after.send(status(ConnectionStatus::Connecting)).is_ok());
+        cx.run_until_parked();
+        assert_eq!(link(cx), Link::Connecting);
+        // Removed, the server takes its connection along.
+        workspace.update(cx, |this, cx| this.drop_server(&key, cx));
+        cx.run_until_parked();
+        assert!(after.is_closed());
     }
 
     #[test]
@@ -144,8 +184,8 @@ mod tests {
                 }
                 let notice = this.notice.clone().unwrap();
                 for key in &keys {
-                    let server = this.servers.get(key).unwrap();
-                    assert_eq!(server.status, ConnectionStatus::Unencrypted);
+                    let server = this.servers().get(key).unwrap();
+                    assert_eq!(server.link(), &Link::Unencrypted);
                     assert!(notice.contains(key.label()), "{notice}");
                 }
                 assert!(notice.contains("wss://"), "{notice}");

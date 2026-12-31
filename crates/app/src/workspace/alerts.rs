@@ -55,7 +55,7 @@ impl Workspace {
             return vec![DismissToasts::Run(run.key())];
         }
         if let Some(graph) = self.shown_graph()
-            && let Some(server) = self.servers.active_key()
+            && let Some(server) = self.servers().active_key()
         {
             return graph
                 .threads()
@@ -126,13 +126,13 @@ impl Workspace {
         now: Timestamp,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
         let Some(run) = self.runs.of_mut(server) else {
             return;
         };
-        let news = run.old.notifier.news(&server.shell, now);
+        let news = run.old.notifier.news(server.shell(), now);
         // A completion it held back is due even when no thread changes.
         run.old.notifier_timer = run.old.notifier.due().map(|due| {
             let from = from.clone();
@@ -170,7 +170,7 @@ impl Workspace {
     /// Does so for the agents of the steps alone, which the server's threads
     /// say, not its runs.
     pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut App) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
         let Some(Run { old, .. }) = self.runs.of_mut(server) else {
@@ -186,7 +186,7 @@ impl Workspace {
         let is_muted = |run: &WorkflowRunId| {
             mutes::is_muted(&ServerRun::new(from.clone(), run.clone()).key(), cx)
         };
-        let threads = workflows.has_runs().then_some(&server.shell.threads[..]);
+        let threads = workflows.has_runs().then_some(&server.shell().threads[..]);
         let notifier = &mut old.workflow_notifier;
         let news = notifier.observe_steps(threads, run, is_muted);
         self.take_news(from, &news, cx);
@@ -233,7 +233,7 @@ impl Workspace {
         self.workflows.as_ref()?;
         let open = self.active_run()?.old.workflows.open_run()?;
         Some(ServerRun::new(
-            self.servers.active_key()?.clone(),
+            self.servers().active_key()?.clone(),
             open.id().clone(),
         ))
     }
@@ -265,7 +265,7 @@ impl Workspace {
             // The window may have closed meanwhile.
             let _ = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |this, cx| {
-                    if this.servers.is_active(&run.server)
+                    if this.servers().is_active(&run.server)
                         && this
                             .active_run()
                             .is_some_and(|its| its.old.workflows.run(&run.id).is_some())

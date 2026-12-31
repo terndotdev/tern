@@ -19,7 +19,7 @@ use super::ANSWER_WAIT;
 use crate::keymap::{self, primary_key};
 use crate::prefs;
 use crate::workspace::test_support::{self, FOLDER, SERVER};
-use crate::workspace::{ConnectionStatus, Workspace, conversation_text};
+use crate::workspace::{Link, Workspace, conversation_text};
 
 const REFRESH: &str = "file-refresh";
 
@@ -506,8 +506,8 @@ fn away_in_scratch(cx: &mut TestAppContext) {
     let (workspace, mut server, cx) = open_file(cx);
     type_in_file(&workspace, " typed", cx);
     workspace.update(cx, |this, cx| {
-        let gone = ConnectionStatus::Disconnected("gone".into());
-        this.set_status(&ServerKey(SERVER.into()), gone, cx);
+        let gone = Link::Disconnected("gone".into());
+        this.set_link(&ServerKey(SERVER.into()), gone, cx);
     });
     // A call made now would wait and be answered whenever the server is back.
     click(REFRESH, cx);

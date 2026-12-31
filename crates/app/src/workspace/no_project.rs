@@ -12,10 +12,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use serde_json::json;
 use tern_core::RpcError;
-use tern_l10n::Locale;
 use tern_protocol::project::{ENSURE_SCRATCH, EnsureScratchResult};
 use tern_protocol::shell::ProjectShell;
-use tern_sidebar::no_project;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -72,39 +70,17 @@ fn ask(backend: &Backend) -> oneshot::Receiver<Result<ProjectId, Refusal>> {
     answer
 }
 
-impl Said {
-    /// The folder of its No project, on a server that starts threads without
-    /// a project.
-    fn no_project_folder(&self) -> Option<&str> {
-        self.config.as_ref()?.scratch_workspace_root.as_deref()
-    }
-
-    pub(super) fn is_no_project(&self, project: &ProjectShell) -> bool {
-        no_project::is_no_project(project, self.no_project_folder())
-    }
-
-    /// Calls its No project what `locale` does, as the shell and the config
-    /// come and the language changes.
-    pub(super) fn name_no_project(&mut self, locale: Locale) {
-        let folder = self
-            .config
-            .as_ref()
-            .and_then(|config| config.scratch_workspace_root.as_deref());
-        no_project::name_in(&mut self.shell.projects, folder, locale);
-    }
-}
-
 impl Workspace {
     /// Whether the active server starts threads without a project.
     pub(super) fn offers_no_project(&self) -> bool {
-        self.servers
+        self.servers()
             .active()
-            .is_some_and(|server| server.no_project_folder().is_some())
+            .is_some_and(|server| server.offers_no_project())
     }
 
     /// Whether `project` is the active server's No project.
     pub(super) fn is_no_project_here(&self, project: &ProjectShell) -> bool {
-        self.servers
+        self.servers()
             .active()
             .is_some_and(|server| server.is_no_project(project))
     }

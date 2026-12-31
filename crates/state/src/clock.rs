@@ -3,12 +3,11 @@ use std::time::{Duration, Instant};
 const SECOND: Duration = Duration::from_secs(1);
 const HALF_MINUTE: Duration = Duration::from_secs(30);
 
-/// What on screen counts the seconds. The window tells it for as long as the
-/// parts it is read from are not in the state, and each goes as its part comes.
+/// What on screen counts the seconds, besides the threads at work. The window
+/// tells it for as long as the parts it is read from are not in the state, and
+/// each goes as its part comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
-    /// A thread of any server works, and its row says for how long.
-    pub threads: bool,
     /// The thread panel says how many seconds ago the providers' limits were
     /// checked.
     pub limits: bool,
@@ -33,7 +32,6 @@ impl Clock {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             counts: Counts {
-                threads: false,
                 limits: false,
                 agents: false,
             },
@@ -66,14 +64,11 @@ impl Clock {
         self.half_minutes
     }
 
-    /// When the times are drawn again next.
-    pub(super) fn ends(&self) -> Instant {
-        let Counts {
-            threads,
-            limits,
-            agents,
-        } = self.counts;
-        if threads || limits || agents {
+    /// When the times are drawn again next. `working` says whether a thread of any
+    /// server is at work, as its row says for how long.
+    pub(super) fn ends(&self, working: bool) -> Instant {
+        let Counts { limits, agents } = self.counts;
+        if working || limits || agents {
             self.second_ends
         } else {
             self.half_minute_ends

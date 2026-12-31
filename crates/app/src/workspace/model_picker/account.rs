@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use tern_core::Unique;
 use tern_providers::account_switch::{Pick, Switch, Unverified};
 use tern_providers_view::account_switch as view;
 
@@ -15,7 +16,7 @@ use super::*;
 struct Checked {
     server: ServerKey,
     thread: ThreadId,
-    revision: u64,
+    revision: Unique,
     switch: Switch,
 }
 
@@ -45,15 +46,15 @@ impl Workspace {
         read: impl FnOnce(&Pick) -> T,
     ) -> T {
         let settings = self.current_settings(&Target::Thread(id.clone()));
-        let server = self.servers.active();
+        let server = self.servers().active();
         let view = self.view_of(id, cx);
         read(&Pick {
             choice,
             selection: settings.as_ref().map(|(selection, _, _)| selection),
             conversation: view.read(cx).conversation_for(id),
-            config: server.and_then(|server| server.config.as_ref()),
+            config: server.and_then(|server| server.config()),
             models: &self.models,
-            connected: server.is_some_and(|server| server.status == ConnectionStatus::Connected),
+            connected: server.is_some_and(|server| server.is_connected()),
         })
     }
 
@@ -85,14 +86,13 @@ impl Workspace {
             return Ok(None);
         };
         Ok(Some(Checked {
-            server: self.servers.active_key().ok_or(Unverified)?.clone(),
+            server: self.servers().active_key().ok_or(Unverified)?.clone(),
             thread: id.clone(),
             revision: self
-                .servers
+                .servers()
                 .active()
                 .ok_or(Unverified)?
-                .settings_revision
-                .get(),
+                .settings_revision(),
             switch,
         }))
     }

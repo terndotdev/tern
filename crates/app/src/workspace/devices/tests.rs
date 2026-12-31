@@ -919,7 +919,11 @@ fn failed_paste_in_scratch(cx: &mut TestAppContext) {
     for _ in 0..2 {
         workspace.update(cx, |this, cx| {
             let event = DeviceEvent::PasteFailed("phone".into());
-            this.take_in(&ServerKey(SERVER.into()), Incoming::Device(event), cx);
+            this.take_in(
+                this.id_of(&ServerKey(SERVER.into())),
+                Incoming::Device(event),
+                cx,
+            );
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);

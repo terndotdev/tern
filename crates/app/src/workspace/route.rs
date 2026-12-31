@@ -5,7 +5,7 @@
 //! Each source has a function of its own that names every kind it sends, so a
 //! new kind does not build until someone says where it goes. What has not moved
 //! to the state yet is in the last arm of each and goes to its old handler, as
-//! does what is left of an event the state takes a part of
+//! does what is [`Left`] of an event the state takes a part of
 //! ([`Workspace::take_in`]).
 
 use tern_devices::server::DeviceEvent;
@@ -13,25 +13,52 @@ use tern_devices::server::DeviceEvent;
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
+use tern_protocol::shell::ShellStreamItem;
 use tern_terminal::server::TerminalEvent;
 
 use super::*;
 
-/// What `incoming` changes in the state. `on_screen` says whether it is from the
-/// server the window works on.
-pub(super) fn route(incoming: &Incoming, on_screen: bool) -> Option<Input> {
+/// What the old code gets of an event.
+pub(super) enum Left {
+    /// Boxed, as in [`Incoming`].
+    Backend(Box<Event>),
+    /// The rows are in the state.
+    Shell {
+        of_projects: bool,
+        synchronized: bool,
+    },
+    /// The config is in the state.
+    Config,
+    /// The providers are in the state.
+    Providers,
+    Terminal(TerminalEvent),
+    Device(DeviceEvent),
+    #[cfg(target_os = "macos")]
+    MacApp(MacAppEvent),
+    Preview(PreviewEvent),
+    PreviewRequest(RequestItem),
+}
+
+/// What `incoming` changes in the state, and what is left of it. `on_screen` says
+/// whether `server`, which sent it, is the one the window works on.
+pub(super) fn route(
+    server: ServerId,
+    incoming: Incoming,
+    on_screen: bool,
+) -> (Option<Input>, Left) {
     match incoming {
-        Incoming::Backend(event) => backend(event, on_screen),
-        Incoming::Terminal(event) => terminal(event),
-        Incoming::Device(event) => device(event),
+        Incoming::Backend(event) => backend(server, *event, on_screen),
+        Incoming::Terminal(event) => (terminal(&event), Left::Terminal(event)),
+        Incoming::Device(event) => (device(&event), Left::Device(event)),
         #[cfg(target_os = "macos")]
-        Incoming::MacApp(event) => mac_app(event),
-        Incoming::Preview(event) => preview(event),
-        Incoming::PreviewRequest(item) => preview_request(item),
+        Incoming::MacApp(event) => (mac_app(&event), Left::MacApp(event)),
+        Incoming::Preview(event) => (preview(&event), Left::Preview(event)),
+        Incoming::PreviewRequest(item) => (preview_request(&item), Left::PreviewRequest(item)),
     }
 }
 
-fn backend(event: &Event, on_screen: bool) -> Option<Input> {
+fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, Left) {
+    let whole = |event| Left::Backend(Box::new(event));
     // The state keeps what waits for an answer for the server on screen alone.
     let answered = |command: &CommandId, taken| {
         on_screen.then(|| Input::CommandAnswered {
@@ -40,28 +67,58 @@ fn backend(event: &Event, on_screen: bool) -> Option<Input> {
         })
     };
     match event {
-        Event::CommandTaken(command, _) => answered(command, true),
-        Event::CommandFailed(refused, _) => {
-            let command = refused.command.as_ref()?;
-            answered(command, false)
+        // The state has these to itself, as they are too large to have twice.
+        Event::Shell(item) => {
+            let left = Left::Shell {
+                of_projects: state::is_of_projects(&item),
+                synchronized: matches!(item, ShellStreamItem::Synchronized),
+            };
+            (Some(Input::Shell { server, item }), left)
+        }
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        Event::Config(mut config) => {
+            #[cfg(debug_assertions)]
+            tern_providers::debug_limits::add(&mut config.providers);
+            let config = Box::new(config);
+            (Some(Input::Config { server, config }), Left::Config)
+        }
+        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+        Event::Providers(mut providers) => {
+            #[cfg(debug_assertions)]
+            tern_providers::debug_limits::add(&mut providers);
+            let input = Input::Providers { server, providers };
+            (Some(input), Left::Providers)
+        }
+        Event::Status(status) => {
+            let link = link(&status);
+            let input = link.map(|link| Input::Linked { server, link });
+            (input, whole(Event::Status(status)))
+        }
+        Event::Settings(settings) => {
+            let input = Input::Settings {
+                server,
+                settings: Box::new(settings.clone()),
+            };
+            (Some(input), whole(Event::Settings(settings)))
+        }
+        Event::CommandTaken(ref command, _) => (answered(command, true), whole(event)),
+        Event::CommandFailed(ref refused, _) => {
+            let command = refused.command.as_ref();
+            let input = command.and_then(|command| answered(command, false));
+            (input, whole(event))
         }
         // Straight to the conversation.
         Event::Thread(..)
         | Event::ThreadClosed(..)
         | Event::OlderPage { .. }
         | Event::TurnItem(..)
-        | Event::CommandOutput(..) => None,
+        | Event::CommandOutput(..) => (None, whole(event)),
         // Not moved yet.
-        Event::Status(_)
-        | Event::Shell(_)
-        | Event::SendFailed(..)
+        Event::SendFailed(..)
         | Event::Launched(_)
-        | Event::Config(_)
-        | Event::Providers(_)
         | Event::LimitsRefreshed(_)
         | Event::ProvidersRefreshed(_)
         | Event::ResetCreditUsed(_)
-        | Event::Settings(_)
         | Event::ProviderAuth(..)
         | Event::ProviderInstall(..)
         | Event::PromptSuggestion(..)
@@ -80,7 +137,19 @@ fn backend(event: &Event, on_screen: bool) -> Option<Input> {
         | Event::ScheduledTasks(_)
         | Event::ScheduledTasksUnavailable
         | Event::Workflows(_)
-        | Event::Coordination(_) => None,
+        | Event::Coordination(_) => (None, whole(event)),
+    }
+}
+
+/// `None` for a server that refused the session: the window drops it, and has to
+/// know of it until then.
+fn link(status: &ConnectionStatus) -> Option<Link> {
+    match status {
+        ConnectionStatus::Connecting => Some(Link::Connecting),
+        ConnectionStatus::Connected => Some(Link::Connected),
+        ConnectionStatus::Disconnected(reason) => Some(Link::Disconnected(reason.clone())),
+        ConnectionStatus::Unencrypted => Some(Link::Unencrypted),
+        ConnectionStatus::Unauthorized => None,
     }
 }
 

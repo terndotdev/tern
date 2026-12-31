@@ -35,7 +35,7 @@ impl Workspace {
         } = refused;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.
-        if self.servers.is_active(from) {
+        if self.servers().is_active(from) {
             // The question of a side chat whose fork failed goes back to its
             // composer.
             if let Some(fork) = &fork
@@ -142,7 +142,7 @@ impl Workspace {
         reason: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let active = self.servers.is_active(from);
+        let active = self.servers().is_active(from);
         if let Some(view) = view.filter(|view| active && self.says_failures(view, cx)) {
             view.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
             return;

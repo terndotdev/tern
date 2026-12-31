@@ -148,7 +148,7 @@ impl Workspace {
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if self.servers.is_active(&key) {
+        if self.servers().is_active(&key) {
             then(self, cx);
             return;
         }
@@ -157,10 +157,10 @@ impl Workspace {
             unsaved,
             move |this, cx| {
                 // The server may have gone while the question was open.
-                if !this.servers.contains(&key) {
+                if !this.servers().contains(&key) {
                     return;
                 }
-                if !this.servers.is_active(&key) {
+                if !this.servers().is_active(&key) {
                     this.switch_to(&key, cx);
                 }
                 then(this, cx);

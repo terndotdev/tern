@@ -335,7 +335,7 @@ impl Workspace {
                     );
                     let result = answer.map_err(|error| error.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        let server = this.servers.active_key().cloned();
+                        let server = this.servers().active_key().cloned();
                         let project = server.and_then(|server| this.project_in(&server, &folder));
                         let is_missing = is_missing && project.is_some();
                         if let Some(panel) = this.files_panel(id) {

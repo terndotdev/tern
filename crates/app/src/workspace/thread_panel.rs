@@ -154,7 +154,7 @@ impl Workspace {
     /// The machine the thread runs on and its folder.
     fn render_workspace_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         let machine = self
-            .servers
+            .servers()
             .active_key()
             .and_then(|active| {
                 self.server_names()

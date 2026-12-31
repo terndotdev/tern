@@ -242,7 +242,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     let limit = Some("usage_limit");
     let (mut local_requests, mut remote_requests) = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            assert!(this.servers.is_empty());
+            assert!(this.servers().is_empty());
             assert!(!prefs::get(cx).auto_switch_claude);
             let local_requests = add_server(
                 this,

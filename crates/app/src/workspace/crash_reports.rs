@@ -22,7 +22,7 @@ impl Workspace {
             Shown::Workflows => Page::Workflows,
             Shown::Settings => Page::Settings,
         };
-        let shells = self.servers.iter().map(|(_, server)| &server.shell);
+        let shells = self.servers().iter().map(|(_, server)| server.shell());
         let panels = std::iter::once(&self.panel).chain(self.panels.away());
         Screen {
             page,

@@ -24,12 +24,13 @@ impl Workspace {
     ) {
         // What says that the folder is missing stays until it is there.
         self.error.take_if(|error| error.without_folder.is_none());
-        let (Some(server), Some(run)) =
-            (self.servers.get(&project.server), self.run(&project.server))
-        else {
+        let (Some(server), Some(run)) = (
+            self.servers().get(&project.server),
+            self.run(&project.server),
+        ) else {
             return;
         };
-        let shown = server.shell.projects.iter();
+        let shown = server.shell().projects.iter();
         let mut shown = shown.filter(|shown| shown.id == project.id);
         let Some(shown) = shown.next() else {
             return;
@@ -38,8 +39,7 @@ impl Workspace {
             backend: run.backend.clone(),
             picker: folders::picker(project.server.origin()),
             supported: server
-                .config
-                .as_ref()
+                .config()
                 .is_some_and(ServerConfig::supports_project_folder_change),
             id: shown.id.clone(),
             title: shown.title.clone().into(),
@@ -59,7 +59,7 @@ impl Workspace {
         let project = thread
             .map(|thread| thread.project_id.clone())
             .or_else(|| self.draft.clone());
-        let server = self.servers.active_key().cloned();
+        let server = self.servers().active_key().cloned();
         if let (Some(server), Some(project)) = (server, project) {
             self.change_project_folder(ServerProject::new(server, project), window, cx);
         }
@@ -68,8 +68,8 @@ impl Workspace {
     /// The project of `server` whose folder is `folder`, which is not that of threads without a
     /// project: only a project can be pointed at another one.
     pub(super) fn project_in(&self, server: &ServerKey, folder: &str) -> Option<ServerProject> {
-        let on = self.servers.get(server)?;
-        let mut projects = on.shell.projects.iter();
+        let on = self.servers().get(server)?;
+        let mut projects = on.shell().projects.iter();
         let project = projects
             .find(|project| project.workspace_root == folder && !on.is_no_project(project))?;
         Some(ServerProject::new(server.clone(), project.id.clone()))
@@ -84,15 +84,15 @@ impl Workspace {
         project: ServerProject,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(server) = self.servers.get(&project.server) else {
+        let Some(server) = self.servers().get(&project.server) else {
             return false;
         };
-        let mut projects = server.shell.projects.iter();
+        let mut projects = server.shell().projects.iter();
         let shown = projects.find(|shown| shown.id == project.id && !server.is_no_project(shown));
         let Some(folder) = shown.map(|shown| shown.workspace_root.clone()) else {
             return false;
         };
-        let active = self.servers.is_active(&project.server);
+        let active = self.servers().is_active(&project.server);
         if let Some(view) = view.filter(|view| active && self.says_failures(view, cx)) {
             view.update(cx, |view, cx| view.say_missing_folder(folder, cx));
             return true;
@@ -110,36 +110,30 @@ impl Workspace {
         true
     }
 
-    /// Takes in that the projects at `from` may have moved: `before` has the folder each had.
+    /// Takes in that the projects `moved` of the server at `from` are in another folder now.
     pub(super) fn follow_project_folders(
         &mut self,
         from: &ServerKey,
-        before: Vec<(ProjectId, String)>,
+        moved: Vec<ProjectMoved>,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.servers.get(from) else {
-            return;
-        };
-        let moved: Vec<(ProjectId, String, String)> = before
-            .into_iter()
-            .filter_map(|(id, old)| {
-                let mut projects = server.shell.projects.iter();
-                let new = &projects.find(|project| project.id == id)?.workspace_root;
-                (*new != old).then(|| (id, old, new.clone()))
-            })
-            .collect();
         if let Some(run) = self.run(from) {
-            for (_, old, new) in &moved {
+            for ProjectMoved { old, new, .. } in &moved {
                 run.old.terminals.follow_folder(old, new, cx);
             }
         }
-        for (id, old, new) in moved {
+        for ProjectMoved {
+            project: id,
+            old,
+            new,
+        } in moved
+        {
             self.error.take_if(|error| {
                 let said = error.without_folder.as_ref();
                 said.is_some_and(|project| &project.server == from && project.id == id)
             });
             prefs::move_project_folder(from.origin(), &old, &new, cx);
-            if self.servers.is_active(from) {
+            if self.servers().is_active(from) {
                 for view in [&self.thread_view, &self.side_view] {
                     view.update(cx, |view, cx| view.follow_folder(&old, &new, cx));
                 }

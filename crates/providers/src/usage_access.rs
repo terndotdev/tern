@@ -2,8 +2,6 @@
 //! user, whether what they reviewed still stands when they agree, and what
 //! came of it.
 
-use std::cell::Cell;
-
 use serde_json::Value;
 use tern_core::RpcError;
 use tern_protocol::server::{ServerConfig, ServerProvider, ServerSettings, UpdateSettingsInput};
@@ -111,20 +109,21 @@ pub enum Notice {
 
 /// Sends the confirmed grant with `write` and reads the settings again with
 /// `refresh` when they had changed. Gives the settings to take in, unless
-/// `revision` says newer ones came meanwhile, and what to tell the user.
+/// `revision` gives another one meanwhile, as newer ones came, and what to tell
+/// the user.
 ///
 /// Both calls are lazy and tied to the same session. A conflict consumes the
 /// decision. Only a read may follow it, never an unconditional write.
-pub async fn grant(
-    revision: &Cell<u64>,
+pub async fn grant<Revision: PartialEq>(
+    revision: impl Fn() -> Revision,
     write: impl Future<Output = Result<ServerSettings, RpcError>>,
     refresh: impl Future<Output = Result<ServerSettings, RpcError>>,
 ) -> (Option<ServerSettings>, Option<Notice>) {
-    let mut before = revision.get();
+    let mut before = revision();
     let (settings, notice) = match write.await {
         Ok(settings) => (Some(settings), None),
         Err(RpcError::Failed(error)) if error["_tag"] == "ProviderInstanceConflict" => {
-            before = revision.get();
+            before = revision();
             (refresh.await.ok(), Some(Notice::Changed))
         }
         Err(RpcError::Failed(error))
@@ -139,11 +138,13 @@ pub async fn grant(
         Err(_) => return (None, Some(Notice::Unconfirmed)),
     };
     // A subscription may have delivered a newer full snapshot during either RPC.
-    (settings.filter(|_| before == revision.get()), notice)
+    (settings.filter(|_| before == revision()), notice)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use serde_json::json;
 
     use super::*;
@@ -187,15 +188,21 @@ mod tests {
             "providerInstances":{"work":{"driver":"codex","label":"changed"}}
         }))
         .unwrap();
-        let result = grant(&revision, conflict(), async { Ok(refreshed.clone()) }).await;
+        let result = grant(|| revision.get(), conflict(), async {
+            Ok(refreshed.clone())
+        })
+        .await;
         assert_eq!(result, (Some(refreshed.clone()), Some(Notice::Changed)));
-        let late = grant(&revision, conflict(), async {
+        let late = grant(|| revision.get(), conflict(), async {
             revision.set(1);
             Ok(refreshed)
         })
         .await;
         assert_eq!(late, (None, Some(Notice::Changed)));
-        let interrupted = grant(&revision, conflict(), async { Err(RpcError::Interrupted) }).await;
+        let interrupted = grant(|| revision.get(), conflict(), async {
+            Err(RpcError::Interrupted)
+        })
+        .await;
         assert_eq!(interrupted, (None, Some(Notice::Changed)));
     }
 
@@ -204,7 +211,7 @@ mod tests {
         let revision = Cell::new(0);
         let refresh = || async { panic!("unexpected refresh") };
         let success = grant(
-            &revision,
+            || revision.get(),
             async { Ok(ServerSettings::default()) },
             refresh(),
         )
@@ -215,10 +222,10 @@ mod tests {
             "settingsPath":"/fake/private/path",
             "cause":"unknown variant `allowUsageAccessIfUnchanged`, expected one of `create`, `upsert`, `remove`"
         }));
-        let result = grant(&revision, async { Err(legacy) }, refresh()).await;
+        let result = grant(|| revision.get(), async { Err(legacy) }, refresh()).await;
         assert_eq!(result, (None, Some(Notice::OldServer)));
         let lost = grant(
-            &revision,
+            || revision.get(),
             async { Err(RpcError::Closed("fake private detail".into())) },
             refresh(),
         )

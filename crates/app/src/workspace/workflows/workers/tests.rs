@@ -218,7 +218,7 @@ fn asks_in_scratch(cx: &mut TestAppContext) {
     });
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        assert!(this.servers.is_active(&ServerKey(OTHER.into())));
+        assert!(this.servers().is_active(&ServerKey(OTHER.into())));
         assert!(this.settings.is_none());
         assert_eq!(this.selected, Some(ThreadId("part".into())));
         assert_eq!(titled(this), (Some("part"), Some("a")));

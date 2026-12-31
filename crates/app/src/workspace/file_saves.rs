@@ -328,7 +328,7 @@ impl Workspace {
     /// The user changed the file at `target` to `text`. It is written back
     /// by the server that read it, even after the window moved to another.
     fn file_edited(&mut self, target: SaveTarget, text: String, cx: &mut Context<Self>) {
-        let (servers, runs) = (&self.servers, &self.runs);
+        let (servers, runs) = (self.state.servers(), &self.runs);
         let edited = self.file_saves.edited(&target, text, Instant::now(), || {
             // Without the server, removed since, there is nowhere to write.
             let server = servers.get(&ServerKey(target.server.clone()))?;

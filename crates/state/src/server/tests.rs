@@ -1,0 +1,327 @@
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tern_connections::servers::ServerKey;
+use tern_l10n::Locale;
+use tern_protocol::ids::ProjectId;
+use tern_protocol::server::{FavoriteChange, ServerConfig};
+use tern_protocol::shell::ShellStreamItem;
+
+use super::super::{Input, Out, State};
+use super::{Link, ProjectMoved, Server, ServerId};
+
+const HOME: &str = "ws://127.0.0.1:3773";
+const AWAY: &str = "wss://away.invalid";
+/// Where the servers start threads without a project.
+const SCRATCH: &str = "/scratch";
+
+fn key(origin: &str) -> ServerKey {
+    ServerKey(origin.into())
+}
+
+/// The state of a window, which has the inputs come one after the other.
+struct Window {
+    state: State,
+    now: Instant,
+}
+
+impl Window {
+    fn new() -> Self {
+        let now = Instant::now();
+        let state = State::new(Locale::English, true, now);
+        Self { state, now }
+    }
+
+    fn take(&mut self, input: Input) -> Out {
+        self.state.apply(input, self.now)
+    }
+
+    fn follow(&mut self, origin: &str, token: &str) -> ServerId {
+        let id = ServerId::fresh();
+        self.take(Input::ServerFollowed {
+            key: key(origin),
+            id,
+            token: token.into(),
+        });
+        id
+    }
+
+    fn link(&mut self, server: ServerId, link: Link) -> bool {
+        self.take(Input::Linked { server, link }).changed
+    }
+
+    fn shell(&mut self, server: ServerId, item: Value) -> bool {
+        let item = serde_json::from_value(item).unwrap();
+        self.take(Input::Shell { server, item }).changed
+    }
+
+    fn config(&mut self, server: ServerId, config: Value) {
+        let config = Box::new(serde_json::from_value(config).unwrap());
+        self.take(Input::Config { server, config });
+    }
+
+    fn server(&self, origin: &str) -> &Server {
+        self.state.servers().get(&key(origin)).unwrap()
+    }
+}
+
+/// The rows of a server with its No project, as the server calls it, and a thread
+/// as `status` has it.
+fn rows(status: &str) -> Value {
+    json!({ "kind": "snapshot", "snapshot": {
+        "schemaVersion": 1, "snapshotSequence": 1,
+        "projects": [{
+            "id": "project", "title": "No project", "workspaceRoot": SCRATCH,
+            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+        }],
+        "threads": [{
+            "id": "a", "projectId": "project", "title": "a",
+            "modelSelection": { "instanceId": "codex", "model": "fake-model" },
+            "runtimeMode": "full-access", "interactionMode": "default",
+            "lineage": { "relationshipToParent": null }, "status": status,
+            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+        }]
+    } })
+}
+
+fn config() -> Value {
+    json!({ "scratchWorkspaceRoot": SCRATCH, "providers": [{
+        "instanceId": "codex", "driver": "codex", "enabled": true, "installed": true,
+        "status": "ready", "models": [],
+        "usageLimits": { "checkedAt": "2026-12-01T12:00:00Z", "windows": [{
+            "id": "session",
+            "kind": "session", "label": "Session", "usedPercent": 90.0,
+            "resetsAt": "2026-12-01T13:00:00Z", "windowDurationMins": 300
+        }] }
+    }] })
+}
+
+/// Has the server `id` say all of itself.
+fn say_all(window: &mut Window, id: ServerId) {
+    assert!(window.link(id, Link::Connected));
+    assert!(window.shell(id, rows("running")));
+    window.config(id, config());
+}
+
+#[test]
+fn a_server_followed_again_at_its_address_has_nothing_of_the_one_before() {
+    for dropped in [false, true] {
+        let mut window = Window::new();
+        let before = window.follow(HOME, "old");
+        let away = window.follow(AWAY, "away");
+        say_all(&mut window, before);
+        let revision = window.server(HOME).settings_revision();
+        if dropped {
+            window.take(Input::ServerDropped(key(HOME)));
+            assert_eq!(window.state.open().connected, [away]);
+        }
+        let after = window.follow(HOME, "new");
+        assert_ne!(before, after);
+
+        let is_new = |window: &Window| {
+            let server = window.server(HOME);
+            assert_eq!((server.id(), server.token()), (after, "new"));
+            assert_eq!(server.link(), &Link::Connecting);
+            assert!(server.shell().threads.is_empty() && !server.shell().synchronized);
+            assert!(server.config().is_none());
+            assert_ne!(server.settings_revision(), revision);
+            // The connection before ends, as nothing names it.
+            let connected = window.state.open().connected;
+            assert!(connected.contains(&after) && !connected.contains(&before));
+        };
+        is_new(&window);
+
+        // What the connection before still sent is not the new one's.
+        assert_eq!(window.state.key_of(before), None);
+        assert!(!window.link(before, Link::Connected));
+        assert!(!window.shell(before, rows("running")));
+        window.config(before, config());
+        is_new(&window);
+    }
+}
+
+#[test]
+fn the_rows_and_the_config_stay_while_the_connection_is_down() {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    say_all(&mut window, home);
+    assert!(!window.link(home, Link::Connected), "it was already");
+    let gone = Link::Disconnected("The network went.".into());
+    assert!(window.link(home, gone.clone()));
+    // Trying again changes nothing of whether it can be reached.
+    assert!(!window.link(home, Link::Connecting));
+    assert!(!window.link(home, gone.clone()));
+    let server = window.server(HOME);
+    assert_eq!((server.id(), server.link()), (home, &gone));
+    assert_eq!(server.shell().threads.len(), 1);
+    assert!(server.config().is_some());
+}
+
+#[test]
+fn settings_that_come_again_make_an_open_question_void_also_when_they_are_equal() {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    let mut before = window.server(HOME).settings_revision();
+    let settings = || {
+        let config: ServerConfig = serde_json::from_value(config()).unwrap();
+        Box::new(config.settings)
+    };
+    for _ in 0..2 {
+        window.config(home, config());
+        let after = window.server(HOME).settings_revision();
+        assert_ne!(before, after);
+        window.take(Input::Settings {
+            server: home,
+            settings: settings(),
+        });
+        assert_ne!(after, window.server(HOME).settings_revision());
+        before = window.server(HOME).settings_revision();
+    }
+    // News of the providers and the rows say nothing of them.
+    window.take(Input::Providers {
+        server: home,
+        providers: Vec::new(),
+    });
+    window.shell(home, rows("idle"));
+    assert_eq!(before, window.server(HOME).settings_revision());
+}
+
+#[test]
+fn the_no_project_has_the_windows_name_whichever_comes_first() {
+    let title = |window: &Window| window.server(HOME).shell().projects[0].title.clone();
+    for config_first in [true, false] {
+        let mut window = Window::new();
+        window.take(Input::Language(Locale::Korean));
+        let home = window.follow(HOME, "token");
+        if config_first {
+            window.config(home, config());
+            window.shell(home, rows("idle"));
+        } else {
+            window.shell(home, rows("idle"));
+            assert_eq!(title(&window), "No project", "nothing says that it is one");
+            window.config(home, config());
+        }
+        let korean = title(&window);
+        assert_ne!(korean, "No project");
+        let server = window.server(HOME);
+        assert!(server.offers_no_project());
+        assert!(server.is_no_project(&server.shell().projects[0]));
+        window.take(Input::Language(Locale::English));
+        assert_eq!(title(&window), "No project");
+        window.take(Input::Language(Locale::Korean));
+        assert_eq!(title(&window), korean);
+    }
+}
+
+#[test]
+fn a_thread_at_work_on_any_server_has_the_clock_go_by_the_second() {
+    let mut window = Window::new();
+    window.follow(HOME, "token");
+    let away = window.follow(AWAY, "away");
+    let (second, half_minute) = (Duration::from_secs(1), Duration::from_secs(30));
+    let wakes = |window: &Window| window.state.wakes().earliest() - window.now;
+    assert_eq!(wakes(&window), half_minute);
+    window.shell(away, rows("running"));
+    assert_eq!(wakes(&window), second);
+    window.shell(away, rows("idle"));
+    assert_eq!(wakes(&window), half_minute);
+    window.shell(away, rows("running"));
+    window.take(Input::ServerDropped(key(AWAY)));
+    assert_eq!(wakes(&window), half_minute);
+}
+
+#[test]
+fn a_star_shows_at_once_and_gives_way_to_the_servers_settings() {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    let starred = |window: &Window| {
+        let config = window.server(HOME).config().unwrap();
+        config
+            .settings
+            .favorites
+            .as_deref()
+            .unwrap_or_default()
+            .len()
+    };
+    let star = |favorite| {
+        Input::Starred(FavoriteChange {
+            provider: "codex".into(),
+            model: "fake-model".into(),
+            favorite,
+        })
+    };
+    // Without a config there is nothing to star.
+    window.take(star(true));
+    window.config(home, config());
+    assert_eq!(starred(&window), 0);
+    window.take(star(true));
+    assert_eq!(starred(&window), 1);
+    window.take(star(false));
+    assert_eq!(starred(&window), 0);
+    window.take(star(true));
+    window.config(home, config());
+    assert_eq!(starred(&window), 0);
+}
+
+#[test]
+fn a_usage_window_shows_as_reset_only_once_its_time_has_passed() {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    window.config(home, config());
+    let used = |window: &Window| {
+        let config = window.server(HOME).config().unwrap();
+        config.providers[0].usage_limits.as_ref().unwrap().windows[0].used_percent
+    };
+    for (by, left) in [
+        ("2026-12-01T12:59:59Z", 90.0),
+        ("2026-12-01T13:00:00Z", 0.0),
+    ] {
+        window.take(Input::ResetsPassed {
+            server: home,
+            by: by.parse().unwrap(),
+        });
+        assert_eq!(used(&window), left, "{by}");
+    }
+}
+
+#[test]
+fn only_what_can_change_a_project_is_of_projects() {
+    let item = |item: Value| serde_json::from_value::<ShellStreamItem>(item).unwrap();
+    assert!(super::is_of_projects(&item(rows("idle"))));
+    assert!(super::is_of_projects(&item(
+        json!({ "kind": "project.removed", "sequence": 2, "projectId": "project" })
+    )));
+    assert!(!super::is_of_projects(&item(
+        json!({ "kind": "synchronized" })
+    )));
+}
+
+#[test]
+fn a_project_moved_only_when_it_is_there_before_and_after_in_another_folder() {
+    let mut window = Window::new();
+    let id = window.follow(HOME, "token");
+    let mut moved = |item: Value| {
+        let item = serde_json::from_value(item).unwrap();
+        window.take(Input::Shell { server: id, item }).moved
+    };
+    let project = |sequence: u64, id: &str, folder: &str| {
+        json!({ "kind": "project.updated", "sequence": sequence, "project": {
+            "id": id, "title": id, "workspaceRoot": folder,
+            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+        } })
+    };
+    let to = |old: &str, new: &str| ProjectMoved {
+        project: ProjectId("project".into()),
+        old: old.into(),
+        new: new.into(),
+    };
+
+    assert_eq!(moved(rows("idle")), [], "its first rows");
+    assert_eq!(moved(project(2, "other", "/other")), [], "a new project");
+    assert_eq!(moved(project(3, "project", SCRATCH)), [], "the same folder");
+    assert_eq!(moved(project(4, "project", "/new")), [to(SCRATCH, "/new")]);
+    // All rows come again after the connection was down, when it may have moved.
+    assert_eq!(moved(rows("idle")), [to("/new", SCRATCH)]);
+    let removed = json!({ "kind": "project.removed", "sequence": 5, "projectId": "project" });
+    assert_eq!(moved(removed), [], "a project that is gone");
+}

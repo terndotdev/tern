@@ -23,7 +23,7 @@ impl Workspace {
         // A new task starts with the first, which is a project if there is one.
         projects.sort_by_key(|project| self.is_no_project_here(project));
         TaskChoices {
-            connected: self.status() == Some(&ConnectionStatus::Connected),
+            connected: self.is_connected(),
             projects: projects
                 .into_iter()
                 .map(|project| TaskProject {
@@ -82,7 +82,7 @@ fn server(cx: &App) -> Option<ServerId> {
     let workspace = workspace(cx)?;
     let workspace = workspace.read(cx);
     Some(ServerId {
-        address: workspace.servers.active_key()?.origin().to_owned(),
+        address: workspace.servers().active_key()?.origin().to_owned(),
         environment: workspace.environment().map(str::to_owned),
     })
 }

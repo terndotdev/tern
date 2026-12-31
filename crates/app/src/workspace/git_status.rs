@@ -33,7 +33,7 @@ impl Workspace {
 
     /// The last Git status read for `cwd`, if one was.
     pub(super) fn folder_git_status(&self, cwd: &str) -> Option<&VcsStatus> {
-        if self.status() != Some(&ConnectionStatus::Connected) {
+        if !self.is_connected() {
             return None;
         }
         self.thread_git.reads.shown_status(cwd)
@@ -53,7 +53,7 @@ impl Workspace {
             .selected_thread()
             .and_then(|thread| thread.latest_run_completed_at.clone());
         if let (Some((_, _, cwd)), Some(backend)) = (target, self.backend().cloned())
-            && self.status() == Some(&ConnectionStatus::Connected)
+            && self.is_connected()
         {
             let reads = &mut self.thread_git.reads;
             if reads.is_selected(&cwd, &run_ended) {
@@ -79,7 +79,7 @@ impl Workspace {
     }
 
     pub(super) fn checkout_for(&self, thread: &ThreadShell, active_server: bool) -> Checkout<'_> {
-        if !active_server || self.status() != Some(&ConnectionStatus::Connected) {
+        if !active_server || !self.is_connected() {
             return Checkout::RecordedOnly;
         }
         // A thread without a project works in a plain folder, whose missing
@@ -152,7 +152,7 @@ impl Workspace {
         include_shared: bool,
         reread: Reread,
     ) {
-        if self.status() != Some(&ConnectionStatus::Connected) {
+        if !self.is_connected() {
             return;
         }
         let shell = self.shell();
@@ -179,7 +179,7 @@ impl Workspace {
     /// Queues a read of `cwd` when `reread` asks for one. Starting it changes
     /// nothing on screen, since the folder keeps its last answer meanwhile.
     fn queue_checkout(&mut self, cwd: String, priority: bool, reread: Reread) {
-        if self.status() != Some(&ConnectionStatus::Connected) {
+        if !self.is_connected() {
             return;
         }
         self.thread_git

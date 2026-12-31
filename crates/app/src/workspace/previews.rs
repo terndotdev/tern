@@ -326,7 +326,10 @@ impl Workspace {
     /// and the thread on screen with its folder.
     pub(super) fn preview_surroundings(&self) -> Surroundings {
         let this_mac = self.on_this_mac();
-        let server = self.servers.active_key().map(|key| key.origin().to_owned());
+        let server = self
+            .servers()
+            .active_key()
+            .map(|key| key.origin().to_owned());
         let server_host = server
             .as_deref()
             .filter(|_| !this_mac)

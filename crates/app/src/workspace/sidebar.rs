@@ -114,7 +114,7 @@ impl Workspace {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value();
         self.shell().sidebar(&View {
-            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            origin: self.servers().active_key().map_or("", ServerKey::origin),
             settings: &prefs.sidebar,
             query: &query,
             shelves: rows::shelves_shown(self.shelves, &query),
@@ -135,7 +135,7 @@ impl Workspace {
             .collect();
         let key = rows::Key {
             epoch: self.sidebar_epoch,
-            active: self.servers.active_key().cloned(),
+            active: self.servers().active_key().cloned(),
             query,
             shelves: self.shelves,
             settings: prefs.sidebar.clone(),
@@ -150,17 +150,17 @@ impl Workspace {
             self.read_sidebar_branches(Reread::Never);
         }
         let servers: Vec<_> = self
-            .servers
+            .servers()
             .iter()
             .map(|(key, server)| Listed {
                 server: key,
                 origin: key.origin(),
-                shell: &server.shell,
-                connected: matches!(server.status, ConnectionStatus::Connected),
+                shell: server.shell(),
+                connected: server.is_connected(),
             })
             .collect();
         let rows = key.rows(&servers, now, |server, thread, grouped| {
-            let checkout = self.checkout_for(thread, self.servers.is_active(server));
+            let checkout = self.checkout_for(thread, self.servers().is_active(server));
             let has_branch = branch_label(thread, checkout, cx).is_some();
             card_lines(&key.settings, thread, has_branch, grouped)
         });
@@ -262,8 +262,11 @@ impl Workspace {
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
     fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
-        let lone = self.servers.len() < 2;
-        let color = self.servers.active().map(|server| status_color(server, cx));
+        let lone = self.servers().len() < 2;
+        let color = self
+            .servers()
+            .active()
+            .map(|server| status_color(server, cx));
         // The server that cannot start is not connecting either.
         let connection = match self.node_lock {
             Some(_) => (t(cx).not_connected.into(), Some(cx.theme().danger)),
@@ -280,11 +283,11 @@ impl Workspace {
             locked: self.node_lock.is_some(),
             servers: footer::Servers {
                 connection: lone.then_some(connection),
-                any: !self.servers.is_empty(),
+                any: !self.servers().is_empty(),
                 active: self
                     .server_names()
                     .into_iter()
-                    .find(|(key, _)| self.servers.is_active(key))
+                    .find(|(key, _)| self.servers().is_active(key))
                     .map(|(key, name)| (key, name.into())),
             },
             undo_shortcut: undo.and_then(|_| crate::keymap::symbols_for("thread.undo", cx)),
@@ -379,11 +382,11 @@ impl list::Host for Workspace {
     }
 
     fn shell_of(&self, server: &ServerKey) -> Option<&Shell> {
-        self.servers.get(server).map(|server| &server.shell)
+        self.servers().get(server).map(|server| server.shell())
     }
 
     fn is_active(&self, server: &ServerKey) -> bool {
-        self.servers.is_active(server)
+        self.servers().is_active(server)
     }
 
     fn name_of(&self, server: &ServerKey) -> Option<String> {
@@ -394,19 +397,19 @@ impl list::Host for Workspace {
     }
 
     fn is_no_project(&self, server: &ServerKey, project: &ProjectShell) -> bool {
-        self.servers
+        self.servers()
             .get(server)
             .is_some_and(|server| server.is_no_project(project))
     }
 
     fn status_of(&self, server: &ServerKey, cx: &App) -> Option<SharedString> {
-        self.servers
+        self.servers()
             .get(server)
             .map(|server| server_status(server, cx))
     }
 
     fn status_color_of(&self, server: &ServerKey, cx: &App) -> Option<Hsla> {
-        self.servers
+        self.servers()
             .get(server)
             .map(|server| status_color(server, cx))
     }
@@ -431,22 +434,22 @@ impl list::Host for Workspace {
     }
 
     fn checkout_of(&self, server: &ServerKey, thread: &ThreadShell) -> Checkout<'_> {
-        self.checkout_for(thread, self.servers.is_active(server))
+        self.checkout_for(thread, self.servers().is_active(server))
     }
 
     fn agent_mark(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> AnyElement {
         let config = self
-            .servers
+            .servers()
             .get(server)
-            .and_then(|server| server.config.as_ref());
+            .and_then(|server| server.config());
         let driver = config.and_then(|config| hover_facts::driver(thread, &config.providers));
         tern_providers_view::usage::provider_icon(driver, 12., cx)
     }
 
     fn hover_facts(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> HoverFacts {
-        let owner = self.servers.get(server);
+        let owner = self.servers().get(server);
         let providers = owner
-            .and_then(|owner| owner.config.as_ref())
+            .and_then(|owner| owner.config())
             .map_or(&[][..], |config| config.providers.as_slice());
         let provider = hover_facts::provider(thread, providers);
         let agent = provider.and_then(|provider| {

@@ -43,13 +43,13 @@ impl Workspace {
             Some(_) => return,
             None => {}
         }
-        let Some(key) = self.servers.active_key().cloned() else {
+        let Some(key) = self.servers().active_key().cloned() else {
             return;
         };
-        let Some(server) = self.servers.active() else {
+        let Some(server) = self.servers().active() else {
             return;
         };
-        let config = server.config.as_ref();
+        let config = server.config();
         let command = install_command(config);
         let cwd = config
             .and_then(|config| config.cwd.clone())
@@ -152,7 +152,7 @@ impl Workspace {
 
     /// The default Claude instance as server `key` lists it now.
     fn claude_listed(&self, key: &ServerKey) -> Option<ServerProvider> {
-        let config = self.servers.get(key)?.config.as_ref()?;
+        let config = self.servers().get(key)?.config()?;
         provider_settings::provider(&config.providers, Service::Claude.default_instance()).cloned()
     }
 
@@ -201,7 +201,7 @@ impl Workspace {
     /// Puts the install where Claude Code's card reads it: only the active
     /// server's.
     pub(super) fn show_claude_install(&mut self, cx: &mut Context<Self>) {
-        let active = self.servers.active_key();
+        let active = self.servers().active_key();
         let shown = self
             .claude_install
             .as_ref()

@@ -242,10 +242,10 @@ fn leave_in_scratch(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert!(workspace.read_with(cx, |this, _| {
-        this.servers.is_active(&ServerKey(SERVER.into()))
+        this.servers().is_active(&ServerKey(SERVER.into()))
     }));
     click("unsaved-discard", cx);
-    assert!(workspace.read_with(cx, |this, _| this.servers.is_active(&other)));
+    assert!(workspace.read_with(cx, |this, _| this.servers().is_active(&other)));
     assert_eq!(state(&workspace, cx), (None, false));
     assert!(!tab_open(&workspace, cx));
 }

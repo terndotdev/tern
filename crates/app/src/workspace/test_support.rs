@@ -20,15 +20,15 @@ use tern_protocol::device::{
 };
 use tern_protocol::ids::ThreadId;
 use tern_protocol::server::{ServerConfig, ServerSettings, WorkflowAutonomy};
-use tern_protocol::shell::ThreadShell;
+use tern_protocol::shell::{ShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_scheduled::testing::workflow_runs;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
+use super::Workspace;
 use super::events::Incoming;
 use super::run::Run;
-use super::{Said, Workspace};
 use crate::prefs;
-use crate::state::ServerId;
+use crate::state::{Input, Link, ServerId};
 
 pub(super) const SERVER: &str = "wss://fake.invalid";
 pub(super) const FOLDER: &str = "/project";
@@ -118,23 +118,24 @@ impl Workspace {
         let id = ServerId::fresh();
         let follow = cx.spawn(async |_, _| {});
         self.runs.insert(id, Run::new(backend, follow));
-        self.servers.insert(
-            key.clone(),
-            Said {
-                id,
-                token: "fake-session".into(),
-                status: ConnectionStatus::Connected,
-                shell,
-                config: None,
-                settings_revision: Default::default(),
-            },
-        );
-        self.drop_runs();
+        let followed = Input::ServerFollowed {
+            key: key.clone(),
+            id,
+            token: "fake-session".into(),
+        };
+        self.take(followed, cx);
+        self.set_link(key, Link::Connected, cx);
+        self.change_shell_of(key, |now| *now = shell, cx);
     }
 
     /// Makes `key` the active server, with the conversation left as it is.
-    pub(super) fn activate(&mut self, key: &ServerKey, _: &mut Context<Self>) {
-        assert!(self.servers.activate(key));
+    pub(super) fn activate(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        self.take(Input::ServerShown(key.clone()), cx);
+        assert!(self.servers().is_active(key));
+    }
+
+    pub(super) fn id_of(&self, key: &ServerKey) -> ServerId {
+        self.servers().get(key).unwrap().id()
     }
 
     /// Has the requests to the active server go to `backend`.
@@ -147,13 +148,28 @@ impl Workspace {
         &mut self,
         key: &ServerKey,
         change: impl FnOnce(&mut Shell),
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        change(&mut self.servers.get_mut(key).unwrap().shell);
+        let server = self.id_of(key);
+        let mut shell = self.servers().get(key).unwrap().shell().clone();
+        change(&mut shell);
+        let snapshot = ShellStreamItem::Snapshot {
+            snapshot: ShellSnapshot {
+                schema_version: 1,
+                snapshot_sequence: shell.sequence,
+                projects: shell.projects,
+                threads: shell.threads,
+            },
+            resolved_repository_identity_roots: None,
+        };
+        let synchronized = shell.synchronized.then_some(ShellStreamItem::Synchronized);
+        for item in [Some(snapshot), synchronized].into_iter().flatten() {
+            self.take(Input::Shell { server, item }, cx);
+        }
     }
 
     pub(super) fn change_shell(&mut self, change: impl FnOnce(&mut Shell), cx: &mut Context<Self>) {
-        let active = self.servers.active_key().unwrap().clone();
+        let active = self.servers().active_key().unwrap().clone();
         self.change_shell_of(&active, change, cx);
     }
 
@@ -161,18 +177,15 @@ impl Workspace {
         &mut self,
         key: &ServerKey,
         config: ServerConfig,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        self.servers.get_mut(key).unwrap().config = Some(config);
+        let (server, config) = (self.id_of(key), Box::new(config));
+        self.take(Input::Config { server, config }, cx);
     }
 
-    pub(super) fn set_status(
-        &mut self,
-        key: &ServerKey,
-        status: ConnectionStatus,
-        _: &mut Context<Self>,
-    ) {
-        self.servers.get_mut(key).unwrap().status = status;
+    pub(super) fn set_link(&mut self, key: &ServerKey, link: Link, cx: &mut Context<Self>) {
+        let server = self.id_of(key);
+        self.take(Input::Linked { server, link }, cx);
     }
 }
 
@@ -277,7 +290,7 @@ pub(super) fn follow_channel(
         let started = Ok((backend, (to.clone(), events)));
         this.finish_start(key.clone(), "again".into(), started, cx);
         this.change_shell_of(&key, |now| *now = shell, cx);
-        this.set_status(&key, ConnectionStatus::Connected, cx);
+        this.set_link(&key, Link::Connected, cx);
     });
     to
 }
@@ -338,7 +351,7 @@ pub(super) fn tell_devices(
 ) {
     workspace.update(cx, |this, cx| {
         let event = Incoming::Device(DeviceEvent::State(state));
-        this.take_in(&ServerKey(SERVER.into()), event, cx)
+        this.take_in(this.id_of(&ServerKey(SERVER.into())), event, cx)
     });
     cx.run_until_parked();
 }

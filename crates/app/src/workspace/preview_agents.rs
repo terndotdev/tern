@@ -88,7 +88,7 @@ impl Workspace {
         let request = match item {
             RequestItem::Ready => {
                 // The next frame tells the server of the tabs again.
-                if self.servers.is_active(from) {
+                if self.servers().is_active(from) {
                     self.previews_reported = Reported::default();
                     cx.notify();
                 }
@@ -99,7 +99,7 @@ impl Workspace {
         let Some(backend) = self.run(from).map(|run| run.backend.clone()) else {
             return;
         };
-        let (window, active) = (self.door.window(), self.servers.is_active(from));
+        let (window, active) = (self.door.window(), self.servers().is_active(from));
         let from = from.clone();
         cx.spawn(async move |this, cx| {
             let id = request.request_id.clone();
@@ -116,7 +116,7 @@ impl Workspace {
     /// Tells the server on screen which browser tabs its threads have, when
     /// that changed, so agents' requests come to the window that has them.
     pub(super) fn report_previews(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let now = self.servers.active_key().cloned().map(|key| {
+        let now = self.servers().active_key().cloned().map(|key| {
             let tabs = self
                 .panels_by_owner()
                 .filter_map(|(owner, panel)| match owner {
@@ -632,7 +632,7 @@ async fn carry_out(
         .update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 // The window may have gone to another server while this one answered.
-                if !this.servers.is_active(from) {
+                if !this.servers().is_active(from) {
                     return Err(OTHER_SERVER.to_owned());
                 }
                 let asked = Asked {

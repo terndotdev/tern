@@ -61,7 +61,7 @@ pub(super) fn remove_server_dialog(
         // closes the panels, so it asks first about their edits not saved.
         let key = key.clone();
         let _ = workspace.update(cx, |this, cx| {
-            let unsaved = if this.servers.is_active(&key) {
+            let unsaved = if this.servers().is_active(&key) {
                 this.unsaved_shown(cx)
             } else {
                 Vec::new()

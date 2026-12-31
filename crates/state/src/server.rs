@@ -1,4 +1,16 @@
-use tern_core::Unique;
+use jiff::Timestamp;
+use tern_core::{Shell, Unique};
+use tern_l10n::Locale;
+use tern_protocol::ids::ProjectId;
+use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
+use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::{model_picker, usage_limits};
+use tern_sidebar::no_project;
+
+use super::Out;
+
+#[cfg(test)]
+mod tests;
 
 /// One following of a server, from when the window starts it until it lets go. A
 /// server paired again gets another, so what the one before still sends reaches
@@ -9,5 +21,210 @@ pub struct ServerId(Unique);
 impl ServerId {
     pub fn fresh() -> Self {
         Self(Unique::fresh())
+    }
+}
+
+/// Whether `item` can change a server's projects, not its threads alone.
+pub fn is_of_projects(item: &ShellStreamItem) -> bool {
+    matches!(
+        item,
+        ShellStreamItem::Snapshot { .. }
+            | ShellStreamItem::ProjectUpdated { .. }
+            | ShellStreamItem::ProjectRemoved { .. }
+    )
+}
+
+/// A project that the user pointed at another folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectMoved {
+    pub project: ProjectId,
+    pub old: String,
+    pub new: String,
+}
+
+/// How the connection to a server is. One that refused its session is not here:
+/// the window drops the server at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    Connecting,
+    Connected,
+    /// It is down, with the reason. The backend keeps trying.
+    Disconnected(String),
+    /// It is on another computer with no encryption, so tern does not dial it.
+    Unencrypted,
+}
+
+/// What lasts until the window no longer follows the server, or pairs with it
+/// again.
+pub struct Server {
+    id: ServerId,
+    /// The session token, to tell a refused one from the one saved.
+    token: String,
+    link: Link,
+    /// Its projects and threads, which stay while the connection is down.
+    shell: Shell,
+    /// What it can run, once it said.
+    config: Option<ServerConfig>,
+    /// Another one each time its settings come, also the same ones again: a
+    /// question about them that was open before counts no more.
+    settings_revision: Unique,
+}
+
+impl Server {
+    pub(super) fn new(id: ServerId, token: String) -> Self {
+        Self {
+            id,
+            token,
+            link: Link::Connecting,
+            shell: Shell::default(),
+            config: None,
+            settings_revision: Unique::fresh(),
+        }
+    }
+
+    pub fn id(&self) -> ServerId {
+        self.id
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.link == Link::Connected
+    }
+
+    pub fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
+    pub fn config(&self) -> Option<&ServerConfig> {
+        self.config.as_ref()
+    }
+
+    pub fn settings_revision(&self) -> Unique {
+        self.settings_revision
+    }
+
+    /// The folder of its No project, on a server that starts threads without a
+    /// project.
+    fn no_project_folder(&self) -> Option<&str> {
+        self.config()?.scratch_workspace_root.as_deref()
+    }
+
+    pub fn offers_no_project(&self) -> bool {
+        self.no_project_folder().is_some()
+    }
+
+    pub fn is_no_project(&self, project: &ProjectShell) -> bool {
+        no_project::is_no_project(project, self.no_project_folder())
+    }
+
+    pub(super) fn is_working(&self) -> bool {
+        let mut threads = self.shell().threads.iter();
+        threads.any(|thread| thread.status.is_live())
+    }
+
+    /// Whether that made the server reachable, or ended that it was.
+    pub(super) fn set_link(&mut self, link: Link) -> bool {
+        let was_connected = self.is_connected();
+        self.link = link;
+        was_connected != self.is_connected()
+    }
+
+    /// Tells whether a row changed and which projects have another folder now.
+    pub(super) fn take_shell(&mut self, item: ShellStreamItem, locale: Locale) -> Out {
+        let of_projects = is_of_projects(&item);
+        let before = if of_projects {
+            self.folders()
+        } else {
+            Vec::new()
+        };
+        let changed = self.shell.apply(item);
+        if of_projects {
+            self.name_no_project(locale);
+        }
+        Out {
+            changed,
+            moved: self.moved_since(before),
+            ..Out::nothing()
+        }
+    }
+
+    /// The folder of each project.
+    fn folders(&self) -> Vec<(ProjectId, String)> {
+        let projects = self.shell.projects.iter();
+        projects
+            .map(|project| (project.id.clone(), project.workspace_root.clone()))
+            .collect()
+    }
+
+    /// The projects that are in another folder than in `before`. One that is gone
+    /// or new did not move.
+    fn moved_since(&self, before: Vec<(ProjectId, String)>) -> Vec<ProjectMoved> {
+        let moved = before.into_iter().filter_map(|(project, old)| {
+            let mut projects = self.shell.projects.iter();
+            let new = &projects.find(|shown| shown.id == project)?.workspace_root;
+            (*new != old).then(|| ProjectMoved {
+                project,
+                old,
+                new: new.clone(),
+            })
+        });
+        moved.collect()
+    }
+
+    pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {
+        self.config = Some(config);
+        self.settings_revision = Unique::fresh();
+        // The folder that tells the project may be new.
+        self.name_no_project(locale);
+    }
+
+    /// It names its providers in its config first.
+    pub(super) fn take_providers(&mut self, providers: Vec<ServerProvider>) {
+        if let Some(config) = &mut self.config {
+            config.providers = providers;
+        }
+    }
+
+    pub(super) fn take_settings(&mut self, settings: ServerSettings) {
+        self.settings_revision = Unique::fresh();
+        if let Some(config) = &mut self.config {
+            config.settings = settings;
+        }
+    }
+
+    /// Shows the usage windows whose reset time has come by `now` as reset, since
+    /// the numbers they carry are no longer true.
+    pub(super) fn pass_resets(&mut self, now: Timestamp) {
+        if let Some(config) = &mut self.config {
+            usage_limits::clear_passed_resets(&mut config.providers, now);
+        }
+    }
+
+    /// Stars or unstars a model, until the server's settings come and say.
+    pub(super) fn star(&mut self, change: &FavoriteChange) {
+        let FavoriteChange {
+            provider,
+            model,
+            favorite,
+        } = change;
+        if let Some(config) = &mut self.config {
+            let starred = config.settings.favorites.as_deref().unwrap_or_default();
+            let starred = model_picker::set_favorite(starred, provider, model, *favorite);
+            config.settings.favorites = Some(starred);
+        }
+    }
+
+    /// Calls its No project what `locale` does.
+    pub(super) fn name_no_project(&mut self, locale: Locale) {
+        let config = self.config.as_ref();
+        let folder = config.and_then(|config| config.scratch_workspace_root.as_deref());
+        no_project::name_in(&mut self.shell.projects, folder, locale);
     }
 }

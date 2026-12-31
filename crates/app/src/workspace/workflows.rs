@@ -200,7 +200,7 @@ impl Workspace {
         reading: Option<impl Future<Output = Reading> + 'static>,
         cx: &mut Context<Self>,
     ) {
-        let (Some(reading), Some(key)) = (reading, self.servers.active_key().cloned()) else {
+        let (Some(reading), Some(key)) = (reading, self.servers().active_key().cloned()) else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -231,7 +231,7 @@ impl Workspace {
 
     /// Asks the active server for the next page of the runs that ended.
     fn load_older_workflow_runs(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.servers.active_key().cloned() else {
+        let Some(key) = self.servers().active_key().cloned() else {
             return;
         };
         if let Some(run) = self.run_mut(&key) {
@@ -296,7 +296,7 @@ impl Workspace {
         then: impl FnOnce(&mut Self, &ServerKey, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = self.servers.active_key().cloned() else {
+        let Some(key) = self.servers().active_key().cloned() else {
             return;
         };
         let Some(run) = self.run_mut(&key) else {
@@ -361,7 +361,7 @@ impl Workspace {
             run.backend.dispatch(command::delete_thread(thread));
         }
         let open = run.old.workflows.open_run().map(OpenRun::id);
-        if open == Some(deleted) && self.servers.is_active(key) {
+        if open == Some(deleted) && self.servers().is_active(key) {
             self.follow_workflow_run(None);
         }
     }
@@ -369,7 +369,7 @@ impl Workspace {
     /// Names `run` of the active server among every server's, as what is muted
     /// is kept.
     fn scoped_run(&self, run: &WorkflowRunId) -> Option<ServerRun> {
-        let server = self.servers.active_key()?.clone();
+        let server = self.servers().active_key()?.clone();
         Some(ServerRun::new(server, run.clone()))
     }
 
@@ -389,7 +389,7 @@ impl Workspace {
         let Some(run) = self.run(key) else {
             return;
         };
-        let active = self.servers.is_active(key);
+        let active = self.servers().is_active(key);
         let page = self.workflows.as_ref();
         let page = page.filter(|_| active && self.shown() == Shown::Workflows);
         if page.is_some_and(|page| page.read(cx).tells_of(command, &run.old.workflows, cx)) {
@@ -420,7 +420,7 @@ impl Workspace {
         command: Command,
         cx: &mut Context<Self>,
     ) -> Task<Result<Done, Failure>> {
-        let key = self.servers.active_key().cloned();
+        let key = self.servers().active_key().cloned();
         let sent = key.and_then(|key| {
             let run = self.run_mut(&key)?;
             let answer = server::send(&mut run.old.workflows, &run.backend, command)?;
@@ -547,8 +547,8 @@ impl Host for WorkspaceHost {
     }
 
     fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
-        let server = self.0.upgrade()?.read(cx).servers.active()?;
-        Some(&server.shell)
+        let server = self.0.upgrade()?.read(cx).servers().active()?;
+        Some(server.shell())
     }
 
     fn is_local(&self, cx: &App) -> bool {
@@ -584,7 +584,7 @@ impl Host for WorkspaceHost {
             .server_names()
             .into_iter()
             .map(|(key, name)| ServerChoice {
-                active: workspace.servers.is_active(&key),
+                active: workspace.servers().is_active(&key),
                 key: key.0,
                 name: name.into(),
             })
@@ -673,7 +673,7 @@ impl Host for WorkspaceHost {
         };
         self.update(cx, |workspace, cx| {
             // The thread lists leave some of a coordinator's workers out.
-            let here = workspace.servers.active_key().cloned();
+            let here = workspace.servers().active_key().cloned();
             let here = here.filter(|_| link.environment.is_none());
             let worker = here.map(|server| ServerThread::new(server, link.thread.clone()));
             let open = |workspace: &mut Workspace, cx: &mut Context<Workspace>| {

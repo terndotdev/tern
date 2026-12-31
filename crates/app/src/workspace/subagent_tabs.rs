@@ -103,7 +103,7 @@ impl Workspace {
             (_, Some((parent, _))) => Some(Target::NewSubagent(parent.clone())),
             _ => None,
         };
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         let thread = beside.as_ref().and_then(PanelTab::thread).cloned();
         let row = thread
             .as_ref()

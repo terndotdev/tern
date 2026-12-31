@@ -21,6 +21,7 @@ use tern_updater_view::updater::testing::{found, tried_to_download};
 
 use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
+use crate::state::Input;
 use crate::workspace::test_support::{self, FOLDER, SERVER};
 use crate::workspace::{Links, Workspace};
 
@@ -44,7 +45,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
         prefs::set_auto_save(false, cx);
         workspace.update(cx, |this, cx| {
             let (backend, shell) = (this.backend().unwrap().clone(), this.shell().clone());
-            this.servers.remove(&ServerKey(SERVER.into()));
+            this.take(Input::ServerDropped(ServerKey(SERVER.into())), cx);
             this.add_server(&here(), backend, shell, cx);
             this.select(Some(ThreadId("a".into())), cx);
             this.stage.chrome.focus_handle.focus(window, cx);

@@ -66,9 +66,9 @@ impl Workspace {
 
     /// The providers of the active server, which name the agents' drivers.
     fn agent_providers(&self) -> &[ServerProvider] {
-        self.servers
+        self.servers()
             .active()
-            .and_then(|server| server.config.as_ref())
+            .and_then(|server| server.config())
             .map(|config| config.providers.as_slice())
             .unwrap_or_default()
     }

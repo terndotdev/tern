@@ -6,7 +6,8 @@ use tern_protocol::server::SettingsPatch;
 use tern_protocol::shell::ModelSelection;
 use tern_providers::model_options::RememberedOptions;
 
-use super::{Run, Said, Workspace};
+use super::{Run, Workspace};
+use crate::state::Server;
 
 impl Workspace {
     /// Sends the server at `key` the options that changed while it was not
@@ -14,7 +15,7 @@ impl Workspace {
     /// connection and not on every settings change, so two apps on one
     /// server do not keep putting back their own choices.
     pub(super) fn sync_model_options(&self, key: &ServerKey) {
-        let Some(server) = self.servers.get(key) else {
+        let Some(server) = self.servers().get(key) else {
             return;
         };
         let (Some(saved), Some(run)) = (saved(server), self.runs.of(server)) else {
@@ -26,7 +27,7 @@ impl Workspace {
     /// Sends every server the options `selection` sets for its model, since
     /// the app remembers them for all of them.
     pub(super) fn send_model_options(&self, selection: &ModelSelection) {
-        for (_, server) in self.servers.iter() {
+        for (_, server) in self.servers().iter() {
             if saved(server).is_some()
                 && let Some(run) = self.runs.of(server)
             {
@@ -38,13 +39,8 @@ impl Workspace {
 
 /// What `server` keeps, or `None` when it sent no settings yet or does not
 /// keep model options, as an older one.
-fn saved(server: &Said) -> Option<RememberedOptions> {
-    let options = server
-        .config
-        .as_ref()?
-        .settings
-        .model_options_by_model
-        .as_ref()?;
+fn saved(server: &Server) -> Option<RememberedOptions> {
+    let options = server.config()?.settings.model_options_by_model.as_ref()?;
     Some(RememberedOptions::read(Some(options)))
 }
 
@@ -150,7 +146,7 @@ mod tests {
         // A choice in the picker goes to each of them, shown or not.
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                let active = this.servers.active_key().unwrap().clone();
+                let active = this.servers().active_key().unwrap().clone();
                 this.receive(&active, config(json!({})), cx);
                 this.select(Some(tern_protocol::ids::ThreadId("a".into())), cx);
                 assert!(matches!(this.settings_target(), Some(Target::Thread(_))));

@@ -134,7 +134,7 @@ impl Workspace {
     /// Turns the tab of each new subagent the shell now lists into the
     /// subagent's, on its thread's panel, where it was.
     pub(super) fn sync_started_subagents(&mut self, cx: &mut Context<Self>) {
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         let (listed, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.starting_subagents)
             .into_iter()
             .partition(|starting| shell.threads.iter().any(|row| row.id == starting.child));

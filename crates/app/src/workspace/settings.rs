@@ -246,7 +246,7 @@ impl Workspace {
         let provider = target.and_then(|target| {
             let (selection, _, _) = self.current_settings(&target)?;
             let instance = selection.0.get("instanceId")?.as_str()?.to_owned();
-            let config = self.servers.active()?.config.as_ref()?;
+            let config = self.servers().active()?.config()?;
             config
                 .providers
                 .iter()
