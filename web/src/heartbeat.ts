@@ -19,7 +19,11 @@ export class Heartbeat {
 	private readonly ticks = setInterval(() => this.tick(), pingEvery);
 	private tickedAt = Date.now();
 	private heardAt = Date.now();
-	/** Every ping gets one Pong, in order, so at zero the last ping was answered. */
+	/**
+	 * Pings without a Pong yet. At zero the last ping was answered. This rests on the server
+	 * sending exactly one Pong for each Ping, in order (`receive` in
+	 * `crates/server/src/own/socket.rs`).
+	 */
 	private unanswered = 0;
 	private deadline?: ReturnType<typeof setTimeout>;
 
