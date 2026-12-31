@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::mermaid;
 use crate::text::t;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::{
@@ -55,6 +56,8 @@ pub enum Source {
     File(PathBuf),
     /// An image on the web.
     Web(SharedString),
+    /// A Mermaid diagram, by its source, drawn in the colors of the theme.
+    Diagram(SharedString),
 }
 
 /// An image the viewer can show and the menu acts on.
@@ -119,6 +122,29 @@ impl ViewerItem {
         }
     }
 
+    /// The Mermaid diagram `source` draws, under the name every one goes by.
+    pub fn diagram(source: SharedString, cx: &App) -> Self {
+        Self {
+            name: t(cx).diagram.into(),
+            source: Source::Diagram(source),
+            location: None,
+        }
+    }
+
+    /// Whether it is a diagram, which tern draws in the colors of the theme.
+    pub(crate) fn is_diagram(&self) -> bool {
+        matches!(self.source, Source::Diagram(_))
+    }
+
+    /// What to say when it cannot be shown.
+    pub(crate) fn unavailable(&self, cx: &App) -> &'static str {
+        if self.is_diagram() {
+            t(cx).diagram_not_drawn
+        } else {
+            t(cx).image_unavailable
+        }
+    }
+
     /// The file on this Mac the image is, if it is one.
     pub fn local_file(&self) -> Option<&Path> {
         match &self.source {
@@ -136,6 +162,20 @@ pub fn server_file_key(path: &str) -> SharedString {
 
 /// The images a click steps through, in order.
 pub type Items = Rc<[ViewerItem]>;
+
+/// Opens the viewer over the window at an image that shows in another view
+/// than the conversation, alone.
+pub type OpenViewer = Arc<dyn Fn(ViewerItem, &mut Window, &mut App) + Send + Sync>;
+
+/// What opens an image in the viewer of `view`.
+pub fn opener<V: ImageHost>(view: WeakEntity<V>) -> OpenViewer {
+    Arc::new(move |item, window, cx| {
+        // The view outlives what it shows, so the update only fails while it closes.
+        let _ = view.update(cx, |view, cx| {
+            view.open_viewer(Rc::from([item]), 0, window, cx)
+        });
+    })
+}
 
 /// The view the conversation's images show in: it opens the viewer and an
 /// image's menu over itself, and holds the images sent messages carry.
@@ -234,6 +274,14 @@ fn head_of(image: &Image) -> Option<Head> {
     }
 }
 
+fn is_vector(image: &Image) -> bool {
+    image.format == ImageFormat::Svg
+}
+
+fn extent(size: gpui_kit::Size<f32>) -> Extent {
+    Extent::new(size.width, size.height)
+}
+
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
 fn image_of(bytes: Vec<u8>) -> Option<Arc<Image>> {
     let format = decode::head(Cursor::new(&bytes))?.format;
@@ -277,6 +325,7 @@ fn read(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Ar
                 Some(image)
             })
         }
+        Source::Diagram(source) => mermaid::image(source, cx),
     })
 }
 
@@ -288,11 +337,11 @@ pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Tas
     let (read, svg) = (read(item, sent, cx)?, cx.svg_renderer());
     Some(cx.background_executor().spawn(async move {
         let image = read.await?;
-        let head = head_of(&image)?;
+        let whole = decode::decoded(&image, Fit::Whole, &svg)?;
         Some(Loaded {
-            pixels: decode::pixels(&image, Fit::Whole, &svg)?,
-            natural: Extent::new(head.natural.width, head.natural.height),
-            vector: head.vector,
+            pixels: whole.pixels,
+            natural: extent(whole.natural),
+            vector: is_vector(&image),
         })
     }))
 }
@@ -301,26 +350,23 @@ pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Tas
 /// the viewer to show in its place until it has read all of it, or when it
 /// cannot.
 pub(crate) fn stand_in(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Picture> {
-    let cover = |image: &Arc<Image>| {
-        let head = head_of(image)?;
-        let natural = Extent::new(head.natural.width, head.natural.height);
-        Some((pictures::cover_key(image), natural, head.vector))
-    };
-    let (key, natural, vector) = match &item.source {
-        Source::Image(image) => cover(image)?,
+    let cover = |image: &Arc<Image>| (pictures::cover_key(image), is_vector(image));
+    let (key, vector) = match &item.source {
+        Source::Image(image) => cover(image),
         Source::Sent(id) => match sent.borrow().get(id)? {
-            SentImage::Ready(image, _) => cover(image)?,
+            SentImage::Ready(image, _) => cover(image),
             SentImage::Loading | SentImage::Failed => return None,
         },
         Source::File(_) | Source::Web(_) => match known::get(item, cx)? {
-            Known::Sized { natural, vector } => (known::small(item, cx)?.0, natural, vector),
+            Known::Sized { vector, .. } => (known::small(item, cx)?.0, vector),
             Known::Measuring | Known::Failed => return None,
         },
+        Source::Diagram(source) => (mermaid::key(source, &mermaid::palette(cx)), true),
     };
-    pictures::get(key, cx).pixels?;
+    let small = pictures::get(key, cx).decoded()?;
     Some(Picture {
         source: pictures::drawn_as_held(key),
-        natural,
+        natural: extent(small.natural),
         vector,
     })
 }
@@ -506,6 +552,9 @@ fn act<V: ImageHost>(
                 opening,
                 cx,
                 move |item, image, cx| match action {
+                    ImageMenuItem::CopyImage if item.is_diagram() => {
+                        copy_diagram(item, image, window, cx)
+                    }
                     ImageMenuItem::CopyImage => {
                         let _ = window.update(cx, |_, window, cx| {
                             copy_from_menu(image_clipboard_item(&image), window, cx);
@@ -544,11 +593,30 @@ fn with_image<V: ImageHost>(
         return;
     };
     let item = item.clone();
-    let failure = opening.unwrap_or(t(cx).image_unavailable);
+    let failure = opening.unwrap_or(item.unavailable(cx));
     cx.spawn(async move |cx| {
         let image = task.await;
         cx.update(|cx| match image {
             Some(image) => then(&item, image, cx),
+            None => crate::desktop::show_failure(window, failure, cx),
+        });
+    })
+    .detach();
+}
+
+/// Copies `image`, the SVG of a diagram, as a PNG, since hardly an app pastes
+/// an SVG. Drawing it takes a while, so it is done off the UI thread.
+fn copy_diagram(item: &ViewerItem, image: Arc<Image>, window: AnyWindowHandle, cx: &mut App) {
+    let (svg, failure) = (cx.svg_renderer(), item.unavailable(cx));
+    let drawing = cx.background_spawn(async move { decode::png(&image, &svg) });
+    cx.spawn(async move |cx| {
+        let png = drawing.await;
+        cx.update(|cx| match png {
+            Some(png) => {
+                let _ = window.update(cx, |_, window, cx| {
+                    copy_from_menu(ClipboardItem::new_image(&png), window, cx);
+                });
+            }
             None => crate::desktop::show_failure(window, failure, cx),
         });
     })

@@ -4,11 +4,11 @@
 //! the shared dialog backdrop, its name and place among its images under
 //! it, arrows on either side and a close button in the corner.
 //!
-//! A click zooms in and out, a pinch or a Control-scroll zooms at the
-//! pointer, and a scroll or a drag pans. Left and Right step through the
-//! images, Escape closes it, and so does a click on the empty area around the
-//! image, but not a drag that ends there. `docs/ui.md` presents it as a
-//! dialog: it covers the window and dims what is behind it.
+//! A click zooms in and out, a scroll or a pinch zooms at the pointer, and a
+//! drag pans. Upstream's scroll pans and zooms only with Control. Left and
+//! Right step through the images, Escape closes it, and so does a click on the
+//! empty area around the image, but not a drag that ends there. `docs/ui.md`
+//! presents it as a dialog: it covers the window and dims what is behind it.
 
 use std::collections::HashMap;
 
@@ -19,12 +19,16 @@ use gpui_kit::*;
 use tern_conversation::image_viewer::{
     self as logic, Arrow, EmptyPress, Extent, Gallery, ZoomView,
 };
+use tern_conversation::mermaid::Palette;
 
 use crate::text::t;
 use tern_core::label_text::composed;
-use tern_ui::look::{Lucide, Spinner, VIEWER_BUTTON, viewer_button};
+use tern_ui::look::{self, Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
-use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages, Source};
+use crate::images::{
+    self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages, Source, ViewerItem,
+};
+use crate::mermaid;
 
 #[cfg(test)]
 mod tests;
@@ -99,6 +103,11 @@ pub struct ImageViewer<V: 'static> {
     items: Items,
     gallery: Gallery,
     loads: HashMap<usize, Load>,
+    /// The colors a diagram on screen is drawn in, the theme's.
+    colors: Option<Palette>,
+    /// A diagram as it was in the colors of the theme before, by its index,
+    /// which shows until it is drawn in the new ones.
+    outdated: Option<(usize, Loaded)>,
     /// How the image on screen is zoomed, for the index it belongs to.
     view: Option<(usize, ZoomView)>,
     press: EmptyPress,
@@ -126,12 +135,15 @@ impl<V: ImageHost> ImageViewer<V> {
             for index in this.loads.keys().copied().collect::<Vec<_>>() {
                 this.let_go(index, cx);
             }
+            this.let_go_of_outdated(cx);
         })
         .detach();
         Self {
             gallery: Gallery::new(items.len(), index),
             items,
             loads: HashMap::new(),
+            colors: None,
+            outdated: None,
             view: None,
             press: EmptyPress::default(),
             drag: None,
@@ -174,17 +186,41 @@ impl<V: ImageHost> ImageViewer<V> {
         let reading = cx.spawn(async move |this, cx| {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.loads.insert(
-                    index,
-                    match loaded {
-                        Some(loaded) => Load::Ready(loaded),
-                        None => Load::Failed,
-                    },
-                );
+                let load = match loaded {
+                    Some(loaded) => {
+                        this.let_go_of_outdated(cx);
+                        Load::Ready(loaded)
+                    }
+                    None => Load::Failed,
+                };
+                this.loads.insert(index, load);
                 cx.notify();
             });
         });
         self.loads.insert(index, Load::Reading(reading));
+    }
+
+    /// Has the diagram at `index` drawn again once the theme's colors are
+    /// others than it was drawn in.
+    fn follow_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.items.get(index).is_some_and(ViewerItem::is_diagram) {
+            return;
+        }
+        let colors = mermaid::palette(cx);
+        if self.colors.as_ref() == Some(&colors) {
+            return;
+        }
+        self.colors = Some(colors);
+        if let Some(Load::Ready(loaded)) = self.loads.remove(&index) {
+            self.let_go_of_outdated(cx);
+            self.outdated = Some((index, loaded));
+        }
+    }
+
+    fn let_go_of_outdated(&mut self, cx: &mut App) {
+        if let Some((_, loaded)) = self.outdated.take() {
+            images::release(loaded, cx);
+        }
     }
 
     /// Lets go of the image at `index`, read or still being read.
@@ -204,6 +240,9 @@ impl<V: ImageHost> ImageViewer<V> {
         for index in others {
             self.let_go(index, cx);
         }
+        if self.outdated.as_ref().is_some_and(|(at, _)| *at != index) {
+            self.let_go_of_outdated(cx);
+        }
     }
 
     /// What to draw the image at `index` from: all of it once it is read,
@@ -214,7 +253,11 @@ impl<V: ImageHost> ImageViewer<V> {
         match self.loads.get(&index)? {
             Load::Ready(loaded) => Some(loaded.picture()),
             Load::Reading(_) | Load::Failed => {
-                images::stand_in(self.items.get(index)?, &self.sent, cx)
+                let outdated = || {
+                    let (at, loaded) = self.outdated.as_ref()?;
+                    (*at == index).then(|| loaded.picture())
+                };
+                images::stand_in(self.items.get(index)?, &self.sent, cx).or_else(outdated)
             }
         }
     }
@@ -314,6 +357,33 @@ impl<V: ImageHost> ImageViewer<V> {
         }
     }
 
+    /// Zooms at the pointer as the wheel or two fingers scroll, wherever over
+    /// the viewer they do: beside the image, at the edge nearest to it.
+    fn scroll(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = (f32::from(delta.x), f32::from(delta.y));
+        let frame = self.frame.get();
+        let at = event.position.max(&frame.origin).min(&frame.bottom_right());
+        let at = self.in_frame(at);
+        let Some(view) = self.current_view() else {
+            return;
+        };
+        if !view.scroll_zoom(delta, Some(at)) {
+            return;
+        }
+        // A drag goes on from where the zoom left the image, and is no click
+        // that would zoom back once it is let go.
+        let scroll = view.scroll();
+        if let Some(drag) = &mut self.drag {
+            *drag = Drag {
+                start: event.position,
+                scroll,
+                moved: true,
+            };
+        }
+        cx.notify();
+    }
+
     /// The image in its frame, or what shows while it is read or when it
     /// could not be.
     fn render_image(&mut self, room: Extent, cx: &mut Context<Self>) -> AnyElement {
@@ -321,6 +391,15 @@ impl<V: ImageHost> ImageViewer<V> {
         let theme = cx.theme();
         let (border, background, radius) = (theme.border, theme.background, theme.radius);
         let failed = matches!(self.loads.get(&index), Some(Load::Failed));
+        let item = &self.items[index];
+        let unavailable = item.unavailable(cx);
+        // Behind a diagram is what is behind it where it was opened, for the
+        // one that stands in for it, which has no background of its own.
+        let background = if item.is_diagram() {
+            look::code_surface(cx)
+        } else {
+            background
+        };
         match self.picture(index, cx) {
             Some(picture) => {
                 let view = self.view_for(&picture, room);
@@ -402,17 +481,6 @@ impl<V: ImageHost> ImageViewer<V> {
                             this.release(event.position, cx);
                         }),
                     )
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                        cx.stop_propagation();
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                        if event.modifiers.control {
-                            let at = this.in_frame(event.position);
-                            this.zoom(|view| view.wheel_zoom(dy, Some(at)), cx);
-                        } else {
-                            this.zoom(|view| view.pan_by(-dx, -dy), cx);
-                        }
-                    }))
                     .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                         cx.stop_propagation();
                         let at = this.in_frame(event.position);
@@ -438,7 +506,7 @@ impl<V: ImageHost> ImageViewer<V> {
                 .text_sm()
                 .text_center()
                 .text_color(theme.popover_foreground)
-                .child(t(cx).image_unavailable)
+                .child(unavailable)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
@@ -492,6 +560,7 @@ impl<V: ImageHost> ImageViewer<V> {
 impl<V: ImageHost> Render for ImageViewer<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.gallery.index();
+        self.follow_theme(index, cx);
         self.ensure_loaded(index, cx);
         self.let_go_of_others(index, cx);
         let viewport = window.viewport_size();
@@ -635,7 +704,11 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                 )
                 // A right click on the empty area opens nothing behind it.
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // Nothing behind it scrolls, also once it cannot zoom further.
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.scroll(event, window, cx);
+                }))
                 // The title bar's strip still moves the window.
                 .child(
                     div()

@@ -24,6 +24,8 @@ use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
 
+use crate::images::OpenViewer;
+
 mod minimap;
 #[cfg(test)]
 mod tests;
@@ -88,6 +90,9 @@ pub struct FileMenu {
     pub browser_tab: bool,
     /// Whether a minimap shows beside the code, as the user set it.
     pub minimap: bool,
+    /// Opens a diagram of rendered markdown in the image viewer, where there
+    /// is one.
+    pub open_viewer: Option<OpenViewer>,
 }
 
 /// The header's control that opens the file in an editor on the server's
@@ -827,7 +832,7 @@ impl FilePanel {
             // Files beside the markdown are read only when it is on this
             // Mac, by its absolute path.
             let local = file_menu.on_this_mac && Path::new(self.path.as_ref()).is_absolute();
-            markdown_view(&self.path, text, local, cx)
+            markdown_view(&self.path, text, local, file_menu.open_viewer.clone(), cx)
         } else {
             self.code(editor, file_menu, window, cx)
         };
@@ -1008,8 +1013,14 @@ pub fn save_refusal(error: &RpcError, cx: &App) -> String {
 /// centered column that scrolls, as upstream's `FileMarkdownPreview`. Its
 /// images are read by tern, files beside it too when `local`
 /// ([`crate::images::markdown_image`]), and its Mermaid fences are drawn
-/// as diagrams ([`crate::mermaid`]).
-fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App) -> AnyElement {
+/// as diagrams ([`crate::mermaid`]), which `open` opens.
+fn markdown_view(
+    path: &SharedString,
+    text: SharedString,
+    local: bool,
+    open: Option<OpenViewer>,
+    cx: &App,
+) -> AnyElement {
     let id = SharedString::from(format!("file-markdown:{path}"));
     let foreground = cx.theme().foreground;
     let code_id = id.clone();
@@ -1026,7 +1037,7 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
         .markdown_block_parser(crate::mermaid::parse)
         .markdown_block_parser(code_block::parse)
         .markdown_block_renderer(crate::mermaid::NAME, move |node, window, cx| {
-            crate::mermaid::render(&diagram_id, node, window, cx)
+            crate::mermaid::render(&diagram_id, node, open.as_ref(), window, cx)
         })
         .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
             code_block::render(&code_id, node, code_block::Extras::default(), window, cx)

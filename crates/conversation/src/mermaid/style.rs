@@ -93,6 +93,29 @@ pub(super) fn sequence(svg: String) -> String {
     round_rects(&svg, "class=\"note\"")
 }
 
+/// `svg` with `color` behind all of it.
+pub(super) fn on_background(mut svg: String, color: &str) -> String {
+    let Some(start) = svg.find("<svg") else {
+        return svg;
+    };
+    let Some(end) = svg[start..].find('>').map(|at| start + at + 1) else {
+        return svg;
+    };
+    // The picture can start at another point than 0, 0.
+    let origin = svg[start..end]
+        .split_once("viewBox=\"")
+        .map(|(_, rest)| rest);
+    let mut origin = origin.unwrap_or_default().split([' ', '"']);
+    let mut next = || origin.next().filter(|at| !at.is_empty()).unwrap_or("0");
+    let (x, y) = (next(), next());
+    let behind = format!(
+        "\n<rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" \
+         style=\"fill: {color}; stroke: none\"/>"
+    );
+    svg.insert_str(end, &behind);
+    svg
+}
+
 /// `svg` with each `<rect>` whose tag holds `marker`, and has no corners of
 /// its own, rounded.
 fn round_rects(svg: &str, marker: &str) -> String {
@@ -145,6 +168,17 @@ fn with_css(mut svg: String, css: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_starts_where_the_picture_does() {
+        let behind = |tag: &str| on_background(format!("<?xml?>\n{tag}<g/></svg>"), "#101010");
+        let svg = behind("<svg width=\"40\" viewBox=\"-50 -10.5 40 30\">");
+        let rect = "<rect x=\"-50\" y=\"-10.5\" width=\"100%\" height=\"100%\" \
+                    style=\"fill: #101010; stroke: none\"/><g/></svg>";
+        assert!(svg.ends_with(rect), "{svg}");
+        assert!(behind("<svg width=\"40\">").contains("<rect x=\"0\" y=\"0\" "));
+        assert_eq!(on_background("no picture".into(), "#101010"), "no picture");
+    }
 
     #[test]
     fn a_sequence_gets_small_arrowheads_and_rounded_boxes() {
