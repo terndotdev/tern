@@ -10,6 +10,7 @@ use selkie::render::{RenderConfig, Theme, render_with_config};
 
 mod flowchart;
 mod style;
+mod text;
 
 /// The longest diagram source drawn, so a huge one cannot hold a thread on
 /// its layout for long. One past it shows as its code.
@@ -57,8 +58,12 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
     }
+    let mut theme = theme(palette);
+    if let Some(fonts) = text::fonts(source) {
+        fonts.clone_into(&mut theme.font_family);
+    }
     let config = RenderConfig {
-        theme: theme(palette),
+        theme,
         ..RenderConfig::default()
     };
     // The renderer is another project's code: a diagram it cannot lay out
@@ -67,14 +72,16 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
         // An `%%{init}%%` directive would pick Mermaid's own colors over
         // the app's, so directives are left out.
         let source = remove_directives(source);
-        let diagram = parse(detect_type(&source).ok()?, &source).ok()?;
-        match &diagram {
+        let kind = detect_type(&source).ok()?;
+        let diagram = parse(kind, &source).ok()?;
+        let svg = match &diagram {
             Diagram::Flowchart(db) => flowchart::render(db, &config).map(style::flowchart),
             Diagram::Sequence(_) => render_with_config(&diagram, &config)
                 .ok()
                 .map(style::sequence),
             _ => render_with_config(&diagram, &config).ok(),
-        }
+        }?;
+        Some(style::font(svg, &config.theme.font_family))
     }))
     .ok()?
 }
@@ -253,6 +260,54 @@ graph TD
     fn a_sequence_diagram_draws() {
         let source = "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi";
         assert!(render(source, &palette(true)).is_some());
+    }
+
+    /// Every kind of diagram the renderer draws, in Korean. It reads none in
+    /// an architecture diagram but its comments.
+    const KOREAN: [&str; 22] = [
+        "flowchart LR\n  A[주문] -->|있음| B{확인}\n  subgraph S[묶음]\n    B\n  end",
+        "sequenceDiagram\n  autonumber\n  participant A as 손님\n  A->>B: 주문\n  Note over A: 메모",
+        "stateDiagram-v2\n  [*] --> A\n  A --> B : 결제",
+        "classDiagram\n  class Order {\n    +String 이름\n  }\n  Order --> Pay : 요청",
+        "erDiagram\n  CUSTOMER ||--o{ ORDER : \"주문\"",
+        "gitGraph\n  commit id: \"시작\" tag: \"출시\"",
+        "pie title 비율\n  \"러스트\" : 60\n  \"기타\" : 40",
+        "gantt\n  title 일정\n  dateFormat YYYY-MM-DD\n  section 설계\n  정리 :a1, 2026-01-01, 5d",
+        "journey\n  title 하루\n  section 출근\n    커피: 5: 나",
+        "mindmap\n  root((과제))\n    설계",
+        "timeline\n  title 연혁\n  2024 : 설립",
+        "quadrantChart\n  title 순위\n  x-axis 낮음 --> 높음\n  기능: [0.3, 0.6]",
+        "requirementDiagram\n  requirement r {\n    id: 1\n    text: 결제\n    risk: high\n    \
+         verifymethod: test\n  }",
+        "xychart-beta\n  title \"매출\"\n  x-axis [일월, 이월]\n  bar [10, 40]",
+        "kanban\n  todo[할 일]\n    a[문서]",
+        "block-beta\n  columns 1\n  a[\"주문\"]",
+        "C4Context\n  title 구성\n  Person(u, \"손님\", \"앱을 씁니다\")",
+        "architecture-beta\n  %% 저장소\n  service db(database)[Database]",
+        "sankey-beta\n전기,난방,10",
+        "treemap-beta\n\"매출\"\n  \"국내\": 40",
+        "radar-beta\n  title 능력\n  axis a[\"속도\"], b[\"안정\"], c[\"편의\"]\n  curve x[\"현재\"]{3,4,5}",
+        "packet-beta\n  title 묶음\n  0-15: \"포트\"",
+    ];
+
+    // State and C4 diagrams had text with no font of its own, which was in
+    // Times New Roman, in Latin too.
+    #[test]
+    fn every_kind_of_diagram_is_in_a_sans_serif_font_with_its_letters() {
+        for source in KOREAN {
+            let Some(svg) = render_on_background(source, &palette(false)) else {
+                panic!("{source:?} draws");
+            };
+            let Some(fonts) = text::fonts(source) else {
+                panic!("Korean has fonts of its own");
+            };
+            assert!(
+                svg.contains(&format!("\ntext {{ font-family: {fonts}; }}")),
+                "{source:?}"
+            );
+        }
+        let latin = render("stateDiagram-v2\n  [*] --> A", &palette(false)).unwrap_or_default();
+        assert!(latin.contains("\ntext { font-family: trebuchet ms, "));
     }
 
     #[test]

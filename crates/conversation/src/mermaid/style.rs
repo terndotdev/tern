@@ -28,6 +28,13 @@ fn arrowhead(id: &str, ref_x: f64) -> String {
     )
 }
 
+/// `svg` with all its text in `families`. The renderer names a font for some
+/// of the text only, and what it leaves out would be in a serif one. Its rules
+/// for a class of text, which have the same families, go before this one.
+pub(super) fn font(svg: String, families: &str) -> String {
+    with_css(svg, &format!("text {{ font-family: {families}; }}"))
+}
+
 /// `svg`, a flowchart, with rounded boxes, outlines of one width and sharp
 /// arrowheads.
 pub(super) fn flowchart(svg: String) -> String {
