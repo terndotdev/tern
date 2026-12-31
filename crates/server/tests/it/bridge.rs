@@ -2,29 +2,33 @@
 //! (`src/bin/tern-fake-bridge.rs`): requests both ways, notifications,
 //! cancellation, the handshake, a crash and the start after it, and shutdown.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server::bridge::{
-    Bridge, BridgeError, CallError, Command, Event, Handler, Options, RpcError, StartError,
+    Bridge, BridgeError, CallError, Client, Command, Event, Handler, Options, RpcError, StartError,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+
+use crate::common::PATIENCE;
 
 /// Answers the fake's requests to Rust.
 #[derive(Default)]
 struct Server {
-    /// Set when a `server.wait` request was dropped before it finished.
-    wait_aborted: Arc<AtomicBool>,
+    /// Told when a `server.wait` request has come.
+    waiting: Arc<Notify>,
+    /// Told when a `server.wait` request was dropped before it finished.
+    wait_aborted: Arc<Notify>,
 }
 
-struct SetOnDrop(Arc<AtomicBool>);
+struct TellOnDrop(Arc<Notify>);
 
-impl Drop for SetOnDrop {
+impl Drop for TellOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.notify_one();
     }
 }
 
@@ -34,12 +38,13 @@ impl Handler for Server {
         method: String,
         params: Value,
     ) -> BoxFuture<'static, Result<Value, RpcError>> {
-        let aborted = self.wait_aborted.clone();
+        let (waiting, aborted) = (self.waiting.clone(), self.wait_aborted.clone());
         Box::pin(async move {
             match method.as_str() {
                 "thread.hasPendingWake" => Ok(json!({ "pending": params["threadId"] == "t1" })),
                 "server.wait" => {
-                    let _guard = SetOnDrop(aborted);
+                    let _guard = TellOnDrop(aborted);
+                    waiting.notify_one();
                     std::future::pending::<()>().await;
                     Ok(Value::Null)
                 }
@@ -62,8 +67,8 @@ fn command(env: &[(&str, &str)]) -> Command {
 
 fn options(command: Command, server: Arc<Server>) -> Options {
     let mut options = Options::new(command, server, PROTOCOL_VERSION);
-    options.startup_timeout = Duration::from_secs(10);
-    options.shutdown_timeout = Duration::from_millis(500);
+    options.startup_timeout = PATIENCE;
+    options.shutdown_timeout = PATIENCE;
     options.restart_delay = Duration::from_millis(10);
     options
 }
@@ -75,10 +80,30 @@ fn start(env: &[(&str, &str)]) -> (Arc<Bridge>, mpsc::Receiver<Event>, Arc<Serve
 }
 
 async fn next(events: &mut mpsc::Receiver<Event>) -> Result<Event, &'static str> {
-    tokio::time::timeout(Duration::from_secs(10), events.recv())
+    tokio::time::timeout(PATIENCE, events.recv())
         .await
         .map_err(|_| "timed out waiting for a bridge event")?
         .ok_or("the bridge stopped reporting events")
+}
+
+/// Asks the fake for its list `method` until the list has `tag`, and returns it.
+async fn listed(client: &Client, method: &str, tag: &str) -> Result<Value, String> {
+    let listed = async {
+        loop {
+            let list = client.request(method, json!({})).await;
+            let list = list.map_err(|error| format!("{method}: {error:?}"))?;
+            if list
+                .as_array()
+                .is_some_and(|list| list.contains(&json!(tag)))
+            {
+                return Ok(list);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, listed)
+        .await
+        .map_err(|_| format!("{tag} is not among the {method}"))?
 }
 
 #[tokio::test]
@@ -139,21 +164,15 @@ async fn notifications_arrive_in_order_before_the_answer() -> Result<(), &'stati
 async fn a_dropped_request_is_cancelled_in_the_bridge() {
     let (bridge, _events, _) = start(&[]);
     let client = bridge.client().await.unwrap();
-    let slow = client.request("slow", json!({ "tag": "turn-1" }));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), slow)
-            .await
-            .is_err()
-    );
-    let mut cancelled = Value::Null;
-    for _ in 0..100 {
-        cancelled = client.request("cancelled", json!({})).await.unwrap();
-        if cancelled != json!([]) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // Dropped once the fake works on it.
+    tokio::select! {
+        answer = client.request("slow", json!({ "tag": "turn-1" })) => panic!("{answer:?}"),
+        started = listed(&client, "started", "turn-1") => { started.unwrap(); }
     }
-    assert_eq!(cancelled, json!(["turn-1"]));
+    assert_eq!(
+        listed(&client, "cancelled", "turn-1").await,
+        Ok(json!(["turn-1"]))
+    );
     // A request that finishes is not reported as cancelled.
     assert_eq!(
         client
@@ -186,20 +205,19 @@ async fn the_bridge_asks_rust_and_can_cancel_what_it_asked() {
         .unwrap();
     assert_eq!(unknown["error"]["code"], json!(RpcError::METHOD_NOT_FOUND));
 
-    bridge
-        .request(
-            "ask_cancel",
-            json!({ "method": "server.wait", "after_ms": 50 }),
-        )
+    let cancel = async {
+        tokio::time::timeout(PATIENCE, server.waiting.notified())
+            .await
+            .expect("the request came");
+        bridge.request("cancel_asked", json!({})).await
+    };
+    let ask = bridge.request("ask_cancel", json!({ "method": "server.wait" }));
+    let (asked, cancelled) = tokio::join!(ask, cancel);
+    asked.unwrap();
+    cancelled.unwrap();
+    tokio::time::timeout(PATIENCE, server.wait_aborted.notified())
         .await
-        .unwrap();
-    for _ in 0..100 {
-        if server.wait_aborted.load(Ordering::SeqCst) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(server.wait_aborted.load(Ordering::SeqCst));
+        .expect("the cancel dropped the request");
     bridge.shutdown().await;
 }
 
@@ -223,7 +241,7 @@ async fn a_crash_loses_its_sessions_and_the_next_use_starts_again() -> Result<()
         let first = first.clone();
         async move { first.request("slow", json!({ "tag": "lost" })).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    listed(&first, "started", "lost").await.unwrap();
     assert!(
         bridge
             .request("crash", json!({ "code": 3 }))
@@ -296,11 +314,14 @@ async fn a_bridge_that_does_not_initialize_in_time_is_stopped() -> Result<(), &'
 
 #[tokio::test]
 async fn shutdown_lets_the_bridge_exit_and_kills_one_that_does_not() -> Result<(), &'static str> {
-    for (env, clean) in [
-        (("FAKE_SHUTDOWN", ""), true),
-        (("FAKE_SHUTDOWN", "hang"), false),
+    // Only the one that hangs is killed, so only it gets a short time.
+    for (env, clean, shutdown_timeout) in [
+        (("FAKE_SHUTDOWN", ""), true, PATIENCE),
+        (("FAKE_SHUTDOWN", "hang"), false, Duration::from_millis(500)),
     ] {
-        let (bridge, mut events, _) = start(&[env]);
+        let mut options = options(command(&[env]), Arc::new(Server::default()));
+        options.shutdown_timeout = shutdown_timeout;
+        let (bridge, mut events) = Bridge::new(options);
         bridge.client().await.unwrap();
         bridge.shutdown().await;
         match next(&mut events).await? {

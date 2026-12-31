@@ -6,13 +6,14 @@
 //!   sent). `FAKE_INIT=hang` never answers it, `FAKE_INIT=fail` fails it.
 //! - `initialized` returns the params `initialize` came with.
 //! - `echo` returns its params; `fail` fails with them as `data`.
-//! - `slow {tag, ms}` answers `tag` after `ms` (default a minute);
-//!   `cancelled` lists the tags of slow requests cancelled before then.
+//! - `slow {tag, ms}` answers `tag` after `ms` (default ten minutes);
+//!   `started` lists the tags of the slow requests it began, and `cancelled`
+//!   those of the ones cancelled before they were answered.
 //! - `notify {method, count}` sends `count` notifications `{index}` before it
 //!   answers.
 //! - `ask {method, params}` sends that request to Rust and returns
-//!   `{ok}` or `{error}`. `ask_cancel {method, after_ms}` sends one and
-//!   drops it after `after_ms`.
+//!   `{ok}` or `{error}`. `ask_cancel {method}` sends one and drops it on
+//!   `cancel_asked`.
 //! - `notifications` lists the notifications Rust sent, as `{method, params}`.
 //! - `crash {code}` exits at once with `code`.
 //! - `shutdown` answers, then the process exits when its input closes, or
@@ -24,12 +25,14 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server::bridge::{CallError, Handler, Notification, Peer, RpcError};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 #[derive(Default)]
 struct Fake {
     peer: OnceLock<Peer>,
     init: Mutex<Value>,
+    cancel_asked: Notify,
+    started: Mutex<Vec<Value>>,
     cancelled: Arc<Mutex<Vec<Value>>>,
     received: Mutex<Vec<Value>>,
 }
@@ -128,11 +131,15 @@ impl Handler for Answers {
                         cancelled: fake.cancelled.clone(),
                         done: false,
                     };
-                    let ms = params["ms"].as_u64().unwrap_or(60_000);
+                    lock_state(&fake.started, "start history")?.push(unfinished.tag.clone());
+                    let ms = params["ms"].as_u64().unwrap_or(600_000);
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                     unfinished.done = true;
                     Ok(unfinished.tag.clone())
                 }
+                "started" => Ok(Value::Array(
+                    lock_state(&fake.started, "start history")?.clone(),
+                )),
                 "cancelled" => Ok(Value::Array(
                     lock_state(&fake.cancelled, "cancellation history")?.clone(),
                 )),
@@ -160,9 +167,14 @@ impl Handler for Answers {
                 }
                 "ask_cancel" => {
                     let method = params["method"].as_str().unwrap_or_default();
-                    let after = Duration::from_millis(params["after_ms"].as_u64().unwrap_or(50));
-                    let _ = tokio::time::timeout(after, fake.peer()?.request(method, Value::Null))
-                        .await;
+                    tokio::select! {
+                        _ = fake.peer()?.request(method, Value::Null) => {}
+                        () = fake.cancel_asked.notified() => {}
+                    }
+                    Ok(Value::Null)
+                }
+                "cancel_asked" => {
+                    fake.cancel_asked.notify_one();
                     Ok(Value::Null)
                 }
                 "crash" => {
