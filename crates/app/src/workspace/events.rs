@@ -63,8 +63,8 @@ impl Workspace {
         match left {
             Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
             Left::Shell { of_projects } => {
-                let opens = std::mem::take(&mut effects);
-                self.shell_came(&from, of_projects, changed, moved, opens, cx);
+                let effects = std::mem::take(&mut effects);
+                self.shell_came(&from, of_projects, changed, moved, effects, cx);
             }
             Left::Config => self.config_came(&from, cx),
             Left::Providers => self.providers_came(&from, cx),
@@ -429,7 +429,7 @@ impl Workspace {
 
     /// What follows once the state has a change of a server's rows. `changed` says
     /// whether one is another now, `moved` which projects have another folder, and
-    /// `opens` is what the state decided to open or leave by them. That has its place
+    /// `effects` what the state decided by them. What it opens or leaves has its place
     /// among the rest: what comes before still goes by where the window was, such as
     /// whether an alert shows.
     fn shell_came(
@@ -438,7 +438,7 @@ impl Workspace {
         of_projects: bool,
         changed: bool,
         moved: Vec<ProjectMoved>,
-        opens: Vec<Effect>,
+        effects: Vec<Effect>,
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
@@ -460,7 +460,12 @@ impl Workspace {
         self.sidebar_epoch += 1;
         // The threads that are listed have told by now.
         self.tell_of_steps(from, cx);
-        self.claude_runs_changed(from, cx);
+        // A server off screen has some of these too, as it stops at the same limit.
+        let of_accounts = |effect: &Effect| matches!(effect, Effect::Accounts(_));
+        let (accounts, opens): (Vec<_>, Vec<_>) = effects.into_iter().partition(of_accounts);
+        for effect in accounts {
+            self.carry_out(effect, cx);
+        }
         if let Some(present) = &present {
             self.drop_players_of_gone_threads(from, present);
         }
@@ -514,7 +519,6 @@ impl Workspace {
         self.tell_of_workflows(from, cx);
         self.tell_of_workers(from, cx);
         self.sync_model_options(from);
-        self.limits_arrived(from, cx);
         self.sidebar_epoch += 1;
         if self.servers().is_active(from) {
             self.apply_config(cx);
@@ -530,7 +534,6 @@ impl Workspace {
             // Its config says them again.
             return;
         }
-        self.limits_arrived(from, cx);
         self.sidebar_epoch += 1;
         if self.servers().is_active(from) {
             self.apply_providers(cx);

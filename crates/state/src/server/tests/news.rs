@@ -51,11 +51,6 @@ impl Window {
         self.done(Input::Shell { server, item, time })
     }
 
-    /// The computer's time, which goes along with the window's.
-    fn time(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH + (self.now - self.began)
-    }
-
     fn wakes_in(&self) -> Duration {
         self.state.wakes().earliest() - self.now
     }

@@ -19,14 +19,15 @@ use tern_protocol::usage_limits::{CheckClaudeAccountInput, CheckedClaudeAccount}
 use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
-use tern_providers::claude_accounts::{Accounts, Home};
+use tern_providers::claude_accounts::{self as logic, Accounts, Home};
 use tern_providers::claude_add::{self as add, Phase};
 
 use super::{
-    AccountError, Choice, Why, add_claude_account, check_claude_accounts, claude_run,
-    finish_adding_claude, logic, profiles, store, switch_claude_account,
+    AccountChange, AccountError, Choice, add_claude_account, check_claude_accounts,
+    finish_adding_claude, input, profiles, store, switch_claude_account,
 };
 use crate::prefs;
+use crate::state::Looked;
 use crate::workspace::{Links, Workspace};
 
 mod window;
@@ -270,13 +271,11 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
                 ],
                 cx,
             );
-            this.claude_runs_changed(&local, cx);
             // A shell can arrive before its provider config.
             this.set_config(&local, config(), cx);
             let stopped = vec![thread("remote", CLAUDE, "failed", limit)];
             let remote_requests = add_server(this, &remote, stopped, cx);
             this.set_config(&remote, config(), cx);
-            this.claude_runs_changed(&remote, cx);
             (local_requests, remote_requests)
         })
     });
@@ -298,7 +297,6 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             let this = workspace.read(cx);
             assert_eq!(this.state.shown_accounts().error, Some(error));
-            assert!(!this.claude.switching.sign_in_is_stale(jiff::Timestamp::MIN));
         });
         assert!(homes_saved(&local_requests()).is_empty());
     }
@@ -306,10 +304,9 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         switch_claude_account("after".into(), cx);
         workspace.update(cx, |this, cx| {
-            assert!(this.state.accounts_busy());
+            assert!(this.state.shown_accounts().busy);
             let stopped = thread("during-switch", CLAUDE, "failed", limit);
             this.change_shell_of(&local, |shell| shell.threads[2] = stopped, cx);
-            this.claude_runs_changed(&local, cx);
         });
     });
     cx.run_until_parked();
@@ -334,7 +331,13 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(this.state.claude_signed_in(), Some("after"));
             assert!(this.state.shown_accounts().error.is_none());
             // A look that began before the switch.
-            this.claude_signed_in(Some("before".into()), None, jiff::Timestamp::MIN, cx);
+            let looked = AccountChange::Looked(Looked {
+                checked_at: jiff::Timestamp::MIN,
+                signed_in: Some("before".into()),
+                default: None,
+                changed: false,
+            });
+            this.take(input(looked), cx);
             assert_eq!(this.state.claude_signed_in(), Some("after"));
             let change = |shell: &mut Shell| {
                 let rows = &mut shell.threads;
@@ -344,8 +347,6 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
                 rows.push(thread("new-after-switch", CLAUDE, "failed", limit));
             };
             this.change_shell_of(&local, change, cx);
-            this.claude_runs_changed(&local, cx);
-            this.claude_runs_changed(&local, cx);
         });
     });
     // The default home is never written.
@@ -388,33 +389,6 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(this.state.claude_signed_in(), Some("after"));
         assert!(this.state.shown_accounts().error.is_none());
     });
-
-    // A turn that began before the switch and stops on its limit long after
-    // it stopped on the account left: it carries on with the one in use, and
-    // until it ends that account stays.
-    cx.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            let long = thread("long", CLAUDE, "running", None);
-            let run = claude_run(&local, long.id.clone(), RunId("run-long".into()));
-            this.change_shell_of(&local, |shell| shell.threads.push(long), cx);
-            this.claude.switching.switched(
-                Why::AfterAdding,
-                Some("other"),
-                [run].into(),
-                jiff::Timestamp::now(),
-            );
-            assert!(this.claude_run_left_on("other"));
-            let stopped = thread("long", CLAUDE, "failed", limit);
-            let change = |shell: &mut Shell| *shell.threads.last_mut().unwrap() = stopped;
-            this.change_shell_of(&local, change, cx);
-            this.claude_runs_changed(&local, cx);
-            assert!(!this.claude_run_left_on("other"));
-        });
-    });
-    assert!(matches!(
-        dispatched(&local_requests())[..],
-        [Command::MessageDispatch { thread_id, .. }] if thread_id.0 == "long"
-    ));
 
     // Removing: never the account in use or the default one, and a folder
     // only once Claude Code has signed it out.
@@ -665,7 +639,6 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
                 .unwrap(),
             );
             this.set_config(&local, config, cx);
-            this.claude_limits_arrived(&local, cx);
         });
     });
     cx.run_until_parked();

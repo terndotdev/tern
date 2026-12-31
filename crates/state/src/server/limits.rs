@@ -10,16 +10,13 @@ use tern_providers::usage_access::{Ask, Subject};
 use tern_providers::usage_comparison::Reports;
 use tern_providers::usage_limits::{self, LimitsRefresh};
 
-use super::super::{Effect, Out, Request, ServerId, State};
+use super::super::{Out, Request, ServerId, State};
 use super::Server;
 
 /// What becomes of them.
 pub enum LimitsChange {
     /// The user has the server on screen read them again.
     Refresh,
-    /// The server sent its providers, which carry them. The time is the computer's, by
-    /// which a window has reset or not.
-    Came { server: ServerId, time: Timestamp },
     /// The server ended a read.
     Refreshed {
         server: ServerId,
@@ -223,13 +220,6 @@ impl State {
                     out.requests.push(refresh(server.id()));
                 }
             }
-            LimitsChange::Came { server: id, time } => {
-                if let Some(server) = self.server_mut(id)
-                    && server.limits_came(now, time)
-                {
-                    out.requests.push(refresh(id));
-                }
-            }
             LimitsChange::Refreshed { server: id, result } => {
                 let Some((key, server)) = self.keyed_mut(id) else {
                     return out;
@@ -286,17 +276,43 @@ impl State {
         }
     }
 
-    /// Reads the limits that are due by `now` as the window wakes.
-    pub(in super::super) fn wake_limits(&mut self, id: ServerId, now: Instant, out: &mut Out) {
+    /// Takes in the limits that the providers of a server came with. The Claude accounts
+    /// note theirs first, as a window that reset shows empty from then on.
+    pub(in super::super) fn limits_came(
+        &mut self,
+        id: ServerId,
+        now: Instant,
+        time: Timestamp,
+        out: &mut Out,
+    ) {
+        self.claude_limits_came(id, now, time, out);
+        if let Some(server) = self.server_mut(id)
+            && server.config().is_some()
+            && server.limits_came(now, time)
+        {
+            out.requests.push(refresh(id));
+        }
+    }
+
+    /// Reads the limits that are due by `now` as the window wakes, and shows those of a
+    /// window that reset as such.
+    pub(in super::super) fn wake_limits(
+        &mut self,
+        id: ServerId,
+        now: Instant,
+        time: Timestamp,
+        out: &mut Out,
+    ) {
         let Some(server) = self.server_mut(id) else {
             return;
         };
         // The reset first, so that one read does for both.
-        if server.window_reset(now) {
-            out.effects.push(Effect::LimitsReset(id));
-        }
+        let has_reset = server.window_reset(now);
         if server.read_due(now) {
             out.requests.push(refresh(id));
+        }
+        if has_reset {
+            self.limits_came(id, now, time, out);
         }
     }
 

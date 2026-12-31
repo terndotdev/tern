@@ -199,8 +199,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 /// What of a server has not moved to [`state::Server`] yet. It lasts as long as
 /// the server's [`Run`].
 struct Server {
-    /// The server's Claude runs a usage limit stopped.
-    limited_runs: tern_providers::claude_accounts::LimitedRuns,
     /// The server's devices and which thread has which open.
     device_state: DeviceServiceState,
     /// Whether the server sent its devices yet.
@@ -218,7 +216,6 @@ impl Server {
     /// What a server holds that sent nothing yet.
     fn new() -> Self {
         Self {
-            limited_runs: Default::default(),
             device_state: DeviceServiceState::default(),
             device_state_loaded: false,
             scheduled: ScheduledState::Loading,
@@ -380,8 +377,6 @@ pub struct Workspace {
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
     _google_sign_in: Task<()>,
-    /// The Claude accounts tern keeps.
-    claude: accounts::ClaudeAccounts,
     /// Claude Code being installed from its card.
     claude_install: Option<claude_install::Installing>,
     /// Messages to Claude Code waiting for its server's Claude Agent SDK.
@@ -469,6 +464,8 @@ impl Workspace {
         let language_changes = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
             let options = prefs::get(cx).model_options;
             this.take(Input::ModelOptions(options), cx);
+            let set = state::AccountChange::Set(accounts::prefs_now(cx));
+            this.take(accounts::input(set), cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -585,6 +582,7 @@ impl Workspace {
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             model_options: prefs::get(cx).model_options,
             claude_homes: accounts::homes_here(),
+            accounts: accounts::prefs_now(cx),
         };
         let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
@@ -689,7 +687,6 @@ impl Workspace {
             visit_query: None,
             _claude_sign_in: limits::watch_claude_sign_in(cx),
             _google_sign_in: limits::watch_google_sign_in(cx),
-            claude: Default::default(),
             claude_install: None,
             claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),

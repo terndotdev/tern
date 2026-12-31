@@ -12,7 +12,7 @@ use tern_providers_view::limits::{self as view, Section};
 use tern_usage::limits::ResetStatus;
 
 use super::*;
-use crate::state::{AccessId, AccountChange, LimitsChange, LimitsRequest};
+use crate::state::{AccessId, AccountChange, LimitsChange, LimitsRequest, Looked};
 
 #[cfg(test)]
 mod tests;
@@ -148,23 +148,6 @@ impl Workspace {
             return false;
         };
         usage_limits::checked_lately(&config.providers, Timestamp::now())
-    }
-
-    /// Has the state look at the limits that the server at `from` sent, once the Claude
-    /// accounts have what it says of theirs: it shows the windows that reset as empty.
-    pub(super) fn limits_arrived(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        self.claude_limits_arrived(from, cx);
-        if let Some(server) = self.servers().get(from).map(state::Server::id) {
-            let time = Timestamp::now();
-            self.take(Input::Limits(LimitsChange::Came { server, time }), cx);
-        }
-    }
-
-    /// Does what is left of the old code as a window of `server`'s limits resets.
-    pub(super) fn limits_reset(&mut self, server: ServerId, cx: &mut Context<Self>) {
-        if let Some(from) = self.state.key_of(server).cloned() {
-            self.limits_arrived(&from, cx);
-        }
     }
 
     pub(super) fn ask_limits(
@@ -305,13 +288,14 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
                 .await;
             watch = back;
             default = read;
-            let signed_in = watch.signed_in().map(str::to_owned);
-            let default_account = default.1.clone();
+            let looked = AccountChange::Looked(Looked {
+                checked_at,
+                signed_in: watch.signed_in().map(str::to_owned),
+                default: default.1.clone(),
+                changed,
+            });
             let alive = this.update(cx, |this, cx| {
-                this.claude_signed_in(signed_in, default_account, checked_at, cx);
-                if changed {
-                    this.take_quietly(accounts::input(AccountChange::SignInChanged), cx);
-                }
+                this.take_again(accounts::input(looked), cx);
             });
             if alive.is_err() {
                 break;

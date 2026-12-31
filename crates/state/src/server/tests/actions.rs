@@ -75,7 +75,6 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Moved
         | Effect::VisitDue
         | Effect::DrawerClosed
-        | Effect::LimitsReset(_)
         | Effect::Accounts(_)
         | Effect::Refocus(_)
         | Effect::Git(_) => panic!("nothing else goes on"),

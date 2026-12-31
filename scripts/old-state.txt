@@ -65,7 +65,6 @@ Workspace.file_picker
 Workspace.visit_query
 Workspace._claude_sign_in
 Workspace._google_sign_in
-Workspace.claude
 Workspace.claude_install
 Workspace.claude_sdk_waits
 Workspace.claude_sdk_asking
@@ -77,7 +76,6 @@ Workspace._side_chat_wait
 Workspace.side_chat_asked
 Workspace._unseen_changes
 
-Server.limited_runs
 Server.device_state
 Server.device_state_loaded
 Server.scheduled

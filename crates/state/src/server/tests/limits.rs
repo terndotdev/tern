@@ -9,8 +9,7 @@ use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
-/// When a window of [`config`] resets, and the hour before.
-const RESET: &str = "2026-12-01T13:00:00Z";
+/// When a window of [`config`] resets, counted from [`BEGAN`].
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// What the window is to do about the limits.
@@ -18,15 +17,13 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 enum Does {
     Read(ServerId),
     Allow(ServerId, AccessId),
-    /// To take in, with the Claude accounts, that a window reset.
-    Reset(ServerId),
 }
-use Does::{Allow, Read, Reset};
+use Does::{Allow, Read};
 
 impl Window {
     fn does(&mut self, input: Input) -> Vec<Does> {
-        let out = self.take(input);
-        let requests = out.requests.into_iter().filter_map(|request| {
+        let requests = self.take(input).requests.into_iter();
+        let does = requests.filter_map(|request| {
             let Request::Limits { server, request } = request else {
                 return None;
             };
@@ -38,24 +35,17 @@ impl Window {
                 }
             })
         });
-        let resets = out.effects.into_iter().filter_map(|effect| {
-            let Effect::LimitsReset(server) = effect else {
-                return None;
-            };
-            Some(Reset(server))
-        });
-        requests.chain(resets).collect()
+        does.collect()
     }
 
-    /// The computer's time now, which is an hour before [`RESET`] as the window opens.
-    fn computer_time(&self) -> Timestamp {
-        let began: Timestamp = RESET.parse().unwrap();
-        began - HOUR + (self.now - self.began)
-    }
-
+    /// Has the server send its providers again, with the limits it read at first.
     fn limits_come(&mut self, server: ServerId) -> Vec<Does> {
-        let time = self.computer_time();
-        self.does(Input::Limits(LimitsChange::Came { server, time }))
+        let config: ServerConfig = serde_json::from_value(config()).unwrap();
+        self.does(Input::Providers {
+            server,
+            providers: config.providers,
+            time: self.time(),
+        })
     }
 
     fn end_read(&mut self, server: ServerId, result: Result<(), String>) -> Vec<Does> {
@@ -74,7 +64,7 @@ impl Window {
                 return done;
             }
             self.now = self.now.max(due);
-            let does = self.does(Input::Woke(self.computer_time()));
+            let does = self.does(Input::Woke(self.time()));
             let at = self.now - self.began;
             done.extend(does.into_iter().map(|does| (at, does)));
             assert!(self.state.wakes().earliest() > self.now, "it wakes once");
@@ -103,10 +93,9 @@ fn failure(window: &Window) -> Option<&str> {
 #[test]
 fn each_server_reads_every_five_minutes_from_the_end_of_the_last_read() {
     let mut window = Window::new();
-    let [home, away] = [HOME, AWAY].map(|origin| window.connected(origin));
-    assert_eq!(window.limits_come(home), []);
+    let home = window.connected(HOME);
     window.now += MINUTE;
-    assert_eq!(window.limits_come(away), []);
+    let away = window.connected(AWAY);
     // Providers that come meanwhile put it off for neither.
     window.now += MINUTE;
     assert_eq!(window.limits_come(home), []);
@@ -125,15 +114,13 @@ fn each_server_reads_every_five_minutes_from_the_end_of_the_last_read() {
 fn a_connection_that_drops_takes_the_next_read_along_but_not_the_reset() {
     let mut window = Window::new();
     let home = window.connected(HOME);
-    window.limits_come(home);
     window.link(home, Link::Disconnected("gone".into()));
-    let reset = HOUR + AFTER_RESET;
-    assert_eq!(window.wait(HOUR + MINUTE), [(reset, Reset(home))]);
-    assert_eq!(window.limits_come(home), []);
+    assert_eq!(window.wait(HOUR), []);
+    assert_eq!(window.used(HOME), 90.0);
+    assert_eq!(window.wait(AFTER_RESET), []);
     assert_eq!(window.used(HOME), 0.0);
     // The read is owed until the server can be asked, and then goes at once.
     window.link(home, Link::Connected);
-    window.config(home, config());
     assert_eq!(window.limits_come(home), [Read(home)]);
     assert_eq!(window.limits_come(home), []);
 }
@@ -142,7 +129,6 @@ fn a_connection_that_drops_takes_the_next_read_along_but_not_the_reset() {
 fn a_reset_is_read_a_moment_after_it_though_the_providers_come_again_until_then() {
     let mut window = Window::new();
     let home = window.connected(HOME);
-    window.limits_come(home);
     let times = window.wait(HOUR - SECOND);
     assert_eq!(times, [(AUTO_REFRESH_INTERVAL, Read(home))]);
     window.end_read(home, Ok(()));
@@ -153,8 +139,7 @@ fn a_reset_is_read_a_moment_after_it_though_the_providers_come_again_until_then(
     assert_eq!(window.limits_come(home), []);
     assert_eq!(window.used(HOME), 0.0);
     let reset = HOUR + AFTER_RESET;
-    assert_eq!(window.wait(AFTER_RESET), [(reset, Reset(home))]);
-    assert_eq!(window.limits_come(home), [Read(home)]);
+    assert_eq!(window.wait(AFTER_RESET), [(reset, Read(home))]);
     assert_eq!(window.wait(HOUR), [], "it reset once, and the read is out");
 }
 
@@ -162,11 +147,10 @@ fn a_reset_is_read_a_moment_after_it_though_the_providers_come_again_until_then(
 fn one_read_does_for_a_reset_and_for_what_was_due_while_the_computer_slept() {
     let mut window = Window::new();
     let home = window.connected(HOME);
-    window.limits_come(home);
     window.now += HOUR * 2;
-    let time = window.computer_time();
+    let time = window.time();
     let woke = window.does(Input::Woke(time));
-    assert_eq!(woke, [Read(home), Reset(home)]);
+    assert_eq!(woke, [Read(home)]);
     assert_eq!(window.limits_come(home), []);
     assert_eq!(window.end_read(home, Ok(())), []);
 }
@@ -175,9 +159,9 @@ fn one_read_does_for_a_reset_and_for_what_was_due_while_the_computer_slept() {
 fn a_reset_during_a_read_is_read_after_it() {
     let mut window = Window::new();
     let home = window.connected(HOME);
-    window.limits_come(home);
-    let last = window.wait(HOUR + MINUTE).pop();
-    assert_eq!(last, Some((HOUR + AFTER_RESET, Reset(home))));
+    let due = [(AUTO_REFRESH_INTERVAL, Read(home))];
+    assert_eq!(window.wait(HOUR + MINUTE), due);
+    assert_eq!(window.used(HOME), 0.0);
     assert_eq!(window.limits_come(home), []);
     // The one that is out may have been answered before the reset.
     assert_eq!(window.end_read(home, Ok(())), [Read(home)]);
@@ -277,7 +261,11 @@ fn a_question_about_access_is_answered_once_and_not_after_a_later_one() {
     let providers = |needs| {
         let config: ServerConfig = serde_json::from_value(needing(needs, "one")).unwrap();
         let providers = config.providers;
-        Input::Providers { server, providers }
+        Input::Providers {
+            server,
+            providers,
+            time: BEGAN.parse().unwrap(),
+        }
     };
     let link = |link| Input::Linked { server, link };
     for (input, counts) in [

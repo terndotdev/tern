@@ -4,10 +4,12 @@ use std::time::Instant;
 use tern_connections::form::{Form, Step};
 use tern_core::panel::owners::Owner;
 use tern_l10n::Locale;
+#[cfg(test)]
+use tern_providers::claude_auto_switch::Rules;
 use tern_providers::claude_homes::Homes;
 use tern_providers::model_options::RememberedOptions;
 
-use super::accounts::ClaudeAccounts;
+use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::clock::{Clock, Counts};
 use super::notice::Notice;
 use super::watches::PanelAround;
@@ -25,6 +27,7 @@ pub struct Launch {
     /// Where Claude's homes are on this computer, without the one that the user set for
     /// the default account.
     pub claude_homes: Homes,
+    pub accounts: AccountPrefs,
 }
 
 #[cfg(test)]
@@ -43,6 +46,13 @@ impl Launch {
                 profiles: Some("/nowhere/tern/claude-profiles".into()),
                 default_home: None,
                 config_dir: None,
+            },
+            accounts: AccountPrefs {
+                rules: Rules {
+                    on: false,
+                    return_to_higher: false,
+                },
+                own_server: "ws://127.0.0.1:3773".to_owned(),
             },
         }
     }
@@ -104,6 +114,7 @@ impl ForWindow {
             thread_panel_open,
             model_options,
             claude_homes,
+            accounts,
         } = launch;
         Self {
             locale,
@@ -117,7 +128,7 @@ impl ForWindow {
             opening_files: HashMap::new(),
             open_picker: None,
             notice: None,
-            claude: ClaudeAccounts::new(claude_homes),
+            claude: ClaudeAccounts::new(claude_homes, accounts),
         }
     }
 

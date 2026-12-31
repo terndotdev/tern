@@ -217,7 +217,7 @@ impl State {
     }
 
     /// Sees to the folders that are due by `now`, as the window wakes.
-    pub(in super::super) fn wake_accounts(&mut self, now: Instant, out: &mut Out) {
+    pub(super) fn wake_adding(&mut self, now: Instant, out: &mut Out) {
         let later = &mut self.window.claude_mut().later;
         let due: Vec<Later> = later.extract_if(.., |later| later.at <= now).collect();
         for Later { folder, ended, .. } in due {
