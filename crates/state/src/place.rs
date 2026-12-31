@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use tern_core::Unique;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
@@ -13,6 +14,18 @@ pub(super) enum Place {
     Nothing,
     Thread(OnThread),
     Draft(Draft),
+}
+
+/// One stay of the window at a place. It gets another each time it goes somewhere,
+/// also back to the same thread, so what a view asks of the place it was drawn for
+/// reaches no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceId(Unique);
+
+impl PlaceId {
+    pub(super) fn fresh() -> Self {
+        Self(Unique::fresh())
+    }
 }
 
 /// Which place that is, to tell later whether the window is there.

@@ -1,18 +1,22 @@
+use std::time::Instant;
+
 use tern_connections::servers::ServerProject;
+use tern_core::Shell;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
-use tern_sidebar::awaited::{Awaited, Leaving, Origin};
+use tern_sidebar::awaited::Origin;
 
+use super::Failure;
+use super::actions::Actions;
 use super::openings::Openings;
-use super::place::Place;
-use super::{Effect, Failure, Out};
+use super::place::{OnThread, Place, PlaceId};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
     place: Place,
+    stay: PlaceId,
     openings: Openings,
-    /// The actions on its threads that it has not answered yet.
-    awaited: Awaited,
+    actions: Actions,
     /// What failed last. It is here also when it is no server's, as when a file
     /// was not saved: going to another server puts either away.
     failure: Option<Failure>,
@@ -24,8 +28,9 @@ impl OnScreen {
     pub(super) fn new() -> Self {
         Self {
             place: Place::Nothing,
+            stay: PlaceId::fresh(),
             openings: Openings::none(),
-            awaited: Awaited::none(),
+            actions: Actions::none(),
             failure: None,
             checks_providers: false,
         }
@@ -47,40 +52,36 @@ impl OnScreen {
         &mut self.openings
     }
 
+    pub(super) fn stay(&self) -> PlaceId {
+        self.stay
+    }
+
     /// Goes to `place`, where the user stays: what would have opened after the
     /// thread they left does not.
     pub(super) fn go(&mut self, place: Place) {
-        self.stay();
+        self.actions.stay();
         self.place = place;
+        self.stay = PlaceId::fresh();
     }
 
-    pub(super) fn send(&mut self, command: Command, origin: Origin) {
-        self.awaited.send(command, origin);
+    pub(super) fn actions(&self) -> &Actions {
+        &self.actions
     }
 
-    pub(super) fn leave(&mut self, leaving: Leaving) {
-        self.awaited.leave(leaving);
+    pub(super) fn actions_mut(&mut self) -> &mut Actions {
+        &mut self.actions
     }
 
-    pub(super) fn stay(&mut self) {
-        self.awaited.stay();
-    }
-
-    /// Ends the wait for `command`, and says what comes of its answer, which
-    /// only what waited still knows.
-    pub(super) fn answer(&mut self, command: &CommandId, taken: bool) -> Out {
-        let mut out = Out::nothing();
-        if taken {
-            let deleted = self.awaited.deleted_by(command).cloned();
-            out.effects.extend(deleted.map(Effect::ThreadDeleted));
-            let leaving = self.awaited.leaving_with(command).cloned();
-            let open = leaving.map(|leaving| Effect::OpenAfter(Box::new(leaving)));
-            out.effects.extend(open);
-        } else {
-            out.refused = self.awaited.origin_of(command);
-        }
-        self.awaited.answer(command, taken);
-        out
+    /// Notes `command` as [`Actions::send`] does.
+    pub(super) fn send(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        shell: &Shell,
+        now: Instant,
+    ) -> (CommandId, Option<Command>) {
+        let selected = self.place.thread().map(OnThread::id);
+        self.actions.send(command, origin, shell, selected, now)
     }
 
     pub(super) fn fail(&mut self, failure: Option<Failure>) {
@@ -103,9 +104,5 @@ impl OnScreen {
 
     pub(super) fn checks_providers(&self) -> bool {
         self.checks_providers
-    }
-
-    pub(super) fn awaited(&self) -> &Awaited {
-        &self.awaited
     }
 }

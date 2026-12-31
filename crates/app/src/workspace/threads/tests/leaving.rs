@@ -3,13 +3,14 @@
 //! before the answer (#1784).
 
 use gpui_kit::{Entity, VisualTestContext, Window};
+use jiff::Timestamp;
 use tern_conversation_view::side_chat::Host as _;
 use tern_core::command::delete_thread;
 use tern_core::panel::PanelTab;
 use tern_protocol::shell::SettledOverride;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
-use tern_sidebar::undo::Action;
+use tern_sidebar::undo::{Action, NOTICE_FOR};
 use tern_sidebar_view::footer::{Host as _, Page};
 use tern_sidebar_view::menus::PickedAction;
 
@@ -77,7 +78,8 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     /// went.
     fn settle(&mut self, threads: &[&str]) -> Vec<Command> {
         let threads = threads.iter().map(|thread| id(thread)).collect();
-        self.update(|this, _, cx| this.settle_all(threads, Origin::Sidebar, cx));
+        let origin = Origin::Sidebar;
+        self.update(|this, _, cx| this.take(Input::Settle { threads, origin }, cx));
         self.sent()
     }
 
@@ -135,7 +137,7 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     }
 
     fn notice(&mut self) -> Option<(Action, usize)> {
-        self.update(|this, _, _| this.undos.notice())
+        self.update(|this, _, _| this.state.undo_notice())
     }
 }
 
@@ -154,7 +156,7 @@ fn settled_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.notice(), Some((Action::Settled, 1)));
     assert_eq!(desk.open().as_deref(), Some("a"));
     // The shortcut again meanwhile settles it once all the same.
-    desk.update(|this, _, cx| this.toggle_settle(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::ToggleSettle, cx));
     assert!(desk.sent().is_empty());
     desk.take(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("b"));
@@ -222,7 +224,7 @@ fn several_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.says(), (false, true));
     // The notice counts those that were settled, and undoes them alone.
     assert_eq!(desk.notice(), Some((Action::Settled, 2)));
-    desk.update(|this, _, cx| this.undo_thread_action(cx));
+    desk.update(|this, _, cx| this.take(Input::Undo(Timestamp::now()), cx));
     let undone: Vec<_> = desk
         .sent()
         .iter()
@@ -331,7 +333,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
 /// Presses the shortcut that settles the thread on screen, and gives the
 /// command that went.
 fn press_settle<F: FnMut() -> Vec<Command>>(desk: &mut Desk<'_, F>) -> Command {
-    desk.update(|this, _, cx| this.toggle_settle(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::ToggleSettle, cx));
     let [settle] = desk.sent().try_into().expect("it goes once");
     settle
 }
@@ -352,7 +354,7 @@ fn at_conversation_in_scratch(cx: &mut TestAppContext) {
     desk.update(|this, _, cx| this.select(Some(id("b")), cx));
     assert_eq!(desk.says(), (false, false));
 
-    desk.update(|this, _, cx| this.toggle_pin(cx));
+    desk.update(|this, _, cx| this.ask_of_shown(Ask::TogglePin, cx));
     let [pin] = desk.sent().try_into().expect("the pin goes");
     desk.refuse(&pin);
     assert_eq!(desk.says(), (true, false));
@@ -363,6 +365,28 @@ fn at_conversation_in_scratch(cx: &mut TestAppContext) {
     desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
     desk.refuse(&settle);
     assert_eq!(desk.says(), (false, true));
+}
+
+// Two shortcuts can come before the window is drawn between them, or a click may
+// have been on its way: the user has not seen the thread that took the place.
+#[test]
+fn what_was_pressed_for_a_thread_that_gave_way_is_not_done_to_the_next() {
+    run("leaving::given_way_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn given_way_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.update(|this, _, cx| {
+        this.select(Some(id("b")), cx);
+        this.ask_of_shown(Ask::ToggleSettle, cx);
+        this.ask_of_shown(Ask::TogglePin, cx);
+    });
+    assert!(desk.sent().is_empty());
+    // It is drawn now.
+    let settle = press_settle(&mut desk);
+    assert!(matches!(settle, Command::ThreadSettle { thread_id, .. } if thread_id == id("b")));
 }
 
 // Nobody could read the footer then.
@@ -411,7 +435,7 @@ fn undoing_a_settle_before_its_answer_keeps_the_thread_on_screen() {
 fn undone_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     let settles = desk.settle(&["a"]);
-    desk.update(|this, _, cx| this.undo_thread_action(cx));
+    desk.update(|this, _, cx| this.take(Input::Undo(Timestamp::now()), cx));
     desk.take(&settles[0]);
     assert_eq!(desk.open().as_deref(), Some("a"));
 }
@@ -464,7 +488,7 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
             let open = (refused || stays).then_some("a");
             assert_eq!(desk.open().as_deref(), open, "{command:?}");
         }
-        desk.update(|this, _, _| this.undos.clear());
+        desk.cx.executor().advance_clock(NOTICE_FOR);
     }
 
     // The menu of picked threads archives through the same way.

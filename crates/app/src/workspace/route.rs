@@ -63,12 +63,7 @@ pub(super) fn route(
 fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, Left) {
     let whole = |event| Left::Backend(Box::new(event));
     // The state keeps what waits for an answer for the server on screen alone.
-    let answered = |command: &CommandId, taken| {
-        on_screen.then(|| Input::CommandAnswered {
-            command: command.clone(),
-            taken,
-        })
-    };
+    let answered = |command, taken| on_screen.then_some(Input::CommandAnswered { command, taken });
     match event {
         // The state has these to itself, as they are too large to have twice.
         Event::Shell(item) => {
@@ -120,10 +115,12 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = on_screen.then_some(Input::Launched(thread));
             (input, Left::Nothing)
         }
-        Event::CommandTaken(ref command, _) => (answered(command, true), whole(event)),
+        Event::CommandTaken(command, sequence) => {
+            (answered(command, Some(sequence)), Left::Nothing)
+        }
         Event::CommandFailed(ref refused, _) => {
-            let command = refused.command.as_ref();
-            let input = command.and_then(|command| answered(command, false));
+            let command = refused.command.clone();
+            let input = command.and_then(|command| answered(command, None));
             (input, whole(event))
         }
         // Straight to the conversation.

@@ -168,6 +168,11 @@ impl Workspace {
             Effect::OpenDraft { project, carries } => self.open_draft(project, carries, cx),
             Effect::LeaveGone => self.select(None, cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
+            Effect::TitleAsked => self.notice = None,
+            Effect::TitleKept => self.notice = Some(sidebar_text(cx).title_kept.into()),
+            Effect::TitleFailed(reason) => {
+                self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
+            }
             Effect::Moved => self.follow_selection(cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),

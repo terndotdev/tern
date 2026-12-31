@@ -24,7 +24,7 @@ use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
-use tern_core::{Endpoint, Shell, command, is_settled};
+use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::present::DismissToasts;
@@ -33,7 +33,7 @@ use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
-use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
+use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::project::{ProjectMutation, SearchEntriesResult};
 use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
@@ -49,8 +49,6 @@ use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
-use tern_sidebar::title::{self, Outcome};
-use tern_sidebar::undo::Undos;
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
@@ -58,7 +56,7 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Failure, Input, Link, ProjectMoved, ServerId, State};
+use crate::state::{self, Ask, Failure, Input, Link, PlaceId, ProjectMoved, ServerId, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -256,6 +254,9 @@ pub struct Workspace {
     state: State,
     /// What the views were last given of it.
     shown: crate::state::Shown,
+    /// Where the window was as it was drawn last, which is what the user sees and asks
+    /// something of.
+    place: PlaceId,
     /// When the state looks again, and the task that waits for it.
     wake: Option<(std::time::Instant, Task<()>)>,
     /// What the window needs GPUI for, which takes over the views below.
@@ -332,12 +333,6 @@ pub struct Workspace {
     /// with their names and whose panel asked.
     opening_attachments:
         std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
-    /// The title generations asked for and not yet ended.
-    regenerating: Vec<title::Request>,
-    /// The thread actions that can still be undone.
-    undos: Undos,
-    /// Ends the undo notice a while after the latest action.
-    _undo_expiry: Option<Task<()>>,
     /// The composer's model picker.
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
@@ -656,6 +651,7 @@ impl Workspace {
         );
         let mut this = Self {
             shown: state.shown(),
+            place: state.place(),
             state,
             wake: None,
             stage: Stage {
@@ -676,9 +672,6 @@ impl Workspace {
             notice_email: None,
             file_notice: None,
             opening_attachments: std::collections::HashMap::new(),
-            regenerating: Vec::new(),
-            undos: Undos::default(),
-            _undo_expiry: None,
             model_picker,
             side_model_picker,
             step_agent_picker,
@@ -1163,9 +1156,7 @@ impl Workspace {
         self.git.reset();
         self.reset_git();
         self.stashes = stash::ThreadStashes::default();
-        self.undos.clear();
         self.take(Input::ServerLeft, cx);
-        self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
         self.listing = None;
@@ -1654,6 +1645,12 @@ impl Render for Workspace {
         if let Some(no_node) = self.node_lock.clone() {
             return self.render_locked(&no_node, window, cx);
         }
+        let place = self.state.place();
+        if place != self.place {
+            // Only once it is drawn: what loses the focus as the frame is worked out
+            // still speaks of the one before.
+            cx.defer_in(window, move |this, _, _| this.place = place);
+        }
         self.leave_hidden_sidebar(window, cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
@@ -1872,7 +1869,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleSuggestions, _, cx| this.toggle_suggestions(cx)),
             )
-            .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| this.undo_thread_action(cx)))
+            .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| {
+                this.take(Input::Undo(Timestamp::now()), cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &FindThread, window, cx| {
                     this.focus_thread_search(window, cx)

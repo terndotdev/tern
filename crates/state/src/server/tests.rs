@@ -11,6 +11,7 @@ use tern_protocol::shell::ShellStreamItem;
 use super::super::{Effect, Failure, Input, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
+mod actions;
 mod news;
 mod openings;
 mod providers;
@@ -367,4 +368,24 @@ fn a_missing_folder_is_said_until_its_own_project_has_another() {
     window.take(Input::Failed("other".into()));
     window.shell(home, project(6, "project", "/newer"));
     assert!(said(&window));
+}
+
+#[test]
+fn the_window_wakes_once_as_a_thread_begins_to_work_and_then_each_second() {
+    let second = Duration::from_secs(1);
+    let mut window = Window::new();
+    let id = window.follow(HOME, "one");
+    window.link(id, Link::Connected);
+    window.shell(id, rows("idle"));
+    window.now += second * 7 + second / 2;
+    window.shell(id, rows("running"));
+    // The end of a second that nothing counted, for which it wakes at once.
+    assert!(window.state.wakes().earliest() <= window.now);
+    window.take(Input::Woke(Timestamp::UNIX_EPOCH));
+    for seconds in 8..11 {
+        let end = window.began + second * seconds;
+        assert_eq!(window.state.wakes().earliest(), end);
+        window.now = end;
+        window.take(Input::Woke(Timestamp::UNIX_EPOCH));
+    }
 }
