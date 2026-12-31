@@ -167,6 +167,16 @@ pub enum TalkAsk {
     Answer(AnswerAsk),
 }
 
+/// What the first message of an empty conversation starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Starts {
+    /// A thread in the project of this title.
+    InProject(String),
+    WithoutProject,
+    /// A subagent of this thread, while the server lists it.
+    Subagent(Option<Box<ThreadShell>>),
+}
+
 /// What a conversation draws of that, besides the items of its thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShownTalk {
@@ -185,6 +195,8 @@ pub struct ShownTalk {
     pub editing: Option<RunId>,
     /// What became of the last edit, where its message left the queue.
     pub queue_notice: Option<QueueNotice>,
+    /// What its first message starts, where there is no thread yet.
+    pub starts: Option<Starts>,
     /// The messages on their way that show in it.
     pub sending: Outbox,
     /// The previews of their images, by the ids they have there.
@@ -203,6 +215,7 @@ impl ShownTalk {
             responding: HashSet::new(),
             editing: None,
             queue_notice: None,
+            starts: None,
             sending: Outbox::default(),
             previews: Vec::new(),
         }
@@ -510,6 +523,26 @@ impl State {
         }
     }
 
+    fn starts(&self, of: &Of) -> Option<Starts> {
+        match of {
+            Of::Nothing | Of::Thread(_) => None,
+            Of::New(project) => {
+                let server = self.servers.active()?;
+                let mut projects = server.shell().projects.iter();
+                let row = projects.find(|row| row.id == *project)?;
+                Some(if server.is_no_project(row) {
+                    Starts::WithoutProject
+                } else {
+                    Starts::InProject(row.title.clone())
+                })
+            }
+            Of::NewSubagent(parent) => {
+                let row = self.row(parent).cloned().map(Box::new);
+                Some(Starts::Subagent(row))
+            }
+        }
+    }
+
     /// The conversations there have to be, the main one first.
     pub(super) fn open_talks(&self) -> [OpenTalk; 2] {
         [Pane::Main, Pane::Beside].map(|pane| self.talk(pane))
@@ -538,6 +571,7 @@ impl State {
                 responding: talk.on_stream.answers().responding(),
                 editing: self.editing(pane).cloned(),
                 queue_notice: talk.queue_notice,
+                starts: self.starts(talk.of()),
                 sending: self.window.sending().shown(pane, talk.shows()),
                 previews: self.window.sending().previews(pane, talk.shows()),
             }

@@ -9,10 +9,10 @@ use tern_protocol::ids::RunId;
 use tern_protocol::thread::PromptSuggestion;
 
 use super::super::super::{
-    DraftPlace, OpenTalk, Pane, PanelChange, ShownTalk, StreamId, TabChange, TalkAsk, TalkChange,
-    TalkFailure,
+    DraftPlace, OpenTalk, Pane, PanelChange, ShownTalk, Starts, StreamId, SubagentChange,
+    TabChange, TalkAsk, TalkChange, TalkFailure,
 };
-use super::beside::{id, select, window};
+use super::beside::{id, listing, select, window};
 use super::*;
 
 const PANES: [Pane; 2] = [Pane::Main, Pane::Beside];
@@ -283,4 +283,37 @@ fn the_notice_of_a_limit_wakes_the_window_as_it_reads_differently() {
     let slot = window.state.panel().slot();
     window.take(Input::Panel(PanelChange::In(slot, TabChange::Close(tab))));
     assert_eq!(window.state.on_screen.talks().limit_changes(), None);
+}
+
+#[test]
+fn an_empty_conversation_says_what_its_first_message_starts_as_that_is_now() {
+    let (mut window, server) = window_of_two();
+    assert_eq!(window.talk_shown(Pane::Main).starts, None);
+    let titled = |sequence: u64, title: &str| {
+        json!({ "kind": "project.updated", "sequence": sequence, "project": {
+            "id": "project", "title": title, "workspaceRoot": "/code",
+            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+        } })
+    };
+    window.config(server, config());
+    window.take(new_thread("project"));
+    let starts = |window: &Window| window.talk_shown(Pane::Main).starts;
+    assert_eq!(starts(&window), Some(Starts::WithoutProject));
+    for (sequence, title) in [(2, "Parser"), (3, "Compiler")] {
+        window.shell(server, titled(sequence, title));
+        assert_eq!(starts(&window), Some(Starts::InProject(title.into())));
+    }
+
+    // A new subagent is named after its thread.
+    window.take(Input::Select(Some(id("a"))));
+    window.take(Input::Subagents(SubagentChange::OpenNew));
+    for title in ["Parser", "Compiler"] {
+        let mut rows = listing(&[("a", "/a")]);
+        rows["snapshot"]["threads"][0]["title"] = json!(title);
+        window.shell(server, rows);
+        let Some(Starts::Subagent(Some(parent))) = window.talk_shown(Pane::Beside).starts else {
+            panic!("a subagent of a thread starts");
+        };
+        assert_eq!((parent.id, parent.title.as_str()), (id("a"), title));
+    }
 }

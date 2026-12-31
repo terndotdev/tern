@@ -27,7 +27,6 @@ ThreadView.side_pane
 ThreadView.side_chat_support
 ThreadView.composer_bounds
 ThreadView.composer_link_hover
-ThreadView.draft
 ThreadView.conversation
 ThreadView.held
 ThreadView.attach_error

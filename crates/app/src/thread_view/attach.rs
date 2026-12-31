@@ -21,7 +21,7 @@ pub(super) type Attachments = ComposerAttachments<Preview>;
 impl ThreadView {
     /// Whether there is a thread or a new thread to attach to.
     pub(super) fn can_attach(&self) -> bool {
-        self.open.is_some() || self.draft.is_some()
+        self.held.place().is_some()
     }
 
     /// Puts a mention of the file at `path`, from the thread's folder, at the

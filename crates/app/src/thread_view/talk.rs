@@ -8,7 +8,7 @@ use tern_conversation::Thread;
 use tern_conversation::outbox::{Handoff, Outbox};
 
 use super::*;
-use crate::state::{QueueNotice, ShownQuestion, ShownTalk, TalkFailure};
+use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkFailure};
 
 pub(super) struct Given {
     shown: ShownTalk,
@@ -76,6 +76,11 @@ impl Given {
 
     pub(super) fn queue_notice(&self) -> Option<QueueNotice> {
         self.shown.queue_notice
+    }
+
+    /// What the first message starts, where there is no thread yet.
+    pub(super) fn starts(&self) -> Option<&Starts> {
+        self.shown.starts.as_ref()
     }
 
     /// The messages on their way that show here.

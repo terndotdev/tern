@@ -38,7 +38,7 @@ impl menu::Host for ThreadView {
     }
 
     fn opens_menu(&self) -> bool {
-        (self.open.is_some() || self.draft.is_some()) && !self.held.history.shows_sent()
+        self.can_attach() && !self.held.history.shows_sent()
     }
 
     fn menu_scope(&self, cx: &App) -> Scope {

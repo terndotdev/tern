@@ -170,6 +170,7 @@ mod unsaved;
 mod usage;
 mod watches;
 mod workflows;
+pub(crate) use workflows::shown_title;
 
 use dialogs::*;
 use door::Door;

@@ -33,9 +33,10 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{
-    self, AnswerStep, DraftPlace, Leaves, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange,
+    self, AnswerStep, DraftPlace, Leaves, OpenTalk, QuestionKey, Starts, StreamId, TalkAsk,
+    TalkChange,
 };
-use crate::workspace::McpSignIns;
+use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
@@ -91,8 +92,6 @@ pub struct ThreadView {
     /// Whether the composer last drew the pointer as a hand, over a web
     /// link with ⌘ held, so a move on or off one redraws it.
     composer_link_hover: Rc<std::cell::Cell<bool>>,
-    /// With no thread open, the new thread the first message starts.
-    draft: Option<NewThread>,
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Conversation,
@@ -170,19 +169,6 @@ pub struct ComposerParts {
     pub model: Option<AnyElement>,
     /// Why the provider the composer sends to cannot run, above the card.
     pub notice: Option<AnyElement>,
-}
-
-/// The new thread an empty conversation's first message starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NewThread {
-    /// A thread in the project of this title.
-    InProject(SharedString),
-    WithoutProject,
-    /// A subagent of `parent`, titled `title`, which the user starts.
-    Subagent {
-        parent: ThreadId,
-        title: SharedString,
-    },
 }
 
 /// A `/side` question on its way to a new side chat, with what the composer
@@ -418,7 +404,6 @@ impl ThreadView {
             side_chat_support: None,
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
-            draft: None,
             rewind_supported: true,
             offers_no_project: false,
             conversation,
@@ -493,68 +478,6 @@ impl ThreadView {
         self.conversation.relocalize_find(locale, window, cx);
         self.set_rows(cx);
         cx.notify();
-    }
-
-    /// Shows an empty conversation whose first message starts a thread in
-    /// the project titled `project`, or without one.
-    pub fn start_draft(
-        &mut self,
-        talk: OpenTalk,
-        project: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open(talk, cx);
-        self.mention_menu.reset();
-        self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
-        cx.notify();
-    }
-
-    /// Shows an empty conversation whose first message starts a subagent
-    /// of `parent`, titled `title`. Its draft stays with `parent`.
-    pub fn start_subagent_draft(
-        &mut self,
-        talk: OpenTalk,
-        parent: ThreadId,
-        title: SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        // The same one keeps what it holds, a first message on its way
-        // included, as the thread's title changes.
-        if self.open.is_none()
-            && let Some(NewThread::Subagent {
-                parent: shown,
-                title: shown_title,
-            }) = &mut self.draft
-            && *shown == parent
-        {
-            if *shown_title != title {
-                *shown_title = title;
-                cx.notify();
-            }
-            return;
-        }
-        self.open(talk, cx);
-        self.mention_menu.reset();
-        self.draft = Some(NewThread::Subagent { parent, title });
-        cx.notify();
-    }
-
-    /// The thread whose new subagent the empty conversation on screen
-    /// starts, if it starts one.
-    #[cfg(test)]
-    pub fn subagent_draft_parent(&self) -> Option<&ThreadId> {
-        match (&self.open, &self.draft) {
-            (None, Some(NewThread::Subagent { parent, .. })) => Some(parent),
-            _ => None,
-        }
-    }
-
-    /// Shows nothing: no thread, and no new one.
-    pub fn clear(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
-        self.open(talk, cx);
-        if self.draft.take().is_some() {
-            cx.notify();
-        }
     }
 
     /// The list of the open thread's rows.
@@ -647,7 +570,6 @@ impl ThreadView {
         // Find belongs to the thread it was opened in.
         self.conversation.drop_find();
         self.open = thread;
-        self.draft = None;
         self.mention_menu.reset();
         self.leave_sent_images(cx);
         self.reset(cx);
@@ -756,12 +678,20 @@ impl Render for ThreadView {
         let width = column_width(cx);
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
-        let blank = match (&self.open, &self.draft) {
+        let parent = match self.talk.starts() {
+            // It is named after the thread it starts from.
+            Some(Starts::Subagent(parent)) => parent.as_deref(),
+            _ => None,
+        };
+        let parent = parent.map(|parent| shown_title(parent, cx));
+        let blank = match self.talk.starts() {
             _ if !self.talk.sending().is_empty() => None,
-            (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
-            (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
-            (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
-            _ => self.conversation.blank(),
+            Some(Starts::InProject(project)) => Some(Blank::NewThread(project)),
+            Some(Starts::WithoutProject) => Some(Blank::NewThreadWithoutProject),
+            Some(Starts::Subagent(_)) => {
+                Some(Blank::NewSubagent(parent.as_deref().unwrap_or_default()))
+            }
+            None => self.conversation.blank(),
         };
         let rail = (blank.is_none() && self.show_message_rail)
             .then(|| conversation::message_rail(width, self.above, cx));

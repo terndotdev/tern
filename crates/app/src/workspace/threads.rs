@@ -119,19 +119,6 @@ impl Workspace {
         self.take(Input::Draft { project, carries }, cx);
     }
 
-    /// Has the rest of the window follow to the new thread that the state went to.
-    pub(super) fn draft_opened(&mut self, cx: &mut Context<Self>) {
-        self.follow_selection(cx);
-        let mut projects = self.shell().projects.iter();
-        let Some(row) = projects.find(|project| Some(&project.id) == self.state.draft()) else {
-            return;
-        };
-        let title = (!self.is_no_project_here(row)).then(|| row.title.clone().into());
-        let talk = self.state.talk(Pane::Main);
-        let main = &self.stage.conversations.main;
-        main.update(cx, |view, cx| view.start_draft(talk, title, cx));
-    }
-
     /// Starts a thread from the draft on screen with its first message,
     /// under the ids the thread view showed the message with.
     pub(super) fn start_thread(

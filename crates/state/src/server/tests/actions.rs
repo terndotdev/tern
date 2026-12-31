@@ -80,7 +80,6 @@ fn effects(out: Out) -> Vec<String> {
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
-        | Effect::DraftOpened
         | Effect::NoProjectRefused(_)
         | Effect::Moved
         | Effect::PanelCame(_)

@@ -54,11 +54,11 @@ fn window() -> (Window, ServerId) {
 /// Where the window went by `out` to be as `state` has it, and what it is to say, in words.
 fn went(out: Out, state: &State) -> Vec<String> {
     let went = out.effects.into_iter().filter_map(|effect| match effect {
-        Effect::Moved => Some(match state.selected() {
-            Some(thread) => format!("open {}", thread.0),
-            None => "leave".into(),
+        Effect::Moved => Some(match (state.selected(), state.draft()) {
+            (Some(thread), _) => format!("open {}", thread.0),
+            (None, Some(project)) => format!("draft {}", project.0),
+            (None, None) => "leave".into(),
         }),
-        Effect::DraftOpened => Some(format!("draft {}", state.draft().unwrap().0)),
         // They go along: the panel, and the alert of a thread that is gone.
         Effect::PanelCame(_) | Effect::Tell(_) => None,
         Effect::NoProjectRefused(Refusal::TooOld) => Some("too old".into()),

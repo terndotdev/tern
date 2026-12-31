@@ -378,7 +378,6 @@ impl Window {
                 Effect::Refocus(keys) => Some(keys),
                 Effect::DrawerClosed => None,
                 other @ (Effect::Tell(_)
-                | Effect::DraftOpened
                 | Effect::NoProjectRefused(_)
                 | Effect::Moved
                 | Effect::PanelCame(_)

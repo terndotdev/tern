@@ -105,7 +105,7 @@ pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::{CannotStart, SubagentChange};
-pub use talk::{Compose, OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
+pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_connections::form::{Form, Step};
@@ -658,7 +658,7 @@ pub enum Request {
 /// Something the window does once.
 #[derive(Debug)]
 pub enum Effect {
-    /// The window is on another thread, or on none. The conversation, the panel and
+    /// The window is on another thread, a new one or none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
     /// Another panel is on screen now.
@@ -685,8 +685,6 @@ pub enum Effect {
     TreesMoved,
     /// A server has this to tell the user, on screen or not.
     Tell(Tell),
-    /// The window went to a new thread.
-    DraftOpened,
     /// The server has no No project to start a thread without a project in.
     NoProjectRefused(Refusal),
     /// The server kept a title it was asked to change: it fits already.
@@ -1394,7 +1392,7 @@ impl State {
         if carries {
             self.carry_draft(from);
         }
-        out.effects.push(Effect::DraftOpened);
+        out.effects.push(Effect::Moved);
     }
 
     fn ask(&mut self, ask: Ask, now: Instant) -> Out {

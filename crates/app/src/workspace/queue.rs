@@ -481,7 +481,6 @@ impl Workspace {
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Tell(tell) => self.tell(&tell, cx),
-            Effect::DraftOpened => self.draft_opened(cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
             Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {

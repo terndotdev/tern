@@ -91,8 +91,8 @@ impl ThreadView {
         };
         // What the composer held, to give back should the message not go.
         let items = self.held.attachments.items().to_vec();
-        let (event, thread, message, text) = match &self.open {
-            Some(thread) => {
+        let (event, thread, message, text) = match &place {
+            DraftPlace::Thread(thread) => {
                 let thread = thread.clone();
                 let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 let Some(command) =
@@ -108,7 +108,7 @@ impl ThreadView {
                 let event = ThreadViewEvent::Send(command, outgoing);
                 (event, thread, message, text)
             }
-            None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
+            DraftPlace::NewSubagent(parent) => {
                 // The server starts a subagent from its text alone.
                 if !self.held.attachments.is_empty() {
                     let why = t(cx).subagent_without_attachments.to_owned();
@@ -129,7 +129,7 @@ impl ThreadView {
                 };
                 (event, thread, message, text)
             }
-            None if self.draft.is_some() => {
+            DraftPlace::New(_) => {
                 let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 // The view names the new thread and its message, so the
                 // message shows before the server starts the thread.
@@ -143,7 +143,6 @@ impl ThreadView {
                 );
                 (event, thread, message, text)
             }
-            None => return,
         };
         self.held.sent(window, cx);
         self.ask(TalkAsk::GoOn, cx);
