@@ -56,7 +56,7 @@ pub(super) async fn until_step(engine: &Engine, run: &str, step: &str, status: S
             .iter()
             .any(|(name, now, _)| name == step && *now == status)
     };
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while !is() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
