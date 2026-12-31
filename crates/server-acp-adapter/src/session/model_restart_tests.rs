@@ -158,7 +158,7 @@ async fn finish_on_the_first(harness: &mut Harness) {
 
 /// Waits until the session's state is as `matches` says.
 async fn until(harness: &Harness, matches: impl Fn(&super::State) -> bool) {
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while !matches(&harness.runtime.session.lock()) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

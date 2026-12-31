@@ -541,9 +541,9 @@ async fn the_registry_stopping_the_process_it_lent_ends_the_agent() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     // An agent that never answers.
     let (command, args): (&str, &[&str]) = if cfg!(windows) {
-        ("powershell", &["-NoProfile", "-Command", "Start-Sleep 30"])
+        ("powershell", &["-NoProfile", "-Command", "Start-Sleep 600"])
     } else {
-        ("/bin/sleep", &["30"])
+        ("/bin/sleep", &["600"])
     };
     let mut options = options();
     options.spawn = crate::rpc::Spawn {
@@ -559,7 +559,7 @@ async fn the_registry_stopping_the_process_it_lent_ends_the_agent() {
         async move { runtime.initialize().await }
     });
     stop.send(true).unwrap();
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), initialize)
+    let answer = tokio::time::timeout(crate::PATIENCE, initialize)
         .await
         .expect("the stopped agent's call ends")
         .unwrap();

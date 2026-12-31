@@ -145,7 +145,7 @@ async fn model_writes_follow_startup_and_later_option_ids() {
         .await
         .unwrap();
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        crate::PATIENCE,
         options.wait_for(|options| options[0]["id"] == "from-live-update"),
     )
     .await

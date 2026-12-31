@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::adapter::{Operation, ProviderAdapter};
@@ -73,7 +72,7 @@ async fn programs(listener: &TcpListener) -> Vec<BufReader<TcpStream>> {
     let mut names = Vec::new();
     let mut links = Vec::new();
     while links.len() < 2 {
-        let accepted = tokio::time::timeout(Duration::from_secs(60), listener.accept()).await;
+        let accepted = tokio::time::timeout(crate::PATIENCE, listener.accept()).await;
         let (link, _) = accepted.expect("the agent's programs start").unwrap();
         let mut link = BufReader::new(link);
         let mut name = String::new();
@@ -89,7 +88,7 @@ async fn programs(listener: &TcpListener) -> Vec<BufReader<TcpStream>> {
 /// Waits for the connection's program to end. Windows resets it where Unix closes it.
 async fn ends(mut link: BufReader<TcpStream>) {
     let mut rest = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(20), link.read_to_end(&mut rest))
+    let _ = tokio::time::timeout(crate::PATIENCE, link.read_to_end(&mut rest))
         .await
         .expect("a program of the old agent still runs");
 }
@@ -117,7 +116,7 @@ fn adapter(folder: &Path, port: u16) -> (Arc<AcpAdapter>, mpsc::Receiver<Session
 
 /// The end of the turn under way.
 async fn terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Value {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         loop {
             match events.recv().await.expect("the session goes on") {
                 SessionEvent::Event { event, .. } if event["type"] == "turn.terminal" => {
