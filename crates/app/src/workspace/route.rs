@@ -13,7 +13,6 @@ use tern_devices::server::DeviceEvent;
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
-use tern_protocol::shell::ShellStreamItem;
 use tern_terminal::server::TerminalEvent;
 
 use super::*;
@@ -25,7 +24,6 @@ pub(super) enum Left {
     /// The rows are in the state.
     Shell {
         of_projects: bool,
-        synchronized: bool,
     },
     /// The config is in the state.
     Config,
@@ -71,9 +69,9 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         Event::Shell(item) => {
             let left = Left::Shell {
                 of_projects: state::is_of_projects(&item),
-                synchronized: matches!(item, ShellStreamItem::Synchronized),
             };
-            (Some(Input::Shell { server, item }), left)
+            let time = Timestamp::now();
+            (Some(Input::Shell { server, item, time }), left)
         }
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         Event::Config(mut config) => {

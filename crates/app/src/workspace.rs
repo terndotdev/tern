@@ -26,7 +26,6 @@ use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
 use tern_git::changes::Scope;
 use tern_listings_view::link_menu::LinkMenu;
-use tern_notifications::Notifier;
 use tern_notifications::present::DismissToasts;
 use tern_notifications_view::{notify, toast};
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
@@ -197,10 +196,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 /// What of a server has not moved to [`state::Server`] yet. It lasts as long as
 /// the server's [`Run`].
 struct Server {
-    /// Decides when the server's threads notify.
-    notifier: Notifier,
-    /// Has it look again when a completion it held back is due.
-    notifier_timer: Option<Task<()>>,
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
     /// The open usage confirmation, invalidated when its instance changes.
@@ -217,15 +212,9 @@ struct Server {
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
     workflows: tern_scheduled::workflows::state::Workflows,
-    /// Decides when the server's workflow runs and the agents of their steps
-    /// notify.
-    workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
-    /// Decides when the workers among them notify that the thread lists leave
-    /// out.
-    worker_notifier: tern_notifications::coordination::WorkerNotifier,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -246,10 +235,6 @@ impl Server {
     /// What a server holds that sent nothing yet.
     fn new() -> Self {
         Self {
-            notifier: Notifier::default(),
-            notifier_timer: None,
-            workflow_notifier: Default::default(),
-            worker_notifier: Default::default(),
             limited_runs: Default::default(),
             usage_prompt: None,
             usage_reports: Default::default(),

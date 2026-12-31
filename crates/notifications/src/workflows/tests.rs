@@ -35,10 +35,8 @@ fn pause(runs: &mut WorkflowRunsSnapshot, at: &str) {
 }
 
 fn observe(notifier: &mut WorkflowNotifier, runs: &WorkflowRunsSnapshot) -> News {
-    let waiting = runs
-        .runs
-        .iter()
-        .map(|run| (run, runs.questions.iter().collect()));
+    let questions: Vec<_> = runs.questions.iter().collect();
+    let waiting = runs.runs.iter().map(|run| Waiting::new(run, &questions));
     notifier.observe(Some(waiting.collect()))
 }
 

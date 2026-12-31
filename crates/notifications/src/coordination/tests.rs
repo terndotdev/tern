@@ -19,7 +19,7 @@ fn thread(id: &str, origin: &str, asks: &[(&str, &str)]) -> CoordinationThread {
 }
 
 fn observe(notifier: &mut WorkerNotifier, threads: &[CoordinationThread]) -> News {
-    notifier.observe(Some(threads.iter()))
+    notifier.observe(Some(asks(threads.iter())))
 }
 
 fn alerts(news: &News) -> Vec<(&str, AlertKind)> {
@@ -66,8 +66,7 @@ fn what_a_server_has_open_when_it_is_first_seen_is_no_news() {
     let asks = [thread("a", "delegated", &[("one", "secret")])];
     assert_eq!(observe(&mut notifier, &asks).alerts, []);
     // Another server took its place.
-    let nothing: Option<std::slice::Iter<'_, CoordinationThread>> = None;
-    let news = notifier.observe(nothing);
+    let news = notifier.observe(None);
     assert_eq!(news.settled, [About::Thread(ThreadId("a".into()))]);
     assert_eq!(observe(&mut notifier, &asks).alerts, []);
 }

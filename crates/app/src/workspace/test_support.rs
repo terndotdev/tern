@@ -153,18 +153,10 @@ impl Workspace {
         let server = self.id_of(key);
         let mut shell = self.servers().get(key).unwrap().shell().clone();
         change(&mut shell);
-        let snapshot = ShellStreamItem::Snapshot {
-            snapshot: ShellSnapshot {
-                schema_version: 1,
-                snapshot_sequence: shell.sequence,
-                projects: shell.projects,
-                threads: shell.threads,
-            },
-            resolved_repository_identity_roots: None,
-        };
         let synchronized = shell.synchronized.then_some(ShellStreamItem::Synchronized);
-        for item in [Some(snapshot), synchronized].into_iter().flatten() {
-            self.take(Input::Shell { server, item }, cx);
+        for item in [Some(snapshot(shell)), synchronized].into_iter().flatten() {
+            let time = Timestamp::now();
+            self.take(Input::Shell { server, item, time }, cx);
         }
     }
 
@@ -293,6 +285,19 @@ pub(super) fn follow_channel(
         this.set_link(&key, Link::Connected, cx);
     });
     to
+}
+
+/// What a server sends that has the rows of `shell`.
+pub(super) fn snapshot(shell: Shell) -> ShellStreamItem {
+    ShellStreamItem::Snapshot {
+        snapshot: ShellSnapshot {
+            schema_version: 1,
+            snapshot_sequence: shell.sequence,
+            projects: shell.projects,
+            threads: shell.threads,
+        },
+        resolved_repository_identity_roots: None,
+    }
 }
 
 /// How the tests name the device `id`.

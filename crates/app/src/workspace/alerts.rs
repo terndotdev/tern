@@ -5,14 +5,15 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_notifications::present::Focus;
-use tern_notifications::workflows::News;
-use tern_notifications::{About, Alert};
+use tern_notifications::workflows::{News, Waiting, steps};
+use tern_notifications::{About, Alert, coordination};
 use tern_notifications_view::mutes;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::coordination::Graph;
 use tern_scheduled::workflows::Filter;
 
+use super::queue::After;
 use super::*;
 
 #[cfg(test)]
@@ -99,7 +100,7 @@ impl Workspace {
 
     /// Shows `alerts` of the server at `from`, as the settings and where the
     /// user is say.
-    pub(super) fn tell(&self, from: &ServerKey, alerts: &[Alert], cx: &mut App) {
+    fn tell(&self, from: &ServerKey, alerts: &[Alert], cx: &mut App) {
         if alerts.is_empty() {
             return;
         }
@@ -118,65 +119,31 @@ impl Workspace {
         }
     }
 
-    /// Tells of the threads of the server at `from` that finished or came to
-    /// need the user since the last time.
-    pub(super) fn tell_of_threads(
-        &mut self,
-        from: &ServerKey,
-        now: Timestamp,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(server) = self.state.servers().get(from) else {
-            return;
-        };
-        let Some(run) = self.runs.of_mut(server) else {
-            return;
-        };
-        let news = run.old.notifier.news(server.shell(), now);
-        // A completion it held back is due even when no thread changes.
-        run.old.notifier_timer = run.old.notifier.due().map(|due| {
-            let from = from.clone();
-            let wait = due.duration_since(now).unsigned_abs();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(wait).await;
-                // The timer has the last word: the computer's clock may have
-                // been set back meanwhile.
-                let now = due.max(Timestamp::now());
-                let _ = this.update(cx, |this, cx| this.tell_of_threads(&from, now, cx));
-            })
-        });
-        self.take_news(from, &news, cx);
-    }
-
-    /// Tells of what the workflow runs of the server at `from`, and the agents
-    /// of their steps, need of the user since the last time, and puts away the
-    /// alerts of what they no longer do.
+    /// Looks at what the workflow runs of the server at `from`, and the agents of
+    /// their steps, need of the user since the last time.
     pub(super) fn tell_of_workflows(&mut self, from: &ServerKey, cx: &mut App) {
-        let Some(Run { old, .. }) = self.run_mut(from) else {
+        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
-        let workflows = &old.workflows;
+        let workflows = &run.old.workflows;
         let waiting = workflows.has_runs().then(|| {
             let listed = workflows.list(Filter::NeedsYou).into_iter();
             listed
-                .map(|listed| (listed.run, listed.questions))
+                .map(|listed| Waiting::new(listed.run, &listed.questions))
                 .collect()
         });
-        let news = old.workflow_notifier.observe(waiting);
-        self.take_news(from, &news, cx);
+        let server = server.id();
+        self.tell_only(Input::RunsWait { server, waiting }, cx);
         self.tell_of_steps(from, cx);
     }
 
     /// Does so for the agents of the steps alone, which the server's threads
     /// say, not its runs.
     pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut App) {
-        let Some(server) = self.state.servers().get(from) else {
+        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
-        let Some(Run { old, .. }) = self.runs.of_mut(server) else {
-            return;
-        };
-        let workflows = &old.workflows;
+        let workflows = &run.old.workflows;
         // A run on another server is not this one's to tell of, nor to mute.
         let run = |origin: &WorkflowOrigin| {
             let environment = workflows.environment();
@@ -187,23 +154,36 @@ impl Workspace {
             mutes::is_muted(&ServerRun::new(from.clone(), run.clone()).key(), cx)
         };
         let threads = workflows.has_runs().then_some(&server.shell().threads[..]);
-        let notifier = &mut old.workflow_notifier;
-        let news = notifier.observe_steps(threads, run, is_muted);
-        self.take_news(from, &news, cx);
+        let asks = threads.map(|threads| steps::asks(threads, run, is_muted));
+        let server = server.id();
+        self.tell_only(Input::StepsAsk { server, asks }, cx);
     }
 
-    /// Tells of what the workers of the server's coordinators at `from` ask of
-    /// the user since the last time, and puts away the alerts of those that no
-    /// longer do.
+    /// Looks at what the workers of the server's coordinators at `from` ask of the
+    /// user since the last time.
     pub(super) fn tell_of_workers(&mut self, from: &ServerKey, cx: &mut App) {
-        let Some(Run { old, .. }) = self.run_mut(from) else {
+        let (Some(server), Some(run)) = (self.servers().get(from), self.run(from)) else {
             return;
         };
-        let news = old.worker_notifier.observe(old.coordination.threads());
-        self.take_news(from, &news, cx);
+        let asks = run.old.coordination.threads().map(coordination::asks);
+        let server = server.id();
+        self.tell_only(Input::WorkersAsk { server, asks }, cx);
     }
 
-    fn take_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
+    /// Takes in what only news can come of, so nothing is drawn again for it.
+    fn tell_only(&mut self, input: Input, cx: &mut App) {
+        let After {
+            effects,
+            refused,
+            changed,
+            moved,
+        } = self.apply(input, cx);
+        debug_assert!(effects.is_empty() && refused.is_none() && !changed && moved.is_empty());
+    }
+
+    /// Shows what is new on the server at `from`, and puts away the alerts of what
+    /// no longer needs the user.
+    pub(super) fn tell_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
         let settled: Vec<_> = news
             .settled
             .iter()

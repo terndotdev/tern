@@ -16,14 +16,15 @@ use crate::workflows::News;
 use crate::{About, Alert, AlertKind};
 
 /// A request that is open.
-pub(crate) struct Ask<'a> {
-    pub thread: &'a ThreadId,
-    pub request: &'a RuntimeRequestId,
-    pub kind: AlertKind,
+#[derive(Debug)]
+pub struct Ask {
+    pub(crate) thread: ThreadId,
+    pub(crate) request: RuntimeRequestId,
+    pub(crate) kind: AlertKind,
     /// What the alert names. Never what is asked: others can read a banner.
-    pub body: &'a str,
+    pub(crate) body: String,
     /// Whether the user wants to hear nothing of it, now or later.
-    pub muted: bool,
+    pub(crate) muted: bool,
 }
 
 /// Remembers what one server's agents ask, to tell when one asks for more.
@@ -43,7 +44,7 @@ impl Asks {
 
     /// Takes in every request that is open, or `None` while the server has not
     /// said, as when another one took its place.
-    pub fn observe<'a>(&mut self, asks: Option<impl Iterator<Item = Ask<'a>>>) -> News {
+    pub fn observe(&mut self, asks: Option<Vec<Ask>>) -> News {
         let before = self.open.take();
         let said = asks.is_some();
         if !said {
@@ -59,9 +60,9 @@ impl Asks {
             }
             if is_new && before.is_some() {
                 alerts.push(Alert {
-                    about: About::Thread(ask.thread.clone()),
+                    about: About::Thread(ask.thread),
                     kind: ask.kind,
-                    body: ask.body.to_owned(),
+                    body: ask.body,
                 });
             }
             open.push(key);

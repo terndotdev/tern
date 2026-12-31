@@ -119,8 +119,6 @@ Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
 
-Server.notifier
-Server.notifier_timer
 Server.limited_runs
 Server.usage_prompt
 Server.usage_reports
@@ -129,9 +127,7 @@ Server.device_state_loaded
 Server.terminals
 Server.scheduled
 Server.workflows
-Server.workflow_notifier
 Server.coordination
-Server.worker_notifier
 Server.provider_setup
 Server.setup_watched
 Server.card_refreshing

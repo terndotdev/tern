@@ -14,6 +14,7 @@
 )]
 
 mod clock;
+mod connected;
 mod for_window;
 mod on_screen;
 mod server;
@@ -27,6 +28,8 @@ use on_screen::OnScreen;
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 use tern_connections::servers::{ServerKey, Servers};
 use tern_l10n::Locale;
+use tern_notifications::Ask;
+use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
@@ -76,6 +79,8 @@ pub enum Input {
     Shell {
         server: ServerId,
         item: ShellStreamItem,
+        /// The computer's time as it came, by which a thread is snoozed or not.
+        time: Timestamp,
     },
     /// What the server can run, which it sends first on each connection.
     Config {
@@ -95,18 +100,40 @@ pub enum Input {
         server: ServerId,
         by: Timestamp,
     },
+    /// The workflow runs of the server that need the user, or `None` while it has
+    /// not said. The window reads it from the runs for as long as they are not in
+    /// the state, as it does the next two.
+    RunsWait {
+        server: ServerId,
+        waiting: Option<Vec<Waiting>>,
+    },
+    /// What the agents of those runs' steps ask.
+    StepsAsk {
+        server: ServerId,
+        asks: Option<Vec<Ask>>,
+    },
+    /// What the workers of the server's coordinators ask.
+    WorkersAsk {
+        server: ServerId,
+        asks: Option<Vec<Ask>>,
+    },
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// Something else on screen counts the seconds now.
     Counts(Counts),
-    /// The time [`Wakes`] named has come.
-    Woke,
+    /// The time [`Wakes`] named has come. This is what it is by the computer's
+    /// clock.
+    Woke(Timestamp),
 }
 
 /// What an input leads to outside the state, for the window to carry out.
 pub struct Out {
+    /// What servers have to tell the user, on screen or not. The window chooses
+    /// how, by what is on screen before anything else follows from the input. For
+    /// now: that moves here with the selection and the pages.
+    pub news: Vec<(ServerKey, News)>,
     pub effects: Vec<Effect>,
     /// Where the user did what the server refused, by which the window chooses
     /// where to say so. Only [`Input::CommandAnswered`] can tell it.
@@ -122,6 +149,7 @@ pub struct Out {
 impl Out {
     pub fn nothing() -> Self {
         Self {
+            news: Vec::new(),
             effects: Vec::new(),
             refused: None,
             changed: false,
@@ -133,6 +161,12 @@ impl Out {
         Self {
             changed,
             ..Self::nothing()
+        }
+    }
+
+    fn tell(&mut self, server: &ServerKey, news: News) {
+        if news != News::default() {
+            self.news.push((server.clone(), news));
         }
     }
 }
@@ -165,12 +199,14 @@ pub struct Shown {
 /// it keeps, never one worked out from now, which would never come.
 pub struct Wakes {
     clock: Instant,
+    /// As a thread that waited for its work is told of.
+    news: Option<Instant>,
 }
 
 impl Wakes {
     pub fn earliest(self) -> Instant {
-        let Self { clock } = self;
-        clock
+        let Self { clock, news } = self;
+        news.map_or(clock, |news| news.min(clock))
     }
 }
 
@@ -237,10 +273,14 @@ impl State {
                 let server = self.server_mut(server);
                 return Out::of(server.is_some_and(|server| server.set_link(link)));
             }
-            Input::Shell { server, item } => {
+            Input::Shell { server, item, time } => {
                 let locale = self.window.locale();
-                let server = self.server_mut(server);
-                return server.map_or_else(Out::nothing, |server| server.take_shell(item, locale));
+                let Some((key, server)) = self.keyed_mut(server) else {
+                    return Out::nothing();
+                };
+                let mut out = server.take_shell(item, locale);
+                out.tell(&key, server.news_of_threads(now, time));
+                return out;
             }
             Input::Config { server, config } => {
                 let locale = self.window.locale();
@@ -263,6 +303,15 @@ impl State {
                     server.pass_resets(by);
                 }
             }
+            Input::RunsWait { server, waiting } => {
+                return self.tell(server, |server| server.news_of_runs(waiting));
+            }
+            Input::StepsAsk { server, asks } => {
+                return self.tell(server, |server| server.news_of_steps(asks));
+            }
+            Input::WorkersAsk { server, asks } => {
+                return self.tell(server, |server| server.news_of_workers(asks));
+            }
             Input::Starred(change) => {
                 if let Some(server) = self.servers.active_mut() {
                     server.star(&change);
@@ -270,16 +319,41 @@ impl State {
             }
             Input::Activated(active) => self.window.activate(active),
             Input::Counts(counts) => self.window.count(counts),
-            // What it woke for has ended above, as it would have with any input.
-            Input::Woke => {}
+            // The second or the half minute has ended above, as it would have with
+            // any input.
+            Input::Woke(time) => {
+                let mut out = Out::nothing();
+                let servers: Vec<ServerId> = self.open().connected;
+                for server in servers {
+                    if let Some((key, server)) = self.keyed_mut(server)
+                        && let Some(news) = server.news_held(now, time)
+                    {
+                        out.tell(&key, news);
+                    }
+                }
+                return out;
+            }
         }
         Out::nothing()
     }
 
     /// `None` for one the window no longer follows, whose last news came late.
     fn server_mut(&mut self, id: ServerId) -> Option<&mut Server> {
+        self.keyed_mut(id).map(|(_, server)| server)
+    }
+
+    fn keyed_mut(&mut self, id: ServerId) -> Option<(ServerKey, &mut Server)> {
         let key = self.key_of(id)?.clone();
-        self.servers.get_mut(&key)
+        let server = self.servers.get_mut(&key)?;
+        Some((key, server))
+    }
+
+    fn tell(&mut self, server: ServerId, news: impl FnOnce(&mut Server) -> News) -> Out {
+        let mut out = Out::nothing();
+        if let Some((key, server)) = self.keyed_mut(server) {
+            out.tell(&key, news(server));
+        }
+        out
     }
 
     /// Which server this one following of it is of, while it lasts.
@@ -312,8 +386,10 @@ impl State {
     /// When to look again. It takes no `now`, so that no time can depend on it.
     pub fn wakes(&self) -> Wakes {
         let working = self.servers.iter().any(|(_, server)| server.is_working());
+        let news = self.servers.iter().filter_map(|(_, server)| server.wakes());
         Wakes {
             clock: self.window.clock().ends(working),
+            news: news.min(),
         }
     }
 
@@ -355,6 +431,7 @@ mod tests {
     use super::*;
 
     const HALF_SECOND: Duration = Duration::from_millis(500);
+    const TIME: Timestamp = Timestamp::UNIX_EPOCH;
     const NOTHING: Counts = Counts {
         limits: false,
         agents: false,
@@ -427,7 +504,7 @@ mod tests {
             for seconds in 5..8 {
                 let end = began + second * seconds;
                 assert_eq!(state.wakes().earliest(), end, "{counts:?}");
-                state.apply(Input::Woke, end);
+                state.apply(Input::Woke(TIME), end);
             }
             state.apply(Input::Counts(NOTHING), began + second * 8);
             assert_eq!(state.wakes().earliest(), began + second * 30, "{counts:?}");
@@ -457,9 +534,9 @@ mod tests {
         let (mut state, began) = state();
         let drawn = state.shown();
         let half_minute = Duration::from_secs(30);
-        state.apply(Input::Woke, began + half_minute - HALF_SECOND);
+        state.apply(Input::Woke(TIME), began + half_minute - HALF_SECOND);
         assert_eq!(state.shown(), drawn);
-        state.apply(Input::Woke, began + half_minute * 100 + HALF_SECOND);
+        state.apply(Input::Woke(TIME), began + half_minute * 100 + HALF_SECOND);
         let drawn = state.shown();
         assert_eq!(drawn.half_minutes, 1);
         assert_eq!(state.wakes().earliest(), began + half_minute * 101);

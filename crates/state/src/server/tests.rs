@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use tern_connections::servers::ServerKey;
 use tern_l10n::Locale;
@@ -9,6 +10,8 @@ use tern_protocol::shell::ShellStreamItem;
 
 use super::super::{Input, Out, State};
 use super::{Link, ProjectMoved, Server, ServerId};
+
+mod news;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";
@@ -22,14 +25,18 @@ fn key(origin: &str) -> ServerKey {
 /// The state of a window, which has the inputs come one after the other.
 struct Window {
     state: State,
+    began: Instant,
     now: Instant,
 }
 
 impl Window {
     fn new() -> Self {
         let now = Instant::now();
-        let state = State::new(Locale::English, true, now);
-        Self { state, now }
+        Self {
+            state: State::new(Locale::English, true, now),
+            began: now,
+            now,
+        }
     }
 
     fn take(&mut self, input: Input) -> Out {
@@ -52,7 +59,8 @@ impl Window {
 
     fn shell(&mut self, server: ServerId, item: Value) -> bool {
         let item = serde_json::from_value(item).unwrap();
-        self.take(Input::Shell { server, item }).changed
+        let time = Timestamp::UNIX_EPOCH;
+        self.take(Input::Shell { server, item, time }).changed
     }
 
     fn config(&mut self, server: ServerId, config: Value) {
@@ -302,7 +310,13 @@ fn a_project_moved_only_when_it_is_there_before_and_after_in_another_folder() {
     let id = window.follow(HOME, "token");
     let mut moved = |item: Value| {
         let item = serde_json::from_value(item).unwrap();
-        window.take(Input::Shell { server: id, item }).moved
+        let time = Timestamp::UNIX_EPOCH;
+        let shell = Input::Shell {
+            server: id,
+            item,
+            time,
+        };
+        window.take(shell).moved
     };
     let project = |sequence: u64, id: &str, folder: &str| {
         json!({ "kind": "project.updated", "sequence": sequence, "project": {

@@ -9,8 +9,8 @@ use tern_protocol::preview_automation::RequestItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
+use super::queue::After;
 use super::route::{Left, route};
-use crate::state::Out;
 
 /// What comes over one server's channel, by the source that sent it. Each source
 /// is given a [`Sink`](tern_backend::Sink) for its variant as the window starts
@@ -46,18 +46,23 @@ impl Workspace {
         };
         let on_screen = self.servers().is_active(&from);
         let (input, left) = route(server, incoming, on_screen);
-        let Out {
+        let After {
             effects,
             refused,
             changed,
             moved,
-        } = input.map_or_else(Out::nothing, |input| self.apply(input, cx));
+        } = match input {
+            Some(input) => {
+                cx.notify();
+                self.apply(input, cx)
+            }
+            None => After::nothing(),
+        };
         match left {
             Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
-            Left::Shell {
-                of_projects,
-                synchronized,
-            } => self.shell_came(&from, of_projects, synchronized, changed, moved, cx),
+            Left::Shell { of_projects } => {
+                self.shell_came(&from, of_projects, changed, moved, cx);
+            }
             Left::Config => self.config_came(&from, cx),
             Left::Providers => self.providers_came(&from, cx),
             Left::Terminal(event) => match event {
@@ -170,9 +175,6 @@ impl Workspace {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
                     old.usage_prompt = None;
                     old.limits_timer = None;
-                    old.notifier.pause();
-                    old.workflow_notifier.threads_sent(false);
-                    old.notifier_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
@@ -464,18 +466,14 @@ impl Workspace {
         &mut self,
         from: &ServerKey,
         of_projects: bool,
-        synchronized: bool,
         changed: bool,
         moved: Vec<ProjectMoved>,
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
-        let Some(server) = self.state.servers().get(from) else {
+        let Some(server) = self.servers().get(from) else {
             return;
         };
-        if synchronized && let Some(run) = self.runs.of_mut(server) {
-            run.old.workflow_notifier.threads_sent(true);
-        }
         let shell = server.shell();
         if shell.synchronized {
             static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -488,8 +486,7 @@ impl Workspace {
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
         self.sidebar_epoch += 1;
-        // Any server's thread can notify, as its row changes.
-        self.tell_of_threads(from, Timestamp::now(), cx);
+        // The threads that are listed have told by now.
         self.tell_of_steps(from, cx);
         self.claude_runs_changed(from, cx);
         if let Some(present) = &present {

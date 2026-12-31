@@ -33,38 +33,39 @@ impl WorkflowNotifier {
         self.steps.are_sent = are_sent;
     }
 
-    /// Takes in the server's `threads`, or `None` while it has not said which
-    /// runs it has, as when another one took its place. `run` finds the run that
-    /// a thread names, if this server has it. Until it does, and once that has
-    /// ended, its agents tell nothing.
-    pub fn observe_steps<'a>(
-        &mut self,
-        threads: Option<&'a [ThreadShell]>,
-        run: impl Fn(&WorkflowOrigin) -> Option<&'a WorkflowRun>,
-        is_muted: impl Fn(&WorkflowRunId) -> bool,
-    ) -> News {
+    /// Takes in what the agents of the steps ask ([`asks`]), or `None` while the
+    /// server has not said which runs it has, as when another one took its place.
+    pub fn observe_steps(&mut self, open: Option<Vec<Ask>>) -> News {
         let Steps { asks, are_sent } = &mut self.steps;
-        let threads = threads.filter(|_| *are_sent || asks.has_begun());
-        let open = threads.map(|threads| {
-            threads.iter().filter_map(|thread| {
-                let request = thread.pending_runtime_request.as_ref()?;
-                let is_step = thread.lineage.workflow_step == Some(true);
-                let gone = thread.archived_at.is_some() || thread.deleted_at.is_some();
-                let origin = thread.workflow_run.as_ref();
-                let run = run(origin.filter(|_| is_step && !gone)?)?;
-                let ended = run.status.has_ended() || run.ended_at.is_some();
-                (!ended).then(|| Ask {
-                    thread: &thread.id,
-                    request: &request.id,
-                    kind: kind_of(request),
-                    // The thread's title has the run's, which can be a prompt.
-                    body: subject(run),
-                    muted: is_muted(&run.run_id),
-                })
-            })
-        });
-        asks.observe(open)
+        asks.observe(open.filter(|_| *are_sent || asks.has_begun()))
     }
+}
+
+/// What the agents of the steps ask in a server's `threads`. `run` finds the run
+/// that a thread names, if this server has it. Until it does, and once that has
+/// ended, its agents tell nothing.
+pub fn asks<'a>(
+    threads: &[ThreadShell],
+    run: impl Fn(&WorkflowOrigin) -> Option<&'a WorkflowRun>,
+    is_muted: impl Fn(&WorkflowRunId) -> bool,
+) -> Vec<Ask> {
+    let asks = threads.iter().filter_map(|thread| {
+        let request = thread.pending_runtime_request.as_ref()?;
+        let is_step = thread.lineage.workflow_step == Some(true);
+        let gone = thread.archived_at.is_some() || thread.deleted_at.is_some();
+        let origin = thread.workflow_run.as_ref();
+        let run = run(origin.filter(|_| is_step && !gone)?)?;
+        let ended = run.status.has_ended() || run.ended_at.is_some();
+        (!ended).then(|| Ask {
+            thread: thread.id.clone(),
+            request: request.id.clone(),
+            kind: kind_of(request),
+            // The thread's title has the run's, which can be a prompt.
+            body: subject(run).to_owned(),
+            muted: is_muted(&run.run_id),
+        })
+    });
+    asks.collect()
 }
 
 #[cfg(test)]
