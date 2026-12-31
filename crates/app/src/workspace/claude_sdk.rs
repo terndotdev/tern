@@ -148,9 +148,9 @@ impl Workspace {
                 .iter()
                 .find(|provider| provider.instance_id == instance)
         });
-        let setup = self.runs.of(server).map(|run| &run.old.provider_setup);
-        let install = setup
-            .and_then(|setup| setup.get(instance))
+        let install = server
+            .provider_setup()
+            .get(instance)
             .and_then(|setup| setup.install.as_ref());
         provider.map_or(TurnSdk::Ready, |provider| {
             provider_settings::turn_sdk(provider, install)
@@ -168,8 +168,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let version = self
-            .run(&server)
-            .and_then(|run| run.old.provider_setup.get(&instance))
+            .servers()
+            .get(&server)
+            .and_then(|state| state.provider_setup().get(&instance))
             .and_then(|setup| setup.install.as_ref())
             .and_then(|install| provider_settings::version_label(install.version.as_deref()));
         let name = (!local_server::is_loopback(server.origin())).then(|| {
@@ -250,10 +251,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(install) = self
+            .state
             .servers()
             .get(server)
-            .and_then(|server| self.runs.of(server))
-            .and_then(|run| run.old.provider_setup.get(instance))
+            .and_then(|state| state.provider_setup().get(instance))
             .and_then(|setup| setup.install.as_ref())
         else {
             return;

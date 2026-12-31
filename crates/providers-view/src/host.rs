@@ -11,9 +11,7 @@ use gpui_kit::{AnyView, App, Global, Window};
 use jiff::Timestamp;
 use tern_backend::SetupCall;
 use tern_protocol::ids::RunId;
-use tern_protocol::provider_setup::{
-    AuthMethod, AuthSelectAccountInput, AuthState, InstallState, SavedAccount,
-};
+use tern_protocol::provider_setup::{AuthMethod, AuthSelectAccountInput, SavedAccount};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_accounts::{
@@ -22,16 +20,9 @@ use tern_providers::claude_accounts::{
 use tern_providers::claude_add::{Choice, Phase};
 use tern_providers::claude_switch as switching;
 use tern_providers::claude_usage::Checks;
+pub use tern_providers::setup::SetupState;
 use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
-
-/// Where a provider instance's setup through the server is, once the server
-/// said.
-#[derive(Debug, Clone, Default)]
-pub struct SetupState {
-    pub auth: Option<AuthState>,
-    pub install: Option<InstallState>,
-}
 
 /// The active server's providers, as the AI services settings show them.
 #[derive(Debug, Clone, Default)]

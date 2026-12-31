@@ -13,6 +13,7 @@ use tern_devices::server::DeviceEvent;
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
+use tern_providers::setup::Progress;
 use tern_terminal::server::TerminalEvent;
 
 use super::*;
@@ -29,6 +30,10 @@ pub(super) enum Left {
     Config,
     /// The providers are in the state.
     Providers,
+    /// How far the setup of this provider instance is, is in the state.
+    ProviderSetup(String),
+    /// The state has all of it.
+    Nothing,
     Terminal(TerminalEvent),
     Device(DeviceEvent),
     #[cfg(target_os = "macos")]
@@ -99,6 +104,17 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             };
             (Some(input), whole(Event::Settings(settings)))
         }
+        Event::ProviderAuth(instance, auth) => {
+            provider_setup(server, instance, Progress::Auth(auth))
+        }
+        Event::ProviderInstall(instance, install) => {
+            provider_setup(server, instance, Progress::Install(install))
+        }
+        // The state keeps which check is under way for the server on screen alone.
+        Event::ProvidersRefreshed(result) => {
+            let input = on_screen.then_some(Input::ProvidersChecked(result));
+            (input, Left::Nothing)
+        }
         Event::CommandTaken(ref command, _) => (answered(command, true), whole(event)),
         Event::CommandFailed(ref refused, _) => {
             let command = refused.command.as_ref();
@@ -115,10 +131,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         Event::SendFailed(..)
         | Event::Launched(_)
         | Event::LimitsRefreshed(_)
-        | Event::ProvidersRefreshed(_)
         | Event::ResetCreditUsed(_)
-        | Event::ProviderAuth(..)
-        | Event::ProviderInstall(..)
         | Event::PromptSuggestion(..)
         | Event::FileRead { .. }
         | Event::SearchResults(..)
@@ -137,6 +150,16 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Workflows(_)
         | Event::Coordination(_) => (None, whole(event)),
     }
+}
+
+fn provider_setup(server: ServerId, instance: String, progress: Progress) -> (Option<Input>, Left) {
+    let left = Left::ProviderSetup(instance.clone());
+    let input = Input::ProviderSetup {
+        server,
+        instance,
+        progress,
+    };
+    (Some(input), left)
 }
 
 /// `None` for a server that refused the session: the window drops it, and has to

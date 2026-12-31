@@ -283,7 +283,7 @@ impl Workspace {
             selection.as_ref(),
             matches!(target, Target::Draft(_) | Target::NewSubagent(_)),
         )?;
-        let state = if self.providers_refreshing {
+        let state = if self.state.checks_providers() {
             Refresh::Checking
         } else if self.backend().is_none() {
             Refresh::Disconnected
@@ -300,25 +300,7 @@ impl Workspace {
 
     /// Asks the active server to check `instance` again, or every provider.
     fn refresh_providers(&mut self, instance: Option<String>, cx: &mut Context<Self>) {
-        if let Some(backend) = self.backend() {
-            backend.refresh_providers(instance);
-            self.providers_refreshing = true;
-            cx.notify();
-        }
-    }
-
-    /// Takes in how a check of the providers ended. What it found arrives
-    /// on the config stream.
-    pub(super) fn providers_refreshed(
-        &mut self,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.providers_refreshing = false;
-        if let Err(error) = result {
-            self.fail(error, cx);
-        }
-        cx.notify();
+        self.take(Input::CheckProviders(instance), cx);
     }
 }
 

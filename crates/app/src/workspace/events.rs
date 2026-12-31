@@ -65,6 +65,13 @@ impl Workspace {
             }
             Left::Config => self.config_came(&from, cx),
             Left::Providers => self.providers_came(&from, cx),
+            Left::ProviderSetup(instance) => {
+                if on_screen {
+                    self.show_providers(cx);
+                }
+                self.settle_claude_sdk_waits(&from, &instance, cx);
+            }
+            Left::Nothing => {}
             Left::Terminal(event) => match event {
                 // A terminal keeps running while its server or thread is not on screen.
                 TerminalEvent::Attach {
@@ -252,14 +259,6 @@ impl Workspace {
                 }
                 return;
             }
-            Event::ProviderAuth(instance, state) => {
-                self.receive_setup(from, instance, Some(state), None, cx);
-                return;
-            }
-            Event::ProviderInstall(instance, state) => {
-                self.receive_setup(from, instance, None, Some(state), cx);
-                return;
-            }
             Event::ScheduledTasksUnavailable => {
                 old.scheduled = ScheduledState::Unavailable;
                 if active {
@@ -325,7 +324,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.close(&thread, reason, cx));
                 return;
             }
-            Event::ProvidersRefreshed(result) => self.providers_refreshed(result, cx),
             Event::ResetCreditUsed(result) => self.reset_credit_used(result, cx),
             Event::PromptSuggestion(thread, suggestion) => {
                 self.thread_view
@@ -441,7 +439,12 @@ impl Workspace {
                 return;
             }
             // Moved into the state, which leaves something else of them.
-            Event::Shell(_) | Event::Config(_) | Event::Providers(_) => return,
+            Event::Shell(_)
+            | Event::Config(_)
+            | Event::Providers(_)
+            | Event::ProvidersRefreshed(_)
+            | Event::ProviderAuth(..)
+            | Event::ProviderInstall(..) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::LimitsRefreshed(_)
@@ -450,8 +453,6 @@ impl Workspace {
             | Event::ScheduledTasksUnavailable
             | Event::Workflows(_)
             | Event::Coordination(_)
-            | Event::ProviderAuth(..)
-            | Event::ProviderInstall(..)
             | Event::Entries { .. }
             | Event::SendFailed(..)
             | Event::CommandFailed(..) => {
