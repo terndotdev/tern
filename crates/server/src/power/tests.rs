@@ -203,9 +203,7 @@ async fn server_follows_work_and_setting_changes_without_any_client_and_releases
     let task = tokio::spawn(monitor(db.clone(), settings.clone(), fake(tx)));
     let mut next = async |expected| {
         assert_eq!(
-            timeout(Duration::from_secs(5), events.recv())
-                .await
-                .unwrap(),
+            timeout(crate::PATIENCE, events.recv()).await.unwrap(),
             Some(expected)
         );
     };

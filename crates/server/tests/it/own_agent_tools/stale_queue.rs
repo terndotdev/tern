@@ -19,7 +19,7 @@ async fn run_of(own: &Own, message: &str, status: &str) -> TestResult<Value> {
             message,
         )
     };
-    let waited = tokio::time::timeout(Duration::from_secs(15), async {
+    let waited = tokio::time::timeout(PATIENCE, async {
         loop {
             let run = read()?;
             if run["status"] == status {

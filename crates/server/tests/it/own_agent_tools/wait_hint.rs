@@ -63,7 +63,7 @@ async fn only_the_owner_gets_a_wake_hint_on_child_timeout() -> TestResult {
 
     first.finish("completed").await?;
     wait_run(&own, &child, 1, "completed").await?;
-    input["timeoutMs"] = json!(10_000);
+    input["timeoutMs"] = json!(PATIENCE.as_millis());
     let settled = wait(&mut owner, &input).await?;
     assert_eq!(settled["timedOut"], false);
     assert_eq!(settled["resultRun"]["runId"], run["id"]);

@@ -293,14 +293,11 @@ fn calls(root: &Path) -> Vec<(String, &'static str, Value)> {
     calls
 }
 
-/// How long the fetch that shows `tracked` its upstream's new commit may take.
-const FETCH_PATIENCE: Duration = Duration::from_secs(60);
-
 /// Reads `tracked`'s status until its fetch has landed. A status waits only a few seconds for its
 /// fetch and then answers without it, which on a busy machine is an answer the recording has not.
 async fn wait_for_fetch(socket: &mut Socket, tracked: &Path) -> TestResult {
     let payload = json!({ "cwd": tracked });
-    let deadline = Instant::now() + FETCH_PATIENCE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let exit = call(socket, 1, STATUS, &payload).await?;
         if exit["value"]["behindCount"] == 1 {

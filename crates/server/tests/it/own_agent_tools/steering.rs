@@ -124,7 +124,7 @@ async fn only_a_declined_steer_requeues_the_same_message_on_the_open_task() -> T
         let sent = client
             .invoke("tern_thread_send", input.clone(), &[])
             .await?;
-        let message = tokio::time::timeout(Duration::from_secs(5), steers.recv())
+        let message = tokio::time::timeout(PATIENCE, steers.recv())
             .await?
             .ok_or("no steer")?;
         let id = &message["message"]["messageId"];

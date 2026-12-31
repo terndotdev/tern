@@ -8,6 +8,12 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+use super::PATIENCE;
+
+/// How long a whole turn gets, which is several waits in a row: for its worktree, the shell that
+/// runs the project's script, the provider and the effects. It only stops a test that hangs.
+pub const WHOLE_TURN: Duration = PATIENCE.saturating_mul(5);
+
 pub fn create_thread(thread: &str, scenario: &str) -> Value {
     json!({
         "type": "thread.create",
@@ -64,7 +70,7 @@ pub async fn settle(db: &Path, thread: &str, runs: usize) {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(300),
+            started.elapsed() < WHOLE_TURN,
             "{thread} did not settle: {count} runs, {busy} busy"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -75,13 +81,23 @@ pub async fn settle(db: &Path, thread: &str, runs: usize) {
 /// a turn's end dispatches after its run settled, so the next command's sequence does not
 /// depend on which of the two came first.
 pub async fn effects_done(db: &Path, thread: &str) {
+    outbox_done(db, Some(thread)).await;
+}
+
+/// Waits until no effect of any thread is pending or running: a command is answered before its
+/// effects run.
+pub async fn all_effects_done(db: &Path) {
+    outbox_done(db, None).await;
+}
+
+async fn outbox_done(db: &Path, thread: Option<&str>) {
     let started = Instant::now();
     loop {
         let busy: i64 = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .and_then(|connection| {
                 connection.query_row(
                     "SELECT COUNT(*) FROM orchestration_v2_effect_outbox \
-                     WHERE thread_id = ?1 AND status IN ('pending', 'running')",
+                     WHERE (?1 IS NULL OR thread_id = ?1) AND status IN ('pending', 'running')",
                     [thread],
                     |row| row.get(0),
                 )
@@ -91,8 +107,9 @@ pub async fn effects_done(db: &Path, thread: &str) {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(300),
-            "{thread}'s effects did not finish"
+            started.elapsed() < WHOLE_TURN,
+            "{}'s effects did not finish",
+            thread.unwrap_or("a thread")
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

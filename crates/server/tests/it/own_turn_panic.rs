@@ -15,11 +15,12 @@ use tern_server_provider::event::SessionEvent;
 use tokio::sync::mpsc;
 
 use crate::common::fake_provider::{self, FakeProvider, Turn};
-use crate::common::{Socket, TestResult, call, open, replay, scratch_tools, start_own_with};
+use crate::common::{
+    PATIENCE, Socket, TestResult, call, open, replay, scratch_tools, start_own_with,
+};
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const THREAD: &str = "panics";
-const TIMEOUT: Duration = Duration::from_secs(20);
 /// What the adapter panics with, which only the server's log may say.
 const PANIC: &str = "synthetic panic";
 
@@ -220,7 +221,7 @@ impl Fixture {
 
     /// The next turn that reaches the agent, once it runs.
     async fn turn(&mut self, ordinal: i64) -> TestResult<Turn> {
-        let turn = tokio::time::timeout(TIMEOUT, self.turns.recv())
+        let turn = tokio::time::timeout(PATIENCE, self.turns.recv())
             .await
             .map_err(|_| {
                 format!(
@@ -246,7 +247,7 @@ impl Fixture {
     }
 
     async fn until(&self, what: &str, met: impl Fn(&Own) -> rusqlite::Result<bool>) -> TestResult {
-        tokio::time::timeout(TIMEOUT, async {
+        tokio::time::timeout(PATIENCE, async {
             while !met(&self.own)? {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -323,7 +324,7 @@ impl Fixture {
 
     /// Waits until no effect is under way; `failed` of them failed, in plain words.
     async fn effects_settled(&self, failed: usize) -> TestResult {
-        tokio::time::timeout(TIMEOUT, replay::effects_done(self.own.db.path(), THREAD)).await?;
+        replay::effects_done(self.own.db.path(), THREAD).await;
         let errors: Vec<String> = self.own.db.read(|tx| {
             tx.prepare(
                 "SELECT last_error FROM orchestration_v2_effect_outbox \

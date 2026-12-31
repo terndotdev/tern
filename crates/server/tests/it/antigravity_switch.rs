@@ -1,7 +1,7 @@
 //! Switching Google profiles keeps the app thread but never hands its history to agy.
 
 use crate::common::replay::*;
-use crate::common::{TestResult, fake_provider, scratch_tools};
+use crate::common::{PATIENCE, TestResult, fake_provider, scratch_tools};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -77,7 +77,7 @@ async fn returning_to_a_google_profile_starts_another_native_conversation() -> T
     // No in-memory indication of a switch survives reopening the database.
     let old = Arc::downgrade(&own);
     drop(own);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while old.strong_count() > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

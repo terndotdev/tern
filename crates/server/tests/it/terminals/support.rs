@@ -1,14 +1,10 @@
 //! What the terminals scenario reads its streams with, and the workspace and home it runs in.
 
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::common::*;
-
-/// How long a stream may stay quiet before a wait gives up.
-pub const QUIET: Duration = Duration::from_secs(60);
 
 /// A repository at `root/main` with one commit, and a worktree of it at `root/wt` on `wt-branch`.
 pub fn prepare_workspace(root: &Path) -> std::io::Result<()> {
@@ -97,18 +93,17 @@ impl Stream {
         &self.streamed.items
     }
 
-    /// Reads the stream until `done` holds, it ends, or it stays quiet for `quiet`.
-    pub async fn until(&mut self, done: impl Fn(&[Value]) -> bool, quiet: Duration) -> TestResult {
-        collect(&mut self.socket, self.id, &mut self.streamed, done, quiet).await?;
-        Ok(())
+    /// Reads the stream until `done` holds, as [`collect`] does.
+    pub async fn until(&mut self, done: impl Fn(&[Value]) -> bool) -> TestResult {
+        collect(&mut self.socket, self.id, &mut self.streamed, done).await
     }
 
     pub async fn until_snapshot(&mut self) -> TestResult {
-        self.until(|items| has_type(items, "snapshot"), QUIET).await
+        self.until(|items| has_type(items, "snapshot")).await
     }
 
     pub async fn until_output(&mut self, needle: &str) -> TestResult {
-        self.until(|items| output_text(items).contains(needle), QUIET)
+        self.until(|items| output_text(items).contains(needle))
             .await
     }
 

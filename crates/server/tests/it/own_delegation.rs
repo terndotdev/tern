@@ -6,8 +6,6 @@
 //! refused a task in another project or environment, an unknown task, and any task while its
 //! thread runs nothing.
 
-use std::time::Duration;
-
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
@@ -17,8 +15,6 @@ use serde_json::{Value, json};
 use tern_server::own::access::{Client as AuthClient, Issue, SESSION_TTL_MS, STANDARD_SCOPES};
 
 use crate::common::*;
-
-const MCP_TIMEOUT: Duration = Duration::from_secs(15);
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
 
@@ -59,7 +55,7 @@ impl McpClient {
         }
         let request = request.body(Full::new(Bytes::from(message.to_string())))?;
         let method = &message["method"];
-        tokio::time::timeout(MCP_TIMEOUT, async {
+        tokio::time::timeout(PATIENCE, async {
             let response = self.client.request(request).await?;
             if let Some(session) = response.headers().get("mcp-session-id") {
                 self.session = Some(session.to_str()?.to_owned());

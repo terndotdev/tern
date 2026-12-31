@@ -2,15 +2,11 @@
 //! (`scripts/benchmark-server.mjs`), and says it in numbers alone.
 
 use std::process::Stdio;
-use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use crate::common::TestResult;
-
-/// Far longer than it takes, so a busy CI machine does not fail it.
-const PATIENCE: Duration = Duration::from_secs(30);
+use crate::common::{PATIENCE, TestResult};
 
 /// All that a server prints to standard output that is asked twice what its database did, and
 /// then stopped as its app stops it. `counting` is what the variable that turns it on says.

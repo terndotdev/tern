@@ -14,7 +14,7 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABkAAAASw";
 /// The next request the fake app's stream sends, acknowledged.
 pub(super) async fn next_request(app: &mut Socket) -> TestResult<Value> {
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), app.next())
+        let message = tokio::time::timeout(PATIENCE, app.next())
             .await
             .map_err(|_| "timed out waiting for a preview request")?
             .ok_or("preview request socket closed")??;

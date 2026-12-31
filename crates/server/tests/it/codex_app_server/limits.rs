@@ -112,13 +112,9 @@ async fn check(address: &str, case: Case) -> TestResult {
     let mut socket = open(address).await?;
     start_stream(&mut socket, 1, "orchestration.subscribeShell", &json!({})).await?;
     let mut streamed = Streamed::default();
-    collect(
-        &mut socket,
-        1,
-        &mut streamed,
-        |items| items.iter().any(|item| item["kind"] == "snapshot"),
-        Duration::from_secs(10),
-    )
+    collect(&mut socket, 1, &mut streamed, |items| {
+        items.iter().any(|item| item["kind"] == "snapshot")
+    })
     .await?;
     let shell = &streamed.items[0]["snapshot"]["threads"][0];
     assert_eq!(shell["lastErrorClass"], "usage_limit", "{case:?}: {shell}");

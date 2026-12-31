@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use serde_json::json;
 
 use super::*;
-use crate::testing::{FakeDriver, host, ready};
+use crate::testing::{FakeDriver, PATIENCE, host, ready};
 
 async fn until(registry: &Registry, test: impl Fn(&Value) -> bool) -> Value {
     let mut changes = registry.changes();
@@ -12,7 +12,7 @@ async fn until(registry: &Registry, test: impl Fn(&Value) -> bool) -> Value {
         if test(&current) {
             return current;
         }
-        tokio::time::timeout(std::time::Duration::from_secs(10), changes.changed())
+        tokio::time::timeout(PATIENCE, changes.changed())
             .await
             .expect("the list changed in time")
             .unwrap();
@@ -488,7 +488,7 @@ async fn a_check_that_ends_while_the_list_is_made_stays_listed_and_is_saved() {
             tokio::task::yield_now().await;
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), saved)
+    tokio::time::timeout(PATIENCE, saved)
         .await
         .expect("the row was saved as it is listed");
     registry.close();

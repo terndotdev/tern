@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -151,8 +150,6 @@ async fn run(socket: &mut Socket, steps: &[(String, Value)]) -> TestResult<Vec<V
         let exit = call(socket, index as u64 + 1, "projects.mutate", mutation).await?;
         replies.push(json!({ "step": name, "exit": exit }));
     }
-    // Upstream syncs a project's folders in the background after reading it.
-    tokio::time::sleep(Duration::from_secs(1)).await;
     Ok(replies)
 }
 

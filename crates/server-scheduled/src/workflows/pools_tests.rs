@@ -77,7 +77,7 @@ async fn start(engine: &Arc<Engine>, workflow: &str, key: &str, step: &str) -> S
         ..new_run(key, "why")
     };
     let id = engine.start(run).await.unwrap().0.summary.id;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while !statuses(engine, &id)
             .iter()
             .any(|(name, _, _)| name == step)
@@ -94,7 +94,7 @@ async fn start(engine: &Arc<Engine>, workflow: &str, key: &str, step: &str) -> S
 /// asked, so without this two that start together can take each other's gate, or end before they
 /// were at work together.
 async fn until_called(fake: &Fake, step: &str, count: usize) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while fake.called(step) < count {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
@@ -481,7 +481,7 @@ fn a_run_paused_across_a_restart_takes_its_place_back_before_it_goes_on() {
         until_step(&engine, &next, "work", StepStatus::Running).await;
         assert!(engine.resume(&paused).await.unwrap());
         let waiting = || engine.store.steps(&paused).unwrap()[0].queue.clone();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(crate::PATIENCE, async {
             while waiting().is_none() {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }

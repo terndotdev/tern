@@ -10,9 +10,10 @@
 //   "never finish" a first message and then nothing, until the host interrupts it
 //   (scripts/installed-app).
 // - `fake-usage.json` in its Claude home (CLAUDE_CONFIG_DIR, or .claude in HOME): the account and
-//   usage limits of that home's sign-in, `{ email, rateLimits, delayMs, exit }`. The usage comes
-//   after `delayMs`, or with `exit` it exits instead. What it does is a line each in `fake-log`
-//   there: `start`, `answered` with the usage, and `end` as it exits on its own.
+//   usage limits of that home's sign-in, `{ email, rateLimits, hold, exit }`. With `hold` the usage
+//   comes once the home has a file `release`, and with `exit` it exits instead. What it does is a
+//   line each in `fake-log` there: `start`, `answered` with the usage, and `end` as it exits on its
+//   own. Its process id is in `fake-pid` before that.
 import { randomUUID } from "node:crypto";
 import * as Fs from "node:fs";
 import * as Path from "node:path";
@@ -40,6 +41,7 @@ const home = process.env.CLAUDE_CONFIG_DIR ?? Path.join(process.env.HOME ?? "", 
 const usageFile = Path.join(home, "fake-usage.json");
 const usage = Fs.existsSync(usageFile) ? JSON.parse(Fs.readFileSync(usageFile, "utf8")) : undefined;
 const log = (line) => usage && Fs.appendFileSync(Path.join(home, "fake-log"), `${line}\n`);
+if (usage) Fs.writeFileSync(Path.join(home, "fake-pid"), `${process.pid}`);
 log("start");
 
 let nextRequest = 0;
@@ -123,10 +125,15 @@ lines.on("line", (line) => {
       });
     } else if (subtype === "get_usage" && usage) {
       if (usage.exit) process.exit(0);
-      setTimeout(() => {
+      const tell = () => {
+        if (usage.hold && !Fs.existsSync(Path.join(home, "release"))) {
+          setTimeout(tell, 20);
+          return;
+        }
         answer(message.request_id, { rate_limits_available: true, rate_limits: usage.rateLimits });
         log("answered");
-      }, usage.delayMs ?? 0);
+      };
+      tell();
     } else if (subtype === "set_model") {
       answer(message.request_id, {});
     } else if (subtype === "mcp_set_servers") {

@@ -1,7 +1,6 @@
 //! An own-mode turn whose fake adapter ends it without an error payload.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::bridge::RpcError;
@@ -13,7 +12,7 @@ use tern_server_wire::Answer as RpcAnswer;
 use tokio::sync::mpsc;
 
 use crate::common::{
-    Socket, Streamed, TestResult, call, collect, open, replay, start_own, start_stream,
+    PATIENCE, Socket, Streamed, TestResult, call, collect, open, replay, start_own, start_stream,
 };
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
@@ -21,7 +20,6 @@ const SUBSCRIBE: &str = "orchestration.subscribeThread";
 const SHELL: &str = "orchestration.subscribeShell";
 const THREAD: &str = "failed-turn";
 const AT: &str = "2026-12-10T00:00:00.000Z";
-const TIMEOUT: Duration = Duration::from_secs(15);
 
 struct FakeAdapter {
     events: mpsc::Sender<SessionEvent>,
@@ -183,7 +181,7 @@ async fn failed_turn_without_a_payload_has_a_durable_diagnostic() -> TestResult 
         "code": null,
         "retryable": null,
     });
-    tokio::time::timeout(TIMEOUT, check_failed_turn(None, failure))
+    tokio::time::timeout(PATIENCE, check_failed_turn(None, failure))
         .await
         .map_err(|_| "the fake provider and socket did not finish in time")??;
     Ok(())
@@ -195,7 +193,7 @@ async fn a_reported_usage_limit_keeps_its_diagnostic_and_retry() -> TestResult {
         "class": "usage_limit", "message": "The fake plan is temporarily out of requests.",
         "code": "rate_limit", "retryable": true, "resetAt": "2099-01-01T00:00:00.000Z",
     });
-    tokio::time::timeout(TIMEOUT, check_failed_turn(Some(failure.clone()), failure))
+    tokio::time::timeout(PATIENCE, check_failed_turn(Some(failure.clone()), failure))
         .await
         .map_err(|_| "the fake provider and socket did not finish in time")??;
     Ok(())
@@ -208,13 +206,9 @@ async fn stream(socket: &mut Socket, after: Option<i64>) -> TestResult<Vec<Value
     }
     start_stream(socket, 1, SUBSCRIBE, &subscribe).await?;
     let mut streamed = Streamed::default();
-    collect(
-        socket,
-        1,
-        &mut streamed,
-        |items| items.iter().any(|item| item["kind"] == "synchronized"),
-        TIMEOUT,
-    )
+    collect(socket, 1, &mut streamed, |items| {
+        items.iter().any(|item| item["kind"] == "synchronized")
+    })
     .await?;
     Ok(streamed.items)
 }
@@ -223,13 +217,9 @@ async fn shell_failure(address: &str, failure: &Value) -> TestResult {
     let mut socket = open(address).await?;
     start_stream(&mut socket, 1, SHELL, &json!({})).await?;
     let mut streamed = Streamed::default();
-    collect(
-        &mut socket,
-        1,
-        &mut streamed,
-        |items| items.iter().any(|item| item["kind"] == "snapshot"),
-        TIMEOUT,
-    )
+    collect(&mut socket, 1, &mut streamed, |items| {
+        items.iter().any(|item| item["kind"] == "snapshot")
+    })
     .await?;
     let shell = &streamed.items[0]["snapshot"]["threads"][0];
     assert_eq!(shell["id"], THREAD, "{shell}");
@@ -274,7 +264,9 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
     assert_eq!(answer["_tag"], "Success", "{answer}");
     let answer = own
         .threads
-        .wait(&json!({"projectId": "p-main", "threadId": THREAD, "timeoutMs": 10_000}))
+        .wait(
+            &json!({"projectId": "p-main", "threadId": THREAD, "timeoutMs": PATIENCE.as_millis()}),
+        )
         .await;
     let RpcAnswer::Exit(Ok(answer)) = answer else {
         return Err(format!("thread wait failed: {answer:?}").into());
@@ -351,7 +343,7 @@ async fn check_failed_turn(provider_failure: Option<Value>, failure: Value) -> T
         let answer = own
             .threads
             .wait(&json!({
-                "projectId": "p-main", "threadId": THREAD, "timeoutMs": 10_000,
+                "projectId": "p-main", "threadId": THREAD, "timeoutMs": PATIENCE.as_millis(),
             }))
             .await;
         assert!(
@@ -373,7 +365,7 @@ async fn a_failed_turn_adapter_reports_a_closed_event_sink() -> TestResult {
         .open_session("codex", json!({"providerSessionId": "fixture"}))
         .await?;
     let result = tokio::time::timeout(
-        TIMEOUT,
+        PATIENCE,
         session.run(
             Operation::StartTurn,
             json!({

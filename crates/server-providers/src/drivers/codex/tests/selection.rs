@@ -25,7 +25,7 @@ def ask(request):
             try: return pipe.readline()
             except OSError: return b""
     with socket.socket(socket.AF_UNIX) as s:
-        s.settimeout(3)
+        s.settimeout(60)
         s.connect(endpoint)
         s.sendall(request)
         return s.makefile().readline()

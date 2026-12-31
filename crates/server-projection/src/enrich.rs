@@ -19,7 +19,7 @@
 //! the lookups.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Instant;
 
@@ -60,6 +60,8 @@ struct Shared {
     caches: Mutex<Caches>,
     queued: Condvar,
     changes: broadcast::Sender<Change>,
+    /// The time that says how fresh a lookup is.
+    clock: Mutex<fn() -> Instant>,
 }
 
 impl Shared {
@@ -69,32 +71,38 @@ impl Shared {
         tracing::error!("Repository enrichment stopped. Restart tern-server to rebuild its cache.");
     }
 
+    fn now(&self) -> Instant {
+        // Only a whole clock is ever put there, so one that panicked meanwhile left it good.
+        let clock = *self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        clock()
+    }
+
     fn lock(&self) -> Option<MutexGuard<'_, Caches>> {
         self.caches.lock().map_err(|_| self.poisoned()).ok()
     }
 
     /// One lookup through the resolver's caches, as `resolveRepositoryIdentity` runs it.
     fn look_up(&self, workspace_root: &str) -> Option<Identity> {
-        let cached = self.lock()?.cached_root(workspace_root, Instant::now());
+        let cached = self.lock()?.cached_root(workspace_root, self.now());
         let root = match cached {
             Some(root) => root,
             None => {
                 let root = self.resolve.root(workspace_root);
                 self.lock()?
-                    .keep_root(workspace_root, root.clone(), Instant::now());
+                    .keep_root(workspace_root, root.clone(), self.now());
                 root
             }
         };
         let Some(root) = root else {
             return Some(Identity::None);
         };
-        let cached = self.lock()?.cached_identity(&root, Instant::now());
+        let cached = self.lock()?.cached_identity(&root, self.now());
         Some(match cached {
             Some(identity) => identity,
             None => {
                 let identity = self.resolve.identity(&root);
                 self.lock()?
-                    .keep_identity(root, identity.clone(), Instant::now());
+                    .keep_identity(root, identity.clone(), self.now());
                 identity
             }
         })
@@ -124,7 +132,7 @@ impl Shared {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.look_up(root))) {
             Ok(identity) => {
                 let identity = identity?;
-                let change = self.lock()?.finish(root, identity, Instant::now());
+                let change = self.lock()?.finish(root, identity, self.now());
                 let _ = self.changes.send(change);
             }
             Err(_) => {
@@ -161,6 +169,7 @@ impl Enrichment {
             caches: Mutex::default(),
             queued: Condvar::new(),
             changes,
+            clock: Mutex::new(Instant::now),
         });
         // Dropping this handle on a partial startup wakes and stops workers already started.
         let handle = Self(Arc::new(Handle(shared.clone())));
@@ -173,6 +182,12 @@ impl Enrichment {
         Ok(handle)
     }
 
+    /// For tests: tells how fresh a lookup is by `clock`.
+    pub fn set_clock(&self, clock: fn() -> Instant) {
+        let shared = &self.0.0;
+        *shared.clock.lock().unwrap_or_else(PoisonError::into_inner) = clock;
+    }
+
     /// `getAvailable`: what a read sends for `workspace_root` now, after which a lookup runs
     /// unless one is fresh or already asked for.
     pub fn get_available(&self, workspace_root: &str) -> Available {
@@ -180,7 +195,7 @@ impl Enrichment {
         let Some(mut caches) = shared.lock() else {
             return Available::Unsure;
         };
-        let (available, queued) = caches.get_available(workspace_root, Instant::now());
+        let (available, queued) = caches.get_available(workspace_root, shared.now());
         if queued {
             shared.queued.notify_one();
         }
@@ -189,8 +204,9 @@ impl Enrichment {
 
     /// `peek`: what a read sends for `workspace_root` now, without asking for a lookup.
     pub fn peek(&self, workspace_root: &str) -> Available {
-        self.0.0.lock().map_or(Available::Unsure, |caches| {
-            caches.peek(workspace_root, Instant::now())
+        let shared = &self.0.0;
+        shared.lock().map_or(Available::Unsure, |caches| {
+            caches.peek(workspace_root, shared.now())
         })
     }
 

@@ -33,6 +33,10 @@ pub const ROOT: &str = "/W";
 /// touches: sessions and pairing links for its clients.
 pub const RUNTIME_TABLES: &[&str] = &["auth_sessions", "auth_pairing_links"];
 
+/// How long a test waits for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
 pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -107,7 +111,7 @@ fn run_bounded(mut command: Command, what: &str) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(errors.try_clone()?)
         .spawn()?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + PATIENCE;
     loop {
         let failure = match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
@@ -126,7 +130,7 @@ fn run_bounded(mut command: Command, what: &str) -> std::io::Result<()> {
             }
             Ok(None) => std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("{what} took over 60 seconds"),
+                format!("{what} took over {PATIENCE:?}"),
             ),
             Err(error) => error,
         };
@@ -226,7 +230,7 @@ async fn answer(
     let key = id.to_string();
     let mut stream = stream.map(|(id, streamed)| (id.to_string(), streamed));
     loop {
-        let message = next_message(socket, id, method, Duration::from_secs(60)).await?;
+        let message = next_message(socket, id, method).await?;
         let Message::Text(text) = message else {
             continue;
         };
@@ -258,15 +262,10 @@ async fn answer(
     }
 }
 
-async fn next_message(
-    socket: &mut Socket,
-    id: u64,
-    method: &str,
-    wait: Duration,
-) -> TestResult<Message> {
-    Ok(tokio::time::timeout(wait, socket.next())
+async fn next_message(socket: &mut Socket, id: u64, method: &str) -> TestResult<Message> {
+    Ok(tokio::time::timeout(PATIENCE, socket.next())
         .await
-        .map_err(|_| format!("{method} request {id} timed out after {wait:?}"))?
+        .map_err(|_| format!("{method} request {id} timed out after {PATIENCE:?}"))?
         .ok_or_else(|| format!("WebSocket closed before {method} request {id} completed"))?
         .map_err(|error| format!("receive {method} request {id}: {error}"))?)
 }
@@ -683,8 +682,23 @@ pub async fn start_stream(
 }
 
 /// Reads a stream's chunks, acknowledging each, until it ends, `done` holds for its items, or
-/// nothing arrives for `quiet`.
+/// nothing arrives for as long as [`PATIENCE`].
 pub async fn collect(
+    socket: &mut Socket,
+    id: u64,
+    streamed: &mut Streamed,
+    done: impl Fn(&[Value]) -> bool,
+) -> TestResult {
+    read_stream(socket, id, streamed, done, PATIENCE).await
+}
+
+/// Reads on after all that a stream must send has come, for a moment, so what it sends besides
+/// shows too.
+pub async fn collect_more(socket: &mut Socket, id: u64, streamed: &mut Streamed) -> TestResult {
+    read_stream(socket, id, streamed, |_| false, Duration::from_millis(500)).await
+}
+
+async fn read_stream(
     socket: &mut Socket,
     id: u64,
     streamed: &mut Streamed,
@@ -737,7 +751,7 @@ pub async fn http_get(
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).await?;
     let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut response))
+    tokio::time::timeout(PATIENCE, stream.read_to_end(&mut response))
         .await
         .map_err(|_| format!("HTTP GET {path} timed out"))??;
     let split = response
@@ -869,7 +883,7 @@ pub async fn call_stream(
     let key = id.to_string();
     let mut items = Vec::new();
     loop {
-        let message = next_message(socket, id, method, Duration::from_secs(120)).await?;
+        let message = next_message(socket, id, method).await?;
         let Message::Text(text) = message else {
             continue;
         };

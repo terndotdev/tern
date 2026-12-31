@@ -11,7 +11,7 @@ use tern_server::own::turns::write::{self, Domain};
 use tern_server_threads::turns::recovery::Trigger;
 use tern_server_wire::Answer;
 
-use crate::common::{TestResult, fake_provider, replay, scratch_tools};
+use crate::common::{PATIENCE, TestResult, fake_provider, replay, scratch_tools};
 
 const THREAD: &str = "waiting";
 const WATCH: &str = "pull-request-watch:github.com/example/fixture#7";
@@ -31,7 +31,7 @@ fn open(dir: &Path) -> TestResult<Arc<Own>> {
 }
 
 async fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
-    let waited = tokio::time::timeout(Duration::from_secs(10), async {
+    let waited = tokio::time::timeout(PATIENCE, async {
         while !holds() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

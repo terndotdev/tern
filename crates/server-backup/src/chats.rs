@@ -402,7 +402,11 @@ pub fn close(path: &Path, wait: Duration) -> Result<(), Failure> {
             Err(error) if error.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) => {
                 return Err(unreadable(error));
             }
-            _ if Instant::now() < give_up => std::thread::sleep(Duration::from_millis(50)),
+            _ if Instant::now() < give_up => {
+                #[cfg(test)]
+                testing::refused();
+                std::thread::sleep(Duration::from_millis(50));
+            }
             _ => {
                 let message = "Another program has tern's database open. Close it and try again.";
                 return Err(Failure::new(Reason::Disk, message));
@@ -574,4 +578,26 @@ fn without_watches(payload: &str) -> Option<String> {
         }
     }
     Some(thread.to_string())
+}
+
+#[cfg(test)]
+pub mod testing {
+    use std::cell::RefCell;
+
+    type Then = Box<dyn FnOnce()>;
+
+    thread_local! {
+        static REFUSED: RefCell<Option<Then>> = const { RefCell::new(None) };
+    }
+
+    /// Has `then` run once [`super::close`] found that someone else has the database open.
+    pub fn when_refused(then: impl FnOnce() + 'static) {
+        REFUSED.set(Some(Box::new(then)));
+    }
+
+    pub(super) fn refused() {
+        if let Some(then) = REFUSED.take() {
+            then();
+        }
+    }
 }

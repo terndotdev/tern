@@ -1,7 +1,6 @@
 //! The terminals scenario, step by step, and the summary the test checks.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -221,9 +220,7 @@ impl<'a> Scenario<'a> {
                 &json!({ "threadId": "t-term", "terminalId": "term-1" }),
             )
             .await?;
-        attached
-            .until(|items| has_type(items, "cleared"), QUIET)
-            .await?;
+        attached.until(|items| has_type(items, "cleared")).await?;
         self.summary.cleared_event = has_type(attached.items(), "cleared");
 
         attached
@@ -233,9 +230,7 @@ impl<'a> Scenario<'a> {
                 &write("term-1", &format!("{}; exit 7", prints("KEEP_IN_HISTORY"))),
             )
             .await?;
-        attached
-            .until(|items| has_type(items, "exited"), QUIET)
-            .await?;
+        attached.until(|items| has_type(items, "exited")).await?;
         self.summary.exited_code = attached
             .items()
             .iter()
@@ -286,9 +281,7 @@ impl<'a> Scenario<'a> {
         )
         .await?;
         let restarts = |i: &Value| i["type"] == "snapshot" || i["type"] == "restarted";
-        restarted
-            .until(|items| items.iter().any(restarts), QUIET)
-            .await?;
+        restarted.until(|items| items.iter().any(restarts)).await?;
         self.summary.restarted_status = restarted
             .items()
             .iter()
@@ -317,7 +310,7 @@ impl<'a> Scenario<'a> {
             )
             .await?;
         self.meta
-            .until(|items| has_metadata_event(items, "remove", "term-1"), QUIET)
+            .until(|items| has_metadata_event(items, "remove", "term-1"))
             .await?;
         self.summary.close_single_metadata =
             has_metadata_event(self.meta.items(), "remove", "term-1");
@@ -349,32 +342,23 @@ impl<'a> Scenario<'a> {
             .ok(2, "terminal.write", &write("term-port", &server_cmd))
             .await?;
         port_terminal
-            .until(
-                |items| parse_port_marker(&output_text(items)).is_some(),
-                QUIET,
-            )
+            .until(|items| parse_port_marker(&output_text(items)).is_some())
             .await?;
         let discovered_port = parse_port_marker(&output_text(port_terminal.items()))
             .ok_or("listening node server did not print TERN_PORT=")?;
 
         // Wait until the subprocess poll registers the listening node process with port discovery.
         self.meta
-            .until(
-                |items| {
-                    metadata_entry(items, "term-port")
-                        .is_some_and(|snap| snap["hasRunningSubprocess"] == true)
-                },
-                QUIET,
-            )
+            .until(|items| {
+                metadata_entry(items, "term-port")
+                    .is_some_and(|snap| snap["hasRunningSubprocess"] == true)
+            })
             .await?;
 
         let mut servers =
             Stream::open(self.address, "subscribeDiscoveredLocalServers", &json!({})).await?;
         servers
-            .until(
-                |items| owned_server(items, discovered_port).is_some(),
-                Duration::from_secs(15),
-            )
+            .until(|items| owned_server(items, discovered_port).is_some())
             .await?;
         let entry = owned_server(servers.items(), discovered_port).cloned();
         self.summary.port_discovered_owned = entry.is_some();
@@ -441,12 +425,7 @@ impl<'a> Scenario<'a> {
 
         let ephemeral_removed =
             |items: &[Value]| has_metadata_event(items, "remove", "term-ephemeral");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && !ephemeral_removed(self.meta.items()) {
-            self.meta
-                .until(ephemeral_removed, Duration::from_millis(200))
-                .await?;
-        }
+        self.meta.until(ephemeral_removed).await?;
         self.summary.settle_closed_stop_on_settle = ephemeral_removed(self.meta.items());
         self.summary.settle_kept_persistent = metadata_entry(self.meta.items(), "term-keep")
             .is_some_and(|snap| snap["status"] == "running")
@@ -465,10 +444,7 @@ impl<'a> Scenario<'a> {
             )
             .await?;
         self.meta
-            .until(
-                |items| has_metadata_event(items, "remove", "term-port"),
-                QUIET,
-            )
+            .until(|items| has_metadata_event(items, "remove", "term-port"))
             .await?;
 
         // Close the remaining `t-settle` terminals before reading the disk.

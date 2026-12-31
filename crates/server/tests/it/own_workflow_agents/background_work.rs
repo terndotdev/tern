@@ -440,13 +440,14 @@ async fn a_server_left_running_keeps_no_step_open() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_whose_time_is_up_as_it_waits_ends_with_its_background_work() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let played = Played::start(dir.path(), json!({})).await?;
-    let input = json!({ "review": claude(), "minutes": 0.25 });
+    let mut played = Played::start(dir.path(), json!({})).await?;
+    let input = json!({ "review": claude(), "minutes": 10 });
     let run = played.server.run(input).await?;
     let (query, thread) = played.waits(&run, "review").await?;
+    played.server.time_is_up().await?;
     let detail = played.server.held(&run).await?;
     assert!(
-        detail.contains("the agent did not finish in 1 minute, so tern stopped it."),
+        detail.contains("the agent did not finish in 10 minutes, so tern stopped it."),
         "{detail}"
     );
     played.cleared(&thread, &query).await?;
@@ -574,8 +575,8 @@ async fn a_step_whose_work_is_gone_with_nothing_said_of_it_fails() -> TestResult
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_whose_time_is_up_in_a_persons_turn_has_no_answer() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let played = Played::start(dir.path(), json!({})).await?;
-    let input = json!({ "review": claude(), "minutes": 0.25 });
+    let mut played = Played::start(dir.path(), json!({})).await?;
+    let input = json!({ "review": claude(), "minutes": 10 });
     let run = played.server.run(input).await?;
     let (query, thread) = played.waits(&run, "review").await?;
     played.server.person_asks(&thread, "m-one").await;
@@ -584,8 +585,15 @@ async fn a_step_whose_time_is_up_in_a_persons_turn_has_no_answer() -> TestResult
         "type": "system", "subtype": "task_notification", "task_id": "checks",
         "status": "completed", "summary": "checks finished",
     }))?;
+    played
+        .server
+        .until("the checks leaving the thread", |_| {
+            Ok(played.listed(&thread)?.is_empty().then_some(()))
+        })
+        .await?;
+    played.server.time_is_up().await?;
     let detail = played.server.held(&run).await?;
-    assert!(detail.contains("did not finish in 1 minute"), "{detail}");
+    assert!(detail.contains("did not finish in 10 minutes"), "{detail}");
     // The person still gets their answer.
     played.says(&query, "They pass.")?;
     played

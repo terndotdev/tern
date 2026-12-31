@@ -15,7 +15,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use crate::common::{Socket, TestResult, call, connect, connect_with_status, serve_on_loopback};
+use crate::common::{
+    PATIENCE, Socket, TestResult, call, connect, connect_with_status, serve_on_loopback,
+};
 use crate::own_access::{http_with, pairing_form, session_id};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
@@ -48,7 +50,7 @@ pub async fn start(dir: &Path) -> TestResult<Server> {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), described)
+    tokio::time::timeout(PATIENCE, described)
         .await
         .map_err(|_| "the test server did not describe itself")?;
     Ok(Server { own, local, remote })
@@ -259,7 +261,7 @@ async fn revoking_a_device_closes_its_connection_at_once() -> TestResult {
             .map_err(|error| format!("revoke test session: {error:?}"))?
     );
     let closed = async { while let Some(Ok(_)) = socket.next().await {} };
-    tokio::time::timeout(Duration::from_secs(5), closed)
+    tokio::time::timeout(PATIENCE, closed)
         .await
         .map_err(|_| "the revoked device's socket stayed open")?;
     let address = format!("ws://127.0.0.1:{}/ws", server.remote);
@@ -324,11 +326,9 @@ async fn a_device_connects_while_others_at_its_address_are_refused() -> TestResu
 async fn run(args: &[&str], dir: &Path) -> TestResult<std::process::Output> {
     let mut command = Command::new(SERVER);
     command.args(args).arg(dir).kill_on_drop(true);
-    Ok(
-        tokio::time::timeout(Duration::from_secs(10), command.output())
-            .await
-            .map_err(|_| "tern-server did not end in time")??,
-    )
+    Ok(tokio::time::timeout(PATIENCE, command.output())
+        .await
+        .map_err(|_| "tern-server did not end in time")??)
 }
 
 #[tokio::test]
@@ -367,12 +367,10 @@ async fn the_remote_listener_stays_on_this_computer() -> TestResult {
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("stdout was not piped")?).lines();
     let mut line = async || -> TestResult<String> {
-        Ok(
-            tokio::time::timeout(Duration::from_secs(10), lines.next_line())
-                .await
-                .map_err(|_| "tern-server did not say where it listens")??
-                .ok_or("tern-server ended before it listened")?,
-        )
+        Ok(tokio::time::timeout(PATIENCE, lines.next_line())
+            .await
+            .map_err(|_| "tern-server did not say where it listens")??
+            .ok_or("tern-server ended before it listened")?)
     };
     let first = line().await?;
     assert!(

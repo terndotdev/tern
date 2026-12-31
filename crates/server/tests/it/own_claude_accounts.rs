@@ -5,10 +5,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::common::{self, TestResult, call, node, open, scratch, scratch_tools, source_bridge};
+use crate::common::{
+    self, PATIENCE, TestResult, call, node, open, scratch, scratch_tools, source_bridge,
+};
 
 const CHECK: &str = "server.checkClaudeAccount";
 const FAKE_CLAUDE: &str = concat!(
@@ -16,12 +19,13 @@ const FAKE_CLAUDE: &str = concat!(
     "/../../bridge/test/fixtures/fake-claude.mjs"
 );
 
-/// A Claude home signed in to `email`, `used` percent into its session window.
-fn signed_in(home: &Path, email: &str, used: f64) -> std::io::Result<()> {
+/// A Claude home signed in to `email`, `used` percent into its session window. With `hold`, Claude
+/// Code tells that only once the home has a file `release`.
+fn signed_in(home: &Path, email: &str, used: f64, hold: bool) -> std::io::Result<()> {
     fs::create_dir_all(home)?;
     let usage = json!({
         "email": email,
-        "delayMs": 300,
+        "hold": hold,
         "rateLimits": { "five_hour": { "utilization": used, "resets_at": "2099-01-01T00:00:00Z" } },
     });
     fs::write(home.join("fake-usage.json"), usage.to_string())
@@ -41,10 +45,16 @@ async fn each_accounts_limits_are_read_in_its_own_folder() -> TestResult {
     let profiles = root.join("tern/claude-profiles");
     let work: PathBuf = profiles.join("work");
     let personal: PathBuf = profiles.join("personal");
-    signed_in(&home.join(".claude"), "default@example.invalid", 10.).unwrap();
-    signed_in(&work, "work@example.invalid", 20.).unwrap();
-    signed_in(&personal, "personal@example.invalid", 30.).unwrap();
-    signed_in(&root.join("elsewhere"), "stranger@example.invalid", 40.).unwrap();
+    signed_in(&home.join(".claude"), "default@example.invalid", 10., false).unwrap();
+    signed_in(&work, "work@example.invalid", 20., false).unwrap();
+    signed_in(&personal, "personal@example.invalid", 30., true).unwrap();
+    signed_in(
+        &root.join("elsewhere"),
+        "stranger@example.invalid",
+        40.,
+        false,
+    )
+    .unwrap();
 
     let script = format!(
         "#!/bin/sh\nexec '{}' '{FAKE_CLAUDE}' \"$@\"\n",
@@ -73,11 +83,26 @@ async fn each_accounts_limits_are_read_in_its_own_folder() -> TestResult {
         let input = json!({ "instanceId": "claudeAgent", "homePath": home });
         call(&mut socket, 1, CHECK, &input).await
     };
+    let let_go = async {
+        tokio::time::timeout(PATIENCE, async {
+            while log(&personal).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| "Claude Code never started for the account")?;
+        // Time for the second to start, were it not to wait.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(log(&personal)?, "start\n");
+        fs::write(personal.join("release"), "")?;
+        TestResult::Ok(())
+    };
     // Two at once for one folder: the second waits for the first.
-    let (default, one, two) = tokio::try_join!(
+    let (default, one, two, ()) = tokio::try_join!(
         check(Value::Null),
         check(json!(personal)),
         check(json!(personal)),
+        let_go,
     )?;
     for (answer, email, used) in [
         (&default, "default@example.invalid", 10.),

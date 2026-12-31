@@ -5,7 +5,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
 
 use rusqlite::Transaction;
 use serde_json::{Value, json};
@@ -16,10 +15,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use crate::common::{PATIENCE, TestResult};
 
 const AT: &str = "2026-12-12T00:00:00.000Z";
-const PATIENCE: Duration = Duration::from_secs(15);
 
 async fn boot(base: &Path, home: &Path) -> TestResult<Child> {
     let shell = home.join("shell");

@@ -42,6 +42,11 @@ const TICK: Duration = Duration::from_secs(5);
 /// `RUN_OUTCOME_WAIT_MS`: how long a run's outcome is followed.
 const RUN_OUTCOME_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+#[cfg(test)]
+const PATIENCE: Duration = Duration::from_secs(60);
+
 const HELD_OCCURRENCE_ERROR: &str = "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 pub const MISSED_RUN_ERROR: &str =
     "Missed a scheduled run because the server was not running at that time.";

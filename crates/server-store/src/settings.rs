@@ -2116,7 +2116,7 @@ mod tests {
         let _watcher = settings.watch().unwrap();
         let mut changes = settings.subscribe();
         std::fs::write(settings.path(), r#"{ "promptSuggestionsEnabled": true }"#).unwrap();
-        let changed = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+        let changed = tokio::time::timeout(crate::PATIENCE, changes.recv())
             .await
             .expect("the change is seen")
             .unwrap();

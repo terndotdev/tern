@@ -283,7 +283,7 @@ async fn join_wake(own: &Own, sibling: fake_provider::Turn) -> TestResult {
     // A second result that arrives before the command joins the queued wake.
     let mut changes = own.db.changes();
     sibling.finish("completed").await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PATIENCE, async {
         while task(own, "sibling")?["completionDelivery"]["state"] != "claimed" {
             changes.changed().await?;
         }

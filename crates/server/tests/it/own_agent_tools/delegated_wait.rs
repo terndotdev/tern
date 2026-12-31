@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::interrupt::{turns_stored, wait_run};
 use super::*;
 use fake_provider::Turn;
@@ -10,7 +12,7 @@ pub(super) async fn turn(
     turns: &mut UnboundedReceiver<Turn>,
     thread: &str,
 ) -> crate::common::TestResult<Turn> {
-    let turn = tokio::time::timeout(Duration::from_secs(10), turns.recv())
+    let turn = tokio::time::timeout(PATIENCE, turns.recv())
         .await
         .map_err(|_| format!("timed out waiting for turn for {thread}"))?
         .ok_or_else(|| format!("fake provider closed before turn for {thread}"))?;
@@ -101,7 +103,7 @@ async fn nested_work_waits_for_both_wakes_and_keeps_the_original_run() -> crate:
     let pending = reader.invoke(WAIT, input.clone(), &[]).await?;
     assert_eq!(success(&pending), &expected);
 
-    input["timeoutMs"] = json!(10_000);
+    input["timeoutMs"] = json!(PATIENCE.as_millis());
     let (settled, finished) =
         tokio::join!(reader.invoke(WAIT, input, &[]), wake.finish("completed"));
     finished?;
@@ -158,7 +160,7 @@ async fn cancelling_a_task_releases_the_wait_without_a_wake() -> crate::common::
         .invoke("task_cancel", json!({"taskId": task}), &[])
         .await?;
     assert_eq!(success(&cancelled)["taskId"], task);
-    input["timeoutMs"] = json!(10_000);
+    input["timeoutMs"] = json!(PATIENCE.as_millis());
     let settled = agent.invoke(WAIT, input, &[]).await?;
     assert_eq!(
         success(&settled),
@@ -675,7 +677,7 @@ async fn a_user_resumes_a_finished_child_and_each_result_wakes_the_parent_once()
 }
 
 async fn saved_task(own: &Own, id: &str) -> TestResult<Value> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let records = own
                 .threads

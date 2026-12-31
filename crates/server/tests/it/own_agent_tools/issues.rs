@@ -127,7 +127,7 @@ printf '%s\n' issue-fixture-token
                         .await?;
                     Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
                 };
-                tokio::time::timeout(Duration::from_secs(5), serve)
+                tokio::time::timeout(PATIENCE, serve)
                     .await
                     .map_err(|_| "fake GitHub connection timed out")??;
             }

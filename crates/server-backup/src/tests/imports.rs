@@ -6,6 +6,7 @@ use serde_json::Value;
 use tern_server_paths::testing::local;
 
 use super::*;
+use crate::chats::testing::when_refused;
 use crate::pending;
 
 impl Computer {
@@ -396,21 +397,17 @@ pub(super) fn staged() -> (Computer, Vec<(String, Vec<u8>)>) {
 fn an_import_waits_until_the_server_before_it_closed_the_database() {
     let (bo, _) = staged();
     let ending = bo.database();
-    let (open, is_open) = std::sync::mpsc::channel();
-    let server = std::thread::spawn(move || {
-        ending
-            .pragma_update(None, "journal_mode", "WAL")
-            .and_then(|()| ending.execute("DELETE FROM auth_sessions", []))
-            .unwrap();
-        open.send(()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+    ending
+        .pragma_update(None, "journal_mode", "WAL")
+        .and_then(|()| ending.execute("DELETE FROM auth_sessions", []))
+        .unwrap();
+    // The server writes once more and ends, after the import found its database open.
+    when_refused(move || {
         let last = "INSERT INTO auth_sessions (session_id, subject, scopes, method, issued_at, \
                     expires_at) VALUES ('last', 'phone', '[]', 'x', 'x', 'x')";
         ending.execute(last, []).unwrap();
     });
-    is_open.recv().unwrap();
     let outcome = bo.start().outcome.unwrap();
-    server.join().unwrap();
     assert_eq!(outcome.error, None);
     assert_eq!(bo.text("SELECT session_id FROM auth_sessions"), "last");
     let kept = Connection::open(Path::new(&outcome.backup).join("chats/statev2.sqlite")).unwrap();

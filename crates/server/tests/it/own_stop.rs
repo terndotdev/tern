@@ -13,7 +13,7 @@ use tern_server_threads::threads::{Command, Kind};
 use tokio::task::JoinHandle;
 
 use crate::common::{
-    self, Socket, TestResult, call, connect_address, fake_provider, open, scratch_tools,
+    self, PATIENCE, Socket, TestResult, call, connect_address, fake_provider, open, scratch_tools,
 };
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
@@ -40,7 +40,7 @@ fn run_status(path: &Path, thread: &str, ordinal: i64) -> rusqlite::Result<Optio
 }
 
 async fn wait_for_run(path: &Path, thread: &str, status: &str) -> TestResult {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(PATIENCE, async {
         while run_status(path, thread, 1)?.as_deref() != Some(status) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -91,7 +91,7 @@ struct ServerTask(JoinHandle<std::io::Result<()>>);
 impl ServerTask {
     async fn stop(&mut self) -> TestResult {
         self.0.abort();
-        match tokio::time::timeout(Duration::from_secs(5), &mut self.0)
+        match tokio::time::timeout(PATIENCE, &mut self.0)
             .await
             .map_err(|_| "the fixture listener did not stop")?
         {
@@ -306,7 +306,7 @@ async fn stop_holds_a_queued_watch_wake_and_the_watch_stays_ended_after_restart(
     server.stop().await?;
     let old = Arc::downgrade(&own);
     drop(own);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while old.strong_count() != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

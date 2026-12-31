@@ -75,14 +75,11 @@ mod platform {
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
-    use std::time::Duration;
 
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
     use super::*;
 
-    /// Far longer than it takes, so a busy CI machine does not fail it.
-    const PATIENCE: Duration = Duration::from_secs(30);
     /// Set for the process that stands in for the server.
     const SERVER: &str = "TERN_INPUT_TEST_SERVER";
     /// The object id of an empty file.
@@ -119,7 +116,7 @@ mod tests {
             until("the app is gone").await;
             assert!(server.wait().await.unwrap().success());
         };
-        tokio::time::timeout(PATIENCE, run)
+        tokio::time::timeout(crate::PATIENCE, run)
             .await
             .expect("the server waits");
     }

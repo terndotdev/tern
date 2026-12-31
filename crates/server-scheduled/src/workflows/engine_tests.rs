@@ -357,7 +357,7 @@ async fn summary(engine: &Engine, id: &str) -> RunSummary {
 
 /// Waits until the fake has been asked to run `step` `times` times.
 async fn until_called(fake: &Fake, step: &str, times: usize) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while fake.called(step) < times {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }

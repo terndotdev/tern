@@ -1,13 +1,11 @@
 //! Linux PTY and process sampling through the thread resource subscription.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tern_protocol::thread_resources::{SUBSCRIBE, Sample};
 
 use crate::common::{
-    Socket, Streamed, TestResult, call, collect, open, pinned_home, scratch_tools, start_own_with,
-    start_stream,
+    PATIENCE, Socket, Streamed, TestResult, call, collect, open, pinned_home, scratch_tools,
+    start_own_with, start_stream,
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -94,14 +92,8 @@ async fn until(socket: &mut Socket, matches: impl Fn(&Sample) -> bool) -> TestRe
             .find(&matches)
     };
     tokio::time::timeout(
-        Duration::from_secs(20),
-        collect(
-            socket,
-            1,
-            &mut received,
-            |items| find(items).is_some(),
-            Duration::from_secs(10),
-        ),
+        PATIENCE,
+        collect(socket, 1, &mut received, |items| find(items).is_some()),
     )
     .await??;
     find(&received.items)
@@ -128,13 +120,7 @@ async fn performance_reports_server_machine_and_pty_rows() -> TestResult {
         assert_eq!(opened["value"]["status"], "running", "{opened}");
         start_stream(&mut listener, 1, SUBSCRIBE, &json!(Mode::Usage)).await?;
         let mut received = Streamed::default();
-        collect(
-            &mut listener,
-            1,
-            &mut received,
-            |items| items.len() >= 2,
-            Duration::from_secs(10),
-        ).await?;
+        collect(&mut listener, 1, &mut received, |items| items.len() >= 2).await?;
         assert_eq!(received.items.len(), 2, "{received:?}");
         let first: Sample = serde_json::from_value(received.items[0].clone())?;
         let second: Sample = serde_json::from_value(received.items[1].clone())?;

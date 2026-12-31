@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -14,7 +13,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::common::*;
 
 const DISPATCH: &str = "orchestration.dispatchCommand";
-const PATIENCE: Duration = Duration::from_secs(20);
 
 struct Fixture {
     _scratch: tempfile::TempDir,
@@ -464,7 +462,8 @@ async fn a_turn_in_a_project_whose_folder_is_gone_says_what_to_change() -> TestR
     fixture.thread("main", None).await?;
     tern_server_paths::move_folder(&fixture.at("work"), &fixture.at("place"))?;
     fixture.done(DISPATCH, replay::message("main", 0)).await?;
-    let ask = json!({ "projectId": "p-main", "threadId": "main", "timeoutMs": 10_000 });
+    let ask =
+        json!({ "projectId": "p-main", "threadId": "main", "timeoutMs": PATIENCE.as_millis() });
     let tern_server_wire::Answer::Exit(Ok(waited)) = fixture.own.threads.wait(&ask).await else {
         return Err("the thread was not waited for".into());
     };

@@ -13,6 +13,9 @@ import { ErrorCode, Peer } from "../src/protocol.ts";
 
 const here = NodePath.dirname(fileURLToPath(import.meta.url));
 const fakeClaude = NodePath.join(here, "fixtures/fake-claude.mjs");
+/** How long a test waits for what must come. It only stops a test that hangs, so it is far more
+ * than a slow computer needs. */
+const PATIENCE_MS = 60_000;
 
 interface Pipe {
   readonly peer: Peer;
@@ -231,9 +234,18 @@ describe("the Claude adapter's pipe", () => {
       const file = NodePath.join(home, "fake-log");
       return NodeFs.existsSync(file) ? NodeFs.readFileSync(file, "utf8").trim().split("\n") : [];
     };
+    const release = (home: string) => NodeFs.writeFileSync(NodePath.join(home, "release"), "");
+    const running = (home: string) => {
+      try {
+        return process.kill(Number(NodeFs.readFileSync(NodePath.join(home, "fake-pid"), "utf8")), 0);
+      } catch {
+        return false;
+      }
+    };
     const until = async (test: () => boolean) => {
-      for (let tries = 0; !test(); tries += 1) {
-        assert.ok(tries < 400, "waited too long");
+      const giveUp = performance.now() + PATIENCE_MS;
+      while (!test()) {
+        assert.ok(performance.now() < giveUp, "waited too long");
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     };
@@ -254,10 +266,10 @@ describe("the Claude adapter's pipe", () => {
     });
 
     it("goes on when its request is cancelled or the pipe closes, where a check stops", async () => {
-      const slow = { delayMs: 600, rateLimits: {} };
+      const held = { hold: true, rateLimits: {} };
       const pipe = await connected();
-      const kept = accountHome("kept", slow);
-      const stopped = accountHome("stopped", slow);
+      const kept = accountHome("kept", held);
+      const stopped = accountHome("stopped", held);
       const controller = new AbortController();
       const answers = [
         pipe.peer.request("claude.probe", params(kept, true), controller.signal),
@@ -266,15 +278,22 @@ describe("the Claude adapter's pipe", () => {
       await until(() => log(kept).length > 0 && log(stopped).length > 0);
       controller.abort();
       for (const answer of answers) await assert.rejects(answer, /cancelled/);
+      await until(() => !running(stopped));
+      assert.ok(running(kept));
+      release(kept);
       await until(() => log(kept).includes("end"));
       assert.deepEqual(log(kept), ["start", "answered", "end"]);
       assert.ok(!log(stopped).includes("answered"));
 
-      const closing = accountHome("closing", slow);
+      const closing = accountHome("closing", held);
       const last = pipe.peer.request("claude.probe", params(closing, true));
       last.catch(() => {});
       await until(() => log(closing).length > 0);
       pipe.hangUp();
+      // Time for the adapter to stop it, were it to.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.ok(running(closing));
+      release(closing);
       await until(() => log(closing).includes("end"));
       assert.deepEqual(log(closing), ["start", "answered", "end"]);
     });

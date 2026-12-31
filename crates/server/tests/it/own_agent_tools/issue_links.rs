@@ -70,7 +70,7 @@ async fn follow_links(socket: &mut Socket, shell: &mut Streamed, keys: &[&str]) 
         let links = streamed_links(items).ok().flatten();
         links.is_some_and(|links| links == keys)
     };
-    collect(socket, 1, shell, linked, Duration::from_secs(10)).await?;
+    collect(socket, 1, shell, linked).await?;
     let links = streamed_links(&shell.items)?;
     assert_eq!(links.as_deref().unwrap_or_default(), keys);
     Ok(())
@@ -290,7 +290,7 @@ async fn link_rechecks_live_access_and_binding_after_issue_lookup() -> TestResul
                 .invoke(LINK, json!({"threadId": THREAD, "key": "7"}), &[])
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(5), pause.requested.notified())
+        tokio::time::timeout(PATIENCE, pause.requested.notified())
             .await
             .unwrap();
         match interruption {

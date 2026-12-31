@@ -4,12 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Output;
-use std::time::Duration;
 
 use tern_server_codex::managed_token::{Broker, Error, Token};
 use tokio::process::Command;
 
-use crate::common::{TestResult, system_root};
+use crate::common::{PATIENCE, TestResult, system_root};
 
 /// A folder whose path leaves room for a socket's name on Unix.
 fn scratch() -> std::io::Result<tempfile::TempDir> {
@@ -44,11 +43,9 @@ async fn request(endpoint: &Path, scratch: &Path, arguments: &[&OsStr]) -> TestR
         .env("CODEX_HOME", scratch)
         .env("TERN_KEYCHAIN", "off")
         .kill_on_drop(true);
-    Ok(
-        tokio::time::timeout(Duration::from_secs(10), command.output())
-            .await
-            .map_err(|_| "the managed token fixture command timed out")??,
-    )
+    Ok(tokio::time::timeout(PATIENCE, command.output())
+        .await
+        .map_err(|_| "the managed token fixture command timed out")??)
 }
 
 #[tokio::test]

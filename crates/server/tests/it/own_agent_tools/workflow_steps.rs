@@ -32,7 +32,7 @@ async fn a_step_that_answers_cannot_read_the_other_answer_or_change_anything() -
     let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
     let mut turns = fake_provider::controlled(&own);
     let mut turn = async || -> TestResult<Turn> {
-        let turn = tokio::time::timeout(Duration::from_secs(15), turns.recv()).await;
+        let turn = tokio::time::timeout(PATIENCE, turns.recv()).await;
         Ok(turn
             .map_err(|_| "no turn started")?
             .ok_or("no fake provider")?)

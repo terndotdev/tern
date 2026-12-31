@@ -86,7 +86,7 @@ async fn a_runs_worktree_is_followed_and_removed_once_nothing_in_it_can_be_lost(
     assert_eq!(removed.state, WorkflowWorktreeState::Removed);
     assert!(!folder.exists());
     // Nothing of the run is left to change, so its stream ends with that.
-    collect(&mut phone, 1, &mut seen, |_| false, PATIENCE).await?;
+    collect(&mut phone, 1, &mut seen, |_| false).await?;
     let last: WorkflowRunDetail =
         serde_json::from_value(seen.items.last().cloned().unwrap_or_default())?;
     assert_eq!(last.worktrees, [removed]);

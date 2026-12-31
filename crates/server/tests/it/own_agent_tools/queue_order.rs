@@ -270,7 +270,7 @@ async fn a_wake_cancelled_in_the_queue_is_released_and_one_that_ran_is_not() -> 
                 "threadId": target, "runId": wake["id"],
             });
             dispatch(&mut socket, cancel).await?;
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(PATIENCE, async {
                 while !never_started.load(Ordering::SeqCst) {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }

@@ -10,8 +10,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tern_server::own;
 use tern_server_store::purge::DELETED_THREAD_TITLE;
@@ -60,14 +58,7 @@ async fn opening(address: &str, payload: &Value) -> TestResult<Streamed> {
     let mut socket = open(address).await?;
     let mut streamed = Streamed::default();
     start_stream(&mut socket, 1, SUBSCRIBE, payload).await?;
-    collect(
-        &mut socket,
-        1,
-        &mut streamed,
-        synchronized,
-        Duration::from_secs(20),
-    )
-    .await?;
+    collect(&mut socket, 1, &mut streamed, synchronized).await?;
     Ok(streamed)
 }
 
@@ -278,14 +269,7 @@ async fn live(address: &str) -> TestResult<Vec<Observation>> {
             &subscribe_payload(thread, None, bounded),
         )
         .await?;
-        collect(
-            &mut socket,
-            1,
-            &mut streamed,
-            synchronized,
-            Duration::from_secs(20),
-        )
-        .await?;
+        collect(&mut socket, 1, &mut streamed, synchronized).await?;
         assert!(synchronized(&streamed.items), "{thread} synchronized");
         watched.push((thread, socket, streamed.items.len(), streamed));
     }
@@ -293,18 +277,21 @@ async fn live(address: &str) -> TestResult<Vec<Observation>> {
     let mut observations = Vec::new();
     for (index, payload) in live_commands().iter().enumerate() {
         let exit = call(&mut commands, index as u64 + 1, DISPATCH, payload).await?;
+        // Read before the next command: a delete's purge takes the thread's other events along,
+        // also those a subscription has not read yet.
+        let sent = exit["value"]["sequence"].as_i64();
+        let sent = sent.ok_or_else(|| format!("{payload}: {exit}"))?;
+        let (thread, socket, _, streamed) = watched
+            .iter_mut()
+            .find(|(thread, ..)| payload["threadId"] == *thread)
+            .ok_or("a command changes a watched thread")?;
+        let has = |items: &[Value]| items.iter().any(|item| item["sequence"] == sent);
+        collect(socket, 1, streamed, has).await?;
+        assert!(has(&streamed.items), "{thread} was not sent {payload}");
         observations.push((format!("live: {}", payload["commandId"]), exit));
-        tokio::time::sleep(Duration::from_millis(300)).await;
     }
     for (thread, mut socket, opened, mut streamed) in watched {
-        collect(
-            &mut socket,
-            1,
-            &mut streamed,
-            |_| false,
-            Duration::from_secs(3),
-        )
-        .await?;
+        collect_more(&mut socket, 1, &mut streamed).await?;
         let mut items = streamed.items.split_off(opened);
         items.iter_mut().for_each(delete_as_committed);
         let after = json!({ "items": items, "exit": streamed.exit });

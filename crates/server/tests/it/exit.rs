@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
-use std::time::Duration;
 
 #[cfg(unix)]
 use nix::sys::signal::{SigSet, Signal, kill, killpg};
@@ -13,10 +12,7 @@ use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 
-use crate::common::TestResult;
-
-/// Far longer than it takes, so a busy CI machine does not fail it.
-const PATIENCE: Duration = Duration::from_secs(10);
+use crate::common::{PATIENCE, TestResult};
 
 /// The server on a new base folder, with no provider bridge and no development session.
 fn server(base_dir: &Path) -> Command {

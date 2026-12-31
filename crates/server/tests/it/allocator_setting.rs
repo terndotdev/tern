@@ -6,10 +6,8 @@ use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
 
-/// Far longer than it takes, so a busy CI machine does not fail it.
-const PATIENCE: Duration = Duration::from_secs(30);
+use crate::common::PATIENCE;
 
 /// The server, killed however the test ends.
 struct Server(Child);

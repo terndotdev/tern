@@ -140,7 +140,7 @@ mod tests {
             assert_eq!(writing.await.unwrap(), io::ErrorKind::ConnectionAborted);
             assert!(closed.recv().await.is_none(), "the stream itself is closed");
         };
-        tokio::time::timeout(Duration::from_secs(5), ended)
+        tokio::time::timeout(crate::PATIENCE, ended)
             .await
             .expect("both tasks were woken");
     }

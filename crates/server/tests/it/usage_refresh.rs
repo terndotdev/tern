@@ -1,7 +1,6 @@
 //! A completed Antigravity turn rereads its quota and publishes it on the config stream.
 
 use std::fs;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::bridge;
@@ -27,7 +26,7 @@ async fn wait_for_quota(socket: &mut Socket, config: &mut Streamed, percent: f64
             })
         })
     };
-    collect(socket, 1, config, found, Duration::from_secs(15)).await?;
+    collect(socket, 1, config, found).await?;
     assert!(
         found(&config.items),
         "Antigravity did not report {percent}%"
@@ -109,12 +108,7 @@ async fn completed_antigravity_turn_refreshes_its_quota() -> TestResult {
     )
     .await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        replay::settle(&base.join("userdata/statev2.sqlite"), "t-usage", 1),
-    )
-    .await
-    .expect("the fake turn settles");
+    replay::settle(&base.join("userdata/statev2.sqlite"), "t-usage", 1).await;
     let status: String = own
         .db
         .read(|tx| {

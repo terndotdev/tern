@@ -760,18 +760,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_waited_launch_that_stalls_is_stopped_at_the_timeout() {
-        /// Far more than a slow computer needs, and far less than the launch takes.
-        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+        // It runs far longer than the test waits.
         let mut child = Command::new("sleep").arg("600").spawn().unwrap();
         let started = std::time::Instant::now();
         let status = wait_bounded(&mut child, std::time::Duration::from_millis(100)).unwrap();
         assert_eq!(status, None);
-        assert!(started.elapsed() < PATIENCE);
+        assert!(started.elapsed() < crate::PATIENCE);
         // Reaped: nothing is left to wait for.
         assert!(child.try_wait().unwrap().is_some());
 
         let mut child = Command::new("true").spawn().unwrap();
-        let status = wait_bounded(&mut child, PATIENCE).unwrap();
+        let status = wait_bounded(&mut child, crate::PATIENCE).unwrap();
         assert!(status.is_some_and(|status| status.success()));
     }
 

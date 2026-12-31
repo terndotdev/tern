@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tern_server::own::turns::recovery::Trigger;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -317,7 +318,7 @@ async fn a_run_tells_the_thread_that_started_it_how_it_goes_also_after_a_restart
     assert_eq!(success(&again)["started"], false);
     let read = json!({ "runId": run });
 
-    let write = tokio::time::timeout(Duration::from_secs(15), server.turns.recv()).await?;
+    let write = tokio::time::timeout(PATIENCE, server.turns.recv()).await?;
     let write = write.ok_or("the step's agent did not start")?;
     let step = write.thread.clone();
     let seen = agent.invoke("read_workflow_run", read.clone(), &[]).await?;
@@ -432,7 +433,7 @@ async fn an_agent_starts_and_acts_on_runs_only_within_its_thread() -> TestResult
     let allowed = json!({ "patch": { "workflowAutonomy": { "agentsStart": true } } });
     let allowed = server.own.settings.update(&allowed).await;
     allowed.map_err(|error| error.to_string())?;
-    let started = tokio::time::timeout(Duration::from_secs(15), async {
+    let started = tokio::time::timeout(PATIENCE, async {
         loop {
             let started = free.invoke("start_workflow", sends.clone(), &[]).await?;
             if started["result"]["isError"] == false {

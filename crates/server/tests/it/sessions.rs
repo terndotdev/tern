@@ -96,7 +96,7 @@ async fn idle_release() -> TestResult {
     let wait_for = |status: &'static str, db: PathBuf| async move {
         let started = Instant::now();
         while !session(&db)?.is_some_and(|(current, _)| current == status) {
-            if started.elapsed() >= Duration::from_secs(30) {
+            if started.elapsed() >= PATIENCE {
                 return Err(format!("the session never became {status}").into());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

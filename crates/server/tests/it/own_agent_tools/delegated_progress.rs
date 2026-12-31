@@ -72,7 +72,7 @@ async fn task_status_waits_for_a_grandchild_and_its_wake() -> TestResult {
             .unwrap()
     };
     let mut changes = own.db.changes();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PATIENCE, async {
         while record()["task"]["result"].is_null() {
             changes.changed().await.unwrap();
         }

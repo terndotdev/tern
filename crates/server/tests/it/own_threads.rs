@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -223,14 +222,13 @@ fn script() -> Vec<Step> {
 
 // ---- Running them ----
 
-async fn run(socket: &mut Socket, steps: &[Step]) -> TestResult<Vec<Value>> {
+async fn run(socket: &mut Socket, db: &Path, steps: &[Step]) -> TestResult<Vec<Value>> {
     let mut replies = Vec::new();
     for (index, (name, method, payload)) in steps.iter().enumerate() {
         let exit = call(socket, index as u64 + 1, method, payload).await?;
         replies.push(json!({ "step": name, "exit": exit }));
     }
-    // Both run a command's effects after answering it.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    replay::all_effects_done(db).await;
     Ok(replies)
 }
 
@@ -267,7 +265,7 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     seed(&recorded, &base, &root)?;
     let (own, address) = start_own(&base).await?;
     let mut socket = open(&address).await?;
-    let replies = run(&mut socket, &script()).await?;
+    let replies = run(&mut socket, own.db.path(), &script()).await?;
     let tables = dump(own.db.path(), &root, Some(TABLES))?;
     let recorded_tables: BTreeMap<String, Vec<String>> =
         serde_json::from_value(recorded["tables"].clone())?;

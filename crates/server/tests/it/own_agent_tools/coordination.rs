@@ -44,9 +44,8 @@ impl Follower {
 
     async fn next(&mut self) -> TestResult<Vec<CoordinationItem>> {
         let mut streamed = Streamed::default();
-        let wait = Duration::from_secs(15);
         let some = |items: &[Value]| !items.is_empty();
-        collect(&mut self.socket, STREAM, &mut streamed, some, wait).await?;
+        collect(&mut self.socket, STREAM, &mut streamed, some).await?;
         assert!(streamed.exit.is_none(), "{:?}", streamed.exit);
         if streamed.items.is_empty() {
             return Err(format!("nothing more came after {:#?}", self.graphs).into());

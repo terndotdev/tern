@@ -373,6 +373,9 @@ enum Left {
 /// Reads this server's environment id, which a step's thread names as where its run is.
 pub type EnvironmentId = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
 
+/// Ends once a step has worked for as long as it may.
+pub type Timer = Arc<dyn Fn(Duration) -> Boxed<()> + Send + Sync>;
+
 /// Performs agent steps in threads, and leaves every other operation to `others`.
 #[derive(Clone)]
 pub struct AgentSteps {
@@ -381,6 +384,7 @@ pub struct AgentSteps {
     workspaces: Arc<Workspaces>,
     environment_id: EnvironmentId,
     others: Arc<dyn Executor>,
+    timer: Timer,
 }
 
 impl Executor for AgentSteps {
@@ -435,7 +439,13 @@ impl AgentSteps {
             workspaces,
             environment_id,
             others,
+            timer: Arc::new(|limit| Box::pin(tokio::time::sleep(limit))),
         }
+    }
+
+    /// For tests: measures how long a step works with `timer`.
+    pub fn with_timer(self, timer: Timer) -> Self {
+        Self { timer, ..self }
     }
 
     /// Asks the agent and waits for its answer.
@@ -777,7 +787,12 @@ impl AgentSteps {
     ) -> Finished {
         let mut waits = self.waits(call).await;
         let end = self.end(call, own, returns, &mut waits);
-        let Ok(finished) = tokio::time::timeout(timeout, end).await else {
+        let finished = tokio::select! {
+            biased;
+            finished = end => Some(finished),
+            () = (self.timer)(timeout) => None,
+        };
+        let Some(finished) = finished else {
             self.stop_soon(own.clone()).await;
             // It may have answered just in time.
             if let Ok(Turn::Ended(End::Answered(answer))) = self.read(own, &waits).await
