@@ -18,6 +18,7 @@ use tern_providers::claude_auto_switch::{
 };
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_profiles as profiles;
+use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_sign_in;
 use tern_providers::claude_switch as switching;
 use tern_providers::claude_switch_log as switch_log;
@@ -247,23 +248,23 @@ impl Workspace {
         };
         let adding = claude.adding.as_ref().map(|adding| {
             let phase = adding.flow.phase().clone();
+            let terminal = adding.terminal.as_ref();
             AddShown {
-                added: match &phase {
-                    Phase::Keeping { added } | Phase::Finished { added } => name(added),
-                    Phase::Preparing | Phase::SigningIn => None,
+                terminal: terminal.map(|terminal| terminal.view.clone().into()),
+                adding: ShownAdding {
+                    added: match &phase {
+                        Phase::Keeping { added } | Phase::Finished { added } => name(added),
+                        Phase::Preparing | Phase::SigningIn => None,
+                    },
+                    again: adding.flow.again().and_then(name),
+                    active: claude.signed_in.as_deref().and_then(name),
+                    can_switch: adding.flow.can_switch(claude.signed_in.as_deref()),
+                    phase,
                 },
-                again: adding.flow.again().and_then(name),
-                active: claude.signed_in.as_deref().and_then(name),
-                can_switch: adding.flow.can_switch(claude.signed_in.as_deref()),
-                terminal: adding
-                    .terminal
-                    .as_ref()
-                    .map(|terminal| terminal.view.clone().into()),
-                phase,
             }
         });
         cx.set_global(ClaudeAddShown(adding));
-        cx.set_global(AccountsShown {
+        cx.set_global(AccountsShown(ShownAccounts {
             loading: local && claude.list.is_none(),
             accounts: claude
                 .list
@@ -282,7 +283,7 @@ impl Workspace {
             all_limited: claude.switching.all_limited(),
             running_notice: claude.running_notice.clone(),
             checks: claude.checks.clone(),
-        });
+        }));
         cx.notify();
     }
 

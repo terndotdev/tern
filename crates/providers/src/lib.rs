@@ -18,6 +18,7 @@ pub mod claude_homes;
 pub mod claude_install;
 pub mod claude_profiles;
 pub mod claude_sdk;
+pub mod claude_shown;
 pub mod claude_sign_in;
 pub mod claude_switch;
 pub mod claude_switch_log;

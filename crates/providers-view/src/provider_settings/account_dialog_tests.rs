@@ -499,6 +499,7 @@ fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn claude_overview_counts_listed_accounts_in_both_languages(cx: &mut TestAppContext) {
     use crate::host::AccountsShown;
+    use tern_providers::claude_shown::ShownAccounts;
     use tern_ui::text::ChosenLocale;
 
     init(cx);
@@ -508,11 +509,11 @@ fn claude_overview_counts_listed_accounts_in_both_languages(cx: &mut TestAppCont
     let show = |visual: &mut gpui_kit::VisualTestContext, accounts: Vec<_>, loading, locale| {
         visual.update(|_, cx| {
             cx.set_global(ChosenLocale(Some(locale)));
-            cx.set_global(AccountsShown {
+            cx.set_global(AccountsShown(ShownAccounts {
                 accounts,
                 loading,
                 ..Default::default()
-            });
+            }));
         });
         visual.run_until_parked();
     };
