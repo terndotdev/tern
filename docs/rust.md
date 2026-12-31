@@ -53,6 +53,27 @@ Tests cover what tern decides, and the error and edge cases of it.
 
 A test's name says the behavior it keeps, as a sentence. A test for a fixed bug also says in a comment what the user met, so whoever breaks it knows what comes back.
 
+### Tests a system leaves out
+
+One test that runs on macOS, Linux and Windows is better than one for each. When a `cfg` keeps a test from one of them, a line right above that `cfg` names the systems left out, in the order macOS, Linux, Windows, and says why:
+
+```rust
+// Not on Windows: it has no login shell.
+#[cfg(unix)]
+#[test]
+fn a_real_login_shell_is_read() {
+
+// Not on macOS, Linux: `checks_a_path_exactly_as_the_agent_sent_it` covers it.
+#[cfg(windows)]
+#[test]
+fn asks_about_a_name_windows_reads_differently() {
+```
+
+- When the other systems have a test of their own for it, the reason names that test, as in the second one.
+- A module of tests has the line above its own `cfg`, and a file for the whole of itself above its `#![cfg(...)]`. The tests in it need none.
+- Only a `cfg` on a test or on a module of tests needs a reason. A test in a module that is itself built for one system, such as `mod linux;`, tests code the others do not have.
+- A test that needs a link makes it with `tern_server_paths::testing::link`: a link to a folder needs no right on Windows, and one to a file fails there without Developer Mode and says so. Keep the two in tests of their own.
+
 ### Tests and time
 
 A test gives the same result on a slow computer as on a fast one.
