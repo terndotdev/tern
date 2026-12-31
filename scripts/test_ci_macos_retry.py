@@ -232,13 +232,13 @@ class MacosRetryTests(unittest.TestCase):
 
 class RequiredCheckTests(unittest.TestCase):
     def check(self, *, macos, retry="skipped", approved=False, lint="success", needed="true",
-              event="merge_group", attempt="1"):
+              event="merge_group", attempt="1", changes="success"):
         # Run the required job's actual script against synthetic needs results.
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         required_job = workflow.split("\n  check:\n", 1)[1]
         bash = textwrap.dedent(required_job.rsplit("        run: |\n", 1)[1])
         results = {
-            "changes": {"result": "success", "outputs": {"macos": needed}},
+            "changes": {"result": changes, "outputs": {"macos": needed} if needed else {}},
             "common-lint": {"result": lint},
             "macos": {"result": macos},
             "macos-recovery": {"result": "success" if approved else "skipped",
@@ -291,3 +291,15 @@ class RequiredCheckTests(unittest.TestCase):
             with self.subTest(case=case):
                 result, _ = self.check(**case)
                 self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_an_entry_that_selects_nothing_passes_only_when_the_selection_did(self):
+        # An entry on whose code CI already passed skips every job, and so does one whose
+        # selection failed or never ran, which nothing has tested.
+        nothing = {"macos": "skipped", "lint": "skipped"}
+        result, _ = self.check(**nothing, needed="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for changes in ("failure", "cancelled", "abandoned"):
+            with self.subTest(changes=changes):
+                result, _ = self.check(**nothing, needed="", changes=changes)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("changes did not pass", result.stdout)
