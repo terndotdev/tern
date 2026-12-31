@@ -1,6 +1,7 @@
 //! Clearing, closing and shutting down sessions.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::process::inspect_terminal_subprocess;
 use crate::pty::PtyHandle;
@@ -12,6 +13,10 @@ use super::event::TerminalEvent;
 use super::input::{ClearInput, CloseInput};
 use super::session::SessionKey;
 use super::subprocess::process_table;
+
+/// How long the server waits for its terminals as it stops. It is twice what one that lingers gets
+/// before it is ended by force, and all of them end side by side.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(12);
 
 impl TerminalManager {
     pub async fn clear(self: &Arc<Self>, input: ClearInput) -> Result<(), TerminalError> {
@@ -148,6 +153,8 @@ impl TerminalManager {
         self.close_idle(thread_id, None).await;
     }
 
+    /// Ends every terminal at once, and waits up to [`SHUTDOWN_GRACE`] for them and for the ones
+    /// that were just closed: once the server is gone, nothing ends a shell that lingers.
     pub async fn shutdown(&self) {
         let taken: Vec<(SessionKey, Arc<PtyHandle>)> = {
             let mut sessions = self.sessions.lock_unpoisoned();
@@ -157,7 +164,17 @@ impl TerminalManager {
                 .collect()
         };
         for (key, pty) in taken {
-            pty.end(&key.thread_id, &key.terminal_id).await;
+            self.end_in_background(&pty, &key);
+        }
+        let endings = std::mem::take(&mut *self.endings.lock_unpoisoned());
+        let ended = tokio::time::timeout(SHUTDOWN_GRACE, async {
+            for ending in endings {
+                // One that failed has said so.
+                let _ = ending.await;
+            }
+        });
+        if ended.await.is_err() {
+            tracing::warn!("some terminals did not end in time, and their shells may still run");
         }
         // Flush every session (including exited ones still within the 250ms debounce window)
         // before draining state.

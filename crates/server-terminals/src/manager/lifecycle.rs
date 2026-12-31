@@ -23,12 +23,15 @@ use super::session::{SessionKey, SessionStatus};
 
 const MAX_RETAINED_INACTIVE_SESSIONS: usize = 128;
 
-/// Ends the PTY's process without waiting, by force if it lingers.
-fn kill_in_background(pty: &PtyHandle, key: &SessionKey) {
-    tokio::spawn(pty.end(&key.thread_id, &key.terminal_id));
-}
-
 impl TerminalManager {
+    /// Ends the PTY's process without waiting, by force if it lingers. [`Self::shutdown`] waits.
+    pub(super) fn end_in_background(&self, pty: &PtyHandle, key: &SessionKey) {
+        let ending = tokio::spawn(pty.end(&key.thread_id, &key.terminal_id));
+        let mut endings = self.endings.lock_unpoisoned();
+        endings.retain(|ending| !ending.is_finished());
+        endings.push(ending);
+    }
+
     pub(super) async fn start_session(
         self: &Arc<Self>,
         key: &SessionKey,
@@ -142,7 +145,7 @@ impl TerminalManager {
             let mut sessions = self.sessions.lock_unpoisoned();
             let Some(session) = sessions.get_mut(key) else {
                 drop(sessions);
-                kill_in_background(&pty, key);
+                self.end_in_background(&pty, key);
                 return;
             };
             session.pty = Some(pty.clone());
@@ -289,7 +292,7 @@ impl TerminalManager {
         pty.cancel_writes();
         self.ports
             .unregister_terminal(&key.thread_id, &key.terminal_id);
-        kill_in_background(&pty, key);
+        self.end_in_background(&pty, key);
         self.release_paste(instance_id).await;
     }
 

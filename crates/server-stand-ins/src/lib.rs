@@ -32,6 +32,12 @@ pub fn contents(script: &str) -> io::Result<Vec<u8>> {
     platform::contents(script)
 }
 
+/// The Python that runs a script, for a test in which the program itself must hold its pipes: on
+/// Windows a stand-in holds them too, until its script ends.
+pub fn python() -> io::Result<PathBuf> {
+    platform::python()
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;

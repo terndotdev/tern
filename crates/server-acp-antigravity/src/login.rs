@@ -196,31 +196,35 @@ sys.exit(0 if input() == "fake" else 1)
         // Exercise the Windows handoff on Unix too.
         #[cfg(not(windows))]
         headless(&mut env);
-        let launch = LoginLaunch {
-            command: &agy,
-            args: &["acp".into()],
-            env,
-            cwd: scratch.path(),
-        };
-        let (submit, answer) = oneshot::channel();
-        let mut submit = Some(submit);
-        let mut opens = 0;
-        let result = login(launch, answer, |_| {
-            opens += 1;
-            submit
-                .take()
-                .is_some_and(|send| send.send("fake".into()).is_ok())
-        });
-        // Only stops a test that hangs.
-        tokio::time::timeout(std::time::Duration::from_secs(60), result)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(opens, 1);
-        assert!(!scratch.path().join("opened").exists());
+        for (code, signed_in) in [("fake", true), ("another", false)] {
+            let cwd = tempfile::tempdir_in(scratch.path()).unwrap();
+            let launch = LoginLaunch {
+                command: &agy,
+                args: &["acp".into()],
+                env: env.clone(),
+                cwd: cwd.path(),
+            };
+            let (submit, answer) = oneshot::channel();
+            let mut submit = Some(submit);
+            let mut opens = 0;
+            let result = login(launch, answer, |_| {
+                opens += 1;
+                submit
+                    .take()
+                    .is_some_and(|send| send.send(code.into()).is_ok())
+            });
+            // Only stops a test that hangs.
+            let result = tokio::time::timeout(std::time::Duration::from_secs(60), result)
+                .await
+                .unwrap();
+            assert_eq!(result.is_ok(), signed_in, "{result:?}");
+            assert_eq!(opens, 1);
+            assert!(!cwd.path().join("opened").exists());
+        }
     }
 }
 
+// Not on Windows: `only_the_client_opens_the_headless_login_link` covers it.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

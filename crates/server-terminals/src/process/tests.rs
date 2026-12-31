@@ -49,7 +49,7 @@ fn a_windows_program_is_named_without_its_folder_and_extension() {
     }
 }
 
-// Windows has no `exec`: the shell stays, with the command under it.
+// Not on Windows: it has no `exec`, so the shell stays with the command under it.
 #[cfg(unix)]
 #[test]
 fn resolves_exec_replaced_root_as_active_command() {
@@ -104,6 +104,7 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
     );
 }
 
+// Not on macOS, Linux: `a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none` covers it.
 #[cfg(windows)]
 #[test]
 fn a_variable_has_one_spelling_and_no_locale_is_made_up() {
@@ -134,7 +135,7 @@ fn a_variable_has_one_spelling_and_no_locale_is_made_up() {
     assert_eq!(value("LANG"), None);
 }
 
-// Windows sets none, for the reason above.
+// Not on Windows: `a_variable_has_one_spelling_and_no_locale_is_made_up` covers it.
 #[cfg(unix)]
 #[test]
 fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
@@ -173,7 +174,7 @@ fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
     assert_eq!(lang(&[], &[("LC_CTYPE", "UTF-8")]), None);
 }
 
-// `shell/windows.rs` has the shells of Windows.
+// Not on Windows: `powershell_comes_first_and_the_users_shell_before_it` covers it.
 #[cfg(unix)]
 #[test]
 fn resolves_shell_candidates_with_override_and_deduplication() {
@@ -210,6 +211,7 @@ fn parses_ps_tpgid_output_for_foreground_groups() {
     assert_eq!(parse_ps_tpgid_output("tpgid"), None);
 }
 
+// Not on Windows: a console has no foreground process group.
 #[cfg(unix)]
 #[tokio::test]
 async fn reads_foreground_process_group_for_live_pty_child() {

@@ -9900,6 +9900,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tern-server-process",
+ "tern-server-stand-ins",
  "tokio",
  "tracing",
 ]

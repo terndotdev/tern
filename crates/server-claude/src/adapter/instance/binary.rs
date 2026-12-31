@@ -199,6 +199,7 @@ mod tests {
     }
 
     /// The Claude Agent SDK starts only a program by its whole path on Windows.
+    // Not on macOS, Linux: the SDK finds a program by its name there.
     #[cfg(windows)]
     #[test]
     fn the_sdk_gets_the_whole_path_of_the_program_on_path() {

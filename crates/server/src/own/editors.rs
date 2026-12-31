@@ -757,11 +757,19 @@ mod platform {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_waited_launch_that_stalls_is_stopped_at_the_timeout() {
         // It runs far longer than the test waits.
-        let mut child = Command::new("sleep").arg("600").spawn().unwrap();
+        let mut stalls = if cfg!(windows) {
+            let mut ping = Command::new("ping");
+            ping.args(["-n", "600", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("600");
+            sleep
+        };
+        let mut child = stalls.stdout(Stdio::null()).spawn().unwrap();
         let started = std::time::Instant::now();
         let status = wait_bounded(&mut child, std::time::Duration::from_millis(100)).unwrap();
         assert_eq!(status, None);
@@ -769,7 +777,8 @@ mod tests {
         // Reaped: nothing is left to wait for.
         assert!(child.try_wait().unwrap().is_some());
 
-        let mut child = Command::new("true").spawn().unwrap();
+        let mut ends = Command::new(if cfg!(windows) { "hostname" } else { "true" });
+        let mut child = ends.stdout(Stdio::null()).spawn().unwrap();
         let status = wait_bounded(&mut child, crate::PATIENCE).unwrap();
         assert!(status.is_some_and(|status| status.success()));
     }
