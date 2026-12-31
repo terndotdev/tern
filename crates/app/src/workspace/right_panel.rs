@@ -214,7 +214,7 @@ impl Workspace {
             PanelTab::Tool(ToolTab::PullRequest) => self.views_mut().pull_request = None,
             // The CLI it runs stops once no thread's panel has the tab.
             PanelTab::Tool(ToolTab::Docker) => {}
-            PanelTab::Tool(ToolTab::Search) => self.drop_project_search(slot),
+            PanelTab::Tool(ToolTab::Search) => self.views_mut().project_search = None,
             PanelTab::Files(id) => self.drop_files_tab(slot, *id, cx),
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => {}
@@ -355,7 +355,7 @@ impl Workspace {
             }
             ChangesEvent::OpenFile(path) => {
                 if let Some(folder) = folder {
-                    self.read_for_panel(folder, path.clone(), None);
+                    self.read_for_panel(folder, path.clone(), None, cx);
                 }
             }
             // The Source Control tab marks the stash that shows.

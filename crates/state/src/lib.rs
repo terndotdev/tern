@@ -21,6 +21,7 @@ mod connected;
 mod conversation;
 mod failure;
 mod file_saves;
+mod files;
 mod for_window;
 mod git;
 mod google_sign_in;
@@ -50,6 +51,7 @@ pub use conversation::Conversation;
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
+pub use files::{FileAsked, FileChange, FileNotice};
 use for_window::ForWindow;
 pub use for_window::{Launch, OpeningFile, Picker};
 pub use git::{
@@ -75,12 +77,14 @@ use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_core::panel::close_key::Press;
-use tern_core::{Answer, Ticket, is_settled};
+use tern_core::panel::owners::Owner;
+use tern_core::{Answer, Ticket, Unique, is_settled};
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use tern_protocol::project::SearchContentsInput;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
@@ -325,6 +329,7 @@ pub enum Input {
     CloseTabPress(Press),
     Git(GitChange),
     Saves(SaveChange),
+    Files(FileChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
     Failed(Failure),
@@ -369,14 +374,25 @@ pub struct Out {
     /// The projects that have another folder since [`Input::Shell`]. The old code
     /// takes along what it keeps by the folder.
     pub moved: Vec<ProjectMoved>,
-    /// Who opened the attachment of [`Input::AttachmentCame`], if the user did. Its bytes
-    /// do not go through the state.
-    pub opening: Option<OpeningFile>,
-    /// What to do with the text of [`SaveChange::Refreshed`], which the window holds.
-    pub refreshed: Option<Refreshed>,
-    /// What to show in place of the edits that [`SaveChange::Reload`] let go, if there was
-    /// something to choose.
-    pub reloaded: Option<Newer>,
+    pub reply: Option<Reply>,
+}
+
+/// What the window does with the text or bytes it holds, which do not go through the state.
+/// Only the input that is about them has one, for whoever sent it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The user opened the attachment of [`Input::AttachmentCame`]. An image has none.
+    Opening(OpeningFile),
+    /// Whether the text of [`SaveChange::Refreshed`] shows.
+    Refreshed(Refreshed),
+    /// What to show in place of the edits that [`SaveChange::Reload`] let go. There is none
+    /// where there was nothing to choose.
+    Reloaded(Newer),
+    /// Whose panel the file of [`FileChange::Came`] is for.
+    ReadFor(Owner),
+    /// The panel whose Search tab the lines of [`FileChange::Found`] are for, and its own
+    /// number for the search.
+    FoundFor { slot: Slot, ticket: u64 },
 }
 
 impl Out {
@@ -388,9 +404,7 @@ impl Out {
             refused: None,
             changed: false,
             moved: Vec::new(),
-            opening: None,
-            refreshed: None,
-            reloaded: None,
+            reply: None,
         }
     }
 
@@ -489,6 +503,23 @@ pub enum Request {
     LoadAttachment {
         server: ServerId,
         attachment: String,
+    },
+    /// To send the text of this file, which comes as [`FileChange::Came`].
+    ReadFile {
+        server: ServerId,
+        cwd: String,
+        path: String,
+        line: Option<u32>,
+    },
+    /// To search the files for this in place of what they are searched for now. The lines
+    /// come as [`FileChange::Found`].
+    SearchFiles {
+        server: ServerId,
+        number: Unique,
+        input: SearchContentsInput,
+    },
+    StopSearch {
+        server: ServerId,
     },
     Git {
         server: ServerId,
@@ -590,6 +621,8 @@ pub struct Wakes {
     accounts: Option<Instant>,
     /// As the user has paused for long enough for an edit to be written.
     save: Option<Instant>,
+    /// As the notice that a file could not open goes.
+    file_notice: Option<Instant>,
 }
 
 impl Wakes {
@@ -603,8 +636,18 @@ impl Wakes {
             limits,
             accounts,
             save,
+            file_notice,
         } = self;
-        let others = [news, visit, undo, git_report, limits, accounts, save];
+        let others = [
+            news,
+            visit,
+            undo,
+            git_report,
+            limits,
+            accounts,
+            save,
+            file_notice,
+        ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
 }
@@ -798,6 +841,7 @@ impl State {
                 self.save_all_left(now, &mut out);
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();
+                self.stop_search_if(|_| true, &mut out);
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
@@ -960,7 +1004,7 @@ impl State {
             }
             Input::AttachmentCame(attachment) => {
                 let mut out = Out::nothing();
-                out.opening = self.window.file_came(&attachment);
+                out.reply = self.window.file_came(&attachment).map(Reply::Opening);
                 return out;
             }
             Input::Terminals(change) => return self.change_terminals(change),
@@ -968,6 +1012,7 @@ impl State {
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
+            Input::Files(change) => return self.change_files(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
             Input::Notice(notice) => self.window.say(notice),
@@ -1332,6 +1377,7 @@ impl State {
                 .min(),
             accounts: self.window.claude().wakes(),
             save: self.file_saves().writers().filter_map(Writer::due).min(),
+            file_notice: self.file_notice().map(FileNotice::until),
         }
     }
 

@@ -3,7 +3,6 @@
 //! file panel, from this Mac or from the server as
 //! `tern_conversation::file_open` chooses, and the short notice a file that
 //! could not open leaves.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,9 +15,10 @@ use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::panel::owners::Owner;
 use tern_protocol::attachments::CreateAssetUrlInput;
-use tern_protocol::project::ReadFileError;
+use tern_protocol::project::{ReadFileError, ReadFileResult};
 
 use super::*;
+use crate::state::{FileAsked, FileChange};
 
 #[cfg(test)]
 mod tests;
@@ -148,7 +148,7 @@ impl Workspace {
             Opening::PanelFromServer => {
                 // A path that is already absolute needs no folder.
                 let cwd = folder.unwrap_or_else(|| "/".into());
-                self.read_for_panel_of(owner, cwd, file.path, file.line);
+                self.read_for_panel_of(owner, cwd, file.path, file.line, cx);
             }
         }
     }
@@ -254,6 +254,27 @@ impl Workspace {
         .detach();
     }
 
+    /// The server on screen read `file`, which `owner`'s panel asked for, or could not.
+    pub(super) fn file_came(
+        &mut self,
+        from: &ServerKey,
+        owner: Owner,
+        file: FileAsked,
+        result: Result<ReadFileResult, ReadFileError>,
+        cx: &mut Context<Self>,
+    ) {
+        let FileAsked { cwd, path, line } = file;
+        match result {
+            Ok(file) => self.on_panel_of(owner, cx, |this, slot, cx| {
+                let read = (cwd.as_str(), path.clone(), line, &file);
+                let panel = this.read_file_panel(slot, from, read, cx);
+                this.open_file(slot, path, panel, cx);
+            }),
+            Err(error) => self.file_read_failed(path, line, error, owner, cx),
+        }
+        cx.notify();
+    }
+
     /// The server could not read `path` as text, which `owner`'s panel asked
     /// for at `line`. A file it keeps out of reach but this Mac has is read here.
     pub(super) fn file_read_failed(
@@ -353,33 +374,20 @@ impl Workspace {
     fn show_file_notice(
         &mut self,
         path: String,
-        reason: impl Into<SharedString>,
+        reason: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        let expiry = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(notice::SHOWN_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                this.file_notice = None;
-                cx.notify();
-            });
-        });
-        self.file_notice = Some((FileNotice::new(path, reason), expiry));
-        cx.notify();
+        let reason = reason.into();
+        let refused = FileChange::Refused { path, reason };
+        self.take(Input::Files(refused), cx);
     }
 
     /// The notice that a file could not open, over the window's top right.
     pub(super) fn render_file_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (file, _) = self.file_notice.as_ref()?;
-        let workspace = cx.weak_entity();
-        Some(notice::render(
-            file,
-            move |_, cx| {
-                let _ = workspace.update(cx, |this, cx| {
-                    this.file_notice = None;
-                    cx.notify();
-                });
-            },
-            cx,
-        ))
+        let file = self.state.file_notice()?;
+        let file = FileNotice::new(file.path.clone(), file.reason.clone());
+        let gone = |()| Input::Files(FileChange::NoticeGone);
+        let dismiss = self.sending(gone, |this, gone, _, cx| this.take(gone, cx), cx);
+        Some(notice::render(file, move |_, cx| dismiss.send((), cx), cx))
     }
 }

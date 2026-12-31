@@ -6,8 +6,8 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use tern_backend::RecordedFiles::{self, CancelSearch, Search};
 use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
-use tern_core::RpcError;
 use tern_core::panel::{PanelTab, ToolTab};
+use tern_core::{RpcError, Unique};
 use tern_protocol::ids::ThreadId;
 
 use crate::workspace::Workspace;
@@ -55,7 +55,7 @@ impl<'a> Searching<'a> {
     /// Types `query` in the Search tab, which opens for it, and gives the number that the
     /// server gets with it.
     #[track_caller]
-    fn search(&mut self, query: &str) -> u64 {
+    fn search(&mut self, query: &str) -> Unique {
         self.cx.update(|window, cx| {
             self.workspace
                 .update(cx, |this, cx| this.toggle_project_search(window, cx))
@@ -68,7 +68,7 @@ impl<'a> Searching<'a> {
     /// The number of the search for `query`, the one thing the server is asked once the
     /// user paused.
     #[track_caller]
-    fn sent(&mut self, query: &str) -> u64 {
+    fn sent(&mut self, query: &str) -> Unique {
         let asked = self.asked();
         let [Search(number, text)] = asked.as_slice() else {
             panic!("one search goes: {asked:?}");
@@ -85,7 +85,7 @@ impl<'a> Searching<'a> {
         (self.asked)()
     }
 
-    fn answer(&mut self, number: u64) {
+    fn answer(&mut self, number: Unique) {
         let found = Event::ContentsFound {
             ticket: number,
             result: Err(RpcError::Interrupted),

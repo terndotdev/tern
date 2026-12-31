@@ -56,6 +56,9 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::WriteFile(_)
+        | Request::ReadFile { .. }
+        | Request::SearchFiles { .. }
+        | Request::StopSearch { .. }
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),

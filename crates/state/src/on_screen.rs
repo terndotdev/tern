@@ -9,6 +9,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::Failure;
 use super::actions::Actions;
+use super::files::FilesAsked;
 use super::git::{NewThread, Running, Stashes};
 use super::on_link::OnLink;
 use super::openings::Openings;
@@ -30,6 +31,7 @@ pub(super) struct OnScreen {
     stashes: Stashes,
     new_thread: NewThread,
     panels: Panels<Panel>,
+    files: FilesAsked,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -47,6 +49,7 @@ impl OnScreen {
             stashes: Stashes::none(),
             new_thread: NewThread::new(),
             panels: Panels::new(),
+            files: FilesAsked::none(),
             on_link: None,
         }
     }
@@ -154,6 +157,14 @@ impl OnScreen {
 
     pub(super) fn panels_mut(&mut self) -> &mut Panels<Panel> {
         &mut self.panels
+    }
+
+    pub(super) fn files(&self) -> &FilesAsked {
+        &self.files
+    }
+
+    pub(super) fn files_mut(&mut self) -> &mut FilesAsked {
+        &mut self.files
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

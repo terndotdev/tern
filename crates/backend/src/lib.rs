@@ -28,7 +28,7 @@ use tern_core::activity::{self, Presence};
 use tern_core::command::{Attempt, NotSent, Refused};
 use tern_core::outgoing::{Outgoing, context_records};
 use tern_core::transport::{self, ReachError};
-use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription};
+use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription, Unique};
 use tern_protocol::activity::REPORT_CLIENT_ACTIVITY;
 use tern_protocol::attachments::{
     AssetUrl, Attachment, CREATE_ASSET_URL, CREATE_UPLOAD_URL, CreateAssetUrlInput,
@@ -203,7 +203,7 @@ pub enum Event {
     /// The lines of the files that match a text search, by the ticket it
     /// was sent with, or why the search failed.
     ContentsFound {
-        ticket: u64,
+        ticket: Unique,
         result: Result<SearchContentsResult, RpcError>,
     },
     /// What a thread's runs changed between two turn counts, or why it did
@@ -319,7 +319,7 @@ pub enum RecordedFiles {
     /// To read this file.
     Read(String),
     /// To search the files for this text, and the number that its answer has.
-    Search(u64, String),
+    Search(Unique, String),
     /// To stop the search that is out.
     CancelSearch,
 }
@@ -395,7 +395,7 @@ enum Request {
         cwd: String,
         query: String,
     },
-    SearchContents(u64, SearchContentsInput),
+    SearchContents(Unique, SearchContentsInput),
     CancelContentSearch,
     SwitchRef {
         cwd: String,
@@ -1067,7 +1067,7 @@ impl Backend {
     /// Searches the text of the files under a folder, in place of any text
     /// search still out, which the server stops. The lines arrive as
     /// [`Event::ContentsFound`] with `ticket`.
-    pub fn search_contents(&self, ticket: u64, input: SearchContentsInput) {
+    pub fn search_contents(&self, ticket: Unique, input: SearchContentsInput) {
         let _ = self.requests.send(Request::SearchContents(ticket, input));
     }
 

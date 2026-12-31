@@ -8,18 +8,20 @@
 //! does what is [`Left`] of an event the state takes a part of
 //! ([`Workspace::take_in`]).
 
+use tern_core::RpcError;
 use tern_devices::server::DeviceEvent;
 #[cfg(target_os = "macos")]
 use tern_devices::server::MacAppEvent;
 use tern_preview::discovery::PreviewEvent;
 use tern_protocol::preview_automation::RequestItem;
+use tern_protocol::project::{ReadFileError, ReadFileResult, SearchContentsResult};
 use tern_protocol::terminal::AttachEvent;
 use tern_providers::setup::Progress;
 use tern_terminal::server::TerminalEvent;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::{DraftChange, GitChange, LimitsChange, TerminalChange};
+use crate::state::{DraftChange, FileAsked, FileChange, GitChange, LimitsChange, TerminalChange};
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -54,6 +56,13 @@ pub(super) enum Left {
         id: String,
         bytes: Result<Vec<u8>, String>,
     },
+    /// Whose panel it opens in, the state says.
+    File {
+        file: FileAsked,
+        result: Result<ReadFileResult, ReadFileError>,
+    },
+    /// Which Search tab they are for, the state says.
+    Found(Result<SearchContentsResult, RpcError>),
     /// Which terminals the server runs is in the state.
     Terminals,
     Device(DeviceEvent),
@@ -191,6 +200,24 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = on_screen.then(|| Input::AttachmentCame(id.clone()));
             (input, Left::Attachment { id, bytes })
         }
+        Event::FileRead {
+            cwd,
+            path,
+            line,
+            result,
+        } => {
+            let asked = FileAsked { cwd, path, line };
+            let came = FileChange::Came(asked.clone());
+            let left = Left::File {
+                file: asked,
+                result,
+            };
+            (on_screen.then_some(Input::Files(came)), left)
+        }
+        Event::ContentsFound { ticket, result } => {
+            let found = Input::Files(FileChange::Found(ticket));
+            (on_screen.then_some(found), Left::Found(result))
+        }
         // Straight to the conversation.
         Event::Thread(..)
         | Event::ThreadClosed(..)
@@ -201,10 +228,8 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         Event::SendFailed(..)
         | Event::ResetCreditUsed(_)
         | Event::PromptSuggestion(..)
-        | Event::FileRead { .. }
         | Event::SearchResults(..)
         | Event::Entries { .. }
-        | Event::ContentsFound { .. }
         | Event::TurnDiff { .. }
         | Event::MediaBytes(..)
         | Event::MediaUrl(..)

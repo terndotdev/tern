@@ -22,6 +22,7 @@ mod controls;
 mod conversation;
 mod draft;
 mod file_saves;
+mod files;
 mod git;
 mod limits;
 mod models;

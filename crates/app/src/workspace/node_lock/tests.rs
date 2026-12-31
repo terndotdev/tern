@@ -161,7 +161,7 @@ fn edit_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     };
     cx.update(|_, cx| {
         let save = workspace.update(cx, |this, cx| {
-            this.read_for_panel(FOLDER.into(), path.clone(), None);
+            this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
             let read = Event::FileRead {
                 cwd: FOLDER.into(),
                 path,

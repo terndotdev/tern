@@ -120,7 +120,7 @@ pub(in crate::workspace) fn open(
     contents: &str,
     cx: &mut Context<Workspace>,
 ) {
-    this.read_for_panel(FOLDER.into(), path.into(), None);
+    this.read_for_panel(FOLDER.into(), path.into(), None, cx);
     let read = Event::FileRead {
         cwd: FOLDER.into(),
         path: path.into(),

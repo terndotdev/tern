@@ -17,6 +17,7 @@ use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
 use super::file_saves::Writer;
+use super::files::FileNotice;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
 use super::watches::PanelAround;
@@ -107,6 +108,8 @@ pub(super) struct ForWindow {
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
+    /// The last file that could not open, for a while.
+    file_notice: Option<FileNotice>,
     open_picker: Option<Picker>,
     notice: Option<Notice>,
     /// The Claude accounts, which all servers on this computer share.
@@ -164,6 +167,7 @@ impl ForWindow {
             auto_save,
             file_saves: FileSaves::default(),
             opening_files: HashMap::new(),
+            file_notice: None,
             open_picker: None,
             notice: None,
             claude: ClaudeAccounts::new(claude_homes, accounts),
@@ -176,6 +180,7 @@ impl ForWindow {
     /// Ends what is over by `now`, as the window wakes.
     pub(super) fn pass(&mut self, now: Instant) {
         self.clock.pass(now);
+        self.file_notice.take_if(|notice| notice.until() <= now);
     }
 
     pub(super) fn auto_save(&self) -> bool {
@@ -192,6 +197,14 @@ impl ForWindow {
 
     pub(super) fn file_saves_mut(&mut self) -> &mut FileSaves<Writer> {
         &mut self.file_saves
+    }
+
+    pub(super) fn file_notice(&self) -> Option<&FileNotice> {
+        self.file_notice.as_ref()
+    }
+
+    pub(super) fn notice_file(&mut self, notice: Option<FileNotice>) {
+        self.file_notice = notice;
     }
 
     pub(super) fn speak(&mut self, locale: Locale) {
