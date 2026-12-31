@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt as _, StreamExt as _};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tern_backend::{Event, Route};
+use tern_backend::{Event, Route, Sink};
 use tern_core::Endpoint;
 use tern_core::activity::Presence;
 use tern_protocol::ids::WorkflowQuestionId;
@@ -49,7 +49,9 @@ impl Client {
             origin: "ws://127.0.0.1:1".into(),
             bearer_token: "fake".into(),
         };
-        let (backend, events) = Backend::start(endpoint, || routed, present).unwrap();
+        let (to, events) = mpsc::unbounded_channel();
+        let sink = Sink::new(&to, |event| event);
+        let backend = Backend::start(endpoint, || routed, present, sink).unwrap();
         Self {
             backend,
             events,

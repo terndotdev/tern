@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tern_backend::Backend;
+use tern_backend::{Backend, Sink};
 use tern_core::RpcError;
 use tern_protocol::preview_automation::{
     Action, Address, REPORT, RESPOND, ReportInput, RequestItem, RespondInput, SUBSCRIBE_REQUESTS,
@@ -27,15 +27,15 @@ pub const START: Duration = Duration::from_millis(500);
 #[derive(Default)]
 struct Requests;
 
-/// Follows what `backend`'s server asks of the tabs, on each connection. Each
-/// arrives as the [`tern_backend::Event::Feature`] of a [`RequestItem`]. A
-/// server without the stream refuses it, and nothing depends on it.
-pub fn follow(backend: &Backend) {
+/// Follows what `backend`'s server asks of the tabs, on each connection, and
+/// sends it to `events`. A server without the stream refuses it, and nothing
+/// depends on it.
+pub fn follow(backend: &Backend, events: Sink<RequestItem>) {
     backend.subscribe(
         SUBSCRIBE_REQUESTS,
         json!({}),
-        |item: RequestItem, _: &mut Requests, events| {
-            events.send(item);
+        move |item: RequestItem, _: &mut Requests| {
+            let _ = events.send(item);
         },
     );
 }

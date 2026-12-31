@@ -102,8 +102,7 @@ mod tests {
                 assert!(message.contains("restart tern"));
                 assert!(!message.contains("private detail"));
                 let backend = Backend::unconnected();
-                let (_, events) = tokio::sync::mpsc::unbounded_channel();
-                let started = Ok((backend.clone(), events));
+                let started = Ok((backend.clone(), tokio::sync::mpsc::unbounded_channel()));
                 assert_eq!(
                     this.finish_start(key.clone(), "old".into(), started, cx),
                     Some(key.clone())
@@ -136,8 +135,8 @@ mod tests {
                 let keys = ["ws://192.168.0.2:3773", "ws://studio.example:3773"]
                     .map(|origin| ServerKey(origin.into()));
                 for key in &keys {
-                    let (_, events) = tokio::sync::mpsc::unbounded_channel();
-                    let started = Ok((Backend::unconnected(), events));
+                    let channel = tokio::sync::mpsc::unbounded_channel();
+                    let started = Ok((Backend::unconnected(), channel));
                     this.finish_start(key.clone(), "token".into(), started, cx);
                 }
                 for key in &keys {

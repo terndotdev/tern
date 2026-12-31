@@ -6,7 +6,7 @@
 //! the list, so the list is followed only while a tab shows it: each tab
 //! that does calls [`watch`] and, when it stops, [`unwatch`].
 
-use tern_backend::{Backend, Events};
+use tern_backend::{Backend, Sink};
 use tern_core::{Connection, RpcError, Subscription};
 use tern_protocol::preview::{
     DiscoverInput, DiscoveredLocalServer, DiscoveredLocalServerList, PREVIEW_STOP_LOCAL_SERVER,
@@ -14,8 +14,8 @@ use tern_protocol::preview::{
 };
 use tokio::sync::oneshot;
 
-/// What the preview hears from the backend, as its
-/// [`tern_backend::Event::Feature`].
+/// What the preview hears from the server, sent to the [`Sink`] that
+/// [`follow`] is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewEvent {
     /// The local servers listening now. Empty when the list stopped, as
@@ -32,29 +32,32 @@ pub enum StopFailure {
     Failed(String),
 }
 
-/// Follows the list again on each new connection while a tab shows it.
-/// The app calls it as it starts a backend.
-pub fn follow(backend: &Backend) {
-    backend.on_connect(Discovery::connect);
+/// Follows the list again on each new connection while a tab shows it. The
+/// list goes to `events`. The app calls it as it starts a backend, before
+/// anything else here.
+pub fn follow(backend: &Backend, events: Sink<PreviewEvent>) {
+    backend.on_connect(move |discovery: &mut Discovery, connection| {
+        discovery.connect(connection, &events);
+    });
 }
 
 /// A tab started showing the list.
 pub fn watch(backend: &Backend) {
-    backend.with_connection(|discovery: &mut Discovery, connection, events| {
-        discovery.watch(connection, events);
+    backend.with_connection(|discovery: &mut Discovery, connection| {
+        discovery.watch(connection);
     });
 }
 
 /// A tab stopped showing the list.
 pub fn unwatch(backend: &Backend) {
-    backend.with_connection(|discovery: &mut Discovery, _, events| discovery.unwatch(events));
+    backend.with_connection(|discovery: &mut Discovery, _| discovery.unwatch());
 }
 
 /// Stops the server listening at `port` with process `pid`, and the
 /// process group it leads.
 pub fn stop(backend: &Backend, pid: u32, port: u16) -> oneshot::Receiver<Result<(), StopFailure>> {
     let (reply, answer) = oneshot::channel();
-    backend.with_connection(move |_: &mut Discovery, connection, _| {
+    backend.with_connection(move |_: &mut Discovery, connection| {
         let connection = connection.clone();
         tokio::spawn(async move {
             let input = StopLocalServerInput { pid, port };
@@ -78,6 +81,8 @@ pub fn stop(backend: &Backend, pid: u32, port: u16) -> oneshot::Receiver<Result<
 /// The list's stream on the backend's thread.
 #[derive(Default)]
 struct Discovery {
+    /// Where the UI hears of the list, once [`follow`] said.
+    events: Option<Sink<PreviewEvent>>,
     /// How many tabs show the list.
     watchers: usize,
     /// This connection's stream. Dropping it ends it on the server.
@@ -85,29 +90,35 @@ struct Discovery {
 }
 
 impl Discovery {
-    fn connect(&mut self, connection: &Connection, events: &Events) {
+    fn connect(&mut self, connection: &Connection, events: &Sink<PreviewEvent>) {
+        self.events = Some(events.clone());
         self.stream = None;
         if self.watchers > 0 {
-            self.open(connection, events);
+            self.open(connection);
         }
     }
 
-    fn watch(&mut self, connection: &Connection, events: &Events) {
+    fn watch(&mut self, connection: &Connection) {
         self.watchers += 1;
         if self.stream.is_none() {
-            self.open(connection, events);
+            self.open(connection);
         }
     }
 
-    fn unwatch(&mut self, events: &Events) {
+    fn unwatch(&mut self) {
         self.watchers = self.watchers.saturating_sub(1);
         if self.watchers == 0 {
             self.stream = None;
-            events.send(PreviewEvent::Servers(Vec::new()));
+            if let Some(events) = &self.events {
+                let _ = events.send(PreviewEvent::Servers(Vec::new()));
+            }
         }
     }
 
-    fn open(&mut self, connection: &Connection, events: &Events) {
+    fn open(&mut self, connection: &Connection) {
+        let Some(events) = self.events.clone() else {
+            return;
+        };
         // A server without port discovery refuses it; the tab lists none.
         self.stream = connection
             .subscribe::<DiscoveredLocalServerList>(
@@ -115,17 +126,17 @@ impl Discovery {
                 DiscoverInput::default(),
             )
             .ok()
-            .map(|stream| AbortOnDrop(tokio::spawn(forward(stream, events.clone()))));
+            .map(|stream| AbortOnDrop(tokio::spawn(forward(stream, events))));
     }
 }
 
-async fn forward(mut stream: Subscription<DiscoveredLocalServerList>, events: Events) {
+async fn forward(mut stream: Subscription<DiscoveredLocalServerList>, events: Sink<PreviewEvent>) {
     while let Some(Ok(list)) = stream.next().await {
-        if !events.try_send(PreviewEvent::Servers(list.servers)) {
+        if events.send(PreviewEvent::Servers(list.servers)).is_err() {
             return;
         }
     }
-    events.send(PreviewEvent::Servers(Vec::new()));
+    let _ = events.send(PreviewEvent::Servers(Vec::new()));
 }
 
 /// Ends the task when dropped.

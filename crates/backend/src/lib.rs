@@ -1,13 +1,13 @@
 //! Runs the server connection off the UI thread.
 //!
 //! `tern-core` needs a Tokio runtime and GPUI has its own executor, so the
-//! connection lives on a thread of its own. It reports to the UI over one
-//! channel and takes requests from it over another.
+//! connection lives on a thread of its own. It reports to the UI through a
+//! [`Sink`] and takes requests from it over a channel.
 //!
 //! A feature sends its own calls and follows its own streams through
 //! [`Backend::call`], [`Backend::subscribe`], [`Backend::with`],
-//! [`Backend::with_connection`] and [`Backend::on_connect`], and its events
-//! reach the UI as [`Event::Feature`].
+//! [`Backend::with_connection`] and [`Backend::on_connect`], and sends its
+//! events to a [`Sink`] of its own.
 //!
 //! The backend dials the server where its [`Route`] leads, at its own
 //! address or at the server tern runs on this Mac, and moves the connection
@@ -91,10 +91,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 mod coordination;
 mod live;
 mod route;
+mod sink;
 mod workflows;
 pub use coordination::CoordinationEvent;
 pub use live::Session;
 pub use route::Route;
+pub use sink::{Gone, Sink};
 pub use workflows::WorkflowEvent;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -185,10 +187,6 @@ pub enum Event {
         line: Option<u32>,
         result: Result<ReadFileResult, ReadFileError>,
     },
-    /// One of a feature's own events, from a stream it follows
-    /// ([`Backend::subscribe`]) or work it runs on the backend's thread
-    /// ([`Backend::with`]). The feature that sent it downcasts it.
-    Feature(Box<dyn Any + Send>),
     /// What the server found for a message search, with the query it ran.
     /// A search that failed finds nothing.
     SearchResults(String, Vec<ThreadSearchMatch>),
@@ -401,33 +399,15 @@ type Call = Box<dyn FnOnce(&Connection) + Send>;
 
 /// A feature's work on the backend's thread, with the state each feature
 /// keeps there and the connection that is up.
-type Work = Box<dyn FnOnce(&mut Features, &Connection, &Endpoint, &Events) + Send>;
+type Work = Box<dyn FnOnce(&mut Features, &Connection, &Endpoint) + Send>;
 
 /// A feature's work at the start of each connection, with the state it
 /// keeps on the backend's thread.
-type Connect = Arc<dyn Fn(&mut Features, &Connection, &Events) + Send + Sync>;
+type Connect = Arc<dyn Fn(&mut Features, &Connection) + Send + Sync>;
 
 /// Opens a feature's stream on a connection, or `None` when the server
 /// refuses it. Each item it reads becomes work on the feature's state.
 type Follow = Arc<dyn Fn(&Connection) -> Option<BoxStream<'static, Work>> + Send + Sync>;
-
-/// Where a feature's work on the backend's thread sends its events. They
-/// share the backend's channel, as [`Event::Feature`].
-#[derive(Debug, Clone)]
-pub struct Events(mpsc::UnboundedSender<Event>);
-
-impl Events {
-    /// Sends `event` to the UI. It is dropped once the UI has gone.
-    pub fn send(&self, event: impl Any + Send) {
-        let _ = self.0.send(Event::Feature(Box::new(event)));
-    }
-
-    /// Sends `event` to the UI, and says whether the UI was still there to
-    /// take it.
-    pub fn try_send(&self, event: impl Any + Send) -> bool {
-        self.0.send(Event::Feature(Box::new(event))).is_ok()
-    }
-}
 
 /// The state each feature keeps on the backend's thread, by its type. It
 /// lasts across connections, until the backend stops.
@@ -480,8 +460,8 @@ impl SetupCall {
     }
 }
 
-/// The UI's handle to the backend thread. Dropping the event receiver stops
-/// the thread.
+/// The UI's handle to the backend thread. The thread stops once nobody takes
+/// its events.
 #[derive(Debug, Clone)]
 pub struct Backend {
     requests: mpsc::UnboundedSender<Request>,
@@ -500,16 +480,19 @@ impl Backend {
     /// Follows the server's shell until the UI goes away, reconnecting whenever
     /// the connection drops. Each connection goes where `route` leads, and
     /// moves when it changes. The server is kept told how `presence` is, so
-    /// it goes on checking the providers while the window is in use.
+    /// it goes on checking the providers while the window is in use. What it
+    /// hears goes to `events`.
     pub fn start(
         endpoint: Endpoint,
         route: impl FnOnce() -> watch::Receiver<Route>,
         presence: watch::Receiver<Presence>,
-    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        events: Sink<Event>,
+    ) -> std::io::Result<Self> {
         Self::start_with(
             endpoint,
             route,
             presence,
+            events,
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build(),
@@ -525,11 +508,11 @@ impl Backend {
         endpoint: Endpoint,
         route: impl FnOnce() -> watch::Receiver<Route>,
         mut presence: watch::Receiver<Presence>,
+        events: Sink<Event>,
         runtime: std::io::Result<tokio::runtime::Runtime>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
-    ) -> std::io::Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+    ) -> std::io::Result<Self> {
         let runtime = runtime?;
-        let (events, receiver) = mpsc::unbounded_channel();
         let (requests, mut pending) = mpsc::unbounded_channel();
         let (live, sessions) = watch::channel(None);
         // Resolving a route can start a local server. Wait until both the
@@ -547,13 +530,12 @@ impl Backend {
         ready
             .send(route())
             .map_err(|_| std::io::Error::other("backend stopped during startup"))?;
-        let backend = Self {
+        Ok(Self {
             requests,
             sessions,
             #[cfg(feature = "testing")]
             calls: None,
-        };
-        Ok((backend, receiver))
+        })
     }
 
     /// A backend with no server behind it: what is sent to it goes nowhere,
@@ -850,7 +832,7 @@ impl Backend {
         input: CreateAssetUrlInput,
     ) -> oneshot::Receiver<Result<String, RpcError>> {
         let (reply, answer) = oneshot::channel();
-        let work: Work = Box::new(move |_, connection, endpoint, _| {
+        let work: Work = Box::new(move |_, connection, endpoint| {
             let (connection, endpoint) = (connection.clone(), endpoint.clone());
             tokio::spawn(async move {
                 let _ = reply.send(asset_url(&connection, &endpoint, input).await);
@@ -862,11 +844,15 @@ impl Backend {
 
     /// Follows `method`'s stream on this connection and on each one after
     /// it. Each item goes to `item` on the backend's thread, with the
-    /// feature's state `S`, which can send it on to the UI. A stream the
+    /// feature's state `S`, and can go on to the UI from there. A stream the
     /// server refuses or ends, or an item tern cannot read, stops it until
     /// the next connection.
-    pub fn subscribe<I, T, S>(&self, method: &'static str, input: I, item: fn(T, &mut S, &Events))
-    where
+    pub fn subscribe<I, T, S>(
+        &self,
+        method: &'static str,
+        input: I,
+        item: impl Fn(T, &mut S) + Clone + Send + Sync + 'static,
+    ) where
         I: Serialize + Clone + Send + Sync + 'static,
         T: DeserializeOwned + Send + 'static,
         S: Default + Send + 'static,
@@ -879,8 +865,10 @@ impl Backend {
                     Some(Err(_)) | None => None,
                 }
             });
+            let item = item.clone();
             let work = items.map(move |value| -> Work {
-                Box::new(move |features, _, _, events| item(value, features.get::<S>(), events))
+                let item = item.clone();
+                Box::new(move |features, _, _| item(value, features.get::<S>()))
             });
             Some(work.boxed())
         });
@@ -893,11 +881,9 @@ impl Backend {
     /// runs them on the backend's runtime.
     pub fn with<S: Default + Send + 'static>(
         &self,
-        work: impl FnOnce(&mut S, &Endpoint, &Events) + Send + 'static,
+        work: impl FnOnce(&mut S, &Endpoint) + Send + 'static,
     ) {
-        let work: Work = Box::new(move |features, _, endpoint, events| {
-            work(features.get::<S>(), endpoint, events)
-        });
+        let work: Work = Box::new(move |features, _, endpoint| work(features.get::<S>(), endpoint));
         let _ = self.requests.send(Request::With(work));
     }
 
@@ -906,21 +892,22 @@ impl Backend {
     /// that connection end with it.
     pub fn with_connection<S: Default + Send + 'static>(
         &self,
-        work: impl FnOnce(&mut S, &Connection, &Events) + Send + 'static,
+        work: impl FnOnce(&mut S, &Connection) + Send + 'static,
     ) {
-        let work: Work = Box::new(move |features, connection, _, events| {
-            work(features.get::<S>(), connection, events)
-        });
+        let work: Work =
+            Box::new(move |features, connection, _| work(features.get::<S>(), connection));
         let _ = self.requests.send(Request::With(work));
     }
 
     /// Runs `work` with the feature's state `S` on the connection that is
     /// up, and again at the start of each connection after it, before the
     /// requests that waited for that connection.
-    pub fn on_connect<S: Default + Send + 'static>(&self, work: fn(&mut S, &Connection, &Events)) {
-        let connect: Connect = Arc::new(move |features, connection, events| {
-            work(features.get::<S>(), connection, events)
-        });
+    pub fn on_connect<S: Default + Send + 'static>(
+        &self,
+        work: impl Fn(&mut S, &Connection) + Send + Sync + 'static,
+    ) {
+        let connect: Connect =
+            Arc::new(move |features, connection| work(features.get::<S>(), connection));
         let _ = self.requests.send(Request::OnConnect(connect));
     }
 
@@ -1070,7 +1057,7 @@ impl Backend {
 async fn run(
     endpoint: &Endpoint,
     route: &mut watch::Receiver<Route>,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
     requests: &mut mpsc::UnboundedReceiver<Request>,
     presence: &mut watch::Receiver<Presence>,
     live: watch::Sender<Option<live::Advertised>>,
@@ -1180,7 +1167,7 @@ async fn session(
     id: &Arc<()>,
     live: &watch::Sender<Option<live::Advertised>>,
     endpoint: &Endpoint,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
     requests: &mut mpsc::UnboundedReceiver<Request>,
     open: &mut Option<ThreadId>,
     side: &mut Option<ThreadId>,
@@ -1209,9 +1196,8 @@ async fn session(
         Err(error) => return error.to_string(),
     };
     let _ = events.send(Event::Status(ConnectionStatus::Connected));
-    let feature_events = Events(events.clone());
     for connect in connects.iter() {
-        connect(features, &connection, &feature_events);
+        connect(features, &connection);
     }
     // The text search out now. Aborting it drops its call, which stops it
     // on the server.
@@ -1261,7 +1247,7 @@ async fn session(
                     return reason;
                 }
             },
-            Some(work) = followed.next() => work(features, &connection, endpoint, &feature_events),
+            Some(work) = followed.next() => work(features, &connection, endpoint),
             Some(event) = next_config(&mut config) => match event {
                 Ok(ConfigStreamEvent::Snapshot { config }) => {
                     live.send_replace(Some(live::Advertised {
@@ -1314,9 +1300,9 @@ async fn session(
                     followed.extend(follow(&connection));
                     follows.push(follow);
                 }
-                Request::With(work) => work(features, &connection, endpoint, &feature_events),
+                Request::With(work) => work(features, &connection, endpoint),
                 Request::OnConnect(connect) => {
-                    connect(features, &connection, &feature_events);
+                    connect(features, &connection);
                     connects.push(connect);
                 }
                 Request::WatchProviderSetup(instances) => {
@@ -2096,11 +2082,7 @@ async fn older_page(
 /// The HTTP origin of a server tern reaches at `origin` over WebSocket.
 /// Asks the server to check providers again with `input`. The end arrives
 /// as [`Event::ProvidersRefreshed`].
-fn refresh_providers(
-    connection: &Connection,
-    events: &mpsc::UnboundedSender<Event>,
-    input: RefreshProvidersInput,
-) {
+fn refresh_providers(connection: &Connection, events: &Sink<Event>, input: RefreshProvidersInput) {
     let connection = connection.clone();
     let events = events.clone();
     tokio::spawn(async move {
@@ -2124,7 +2106,7 @@ fn http_origin(origin: &str) -> String {
 /// dropped. A server without suggestions ends the stream, which is fine.
 fn follow_suggestions(
     connection: &Connection,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
     thread: Option<&ThreadId>,
 ) -> Option<AbortOnDrop> {
     let thread = thread?.clone();
@@ -2148,7 +2130,7 @@ fn follow_suggestions(
 /// refuses its streams, which leaves it without a state.
 fn follow_provider_setup(
     connection: &Connection,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
     instances: &[String],
 ) -> Vec<AbortOnDrop> {
     let mut tasks = Vec::new();
@@ -2180,12 +2162,12 @@ fn follow_provider_setup(
 /// answers with, so the card shows it before the stream does.
 async fn provider_setup(
     connection: &Connection,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
     call: SetupCall,
 ) -> Result<(), String> {
     async fn auth(
         connection: &Connection,
-        events: &mpsc::UnboundedSender<Event>,
+        events: &Sink<Event>,
         tag: &str,
         input: serde_json::Value,
     ) -> Result<(), String> {
@@ -2198,7 +2180,7 @@ async fn provider_setup(
     }
     async fn install(
         connection: &Connection,
-        events: &mpsc::UnboundedSender<Event>,
+        events: &Sink<Event>,
         tag: &str,
         instance: String,
         input: serde_json::Value,
@@ -2335,7 +2317,7 @@ fn forward_thread_item(
     id: Option<&ThreadId>,
     item: Option<Result<ThreadStreamItem, RpcError>>,
     stream: &mut Option<Subscription<ThreadStreamItem>>,
-    events: &mpsc::UnboundedSender<Event>,
+    events: &Sink<Event>,
 ) -> Result<(), String> {
     let Some(id) = id.cloned() else {
         return Ok(());
@@ -2404,6 +2386,7 @@ mod startup_tests {
                 },
                 || panic!("must not resolve a route"),
                 watch::channel(Presence::new(true, true, Instant::now())).1,
+                Sink::new(&mpsc::unbounded_channel().0, |event| event),
                 runtime,
                 |_| Err(std::io::Error::other("thread")),
             );
@@ -2417,13 +2400,15 @@ mod startup_tests {
     #[tokio::test]
     async fn the_worker_stops_when_the_window_goes_away() {
         let (_sender, route) = watch::channel(Route::Deciding);
-        let (backend, events) = Backend::start(
+        let (to, events) = mpsc::unbounded_channel();
+        let backend = Backend::start(
             Endpoint {
                 origin: "ws://127.0.0.1:3773".into(),
                 bearer_token: "fake".into(),
             },
             || route,
             watch::channel(Presence::new(true, true, Instant::now())).1,
+            Sink::new(&to, |event| event),
         )
         .unwrap();
         drop(events);
@@ -2522,7 +2507,8 @@ mod answer_tests {
             let request = Request::Dispatch(command.clone(), Vec::new(), Vec::new());
             requests.send(request).unwrap();
         }
-        let (events, mut told) = mpsc::unbounded_channel();
+        let (to, mut told) = mpsc::unbounded_channel();
+        let events = Sink::new(&to, |event| event);
         let serve = async move {
             for _ in 0..commands.len() {
                 let request = loop {
@@ -2567,7 +2553,7 @@ mod answer_tests {
             ),
             serve,
         );
-        drop(events);
+        drop((to, events));
         let mut answers = HashMap::new();
         while let Some(event) = told.recv().await {
             match event {

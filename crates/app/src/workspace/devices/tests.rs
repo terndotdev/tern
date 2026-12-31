@@ -3,7 +3,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, px, size,
 };
-use tern_backend::Event;
 use tern_connections::servers::ServerThread;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::{PanelTab, ToolTab};
@@ -19,6 +18,7 @@ use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
 use crate::prefs;
+use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
     self, SERVER, device, devices, open_window, tell_devices, thread,
 };
@@ -920,11 +920,7 @@ fn failed_paste_in_scratch(cx: &mut TestAppContext) {
     for _ in 0..2 {
         workspace.update(cx, |this, cx| {
             let event = DeviceEvent::PasteFailed("phone".into());
-            this.receive(
-                &ServerKey(SERVER.into()),
-                Event::Feature(Box::new(event)),
-                cx,
-            );
+            this.take_in(&ServerKey(SERVER.into()), Incoming::Device(event), cx);
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);

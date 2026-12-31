@@ -24,6 +24,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
 use tern_scheduled_view::host::ScheduledState;
 
+use super::events::Incoming;
 use super::{Server, Workspace};
 use crate::prefs;
 
@@ -271,8 +272,8 @@ pub(super) fn tell_devices(
     cx: &mut VisualTestContext,
 ) {
     workspace.update(cx, |this, cx| {
-        let event = Event::Feature(Box::new(DeviceEvent::State(state)));
-        this.receive(&ServerKey(SERVER.into()), event, cx)
+        let event = Incoming::Device(DeviceEvent::State(state));
+        this.take_in(&ServerKey(SERVER.into()), event, cx)
     });
     cx.run_until_parked();
 }

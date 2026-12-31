@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use tern_backend::{Backend, Events};
+use tern_backend::{Backend, Sink};
 use tern_core::{Connection, RpcError, Subscription};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{
@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::batch::OutputBatch;
 
-/// What the terminal feature hears from the backend, as its
-/// [`tern_backend::Event::Feature`].
+/// What the terminal feature hears from the server, sent to the [`Sink`]
+/// that [`follow`] is given.
 #[derive(Debug)]
 // Each goes over the channel on its own; boxing a stream item would cost an
 // allocation per batch of output.
@@ -41,38 +41,41 @@ pub enum TerminalEvent {
 
 /// Follows the server's list of terminals on every connection, as
 /// [`TerminalEvent::Metadata`], and follows again on each new connection
-/// every terminal the UI followed on the last one. The app calls it as it
-/// starts a backend.
-pub fn follow(backend: &Backend) {
-    backend.on_connect(Terminals::connect);
+/// every terminal the UI followed on the last one. Every [`TerminalEvent`]
+/// goes to `events`. The app calls it as it starts a backend, before anything
+/// else here.
+pub fn follow(backend: &Backend, events: Sink<TerminalEvent>) {
+    backend.on_connect(move |terminals: &mut Terminals, connection| {
+        terminals.connect(connection, &events);
+    });
 }
 
 /// Follows a terminal, opening it if it is new. Its stream arrives as
 /// [`TerminalEvent::Attach`], starting with a snapshot, and is followed
 /// again after a reconnect.
 pub fn attach(backend: &Backend, input: AttachInput) {
-    backend.with_connection(move |terminals: &mut Terminals, connection, events| {
-        terminals.attach(connection, input, events);
+    backend.with_connection(move |terminals: &mut Terminals, connection| {
+        terminals.attach(connection, input);
     });
 }
 
 /// Types into a terminal.
 pub fn write(backend: &Backend, input: WriteInput) {
-    backend.with_connection(move |terminals: &mut Terminals, _, _| terminals.write(input));
+    backend.with_connection(move |terminals: &mut Terminals, _| terminals.write(input));
 }
 
 pub fn resize(backend: &Backend, input: ResizeInput) {
-    backend.with_connection(move |terminals: &mut Terminals, _, _| terminals.resize(input));
+    backend.with_connection(move |terminals: &mut Terminals, _| terminals.resize(input));
 }
 
 /// Empties a terminal's history and screen, after the keys typed before it.
 pub fn clear(backend: &Backend, input: ClearInput) {
-    backend.with_connection(move |terminals: &mut Terminals, _, _| terminals.clear(input));
+    backend.with_connection(move |terminals: &mut Terminals, _| terminals.clear(input));
 }
 
 /// Ends a terminal's shell and stops following it.
 pub fn close(backend: &Backend, thread: ThreadId, terminal: String) {
-    backend.with_connection(move |terminals: &mut Terminals, connection, _| {
+    backend.with_connection(move |terminals: &mut Terminals, connection| {
         terminals.close(connection, thread, terminal);
     });
 }
@@ -91,6 +94,8 @@ enum Op {
 /// The terminals the UI follows, kept on the backend's thread.
 #[derive(Default)]
 struct Terminals {
+    /// Where the UI hears of the terminals, once [`follow`] said.
+    events: Option<Sink<TerminalEvent>>,
     /// The server's list of terminals on this connection.
     _metadata: Option<AbortOnDrop>,
     /// Every terminal followed, kept across connections so a reconnect
@@ -105,7 +110,8 @@ struct Terminals {
 impl Terminals {
     /// Starts over on a new connection, following the server's list of
     /// terminals and again every terminal the UI followed on the last one.
-    fn connect(&mut self, connection: &Connection, events: &Events) {
+    fn connect(&mut self, connection: &Connection, events: &Sink<TerminalEvent>) {
+        self.events = Some(events.clone());
         // A server without terminals refuses the list; nothing else depends on it.
         self._metadata = connection
             .subscribe::<MetadataEvent>(SUBSCRIBE_TERMINAL_METADATA, serde_json::json!({}))
@@ -122,28 +128,30 @@ impl Terminals {
         for mut input in inputs {
             // A shell that stopped while tern was away stays stopped.
             input.resume = Some(true);
-            self.stream(connection, input, events);
+            self.stream(connection, input);
         }
     }
 
     /// Follows a terminal, opening it on the server if it is new.
-    fn attach(&mut self, connection: &Connection, mut input: AttachInput, events: &Events) {
+    fn attach(&mut self, connection: &Connection, mut input: AttachInput) {
         input.max_history_bytes = Some(MAX_HISTORY_BYTES);
         let key = (input.thread_id.clone(), input.terminal_id.clone());
         if self.streams.contains_key(&key) {
             return;
         }
         self.attached.insert(key, input.clone());
-        self.stream(connection, input, events);
+        self.stream(connection, input);
     }
 
-    fn stream(&mut self, connection: &Connection, input: AttachInput, events: &Events) {
+    fn stream(&mut self, connection: &Connection, input: AttachInput) {
+        let Some(events) = self.events.clone() else {
+            return;
+        };
         let key = (input.thread_id.clone(), input.terminal_id.clone());
-        let events = events.clone();
         let stream = match connection.subscribe_paced::<AttachEvent>(TERMINAL_ATTACH, &input) {
             Ok(stream) => stream,
             Err(error) => {
-                events.send(terminal_event(
+                let _ = events.send(terminal_event(
                     &key,
                     AttachEvent::Error {
                         message: error.to_string(),
@@ -219,7 +227,7 @@ fn terminal_event(key: &Key, event: AttachEvent) -> TerminalEvent {
 /// nothing more is confirmed to the server, until the UI has taken it. A
 /// screen that cannot keep up with a program printing fast then makes the
 /// server send a fresh snapshot instead of an ever longer backlog.
-async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Events) {
+async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Sink<TerminalEvent>) {
     let mut batch = OutputBatch::default();
     let mut in_flight: Option<oneshot::Receiver<()>> = None;
     loop {
@@ -271,7 +279,7 @@ async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Events
                 }
                 let Some(event) = event else { return };
                 let last = matches!(event, AttachEvent::Error { .. } | AttachEvent::Closed);
-                if !events.try_send(terminal_event(&key, event)) || last {
+                if events.send(terminal_event(&key, event)).is_err() || last {
                     return;
                 }
             }
@@ -289,7 +297,11 @@ async fn forward(mut stream: Subscription<AttachEvent>, key: Key, events: Events
 
 /// Sends a batch of output and returns what tells when the UI took it, or
 /// `None` once the UI is gone.
-fn send_output(events: &Events, key: &Key, data: String) -> Option<oneshot::Receiver<()>> {
+fn send_output(
+    events: &Sink<TerminalEvent>,
+    key: &Key,
+    data: String,
+) -> Option<oneshot::Receiver<()>> {
     let (read, taken) = oneshot::channel();
     let event = TerminalEvent::Attach {
         thread: key.0.clone(),
@@ -297,16 +309,16 @@ fn send_output(events: &Events, key: &Key, data: String) -> Option<oneshot::Rece
         event: AttachEvent::Output { data },
         read: Some(read),
     };
-    events.try_send(event).then_some(taken)
+    events.send(event).is_ok().then_some(taken)
 }
 
 /// Passes the server's list of terminals to the UI until the stream or
 /// the connection ends. One item tern cannot read is skipped.
-async fn follow_metadata(mut stream: Subscription<MetadataEvent>, events: Events) {
+async fn follow_metadata(mut stream: Subscription<MetadataEvent>, events: Sink<TerminalEvent>) {
     while let Some(item) = stream.next().await {
         match item {
             Ok(event) => {
-                if !events.try_send(TerminalEvent::Metadata(event)) {
+                if events.send(TerminalEvent::Metadata(event)).is_err() {
                     return;
                 }
             }

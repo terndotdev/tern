@@ -1,11 +1,71 @@
 //! What the backend reports, applied to the workspace.
 
 use super::*;
+use tern_devices::server::DeviceEvent;
+#[cfg(target_os = "macos")]
+use tern_devices::server::MacAppEvent;
+use tern_preview::discovery::PreviewEvent;
+use tern_protocol::preview_automation::RequestItem;
 use tern_protocol::shell::ShellStreamItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
+/// What comes over one server's channel, by the source that sent it. Each source
+/// is given a [`Sink`](tern_backend::Sink) for its variant as the window starts
+/// following the server.
+pub(super) enum Incoming {
+    /// Boxed: it is much larger than the others.
+    Backend(Box<Event>),
+    Terminal(TerminalEvent),
+    Device(DeviceEvent),
+    /// What agents ask of the Mac app tab, from this Mac's server alone.
+    #[cfg(target_os = "macos")]
+    MacApp(MacAppEvent),
+    /// The local servers the browser offers.
+    Preview(PreviewEvent),
+    /// What agents ask of the browser tabs.
+    PreviewRequest(RequestItem),
+}
+
+/// One server's channel. It ends once every source has gone.
+pub(super) type Channel = (
+    tokio::sync::mpsc::UnboundedSender<Incoming>,
+    tokio::sync::mpsc::UnboundedReceiver<Incoming>,
+);
+
 impl Workspace {
+    /// Applies what came over the channel of the server at `from`.
+    pub(super) fn take_in(&mut self, from: &ServerKey, incoming: Incoming, cx: &mut Context<Self>) {
+        if !self.servers.contains(from) {
+            // A server removed meanwhile.
+            return;
+        }
+        match incoming {
+            Incoming::Backend(event) => self.receive(from, *event, cx),
+            Incoming::Terminal(event) => match event {
+                // A terminal keeps running while its server or thread is not on screen.
+                TerminalEvent::Attach {
+                    thread,
+                    terminal,
+                    event,
+                    read,
+                } => {
+                    self.receive_terminal(from, thread, terminal, event, cx);
+                    // The screen has the output now; the backend may read on.
+                    drop(read);
+                }
+                TerminalEvent::Metadata(event) => self.receive_terminal_metadata(from, event, cx),
+            },
+            Incoming::Device(event) => {
+                self.receive_device(from, self.servers.is_active(from), event, cx)
+            }
+            #[cfg(target_os = "macos")]
+            Incoming::MacApp(event) => self.receive_mac_app(from, event, cx),
+            Incoming::Preview(event) => self.receive_preview(from, event, cx),
+            Incoming::PreviewRequest(item) => self.receive_preview_request(from, item, cx),
+        }
+    }
+
     /// Applies what the server at `from` reported. Only the active server's
     /// news reaches the conversation and the panels; the others keep their
     /// rows and connection for the sidebar.
@@ -251,57 +311,6 @@ impl Workspace {
                 self.refresh_usage(from, cx);
                 return;
             }
-            Event::Feature(event) => {
-                let event = match event.downcast::<tern_devices::server::DeviceEvent>() {
-                    Ok(event) => {
-                        self.receive_device(from, active, *event, cx);
-                        return;
-                    }
-                    Err(event) => event,
-                };
-                #[cfg(target_os = "macos")]
-                let event = match event.downcast::<tern_devices::server::MacAppEvent>() {
-                    Ok(event) => {
-                        self.receive_mac_app(from, *event, cx);
-                        return;
-                    }
-                    Err(event) => event,
-                };
-                let event = match event.downcast::<tern_preview::discovery::PreviewEvent>() {
-                    Ok(event) => {
-                        self.receive_preview(from, *event, cx);
-                        return;
-                    }
-                    Err(event) => event,
-                };
-                let event = match event.downcast::<tern_protocol::preview_automation::RequestItem>()
-                {
-                    Ok(item) => {
-                        self.receive_preview_request(from, *item, cx);
-                        return;
-                    }
-                    Err(event) => event,
-                };
-                if let Ok(event) = event.downcast::<TerminalEvent>() {
-                    match *event {
-                        // A terminal keeps running while its server or thread is not on screen.
-                        TerminalEvent::Attach {
-                            thread,
-                            terminal,
-                            event,
-                            read,
-                        } => {
-                            self.receive_terminal(from, thread, terminal, event, cx);
-                            // The screen has the output now; the backend may read on.
-                            drop(read);
-                        }
-                        TerminalEvent::Metadata(event) => {
-                            self.receive_terminal_metadata(from, event, cx);
-                        }
-                    }
-                }
-                return;
-            }
             Event::ScheduledTasks(list) => {
                 server.scheduled = ScheduledState::Loaded(list);
                 if active {
@@ -531,7 +540,6 @@ impl Workspace {
             | Event::Coordination(_)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
-            | Event::Feature(_)
             | Event::Entries { .. }
             | Event::SendFailed(..)
             | Event::CommandFailed(..) => {

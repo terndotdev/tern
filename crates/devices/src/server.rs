@@ -2,7 +2,7 @@
 //! backend's call and subscribe: the device calls, the device state, and
 //! the device a thread shows, followed through the hub.
 
-use tern_backend::{Backend, Events};
+use tern_backend::{Backend, Sink};
 use tern_core::{Endpoint, RpcError, Unique};
 use tern_protocol::device::{
     DEVICE_ACTION, DEVICE_CLOSE, DEVICE_CONFIGURE, DEVICE_DETAIL, DEVICE_LIST, DEVICE_OPEN,
@@ -14,8 +14,8 @@ use tern_protocol::device::{
 use crate::DeviceKey;
 use crate::device::ScreenConfig;
 
-/// What the devices feature hears from the backend, as its
-/// [`tern_backend::Event::Feature`].
+/// What the devices feature hears from the server and its hub, sent to the
+/// [`Sink`] that [`follow_state`] is given.
 #[derive(Debug)]
 pub enum DeviceEvent {
     /// The server's devices and which thread has which open.
@@ -63,16 +63,23 @@ impl From<RpcError> for DeviceCallError {
 
 /// Follows the server's devices on every connection. Each state arrives as
 /// [`DeviceEvent::State`]. A server without devices refuses the stream;
-/// nothing else depends on it.
-pub fn follow_state(backend: &Backend) {
+/// nothing else depends on it. Every [`DeviceEvent`] goes to `events`, those
+/// of [`follow_simulator`] too, so the app calls this as it starts a backend,
+/// before anything else here.
+pub fn follow_state(backend: &Backend, events: Sink<DeviceEvent>) {
+    #[cfg(target_os = "macos")]
+    {
+        let events = events.clone();
+        backend.with(move |watched: &mut Watched, _| watched.events = Some(events));
+    }
     backend.subscribe(
         SUBSCRIBE_DEVICE_STATE,
         serde_json::json!({}),
-        |state: DeviceServiceState, watched: &mut Watched, events| {
+        move |state: DeviceServiceState, watched: &mut Watched| {
             if let Some(base) = &state.hub_base_path {
                 watched.hub_base_path = base.clone();
             }
-            events.send(DeviceEvent::State(state));
+            let _ = events.send(DeviceEvent::State(state));
         },
     );
 }
@@ -162,7 +169,7 @@ pub fn android(
     host: String,
 ) -> tokio::sync::mpsc::Receiver<crate::android::Update> {
     let (send, read) = tokio::sync::mpsc::channel(1);
-    backend.with(move |watched: &mut Watched, endpoint, _| {
+    backend.with(move |watched: &mut Watched, endpoint| {
         if !session.is_connected() || send.is_closed() {
             return;
         }
@@ -201,7 +208,7 @@ pub fn screenshot(
     let session = backend.session();
     let (reply, answer) = tokio::sync::oneshot::channel();
     if let Some(connection) = session.clone() {
-        backend.with(move |watched: &mut Watched, endpoint, _| {
+        backend.with(move |watched: &mut Watched, endpoint| {
             // A queued request may reach the backend after a reconnect.
             if reply.is_closed() || !connection.is_connected() {
                 return;
@@ -309,7 +316,7 @@ pub fn follow_ax(
     #[cfg(target_os = "macos")]
     {
         let path = crate::hub::ax_path(device, platform);
-        backend.with(move |watched: &mut Watched, endpoint, _| {
+        backend.with(move |watched: &mut Watched, endpoint| {
             let url =
                 crate::hub::vendor_url(&endpoint.origin, &watched.hub_base_path, platform, &path);
             let token = endpoint.bearer_token.clone();
@@ -333,7 +340,7 @@ fn follow_events<T: Send + 'static>(
     let (feed, received) = tokio::sync::mpsc::unbounded_channel();
     #[cfg(target_os = "macos")]
     if let Some(path) = path {
-        backend.with(move |watched: &mut Watched, endpoint, _| {
+        backend.with(move |watched: &mut Watched, endpoint| {
             let url =
                 crate::hub::vendor_url(&endpoint.origin, &watched.hub_base_path, platform, &path);
             let token = endpoint.bearer_token.clone();
@@ -457,7 +464,7 @@ pub struct Following {
 impl Drop for Following {
     fn drop(&mut self) {
         let id = self.id;
-        self.backend.with(move |watched: &mut Watched, _, _| {
+        self.backend.with(move |watched: &mut Watched, _| {
             watched.streams.retain(|stream| stream.id != id);
         });
     }
@@ -468,8 +475,8 @@ impl Drop for Following {
 /// changes as [`DeviceEvent::Screen`]. Away from macOS nothing comes.
 pub fn follow_simulator(backend: &Backend, device: String) -> Following {
     let id = Unique::fresh();
-    backend.with(move |watched: &mut Watched, endpoint, events| {
-        watched.follow(id, endpoint, device, events);
+    backend.with(move |watched: &mut Watched, endpoint| {
+        watched.follow(id, endpoint, device);
     });
     Following {
         backend: backend.clone(),
@@ -479,7 +486,7 @@ pub fn follow_simulator(backend: &Backend, device: String) -> Following {
 
 /// Sends input, such as a touch, to the followed simulator `device`.
 pub fn send_input(backend: &Backend, device: String, message: Vec<u8>) {
-    backend.with(move |watched: &mut Watched, _, _| watched.send(&device, message));
+    backend.with(move |watched: &mut Watched, _| watched.send(&device, message));
 }
 
 /// A followed simulator, on the backend's thread.
@@ -494,6 +501,9 @@ struct Stream {
 /// The simulators being followed, kept on the backend's thread across
 /// connections like the open thread.
 struct Watched {
+    /// Where the UI hears of the simulators, once [`follow_state`] said.
+    #[cfg(target_os = "macos")]
+    events: Option<Sink<DeviceEvent>>,
     hub_base_path: String,
     streams: Vec<Stream>,
 }
@@ -501,6 +511,8 @@ struct Watched {
 impl Default for Watched {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            events: None,
             hub_base_path: "/api/device-hub".into(),
             streams: Vec::new(),
         }
@@ -509,18 +521,21 @@ impl Default for Watched {
 
 impl Watched {
     #[cfg(target_os = "macos")]
-    fn follow(&mut self, id: Unique, endpoint: &Endpoint, device: String, events: &Events) {
+    fn follow(&mut self, id: Unique, endpoint: &Endpoint, device: String) {
+        let Some(events) = self.events.clone() else {
+            return;
+        };
         let video = crate::device_stream::DeviceStream::start(
             endpoint,
             &self.hub_base_path,
             device.clone(),
-            events.clone(),
+            events,
         );
         self.streams.push(Stream { id, device, video });
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn follow(&mut self, id: Unique, _: &Endpoint, _: String, _: &Events) {
+    fn follow(&mut self, id: Unique, _: &Endpoint, _: String) {
         self.streams.push(Stream { id });
     }
 
@@ -535,8 +550,9 @@ impl Watched {
     fn send(&self, _: &str, _: Vec<u8>) {}
 }
 
-/// What the Mac app tab hears from this Mac's server, as its
-/// [`tern_backend::Event::Feature`] (`tern_protocol::mac_app`).
+/// What the Mac app tab hears from this Mac's server
+/// (`tern_protocol::mac_app`), sent to the [`Sink`] that
+/// [`follow_mac_app_requests`] is given.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MacAppEvent {
     /// The request stream opened, and the server knows no window: share it.
@@ -558,13 +574,13 @@ struct MacAppRequests;
 /// connection. Only this Mac's server should get the tab's window, so the
 /// app follows only its stream. A server without the stream refuses it, and
 /// nothing else depends on it.
-pub fn follow_mac_app_requests(backend: &Backend) {
+pub fn follow_mac_app_requests(backend: &Backend, events: Sink<MacAppEvent>) {
     use tern_protocol::mac_app::{AgentRequestItem, SUBSCRIBE_AGENT_REQUESTS};
     backend.subscribe(
         SUBSCRIBE_AGENT_REQUESTS,
         serde_json::json!({}),
-        |item: AgentRequestItem, _: &mut MacAppRequests, events| {
-            events.send(match item {
+        move |item: AgentRequestItem, _: &mut MacAppRequests| {
+            let _ = events.send(match item {
                 AgentRequestItem::Ready => MacAppEvent::Ready,
                 AgentRequestItem::Request {
                     request_id,

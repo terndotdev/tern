@@ -72,7 +72,7 @@ use crate::{
     ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
     ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
 };
-use tern_backend::{Backend, ConnectionStatus, Event};
+use tern_backend::{Backend, ConnectionStatus, Event, Sink};
 use tern_conversation_view::file_panel::{self, FilePanel};
 use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
 use tern_devices_view::mini_player::Host as _;
@@ -161,6 +161,7 @@ mod usage;
 mod workflows;
 
 use dialogs::*;
+use events::{Channel, Incoming};
 use menus::FileAction;
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
@@ -1114,22 +1115,24 @@ impl Workspace {
     fn follow(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) -> Option<ServerKey> {
         let key = ServerKey(endpoint.origin.clone());
         let token = endpoint.bearer_token.clone();
+        let channel = tokio::sync::mpsc::unbounded_channel();
         let started = Backend::start(
             endpoint,
             || tern_connections_view::front::route(key.origin(), cx),
             self.presence.presence.subscribe(),
+            Sink::new(&channel.0, |event| Incoming::Backend(Box::new(event))),
         );
-        self.finish_start(key, token, started, cx)
+        self.finish_start(key, token, started.map(|backend| (backend, channel)), cx)
     }
 
     fn finish_start(
         &mut self,
         key: ServerKey,
         token: String,
-        started: std::io::Result<(Backend, tokio::sync::mpsc::UnboundedReceiver<Event>)>,
+        started: std::io::Result<(Backend, Channel)>,
         cx: &mut Context<Self>,
     ) -> Option<ServerKey> {
-        let Ok((backend, mut events)) = started else {
+        let Ok((backend, (to, mut events))) = started else {
             self.connection_error(l10n::strings(self.state.locale()).backend_failed.into());
             cx.notify();
             return None;
@@ -1138,12 +1141,12 @@ impl Workspace {
             // Paired again: what the old session showed goes with it.
             self.leave_server(cx);
         }
-        tern_devices::server::follow_state(&backend);
+        tern_devices::server::follow_state(&backend, Sink::new(&to, Incoming::Device));
         #[cfg(target_os = "macos")]
-        self.follow_mac_app(&key, &backend, cx);
-        tern_terminal::server::follow(&backend);
-        tern_preview::discovery::follow(&backend);
-        tern_preview::automation::follow(&backend);
+        self.follow_mac_app(&key, &backend, Sink::new(&to, Incoming::MacApp), cx);
+        tern_terminal::server::follow(&backend, Sink::new(&to, Incoming::Terminal));
+        tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
+        tern_preview::automation::follow(&backend, Sink::new(&to, Incoming::PreviewRequest));
         let from = key.clone();
         let follow = cx.spawn(async move |this, cx| {
             // The events that wait together are applied in one update, and
@@ -1154,8 +1157,8 @@ impl Workspace {
             let mut batch = Vec::with_capacity(BATCH);
             while events.recv_many(&mut batch, BATCH).await > 0 {
                 let updated = this.update(cx, |this, cx| {
-                    for event in batch.drain(..) {
-                        this.receive(&from, event, cx);
+                    for incoming in batch.drain(..) {
+                        this.take_in(&from, incoming, cx);
                     }
                     this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));

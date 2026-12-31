@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use tern_backend::{Backend, ConnectionStatus, Event, Route};
+use tern_backend::{Backend, ConnectionStatus, Event, Route, Sink};
 use tern_connections::pairing::{self, PairingError, PairingTarget};
 use tern_connections::saved;
 use tern_core::activity::Presence;
@@ -238,7 +238,10 @@ async fn pair(server: String) -> TestResult<Result<Endpoint, PairingError>> {
 
 fn follow(endpoint: Endpoint) -> TestResult<(Backend, mpsc::UnboundedReceiver<Event>)> {
     let presence = watch::channel(Presence::new(true, true, Instant::now())).1;
-    Ok(Backend::start(endpoint, Route::direct, presence)?)
+    let (to, events) = mpsc::unbounded_channel();
+    let sink = Sink::new(&to, |event| event);
+    let backend = Backend::start(endpoint, Route::direct, presence, sink)?;
+    Ok((backend, events))
 }
 
 /// The next word on how the connection is, past the ones that it is dialing.
