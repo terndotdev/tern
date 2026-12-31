@@ -74,26 +74,28 @@ impl Workspace {
                 self.settle_claude_sdk_waits(&from, &instance, cx);
             }
             Left::Nothing => {}
-            Left::Terminal(event) => match event {
-                // A terminal keeps running while its server or thread is not on screen.
-                TerminalEvent::Attach {
-                    thread,
-                    terminal,
-                    event,
-                    read,
-                } => {
-                    self.receive_terminal(&from, thread, terminal, event, cx);
-                    // The screen has the output now; the backend may read on.
-                    drop(read);
+            // A terminal keeps running while its server or thread is not on screen.
+            Left::TerminalStream {
+                thread,
+                terminal,
+                event,
+                read,
+            } => {
+                self.receive_terminal(&from, thread, terminal, event, cx);
+                // The screen has the output now; the backend may read on.
+                drop(read);
+            }
+            Left::TerminalFolderMissing {
+                thread,
+                terminal,
+                folder,
+                message,
+            } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
+            Left::Terminals => {
+                if on_screen {
+                    self.terminals_listed(cx);
                 }
-                TerminalEvent::FolderMissing {
-                    thread,
-                    terminal,
-                    folder,
-                    message,
-                } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
-                TerminalEvent::Metadata(event) => self.receive_terminal_metadata(&from, event, cx),
-            },
+            }
             Left::Device(event) => self.receive_device(&from, on_screen, event, cx),
             #[cfg(target_os = "macos")]
             Left::MacApp(event) => self.receive_mac_app(&from, event, cx),

@@ -4,6 +4,7 @@
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
+use crate::state::{Input, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -213,8 +214,11 @@ fn alone_in_scratch(cx: &mut TestAppContext) {
             prefs::update_panels(|panels| panels.tools.mode = PanelMode::Maximized, cx)
         }),
         ("beside a drawer that fills the rest", |this, _, cx| {
-            let terminals = &mut this.active_run_mut().unwrap().old.terminals;
-            terminals.sessions.toggle(&id("a"));
+            let act = TerminalChange::Act {
+                thread: id("a"),
+                act: TerminalAct::Toggle,
+            };
+            this.take(Input::Terminals(act), cx);
             prefs::update_panels(|panels| panels.terminal.mode = PanelMode::Maximized, cx);
         }),
         ("beside a page that opened the panel", |this, window, cx| {

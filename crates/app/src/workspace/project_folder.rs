@@ -120,10 +120,8 @@ impl Workspace {
         moved: Vec<ProjectMoved>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(run) = self.run(from) {
-            for ProjectMoved { old, new, .. } in &moved {
-                run.old.terminals.follow_folder(old, new, cx);
-            }
+        if !moved.is_empty() {
+            self.follow_terminal_folders(from, cx);
         }
         for ProjectMoved { old, new, .. } in moved {
             prefs::move_project_folder(from.origin(), &old, &new, cx);

@@ -64,7 +64,8 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::TitleFailed(_)
         | Effect::VisitDue
         | Effect::ThreadDeleted(_)
-        | Effect::OpenAfter(_)) => panic!("{other:?}"),
+        | Effect::OpenAfter(_)
+        | Effect::DrawerClosed) => panic!("{other:?}"),
     });
     effects.collect()
 }
@@ -81,7 +82,8 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         Request::MakeNoProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
-        | Request::FollowSetup { .. } => panic!("only commands go"),
+        | Request::FollowSetup { .. }
+        | Request::CloseTerminal { .. } => panic!("only commands go"),
     });
     commands.collect()
 }
@@ -105,7 +107,8 @@ impl Window {
                 Request::Dispatch { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
-                | Request::FollowSetup { .. } => None,
+                | Request::FollowSetup { .. }
+                | Request::CloseTerminal { .. } => None,
             });
         let ticket = requests.next().unwrap();
         assert!(self.state.awaits_no_project());

@@ -9,16 +9,15 @@ use tern_core::panel::PanelTab;
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{AttachEvent, MetadataEvent, SessionStatus, TerminalSummary};
-use tern_terminal::Sessions;
 use tern_terminal::server::TerminalEvent;
 use tern_terminal_view::TerminalView;
 use tern_terminal_view::terminal_view::{TerminalCopy, TerminalSelectAll};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
-use super::Refocus;
 use crate::prefs;
 use crate::workspace::events::Incoming;
+use crate::workspace::stage::Refocus;
 use crate::workspace::test_support::{self, SERVER, follow_channel, open_window, open_window_with};
 use crate::workspace::{Window, Workspace};
 
@@ -50,18 +49,15 @@ fn act(
     draw(cx);
 }
 
-/// The terminals of the server on screen.
-fn sessions(this: &Workspace) -> &Sessions {
-    &this.active_run().unwrap().old.terminals.sessions
-}
-
-/// The terminals of the server on screen that have a view, which follows its
-/// shell once it is drawn. They are in the order of their threads and names.
+/// The terminals that have a view, which follows its shell once it is drawn, in
+/// the order of their threads and names.
 fn views(this: &Workspace) -> Vec<(String, String)> {
-    let views = this.active_run().unwrap().old.terminals.views.keys();
-    let mut views: Vec<_> = views
-        .map(|(thread, id)| (thread.0.clone(), id.clone()))
-        .collect();
+    let views = this.state.open().terminals.into_iter().map(|id| {
+        assert!(this.stage.terminals.view(id).is_some());
+        let (thread, name) = this.state.terminal(id).unwrap().key;
+        (thread.0.clone(), name.clone())
+    });
+    let mut views: Vec<_> = views.collect();
     views.sort();
     views
 }
@@ -359,7 +355,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     send(&to, removed("a", "term-3"));
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        assert_eq!(sessions(this).active(&id("a")), Some("term-2"));
+        assert_eq!(this.terminals().unwrap().active(&id("a")), Some("term-2"));
         assert!(this.drawer_is_open());
     });
     // The user did not end it, so the keys do not go to the one beside it.

@@ -368,13 +368,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Takes in that the project in the folder `old` is in `new` now. A shell
-    /// that did not find the old one starts there.
-    pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
-        if self.cwd != old {
+    /// Takes in that the terminal starts in `folder`, where its project may be
+    /// now. A shell that did not find the one before starts there.
+    pub fn follow_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if self.cwd == folder {
             return;
         }
-        self.cwd = new.to_owned();
+        self.cwd = folder.to_owned();
         if self.status == Status::FolderMissing {
             tern_terminal::server::let_go(&self.backend, self.thread.clone(), self.id.clone());
             self.status = Status::Starting;

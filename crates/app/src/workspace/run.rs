@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use tern_backend::Backend;
 
 use super::*;
-use crate::state::{self, Open, ServerId};
+use crate::state::{self, ServerId};
 
 pub(super) struct Run {
     pub(super) backend: Backend,
@@ -48,8 +48,7 @@ impl Runs {
     }
 
     /// Drops the connections nothing needs any more.
-    pub(super) fn keep(&mut self, open: Open) {
-        let Open { connected } = open;
+    pub(super) fn keep(&mut self, connected: &[ServerId]) {
         self.0.retain(|id, _| connected.contains(id));
     }
 }

@@ -13,9 +13,11 @@ use tern_protocol::shell::{ProjectShell, ShellStreamItem};
 use tern_providers::setup::{self, Progress, SetupState};
 use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
+use tern_terminal::Sessions;
 
 use super::Out;
 use super::connected::Connected;
+use super::terminals::{TerminalId, TerminalKey, Terminals};
 
 #[cfg(test)]
 mod tests;
@@ -90,6 +92,8 @@ pub struct Server {
     /// The provider instances it checks for a card, until it answers. A connection
     /// that drops takes the answer along, which ends the check too.
     checked: HashMap<String, Asked<()>>,
+    /// The terminals of its threads, which run on while the connection is down.
+    terminals: Terminals,
     /// What was last asked of it for as long as it is followed. The backend asks
     /// again by itself on the next connection.
     followed: Followed,
@@ -118,6 +122,7 @@ impl Server {
             worker_notifier: WorkerNotifier::default(),
             provider_setup: HashMap::new(),
             checked: HashMap::new(),
+            terminals: Terminals::new(),
             followed: Followed { setup: Vec::new() },
             connected: None,
         }
@@ -206,9 +211,11 @@ impl Server {
         if of_projects {
             self.name_no_project(locale);
         }
+        let moved = self.moved_since(before);
+        self.terminals.follow(&moved);
         Out {
             changed,
-            moved: self.moved_since(before),
+            moved,
             ..Out::nothing()
         }
     }
@@ -321,6 +328,29 @@ impl Server {
         let result = self.checked.get(instance)?.open(answer)?;
         self.checked.remove(instance);
         Some(result)
+    }
+
+    /// Which terminals its threads have, and where each shows.
+    pub fn terminals(&self) -> &Sessions {
+        self.terminals.sessions()
+    }
+
+    /// The terminal at `key`, if it showed in the window.
+    pub fn shown_terminal(&self, key: &TerminalKey) -> Option<TerminalId> {
+        self.terminals.id(key)
+    }
+
+    /// The folder that the shell of each terminal that showed starts in.
+    pub fn terminal_folders(&self) -> impl Iterator<Item = (TerminalId, &str)> {
+        self.terminals.folders()
+    }
+
+    pub(super) fn shown_terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+
+    pub(super) fn terminals_mut(&mut self) -> &mut Terminals {
+        &mut self.terminals
     }
 
     /// The provider instances whose setup to follow from now on, in place of those
