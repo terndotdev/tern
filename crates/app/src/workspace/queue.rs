@@ -72,6 +72,31 @@ impl Workspace {
         debug_assert!(!changed && moved.is_empty());
     }
 
+    /// Takes in what comes again and again, such as a look at who Claude is signed in as,
+    /// and mostly changes nothing. The window draws only what is another then, where
+    /// [`Self::take`] would draw all of it each time.
+    pub(super) fn take_again(&mut self, input: Input, cx: &mut Context<Self>) {
+        let footer = |state: &State| (state.notice().cloned(), state.failure().cloned());
+        let before = footer(&self.state);
+        let After {
+            effects,
+            refused,
+            changed,
+            moved,
+            opening,
+        } = self.apply(input, cx);
+        debug_assert!(refused.is_none() && opening.is_none());
+        debug_assert!(!changed && moved.is_empty());
+        for effect in effects {
+            self.carry_out(effect, cx);
+        }
+        self.show(cx);
+        // The window draws the footer itself.
+        if footer(&self.state) != before {
+            cx.notify();
+        }
+    }
+
     /// Changes the state by `input`, keeps the connections and the views there have
     /// to be, tells what is new and asks what it calls for. The news comes before
     /// what else follows, as whether it shows goes by what is on screen until then.
@@ -203,6 +228,7 @@ impl Workspace {
             }
             Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
             Request::Limits { server, request } => self.ask_limits(server, request, cx),
+            Request::Accounts(request) => self.ask_of_accounts(request, cx),
             Request::CloseTerminal {
                 server,
                 thread,
@@ -318,6 +344,7 @@ impl Workspace {
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::LimitsReset(server) => self.limits_reset(server, cx),
+            Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),
@@ -364,6 +391,7 @@ impl Workspace {
                 toolbar,
                 conversation,
                 controls,
+                accounts,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -379,6 +407,9 @@ impl Workspace {
             }
             if *controls != self.shown.controls {
                 self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
+            }
+            if *accounts != self.shown.accounts {
+                self.show_accounts(cx);
             }
             self.shown = shown;
         }

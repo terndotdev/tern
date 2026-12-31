@@ -12,13 +12,17 @@ use std::sync::Mutex;
 
 use jiff::Timestamp;
 pub use tern_providers::claude_accounts::AccountError;
-use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Identity};
+use tern_providers::claude_accounts::{self as logic, Account, Accounts, Added, Home, Identity};
 use tern_providers::claude_profiles::{
-    discard_folder, identity_in, identity_read, profile_path, profiles_dir,
+    self as profiles, discard_folder, identity_in, identity_read, profile_path, profiles_dir,
 };
+use tern_providers::claude_switch as switching;
+use tern_providers::claude_switch_log as switch_log;
 
 use tern_connections::saved::{self, TokenStore};
 use tern_core::dirs;
+
+use crate::state::{AccountStep, StepEnd, Stepped};
 
 fn list_path() -> Option<PathBuf> {
     Some(dirs::data()?.join("claude-accounts.json"))
@@ -244,6 +248,81 @@ pub fn remove(
     save(accounts)
 }
 
+/// Does `step` with `list`, and gives that back also when it failed.
+pub fn step(mut list: Accounts, step: AccountStep) -> StepEnd {
+    let result = match step {
+        AccountStep::MakeFolder { default_home } => {
+            profiles::make_folder(&default_home).map(Stepped::Made)
+        }
+        AccountStep::Keep { folder, binary } => keep(&mut list, &folder, &binary),
+        AccountStep::Settle { folder, binary } => settle(&mut list, &folder, &binary),
+        AccountStep::Switch {
+            to,
+            active,
+            default_home,
+        } => ready(&mut list, &to, active.as_deref(), &default_home).map(Stepped::Ready),
+        AccountStep::Move { account, slot } => move_to(&mut list, &account, slot),
+        AccountStep::Rename { account, label } => {
+            rename(&mut list, &account, &label).map(|()| Stepped::Done)
+        }
+        AccountStep::Remove {
+            account,
+            active,
+            binary,
+        } => remove(&mut list, active.as_deref(), &account, &binary).map(|()| Stepped::Done),
+    };
+    (list, result)
+}
+
+fn keep(list: &mut Accounts, folder: &str, binary: &str) -> Result<Stepped, AccountError> {
+    keep_added(list, folder, binary).map(|identity| Stepped::Kept(identity.id))
+}
+
+fn settle(list: &mut Accounts, folder: &str, binary: &str) -> Result<Stepped, AccountError> {
+    let config = profile_path(folder)?.join(".claude.json");
+    match identity_in(&config) {
+        Ok(Some(_)) => keep(list, folder, binary),
+        Ok(None) | Err(_) => discard_folder(folder, binary).map(|()| Stepped::Done),
+    }
+}
+
+/// Readies the home of the account `to` for Claude to run there, and gives it.
+fn ready(
+    list: &mut Accounts,
+    to: &str,
+    active: Option<&str>,
+    default_home: &Path,
+) -> Result<Home, AccountError> {
+    let home = logic::switch_home(list, active, to)?;
+    let left = active.and_then(|id| list.get(id)?.folder());
+    let left = left.map(|folder| profiles::bring_back(&profile_path(folder)?, default_home));
+    if let Some(Err(error)) = left {
+        // The switch goes on: the changes stay in the folder for the next one.
+        switch_log::write(&format!(
+            "bringing the settings of the account in use back failed: {error:?}"
+        ));
+    }
+    if let Home::Profile { folder } = &home {
+        let path = profile_path(folder)?;
+        // A folder signed out outside tern needs a sign-in again.
+        let named = identity_in(&path.join(".claude.json"))?;
+        if named.is_none_or(|named| named.id != to) {
+            list.signed_out(to);
+            save(list)?;
+            return Err(AccountError::NeedsSignIn);
+        }
+        profiles::share(&path, default_home)?;
+    }
+    Ok(home)
+}
+
+fn move_to(list: &mut Accounts, id: &str, slot: usize) -> Result<Stepped, AccountError> {
+    if switching::move_account(&mut list.accounts, id, slot) {
+        save(list)?;
+    }
+    Ok(Stepped::Done)
+}
+
 /// Names an account.
 pub fn rename(accounts: &mut Accounts, id: &str, label: &str) -> Result<(), AccountError> {
     accounts.rename(id, label);
@@ -254,8 +333,6 @@ pub fn rename(accounts: &mut Accounts, id: &str, label: &str) -> Result<(), Acco
 mod tests {
     use std::cell::RefCell;
     use std::collections::HashSet;
-
-    use tern_providers::claude_accounts::Home;
 
     use super::*;
 

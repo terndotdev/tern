@@ -14,6 +14,7 @@ layer = "app"
 # builds this crate's source as a module of the app (docs/ci.md).
 [dependencies]
 jiff.workspace = true
+serde_json.workspace = true
 tern-composer.workspace = true
 tern-connections.workspace = true
 tern-core.workspace = true
@@ -27,7 +28,6 @@ tern-terminal.workspace = true
 tern-thread-panel.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tern-git = { workspace = true, features = ["testing"] }
 
 [lints]

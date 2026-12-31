@@ -81,6 +81,7 @@ impl Window {
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
                 | Request::Limits { .. }
+                | Request::Accounts(_)
                 | Request::Watch { .. }
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. } => {}

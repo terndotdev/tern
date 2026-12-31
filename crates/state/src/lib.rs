@@ -13,6 +13,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod accounts;
 mod actions;
 mod clock;
 mod connected;
@@ -32,6 +33,10 @@ mod watches;
 
 use std::time::Instant;
 
+pub use accounts::{
+    AccountAsk, AccountChange, AccountEffect, AccountRequest, AccountStep, AddingStep, Reading,
+    Save, StepEnd, Stepped,
+};
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
@@ -64,6 +69,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::claude_shown::ShownAccounts;
 use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
@@ -225,6 +231,11 @@ pub enum Input {
         settings: Box<ServerSettings>,
     },
     Limits(LimitsChange),
+    /// The Claude accounts on this computer change so, at this time by its clock.
+    Accounts {
+        change: AccountChange,
+        time: Timestamp,
+    },
     /// The workflow runs of the server that need the user, or `None` while it has
     /// not said. The window reads it from the runs for as long as they are not in
     /// the state, as it does the next two.
@@ -417,6 +428,8 @@ pub enum Request {
         server: ServerId,
         request: LimitsRequest,
     },
+    /// This one is for the disk of this computer or for a server on it.
+    Accounts(AccountRequest),
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -469,6 +482,7 @@ pub enum Effect {
     /// A usage window of the server reset. What is left of the old code looks at the
     /// Claude accounts, then says by [`LimitsChange::Came`] that they may be shown so.
     LimitsReset(ServerId),
+    Accounts(AccountEffect),
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -486,6 +500,7 @@ pub struct Shown {
     pub conversation: Conversation,
     /// What the controls of its composer show, and the place that is of.
     pub controls: Option<(PlaceId, Controls)>,
+    pub accounts: ShownAccounts,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -720,6 +735,7 @@ impl State {
                 }
             }
             Input::Limits(change) => return self.change_limits(change, now),
+            Input::Accounts { change, time } => return self.change_accounts(change, time),
             Input::RunsWait { server, waiting } => {
                 return self.tell(server, |server| server.news_of_runs(waiting));
             }
@@ -1135,6 +1151,7 @@ impl State {
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
             controls: self.controls().map(|controls| (self.place(), controls)),
+            accounts: self.shown_accounts(),
         }
     }
 

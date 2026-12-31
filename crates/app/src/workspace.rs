@@ -584,6 +584,7 @@ impl Workspace {
             drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             model_options: prefs::get(cx).model_options,
+            claude_homes: accounts::homes_here(),
         };
         let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
