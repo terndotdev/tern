@@ -24,8 +24,12 @@ use tern_terminal::Sessions;
 
 use super::*;
 use crate::state::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
-use tern_terminal_view::surfaces::{self, Host, Side};
+use tern_terminal_view::surfaces::{
+    self, Asks, CloseInDrawer, Drawer, HideDrawer, PanelTerminal, Select, Side, StartInDrawer,
+    StartInPanel, ToDrawer, ToPanel,
+};
 use tern_terminal_view::{TerminalEvent, TerminalView};
+use tern_ui::Sends;
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +47,10 @@ impl Workspace {
 
     /// Asks this of the terminals of the thread on screen, for a command. The keys
     /// follow at once, before the user types the next one.
+    ///
+    /// A click names the thread its control was drawn for ([`Self::terminal_asks`]). A
+    /// command names none, so it is for the thread the user went to last, though no
+    /// frame has shown that yet.
     pub(super) fn ask_of_terminals(
         &mut self,
         ask: TerminalAsk,
@@ -65,6 +73,59 @@ impl Workspace {
             self.refocus_terminal(keys, window, cx);
         }
         self.stage.terminals.refocus = waits;
+    }
+
+    /// What the controls of the terminals ask by, of the thread they are drawn for.
+    fn terminal_asks(&self, window: &Window, cx: &Context<Self>) -> Asks {
+        Asks::new(
+            self.sends(
+                |Select(id)| TerminalAsk::Act(TerminalAct::Select(id)),
+                window,
+                cx,
+            ),
+            self.sends(|CloseInDrawer(id)| TerminalAsk::Close(id), window, cx),
+            self.sends(
+                |StartInDrawer| TerminalAsk::Act(TerminalAct::New),
+                window,
+                cx,
+            ),
+            self.sends(
+                |HideDrawer| TerminalAsk::Act(TerminalAct::Toggle),
+                window,
+                cx,
+            ),
+            self.sends(
+                |ToPanel(id)| TerminalAsk::Act(to_panel(Some(id))),
+                window,
+                cx,
+            ),
+            self.sends(|StartInPanel| TerminalAsk::Act(to_panel(None)), window, cx),
+            self.sends(
+                |ToDrawer(id)| TerminalAsk::Act(TerminalAct::ToDrawer(id)),
+                window,
+                cx,
+            ),
+        )
+    }
+
+    fn sends<T: 'static>(
+        &self,
+        ask: fn(T) -> TerminalAsk,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        let place = self.state.place();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it is used once the update that sends is over"
+        )]
+        let workspace = cx.weak_entity();
+        Sends::new(
+            workspace,
+            window.window_handle(),
+            move |asked| Input::At(place, Ask::Terminals(ask(asked))),
+            Self::take_terminal_ask,
+        )
     }
 
     /// Shows the selected thread's terminals, starting one if it has none,
@@ -437,21 +498,22 @@ impl Workspace {
     }
 
     /// The drawer of the selected thread, while it is open.
-    pub(super) fn render_terminal_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_terminal_drawer(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let view = self.ensure_terminal_view(cx)?;
         let (thread, terminals) = self.state.selected().zip(self.terminals())?;
-        let tabs: Vec<_> = terminals.drawer_tabs(thread).into_iter().cloned().collect();
-        let active = terminals.active(thread).map(str::to_owned);
-        let tools = side(prefs::get(cx).panels.tools.dock);
-        let dock_buttons = docks::layout_buttons(self, Surface::Terminal, cx);
-        Some(surfaces::render_drawer(
+        let drawer = Drawer {
             view,
-            &tabs,
-            active,
-            tools,
-            dock_buttons,
-            cx,
-        ))
+            tabs: terminals.drawer_tabs(thread).into_iter().cloned().collect(),
+            active: terminals.active(thread).map(str::to_owned),
+            tools: side(prefs::get(cx).panels.tools.dock),
+            dock_buttons: docks::layout_buttons(self, Surface::Terminal, cx).into_any_element(),
+        };
+        let asks = self.terminal_asks(window, cx);
+        Some(surfaces::render_drawer(drawer, &asks, cx))
     }
 
     /// The name of the selected thread's terminal `id` on its tab.
@@ -466,12 +528,17 @@ impl Workspace {
     pub(super) fn render_panel_terminal(
         &mut self,
         id: &str,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let view = self.terminal_view(id, cx)?;
-        let folder = self.thread_folder().unwrap_or_default();
-        let drawer = side(prefs::get(cx).panels.terminal.dock);
-        let terminal = surfaces::render_panel(id, view, folder, drawer, cx);
+        let terminal = PanelTerminal {
+            id: id.to_owned(),
+            view: self.terminal_view(id, cx)?,
+            folder: self.thread_folder().unwrap_or_default(),
+            drawer: side(prefs::get(cx).panels.terminal.dock),
+        };
+        let asks = self.terminal_asks(window, cx);
+        let terminal = surfaces::render_panel(terminal, &asks, cx);
         let shown = Self::hear_terminal_commands(div().size_full(), cx).child(terminal);
         Some(shown.into_any_element())
     }
@@ -490,39 +557,5 @@ fn side(dock: Dock) -> Side {
     match dock {
         Dock::Right => Side::Right,
         Dock::Bottom => Side::Bottom,
-    }
-}
-
-/// What the drawer's and a panel terminal's controls ask of the workspace.
-impl Host for Workspace {
-    fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let select = TerminalAct::Select(id.to_owned());
-        self.ask_of_terminals(TerminalAsk::Act(select), window, cx);
-    }
-
-    fn close_drawer_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_of_terminals(TerminalAsk::Close(id.to_owned()), window, cx);
-    }
-
-    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::new_terminal(self, window, cx);
-    }
-
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::toggle_terminal(self, window, cx);
-    }
-
-    fn move_terminal_to_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = TerminalAsk::Act(to_panel(Some(id.to_owned())));
-        self.ask_of_terminals(ask, window, cx);
-    }
-
-    fn open_terminal_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::open_terminal_in_panel(self, window, cx);
-    }
-
-    fn move_terminal_to_drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = TerminalAsk::Act(TerminalAct::ToDrawer(id.to_owned()));
-        self.ask_of_terminals(ask, window, cx);
     }
 }
