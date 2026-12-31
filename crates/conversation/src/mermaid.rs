@@ -8,7 +8,9 @@ use markdown::mdast::Node;
 use selkie::diagrams::{Diagram, detect_type, parse, remove_directives};
 use selkie::render::{RenderConfig, Theme, render_with_config};
 
+mod colors;
 mod flowchart;
+mod labels;
 mod style;
 mod text;
 
@@ -35,7 +37,7 @@ pub fn is_mermaid(lang: Option<&str>) -> bool {
 /// `#rrggbbaa`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Palette {
-    /// Whether the theme is dark, which picks the colors of charts.
+    /// Whether the theme is dark.
     pub dark: bool,
     /// Text.
     pub text: String,
@@ -49,12 +51,31 @@ pub struct Palette {
     pub border: String,
     /// Behind a group, and behind a note.
     pub group: String,
+    /// What tells the parts of a chart from each other.
+    pub parts: [String; 6],
+    /// What stands out, as a task being worked on.
+    pub info: String,
+    /// What is critical.
+    pub danger: String,
+    /// What needs attention.
+    pub warning: String,
 }
 
-/// The SVG `source` draws in `palette`'s colors, or `None` when it is not
-/// drawn and shows as its code instead: it is longer than [`MAX_SOURCE`],
-/// it is not Mermaid the renderer reads, or the renderer fails on it.
+/// The SVG `source` draws in `palette`'s colors, on its background, or `None`
+/// when it is not drawn and shows as its code instead: it is longer than
+/// [`MAX_SOURCE`], it is not Mermaid the renderer reads, or the renderer fails
+/// on it.
+///
+/// It has the background also where it shows on that color. With nothing
+/// behind it, the pixels beside a line or a label are see-through and black,
+/// and turn its edges darker once the window draws the picture smaller. And
+/// another app would show the light lines and text of a dark theme on white.
 pub fn render(source: &str, palette: &Palette) -> Option<String> {
+    drawn(source, palette).map(|svg| style::on_background(svg, &palette.background))
+}
+
+/// [`render`]'s drawing, with nothing behind it.
+fn drawn(source: &str, palette: &Palette) -> Option<String> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
     }
@@ -85,21 +106,16 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
                 .map(style::sequence),
             _ => render_with_config(&diagram, &config).ok(),
         }?;
+        let svg = colors::finish(kind, svg, palette);
+        let svg = labels::clear(kind, svg, palette);
         let svg = style::font(svg, &config.theme.font_family);
         Some(text::unspaced(&svg))
     }))
     .ok()?
 }
 
-/// [`render`]'s SVG with the palette's background behind it, for where the
-/// diagram shows or goes on its own. Without it, another app would show the
-/// light lines and text of a dark theme on white.
-pub fn render_on_background(source: &str, palette: &Palette) -> Option<String> {
-    render(source, palette).map(|svg| style::on_background(svg, &palette.background))
-}
-
-/// The renderer's theme for `palette`: Mermaid's own light or dark one for
-/// charts, with the app's colors for everything else.
+/// The renderer's theme for `palette`: Mermaid's own light or dark one, with
+/// the app's colors in it.
 fn theme(palette: &Palette) -> Theme {
     let mut theme = if palette.dark {
         Theme::dark()
@@ -162,6 +178,7 @@ fn theme(palette: &Palette) -> Theme {
     ] {
         color.clone_from(group);
     }
+    colors::charts(&mut theme, palette);
     theme
 }
 
@@ -170,16 +187,24 @@ mod tests {
     use super::*;
     use markdown::{ParseOptions, to_mdast};
 
-    fn palette(dark: bool) -> Palette {
-        let color = |value: &str| value.to_owned();
+    /// A light theme's colors, or a dark one's, none of them the renderer's.
+    pub(super) fn palette(dark: bool) -> Palette {
+        let color = |light: &str, in_dark: &str| if dark { in_dark } else { light }.to_owned();
+        let parts = [
+            "#3080ff", "#0d9489", "#d97707", "#9333eb", "#e11d49", "#65a30e",
+        ];
         Palette {
             dark,
-            text: color("#101010"),
-            line: color("#606060"),
-            background: color("#fafafa"),
-            fill: color("#f0f0f0"),
-            border: color("#d0d0d0"),
-            group: color("#e8e8e8"),
+            text: color("#101010", "#f0f0f1"),
+            line: color("#606060", "#a0a0a1"),
+            background: color("#fafafa", "#080809"),
+            fill: color("#f0f0f0", "#101011"),
+            border: color("#d0d0d0", "#202021"),
+            group: color("#e8e8e8", "#040405"),
+            parts: parts.map(str::to_owned),
+            info: parts[0].to_owned(),
+            danger: "#ef4445".to_owned(),
+            warning: "#f59e0c".to_owned(),
         }
     }
 
@@ -300,7 +325,7 @@ graph TD
     #[test]
     fn every_kind_of_diagram_is_in_a_sans_serif_font_with_its_letters() {
         for source in KOREAN {
-            let Some(svg) = render_on_background(source, &palette(false)) else {
+            let Some(svg) = render(source, &palette(false)) else {
                 panic!("{source:?} draws");
             };
             let Some(fonts) = text::fonts(source) else {

@@ -33,6 +33,10 @@ use crate::state::ServerId;
 pub(super) const SERVER: &str = "wss://fake.invalid";
 pub(super) const FOLDER: &str = "/project";
 
+/// How long a test in a process of its own may take. It only stops one that hangs, so it is far
+/// more than a slow computer needs.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -86,7 +90,7 @@ pub(super) fn run_in_scratch(test: &str) {
         .build()
         .unwrap()
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(30), command.output())
+            tokio::time::timeout(PATIENCE, command.output())
                 .await
                 .expect("isolated workspace test timed out")
                 .unwrap()

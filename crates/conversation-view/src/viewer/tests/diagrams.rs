@@ -110,9 +110,13 @@ fn corners(pixels: &RenderImage) -> [[u8; 4]; 2] {
     [pixels[0], pixels[pixels.len() - 1]]
 }
 
-/// The color a diagram shows on, blue first.
+/// The color a diagram shows on, a code block's surface on the page, blue
+/// first.
 fn surface(cx: &mut VisualTestContext) -> [u8; 4] {
-    let color = cx.update(|_, cx| look::code_surface(cx).to_rgb());
+    let color = cx.update(|_, cx| {
+        let page = cx.theme().background;
+        page.blend(look::code_surface(cx)).to_rgb()
+    });
     [color.b, color.g, color.r, 1.].map(|value| (value * 255.).round() as u8)
 }
 
@@ -146,6 +150,34 @@ fn a_click_opens_a_diagram_at_once_and_then_sharp_in_its_own_shape(cx: &mut Test
     assert!(!is_open(&view, cx));
     assert_freed(whole, cx);
     assert!(holds(&small, cx));
+}
+
+// The pixels beside its lines, boxes and labels let through what is behind
+// them. The window made them darker as it drew the picture smaller: a label had
+// a gray outline in the light theme.
+#[gpui_kit::test]
+fn a_diagram_in_the_conversation_is_drawn_on_the_color_behind_it(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx);
+    let assert_on_surface = |cx: &mut VisualTestContext| {
+        answer(&view, WIDE, 300., cx);
+        cx.run_until_parked();
+        assert!(diagram(cx).is_some());
+        let pixels = inline(cx);
+        let see_through = pixels.as_bytes(0).unwrap().as_chunks::<4>().0;
+        let see_through = see_through.iter().filter(|pixel| pixel[3] < 255).count();
+        assert_eq!(see_through, 0);
+        assert_eq!(corners(&pixels), [surface(cx); 2]);
+    };
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        theme(mode, cx);
+        assert_on_surface(cx);
+    }
+    // A theme of the user's whose code blocks let the page through.
+    cx.update(|_, cx| {
+        let theme = Theme::global_mut(cx);
+        theme.secondary = theme.foreground.opacity(0.4);
+    });
+    assert_on_surface(cx);
 }
 
 #[gpui_kit::test]

@@ -157,20 +157,33 @@ pub(super) fn widen_labels(svg: &str) -> String {
     })
 }
 
-/// The number in the attribute `name` of `tag`.
-fn number(tag: &str, name: &str) -> Option<f64> {
+/// The value of the attribute `name` of `tag`.
+pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let (_, value) = tag.split_once(&format!(" {name}=\""))?;
-    value.split_once('"')?.0.parse().ok()
+    Some(value.split_once('"')?.0)
+}
+
+/// The number in the attribute `name` of `tag`.
+pub(super) fn number(tag: &str, name: &str) -> Option<f64> {
+    attribute(tag, name)?.parse().ok()
 }
 
 /// `tag` with `value` in its attribute `name`.
-fn with_number(tag: &str, name: &str, value: f64) -> String {
+pub(super) fn with_number(tag: &str, name: &str, value: f64) -> String {
     let name = format!(" {name}=\"");
     let Some((before, after)) = tag.split_once(&name) else {
         return tag.to_owned();
     };
     let after = after.split_once('"').map_or("", |(_, after)| after);
     format!("{before}{name}{value}\"{after}")
+}
+
+/// Whether `tag` has the class `name`, or one that starts with it when it ends
+/// in `-`.
+pub(super) fn class<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
+    attribute(tag, "class")?
+        .split(' ')
+        .find(|class| *class == name || name.ends_with('-') && class.starts_with(name))
 }
 
 /// The text the renderer wrote as `xml`.
@@ -217,6 +230,32 @@ fn replace_rects(svg: &str, replace: impl Fn(&str, &str) -> Option<String>) -> S
     out
 }
 
+/// `svg` with each of its tags, from its name to before its `>`, replaced by
+/// what `replace` makes of it, or left as it is on `None`. It gets them in
+/// their order, so it can remember what an element comes after.
+pub(super) fn map_tags(svg: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(svg.len());
+    for (at, part) in svg.split('<').enumerate() {
+        if at > 0 {
+            out.push('<');
+        }
+        let end = part.find('>').unwrap_or(part.len());
+        let (tag, after) = part.split_at(end);
+        match replace(tag) {
+            Some(replaced) => out.push_str(&replaced),
+            None => out.push_str(tag),
+        }
+        out.push_str(after);
+    }
+    out
+}
+
+/// The style sheet in `svg`.
+pub(super) fn sheet(svg: &str) -> Option<&str> {
+    let (_, rest) = svg.split_once("<style>")?;
+    Some(rest.split_once("</style>")?.0)
+}
+
 /// `svg` with the marker `id` replaced by `marker`. Without one it is left
 /// as it is.
 fn replace_marker(mut svg: String, id: &str, marker: &str) -> String {
@@ -235,7 +274,7 @@ fn replace_marker(mut svg: String, id: &str, marker: &str) -> String {
 
 /// `svg` with `css` at the end of its style sheet, where it wins over the
 /// renderer's own rules. Without a style sheet it is left as it is.
-fn with_css(mut svg: String, css: &str) -> String {
+pub(super) fn with_css(mut svg: String, css: &str) -> String {
     if let Some(end) = svg.find("</style>") {
         svg.insert_str(end, &format!("\n{css}\n"));
     }

@@ -21,6 +21,7 @@ use tern_ui::code_block::{self, Extras};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::pictures::{Key, Picture};
+use tern_ui::theme::chart_colors;
 
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
@@ -322,24 +323,31 @@ fn surface(cx: &App) -> Div {
 }
 
 /// The theme's colors, as a diagram is drawn in them: on the code block's
-/// surface, its shapes in the panel's own background.
+/// surface, its boxes filled and outlined as the cards of a workflow's diagram.
+/// A group and a note are as what those cards lie on, so a box shows in a group.
 pub(crate) fn palette(cx: &App) -> Palette {
     let theme = cx.theme();
-    let surface = look::code_surface(cx);
-    // Colors with some transparency are laid over the surface, as they show.
+    // Colors with some transparency are laid over what they show on, which for
+    // a code block is the page.
+    let surface = theme.background.blend(look::code_surface(cx));
+    let fill = surface.blend(theme.popover);
     let css = |color: Hsla| {
-        let Rgba { r, g, b, .. } = Rgba::from(surface.blend(color));
+        let Rgba { r, g, b, .. } = Rgba::from(color);
         let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
         format!("#{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b))
     };
     Palette {
         dark: theme.is_dark(),
-        text: css(theme.foreground),
-        line: css(theme.muted_foreground),
+        text: css(surface.blend(theme.foreground)),
+        line: css(surface.blend(theme.muted_foreground)),
         background: css(surface),
-        fill: css(theme.background),
-        border: css(theme.border),
-        group: css(theme.muted),
+        fill: css(fill),
+        border: css(fill.blend(theme.border)),
+        group: css(theme.background.blend(theme.muted)),
+        parts: chart_colors(theme.is_dark(), theme.info).map(|part| css(surface.blend(part))),
+        info: css(surface.blend(theme.info)),
+        danger: css(surface.blend(theme.danger)),
+        warning: css(surface.blend(theme.warning)),
     }
 }
 
@@ -354,7 +362,7 @@ pub(crate) fn key(source: &SharedString, palette: &Palette) -> Key {
 pub(crate) fn image(source: &SharedString, cx: &App) -> Task<Option<Arc<Image>>> {
     let (source, palette) = (source.clone(), palette(cx));
     cx.background_spawn(async move {
-        let svg = mermaid::render_on_background(&source, &palette)?;
+        let svg = mermaid::render(&source, &palette)?;
         Some(Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             svg.into_bytes(),
@@ -374,15 +382,19 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 }
 
 #[cfg(test)]
+mod contrast;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::{SvgRenderer, SvgTextFont};
+    use gpui_kit::component::{Theme, ThemeMode};
+    use gpui_kit::{SvgRenderer, SvgTextFont, TestAppContext};
     use tern_conversation::mermaid::{Palette, render};
     use tern_ui::code_block::is_closed;
     use usvg::fontdb::Database;
 
-    use super::{View, shown};
+    use super::{View, palette, shown};
 
     /// The value of the attribute `name` in the tag `tag` starts with.
     fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -404,6 +416,10 @@ mod tests {
             fill: color(),
             border: color(),
             group: color(),
+            parts: [(); 6].map(|_| color()),
+            info: color(),
+            danger: color(),
+            warning: color(),
         };
         let labels = [
             "있음",
@@ -464,6 +480,39 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, labels.len());
+    }
+
+    // In the dark theme the boxes were darker than what they lie on, and hard
+    // to tell from it.
+    #[gpui_kit::test]
+    fn a_box_has_the_colors_of_a_workflows_card(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            tern_ui::theme::install(cx);
+            let boxes = |cx: &_| {
+                let Palette {
+                    fill,
+                    border,
+                    group,
+                    ..
+                } = palette(cx);
+                [fill, border, group]
+            };
+            // The theme's `popover`, its `border` on that, and `muted` on the
+            // page (`tern-scheduled-view`'s `workflows::flow`).
+            Theme::change(ThemeMode::Light, None, cx);
+            assert_eq!(boxes(cx), ["#ffffff", "#e4e4e7", "#fafafa"]);
+            Theme::change(ThemeMode::Dark, None, cx);
+            assert_eq!(boxes(cx), ["#111111", "#242424", "#080808"]);
+            // A theme of the user's, whose cards let through what is under
+            // them, here the code block's surface.
+            let theme = Theme::global_mut(cx);
+            theme.input = theme.input.opacity(0.);
+            theme.popover = theme.foreground.opacity(0.4);
+            theme.border = theme.background.opacity(0.5);
+            theme.muted = theme.foreground.opacity(0.6);
+            assert_eq!(boxes(cx), ["#626262", "#313131", "#939393"]);
+        });
     }
 
     #[test]

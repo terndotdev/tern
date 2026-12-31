@@ -13,7 +13,9 @@ use selkie::layout::{
 use selkie::render::{RenderConfig, SvgRenderer};
 
 use super::{style, text};
+use detour::Label;
 
+mod detour;
 mod spread;
 
 /// The radius of a turn.
@@ -50,6 +52,13 @@ pub(super) fn render(db: &FlowchartDb, config: &RenderConfig, wide: bool) -> Opt
     let mut graph = layout(graph).ok()?;
     let clusters: HashSet<&str> = db.subgraphs().iter().map(|s| s.id.as_str()).collect();
     let routes = route(&mut graph, &clusters, wide);
+    // The renderer draws an edge as the first one with its id or between the
+    // same nodes, which gave every edge between two nodes the label, arrows
+    // and stroke of the first. Without nodes, it goes by the id.
+    for edge in &mut graph.edges {
+        edge.sources.clear();
+        edge.targets.clear();
+    }
     let svg = SvgRenderer::new(config.clone())
         .render_flowchart(db, &graph)
         .ok()?;
@@ -108,6 +117,18 @@ impl Frame {
             LayoutDirection::RightToLeft => Point::new(-p.x, p.y),
             LayoutDirection::TopToBottom => Point::new(p.y, p.x),
             LayoutDirection::BottomToTop => Point::new(p.y, -p.x),
+        }
+    }
+
+    /// A `width` and a `height` in the frame.
+    fn extent(self, width: f64, height: f64) -> Point {
+        match self.0 {
+            LayoutDirection::LeftToRight | LayoutDirection::RightToLeft => {
+                Point::new(width, height)
+            }
+            LayoutDirection::TopToBottom | LayoutDirection::BottomToTop => {
+                Point::new(height, width)
+            }
         }
     }
 
@@ -210,7 +231,13 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>, wide: bool) -> Vec<R
             source,
             target,
             plan: plan(&from, &to, source == target, &others, &lanes),
+            from,
+            to,
             others,
+            label: edge.label.as_deref().map(|text| {
+                let (width, height) = label_reach(text, wide);
+                frame.extent(width, height)
+            }),
         });
     }
 
@@ -224,17 +251,6 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>, wide: bool) -> Vec<R
             .cmp(&b.plan.order.0)
             .then(a.plan.order.1.total_cmp(&b.plan.order.1))
     });
-    let mut placed = Placed::default();
-    let mut chosen: Vec<(&Edge, &Candidate)> = Vec::new();
-    for edge in &edges {
-        let Some(candidate) = placed.choose(edge) else {
-            continue;
-        };
-        placed.add(edge.source, edge.target, candidate);
-        chosen.push((edge, candidate));
-    }
-
-    // Edges meeting a node on the same side, each on its own point of it.
     let outlines: HashMap<&str, (Node, spread::Shape)> = graph
         .nodes
         .iter()
@@ -243,21 +259,19 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>, wide: bool) -> Vec<R
             Some((node.id.as_str(), (*box_, spread::outline(frame, node))))
         })
         .collect();
-    let mut spreading: Vec<spread::Route> = chosen
-        .iter()
-        .map(|(edge, candidate)| spread::Route {
-            source: edge.source,
-            target: edge.target,
-            ports: candidate.ports,
-            points: candidate.points.clone(),
-            others: &edge.others,
-        })
-        .collect();
-    spread::spread(&mut spreading, &outlines);
-    let planned: Vec<(usize, Vec<Point>)> = chosen
-        .iter()
-        .zip(spreading)
-        .map(|((edge, _), route)| (edge.index, route.points))
+    // Only a flowchart with a fault is routed again, so the others stay as
+    // they are.
+    let mut taken = take_ways(&edges, &outlines, None);
+    let faults = Faults::of(&taken);
+    if !faults.edges.is_empty() {
+        let around = take_ways(&edges, &outlines, Some(&faults.edges));
+        if Faults::of(&around).count() < faults.count() {
+            taken = around;
+        }
+    }
+    let planned: Vec<(usize, Vec<Point>)> = taken
+        .into_iter()
+        .map(|(edge, points)| (edge.index, points))
         .collect();
 
     // Back in the diagram's frame, with labels halfway along.
@@ -290,6 +304,114 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>, wide: bool) -> Vec<R
         .collect()
 }
 
+/// The way each of `edges` takes, spread apart from the others where it meets
+/// a node. An edge with no clear way runs behind a node, unless there are
+/// edges to route `around`, by their index: then it goes around everything
+/// else, as they do.
+fn take_ways<'e, 'a>(
+    edges: &'e [Edge<'a>],
+    outlines: &HashMap<&str, (Node, spread::Shape)>,
+    around: Option<&HashSet<usize>>,
+) -> Vec<(&'e Edge<'a>, Vec<Point>)> {
+    let mut placed = Placed::default();
+    let mut chosen: Vec<(&Edge, Candidate)> = Vec::with_capacity(edges.len());
+    let mut left: Vec<&Edge> = Vec::new();
+    for edge in edges {
+        let candidate = match around {
+            Some(around) if around.contains(&edge.index) => None,
+            Some(_) => placed.choose(edge),
+            None => placed
+                .choose(edge)
+                .or_else(|| edge.plan.candidates.get(edge.plan.fallback)),
+        };
+        match candidate {
+            Some(candidate) => {
+                placed.add(edge, candidate);
+                chosen.push((edge, candidate.clone()));
+            }
+            None => left.push(edge),
+        }
+    }
+    let usual = chosen.len();
+    for edge in left {
+        if let Some(candidate) = detour::choose(edge, &placed) {
+            placed.add(edge, &candidate);
+            chosen.push((edge, candidate));
+        }
+    }
+
+    // Edges meeting a node on the same side, each on its own point of it.
+    let mut routes: Vec<spread::Route> = chosen
+        .iter()
+        .enumerate()
+        .map(|(at, (edge, candidate))| spread::Route {
+            source: edge.source,
+            target: edge.target,
+            ports: candidate.ports,
+            points: candidate.points.clone(),
+            others: &edge.others,
+            detour: at >= usual,
+        })
+        .collect();
+    spread::spread(&mut routes, outlines);
+    let points: Vec<Vec<Point>> = routes.into_iter().map(|route| route.points).collect();
+    chosen
+        .into_iter()
+        .map(|(edge, _)| edge)
+        .zip(points)
+        .collect()
+}
+
+/// What keeps the routes taken from being read.
+struct Faults {
+    /// The edges to route again, by their index.
+    edges: HashSet<usize>,
+    /// How many nodes edges run behind.
+    behind: usize,
+    /// How many edges have a label that could be another's.
+    mislabeled: usize,
+}
+
+impl Faults {
+    fn of(taken: &[(&Edge, Vec<Point>)]) -> Self {
+        let mut faults = Self {
+            edges: HashSet::new(),
+            behind: 0,
+            mislabeled: 0,
+        };
+        type Labeled<'r> = (&'r [Point], Option<Label>);
+        // The routes with their labels, by the nodes they are between.
+        let mut between: HashMap<[&str; 2], Vec<Labeled>> = HashMap::new();
+        for (edge, points) in taken {
+            let behind = |node: &&Node| comes_near(points, node, MARGIN);
+            let behind = edge.others.iter().filter(behind).count();
+            // An edge between the same two nodes, in either direction, whose
+            // label lies on this one's or on its route, or the other way
+            // around.
+            let own = edge.label.map(|half| Label::on(points, half));
+            let ends = [edge.source.min(edge.target), edge.source.max(edge.target)];
+            let before = between.entry(ends).or_default();
+            let mislabeled = before.iter().any(|(other, label)| {
+                own.is_some_and(|own| own.covers(other))
+                    || label.is_some_and(|label| {
+                        label.covers(points) || own.is_some_and(|own| own.overlaps(&label))
+                    })
+            });
+            before.push((points, own));
+            if behind > 0 || mislabeled {
+                faults.edges.insert(edge.index);
+            }
+            faults.behind += behind;
+            faults.mislabeled += usize::from(mislabeled);
+        }
+        faults
+    }
+
+    fn count(&self) -> (usize, usize) {
+        (self.behind, self.mislabeled)
+    }
+}
+
 /// Moves the diagram right and down when a route or its label, `labels`,
 /// runs above or left of it, and widens it when one runs past it, so none
 /// is cut off. `wide` is as in [`render`].
@@ -299,12 +421,10 @@ fn fit(
     labels: &[Option<String>],
     wide: bool,
 ) {
-    // Half a label's box, as `style::widen_labels` sizes it or else as the
-    // renderer does, with a little to spare.
-    let reach = |label: &Option<String>| match label {
-        Some(text) if wide => (style::label_width(text) / 2. + 2., 13.),
-        Some(text) => (text.chars().count() as f64 * 3.6 + 6., 13.),
-        None => (0., 0.),
+    let reach = |label: &Option<String>| {
+        label
+            .as_deref()
+            .map_or((0., 0.), |text| label_reach(text, wide))
     };
     let extents: Vec<(Point, Point)> = routes
         .iter()
@@ -355,6 +475,17 @@ fn fit(
     graph.height = Some((graph.height.unwrap_or_default() + dy).max(max_y + dy));
 }
 
+/// Half the width and height of the box of the label `text`, as
+/// `style::widen_labels` sizes it when `wide` or else as the renderer does,
+/// with a little to spare.
+fn label_reach(text: &str, wide: bool) -> (f64, f64) {
+    if wide {
+        (style::label_width(text) / 2. + 2., 13.)
+    } else {
+        (text.chars().count() as f64 * 3.6 + 6., 13.)
+    }
+}
+
 /// A side of a node an edge meets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Port {
@@ -384,7 +515,7 @@ impl Candidate {
 #[derive(Debug, Clone, PartialEq)]
 struct Plan {
     candidates: Vec<Candidate>,
-    /// The candidate taken when none keeps clear of the nodes.
+    /// The candidate taken at first when none keeps clear of the nodes.
     fallback: usize,
     /// When the edge is routed: edges across a rank and forward, the
     /// shortest first, then loops, then edges back.
@@ -397,7 +528,12 @@ struct Edge<'a> {
     source: &'a str,
     target: &'a str,
     plan: Plan,
+    from: Node,
+    to: Node,
+    /// The nodes it neither leaves nor enters.
     others: Vec<Node>,
+    /// Half the size of its label's box.
+    label: Option<Point>,
 }
 
 /// A run of a route, and the sides of nodes it meets when it is the
@@ -409,6 +545,12 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Whether this run and `other` lie along each other, and are not spread
+    /// apart later.
+    fn lies_along(&self, other: &Run) -> bool {
+        along(self.from, self.to, other.from, other.to) && !self.meets_beside(other)
+    }
+
     /// Whether this run and `other` end on the same side of a node, where
     /// they are spread apart once every route is taken.
     fn meets_beside(&self, other: &Run) -> bool {
@@ -437,11 +579,12 @@ fn runs<'a>(candidate: &Candidate, source: &'a str, target: &'a str) -> Vec<Run<
         .collect()
 }
 
-/// The routes taken so far: their runs and the ports they meet.
+/// The routes taken so far: their runs, the ports they meet and their labels.
 #[derive(Default)]
 struct Placed<'a> {
     runs: Vec<Run<'a>>,
     ports: HashSet<(&'a str, Port)>,
+    labels: Vec<Label>,
 }
 
 impl<'a> Placed<'a> {
@@ -449,40 +592,70 @@ impl<'a> Placed<'a> {
     /// one running along the fewest routes already taken, then crossing
     /// the fewest, then sharing the fewest of their ports, then the
     /// earliest. Runs into the same side of a node do not count as running
-    /// along each other, as they are spread apart along it.
+    /// along each other, as they are spread apart along it. `None` when none
+    /// is clear.
     fn choose<'e>(&self, edge: &'e Edge) -> Option<&'e Candidate> {
-        let candidates = &edge.plan.candidates;
-        candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| clear(&candidate.points, &edge.others))
-            .min_by_key(|(index, candidate)| {
-                let (overlaps, crossings) =
-                    self.tangles(&runs(candidate, edge.source, edge.target));
-                (
-                    overlaps,
-                    crossings,
-                    self.shared(edge.source, edge.target, candidate.ports),
-                    *index,
-                )
-            })
-            .map(|(_, candidate)| candidate)
-            .or_else(|| candidates.get(edge.plan.fallback))
-    }
-
-    /// How many runs of the routes taken `runs` run along, and how many
-    /// they cross.
-    fn tangles(&self, runs: &[Run]) -> (usize, usize) {
-        let mut count = (0, 0);
-        for run in runs {
-            for taken in &self.runs {
-                count.0 += usize::from(
-                    along(run.from, run.to, taken.from, taken.to) && !run.meets_beside(taken),
-                );
-                count.1 += usize::from(crosses(run.from, run.to, taken.from, taken.to));
+        let mut best: Option<((usize, usize, usize), &Candidate)> = None;
+        for candidate in &edge.plan.candidates {
+            let least = best.map(|(least, _)| least);
+            if least == Some((0, 0, 0)) {
+                break;
+            }
+            if clear(&candidate.points, &edge.others)
+                && let Some(fewer) = self.tangles(edge, candidate, least)
+            {
+                best = Some((fewer, candidate));
             }
         }
-        count
+        best.map(|(_, candidate)| candidate)
+    }
+
+    /// How many runs of the routes taken `candidate` runs along, how many it
+    /// crosses, and how many of their ports it shares, or `None` as soon as
+    /// that is no better than `least`.
+    fn tangles(
+        &self,
+        edge: &Edge,
+        candidate: &Candidate,
+        least: Option<(usize, usize, usize)>,
+    ) -> Option<(usize, usize, usize)> {
+        let better = |found| least.is_none_or(|least| found < least);
+        let shared = self.shared(edge.source, edge.target, candidate.ports);
+        let runs = runs(candidate, edge.source, edge.target);
+        let mut found = (0, 0, shared);
+        for taken in self.near(&candidate.points, Point::new(NEAR, NEAR)) {
+            for run in &runs {
+                found.0 += usize::from(run.lies_along(taken));
+                found.1 += usize::from(crosses(run.from, run.to, taken.from, taken.to));
+            }
+            if !better(found) {
+                return None;
+            }
+        }
+        better(found).then_some(found)
+    }
+
+    /// The runs of the routes taken in the box around `points`, `reach`
+    /// further out. Most are nowhere near, which is quicker to tell here than
+    /// for each run between the points.
+    fn near(&self, points: &[Point], reach: Point) -> impl Iterator<Item = &Run<'a>> {
+        let none = (
+            Point::new(f64::MAX, f64::MAX),
+            Point::new(f64::MIN, f64::MIN),
+        );
+        let (low, high) = points.iter().fold(none, |(low, high), p| {
+            (
+                Point::new(low.x.min(p.x), low.y.min(p.y)),
+                Point::new(high.x.max(p.x), high.y.max(p.y)),
+            )
+        });
+        self.runs.iter().filter(move |run| {
+            let (a, b) = (run.from, run.to);
+            a.x.max(b.x) >= low.x - reach.x
+                && a.x.min(b.x) <= high.x + reach.x
+                && a.y.max(b.y) >= low.y - reach.y
+                && a.y.min(b.y) <= high.y + reach.y
+        })
     }
 
     /// How many of `ports`, on `source` and `target`, a route taken meets.
@@ -493,10 +666,13 @@ impl<'a> Placed<'a> {
             .count()
     }
 
-    fn add(&mut self, source: &'a str, target: &'a str, candidate: &Candidate) {
+    fn add(&mut self, edge: &Edge<'a>, candidate: &Candidate) {
+        let (source, target) = (edge.source, edge.target);
         self.runs.extend(runs(candidate, source, target));
         self.ports.insert((source, candidate.ports.0));
         self.ports.insert((target, candidate.ports.1));
+        self.labels
+            .extend(edge.label.map(|half| Label::on(&candidate.points, half)));
     }
 }
 
@@ -624,8 +800,13 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
         let mut ways: Vec<f64> = lanes.to_vec();
         let middle = (a.y + b.y) / 2.;
         ways.sort_by(|p, q| (p - middle).abs().total_cmp(&(q - middle).abs()));
-        let outer = [bottom + CLEARANCE, top - CLEARANCE];
-        ways.extend(outer.into_iter().filter(|y| y.is_finite()));
+        // With no node between, there is nothing to go around.
+        let outer = if top <= bottom {
+            vec![(bottom + CLEARANCE, 1.), (top - CLEARANCE, -1.)]
+        } else {
+            Vec::new()
+        };
+        ways.extend(outer.iter().map(|(y, _)| *y));
         let lane = |y: f64| {
             Candidate::new(
                 vec![
@@ -643,15 +824,11 @@ fn plan(from: &Node, to: &Node, self_loop: bool, others: &[Node], lanes: &[f64])
         // The candidate taken when none keeps clear, as the outermost lane.
         let fallback = candidates.len().saturating_sub(1);
         // Beside the lanes when another route runs along one.
-        let spread = lanes
-            .iter()
-            .flat_map(|y| [y + SPREAD, y - SPREAD])
-            .chain(
-                [1., 2.]
-                    .into_iter()
-                    .flat_map(|k| [outer[0] + k * SPREAD, outer[1] - k * SPREAD]),
-            )
-            .filter(|y| y.is_finite());
+        let spread = lanes.iter().flat_map(|y| [y + SPREAD, y - SPREAD]).chain(
+            [1., 2.]
+                .into_iter()
+                .flat_map(|k| outer.iter().map(move |(y, out)| y + out * k * SPREAD)),
+        );
         candidates.extend(spread.map(lane));
         // Out into the gap after `from`, and along under or over `to` into
         // its side.
@@ -822,17 +999,24 @@ fn loop_back(from: &Node, to: &Node, below: bool, spread: f64, others: &[Node]) 
 
 /// Whether `points` keep clear of `others`.
 fn clear(points: &[Point], others: &[Node]) -> bool {
-    points.windows(2).all(|run| {
-        let (a, b) = (run[0], run[1]);
-        let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
-        let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
-        others.iter().all(|node| {
-            x1 < node.left - MARGIN
-                || x0 > node.right + MARGIN
-                || y1 < node.top - MARGIN
-                || y0 > node.bottom + MARGIN
-        })
-    })
+    points
+        .windows(2)
+        .all(|run| !others.iter().any(|node| run_meets(run, node, MARGIN)))
+}
+
+/// Whether `points` run behind `node`, or no further from it than `margin`.
+fn comes_near(points: &[Point], node: &Node, margin: f64) -> bool {
+    points.windows(2).any(|run| run_meets(run, node, margin))
+}
+
+/// Whether `run`, its two ends, lies behind `node` or no further from it than
+/// `margin`.
+fn run_meets(run: &[Point], node: &Node, margin: f64) -> bool {
+    let (a, b) = (run[0], run[1]);
+    a.x.max(b.x) >= node.left - margin
+        && a.x.min(b.x) <= node.right + margin
+        && a.y.max(b.y) >= node.top - margin
+        && a.y.min(b.y) <= node.bottom + margin
 }
 
 /// `points` without repeats and without points in the middle of a straight
@@ -1008,7 +1192,7 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn laid_out(source: &str) -> (LayoutGraph, Vec<Route>, Vec<String>) {
+    pub(super) fn laid_out(source: &str) -> (LayoutGraph, Vec<Route>, Vec<String>) {
         let Ok(db) = selkie::diagrams::flowchart::parse(source) else {
             panic!("{source:?} parses");
         };
@@ -1053,7 +1237,7 @@ mod tests {
     /// Lays `source` out and checks that every route runs square, but for
     /// a first or last run out square to a slanted outline, from its
     /// source's outline to its target's, and through no other node.
-    fn assert_square(source: &str) -> (LayoutGraph, Vec<Route>) {
+    pub(super) fn assert_square(source: &str) -> (LayoutGraph, Vec<Route>) {
         let (graph, routes, clusters) = laid_out(source);
         assert!(!routes.is_empty(), "{source:?} has routes");
         let frame = Frame(graph.options.direction);
@@ -1173,8 +1357,16 @@ mod tests {
             vec![Point::new(0., 0.), Point::new(100., 0.)],
             (Port::East, Port::West),
         );
-        let mut placed = Placed::default();
-        placed.add("A", "B", &taken);
+        let blocking = Node {
+            left: 70.,
+            top: 30.,
+            right: 90.,
+            bottom: 50.,
+            east: Point::default(),
+            west: Point::default(),
+            north: Point::default(),
+            south: Point::default(),
+        };
         let edge = |candidates: Vec<Candidate>, blocked: bool| Edge {
             index: 0,
             source: "C",
@@ -1184,20 +1376,17 @@ mod tests {
                 fallback: 0,
                 order: (0, 0.),
             },
-            others: [Node {
-                left: 70.,
-                top: 30.,
-                right: 90.,
-                bottom: 50.,
-                east: Point::default(),
-                west: Point::default(),
-                north: Point::default(),
-                south: Point::default(),
-            }]
-            .into_iter()
-            .filter(|_| blocked)
-            .collect(),
+            from: blocking,
+            to: blocking,
+            others: [blocking].into_iter().filter(|_| blocked).collect(),
+            label: None,
         };
+        let mut placed = Placed::default();
+        let from_a = Edge {
+            source: "A",
+            ..edge(Vec::new(), false)
+        };
+        placed.add(&from_a, &taken);
         let way =
             |from: Point, to: Point, ports: (Port, Port)| Candidate::new(vec![from, to], ports);
         // Along the route taken, into another side; across it; clear of it.
@@ -1344,6 +1533,60 @@ mod tests {
             "V",
         );
         assert!(counts.contains(&2), "{counts:?}");
+    }
+
+    // The renderer drew every edge between two nodes as the first of them: two
+    // edges had the label "first", and none had "second".
+    #[test]
+    fn each_edge_between_the_same_nodes_is_drawn_as_itself() {
+        let source = "flowchart LR
+            A -->|first| B
+            A -.->|second| B
+            A ---|third| B
+            B ==>|back| A";
+        let Ok(db) = selkie::diagrams::flowchart::parse(source) else {
+            panic!("it parses");
+        };
+        let Some(svg) = render(&db, &RenderConfig::default(), false) else {
+            panic!("it draws");
+        };
+        for label in ["first", "second", "third", "back"] {
+            let drawn = svg.matches(&format!(">{label}</text>")).count();
+            assert_eq!(drawn, 1, "{label}: {svg}");
+        }
+        let path = |id: &str| {
+            let (_, group) = svg.split_once(&format!("id=\"edge-{id}\""))?;
+            Some(group.split_once("/>")?.0)
+        };
+        let dashed = |id| path(id).is_some_and(|path| path.contains("stroke-dasharray"));
+        let pointed = |id| path(id).is_some_and(|path| path.contains(style::END_ARROW_INSET));
+        assert!(!dashed("L-A-B-0") && dashed("L-A-B-1") && !dashed("L-A-B-2"));
+        assert!(pointed("L-A-B-0") && pointed("L-A-B-1") && !pointed("L-A-B-2"));
+    }
+
+    // An edge between neighbouring ranks had a way 1.8e308 pixels out, which
+    // it took when a node was in all the others: nothing could be seen of the
+    // diagram.
+    #[test]
+    fn every_way_of_an_edge_stays_by_the_nodes() {
+        let node = |left: f64, top: f64| Node {
+            left,
+            top,
+            right: left + 80.,
+            bottom: top + 40.,
+            east: Point::new(left + 80., top + 20.),
+            west: Point::new(left, top + 20.),
+            north: Point::new(left + 40., top),
+            south: Point::new(left + 40., top + 40.),
+        };
+        for (others, lanes) in [(vec![], vec![]), (vec![node(130., 80.)], vec![30.])] {
+            for candidate in
+                plan(&node(0., 0.), &node(130., 10.), false, &others, &lanes).candidates
+            {
+                let far = |p: &Point| p.x.abs() > 1000. || p.y.abs() > 1000.;
+                assert!(!candidate.points.iter().any(far), "{candidate:?}");
+            }
+        }
     }
 
     #[test]

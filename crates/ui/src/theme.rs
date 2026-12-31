@@ -183,6 +183,24 @@ pub fn message_surface(cx: &App) -> Hsla {
     SURFACES[usize::from(cx.theme().is_dark())]
 }
 
+/// What tells the parts of a chart from each other: the theme's `info`, then
+/// upstream's own for a light or a dark theme.
+pub fn chart_colors(dark: bool, info: Hsla) -> [Hsla; 6] {
+    let [teal, amber, purple, rose, lime]: [u32; 5] = if dark {
+        [0x2dd4bf, 0xfbbf24, 0xc084fc, 0xfb7185, 0xa3e635]
+    } else {
+        [0x0d9488, 0xd97706, 0x9333ea, 0xe11d48, 0x65a30d]
+    };
+    [
+        info,
+        rgb(teal).into(),
+        rgb(amber).into(),
+        rgb(purple).into(),
+        rgb(rose).into(),
+        rgb(lime).into(),
+    ]
+}
+
 /// tern's light or dark theme as the CSS variables a page an agent wrote is
 /// given, named and matched as upstream's `htmlRenderTheme`
 /// (`packages/shared/src/htmlRender.ts`). The theme need not be the one on
@@ -198,12 +216,7 @@ pub fn page_variables(dark: bool, cx: &App) -> Vec<(&'static str, String)> {
     theme.apply_config(&config);
     // Upstream's `errorSurface` and `warningSurface`, a wash of the color.
     let wash = |color: Hsla| theme.background.blend(color.opacity(0.12));
-    // What a chart has past its first color, upstream's own.
-    let charts: [u32; 5] = if dark {
-        [0x2dd4bf, 0xfbbf24, 0xc084fc, 0xfb7185, 0xa3e635]
-    } else {
-        [0x0d9488, 0xd97706, 0x9333ea, 0xe11d48, 0x65a30d]
-    };
+    let charts = chart_colors(dark, theme.info);
     let colors = [
         ("--background", theme.background),
         ("--foreground", theme.foreground),
@@ -237,12 +250,12 @@ pub fn page_variables(dark: bool, cx: &App) -> Vec<(&'static str, String)> {
         ("--info-foreground", theme.link),
         ("--code-background", theme.muted),
         ("--code-foreground", theme.foreground),
-        ("--chart-1", theme.info),
-        ("--chart-2", rgb(charts[0]).into()),
-        ("--chart-3", rgb(charts[1]).into()),
-        ("--chart-4", rgb(charts[2]).into()),
-        ("--chart-5", rgb(charts[3]).into()),
-        ("--chart-6", rgb(charts[4]).into()),
+        ("--chart-1", charts[0]),
+        ("--chart-2", charts[1]),
+        ("--chart-3", charts[2]),
+        ("--chart-4", charts[3]),
+        ("--chart-5", charts[4]),
+        ("--chart-6", charts[5]),
     ];
     colors
         .into_iter()

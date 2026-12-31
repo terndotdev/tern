@@ -29,6 +29,8 @@ pub(super) struct Route<'a> {
     pub ports: (Port, Port),
     pub points: Vec<Point>,
     pub others: &'a [Node],
+    /// Whether it took a way of [`super::detour`].
+    pub detour: bool,
 }
 
 /// A node's outline as the renderer draws it, in the frame, and whether
@@ -409,7 +411,8 @@ fn share(
             .iter()
             .find(|(known, _)| *known == index)
             .map_or(route.points.as_slice(), |(_, points)| points.as_slice());
-        let points = shifted(current, end, corner.side, attachment)?;
+        let flips = may_flip(routes, &corner.members);
+        let points = shifted(current, end, corner.side, attachment, flips)?;
         if !clear(&points, route.others) {
             return None;
         }
@@ -477,11 +480,12 @@ fn arrange(
     side: Side,
 ) -> Option<Moved> {
     let mut moved = Vec::with_capacity(members.len());
+    let flips = may_flip(routes, members);
     for (attachment, which) in attachments.iter().zip(permutation) {
         let member = *order.get(*which)?;
         let (index, end) = *members.get(member)?;
         let route = routes.get(index)?;
-        let points = shifted(&route.points, end, side, *attachment)?;
+        let points = shifted(&route.points, end, side, *attachment, flips)?;
         if !clear(&points, route.others) {
             return None;
         }
@@ -527,10 +531,27 @@ fn toward(points: &[Point], end: End) -> Point {
     at(2).or_else(|| at(1)).copied().unwrap_or_default()
 }
 
+/// Whether the routes of `members`, on one side, may turn the other way
+/// after leaving it. An edge around a node can come in where the only order
+/// that keeps it off the others there needs that. Without one, a side is
+/// spread as before.
+fn may_flip(routes: &[Route], members: &[(usize, End)]) -> bool {
+    members
+        .iter()
+        .any(|(index, _)| routes.get(*index).is_some_and(|route| route.detour))
+}
+
 /// `points` with its `end` moved from `side`'s port to `attachment`: the
 /// point on the outline, and where a run square to a slanted outline ends.
-/// `None` when the route would turn back on itself.
-fn shifted(points: &[Point], end: End, side: Side, attachment: Attachment) -> Option<Vec<Point>> {
+/// `None` when the route would turn back on itself, or, unless it `flips`,
+/// the other way.
+fn shifted(
+    points: &[Point],
+    end: End,
+    side: Side,
+    attachment: Attachment,
+    flips: bool,
+) -> Option<Vec<Point>> {
     let Side {
         anchor,
         out,
@@ -553,7 +574,7 @@ fn shifted(points: &[Point], end: End, side: Side, attachment: Attachment) -> Op
     if dot(sub(next, from), out) < RADIUS {
         return None;
     }
-    if let Some(after) = points.get(2) {
+    if !flips && let Some(after) = points.get(2) {
         let before = dot(sub(*after, points[1]), across);
         let now = dot(sub(*after, next), across);
         if before.abs() > 0.5 && before * now < 0. {
