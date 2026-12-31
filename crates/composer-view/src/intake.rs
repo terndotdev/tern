@@ -61,7 +61,7 @@ pub trait Host: Sized + 'static {
     fn finish_elsewhere(
         &mut self,
         id: &str,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     );
@@ -235,7 +235,7 @@ pub fn drop_files<V: Host>(
 fn finish<V: Host>(
     view: &mut V,
     id: &str,
-    result: Result<Attachment, AttachError>,
+    result: Result<Arc<Attachment>, AttachError>,
     preview: Option<Preview>,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -303,7 +303,7 @@ fn file_sources(paths: &ExternalPaths) -> Vec<Source> {
 
 /// Reads and encodes a file named `name`, with a preview when it is an
 /// image. Slow for large images, so it runs off the UI thread.
-fn prepare(name: &str, source: Source) -> (Result<Attachment, AttachError>, Option<Preview>) {
+fn prepare(name: &str, source: Source) -> (Result<Arc<Attachment>, AttachError>, Option<Preview>) {
     let bytes = match source.read(name) {
         Ok(bytes) => bytes,
         Err(error) => return (Err(error), None),

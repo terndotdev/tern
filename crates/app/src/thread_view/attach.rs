@@ -133,7 +133,7 @@ impl intake::Host for ThreadView {
     fn finish_elsewhere(
         &mut self,
         id: &str,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) {

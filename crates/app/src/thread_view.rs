@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -237,7 +238,7 @@ pub enum ThreadViewEvent {
     /// A file that is no longer in the composer was read, or why not.
     FileRead {
         file: String,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<attach::Preview>,
     },
     /// A message to send with attachments, stored first. It declines the approvals that wait.
