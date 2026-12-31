@@ -625,22 +625,3 @@ fn auto_keeps_an_agents_earlier_implicit_send_ahead_of_it() {
         "steered"
     );
 }
-
-/// A Git that hung kept a new conversation at "Working" for good (#1793).
-#[test]
-fn a_git_that_never_ends_holds_a_conversation_up_only_so_long() {
-    let mut stuck;
-    if cfg!(windows) {
-        stuck = std::process::Command::new("ping");
-        stuck.args(["-n", "60", "127.0.0.1"]);
-    } else {
-        stuck = std::process::Command::new("sleep");
-        stuck.arg("60");
-    }
-    let started = std::time::Instant::now();
-    assert!(finds_repository(
-        stuck,
-        std::time::Duration::from_millis(100)
-    ));
-    assert!(started.elapsed() < std::time::Duration::from_secs(30));
-}

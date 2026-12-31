@@ -507,9 +507,6 @@ pub struct ScreenShape {
     /// The name of the PDF in the device type's resources that is the
     /// screen's exact outline.
     pub mask: Option<String>,
-    /// Whether it is on the device itself, and not one to connect to it, which
-    /// an iPhone lists beside its own.
-    pub built_in: bool,
 }
 
 impl ScreenShape {
@@ -539,13 +536,6 @@ pub fn shape_for(shapes: &[ScreenShape], width: f32, height: f32) -> Option<&Scr
     shapes
         .iter()
         .find(|shape| (shape.width - width).abs() <= 2. && (shape.height - height).abs() <= 2.)
-}
-
-/// The screen a device with `shapes` shows before the hub says which: its own,
-/// or `None` for one that folds, which has two.
-pub fn only_screen(shapes: &[ScreenShape]) -> Option<&ScreenShape> {
-    let mut built_in = shapes.iter().filter(|shape| shape.built_in);
-    built_in.next().filter(|_| built_in.next().is_none())
 }
 
 /// The shapes of the touch screens in a device type's `capabilities.plist`,
@@ -586,7 +576,6 @@ pub fn screen_shapes(
                     &display["framebufferMaskIdentifier"],
                     &profile["framebufferMask"],
                 ),
-                built_in: display["displayType"].as_str() == Some("integrated"),
             })
         })
         .collect()
@@ -1521,21 +1510,6 @@ mod tests {
                 .mask
                 .is_none()
         );
-    }
-
-    #[test]
-    fn a_device_shows_its_own_screen_first_unless_it_folds() {
-        // An iPhone lists the display of a window that resizes, too.
-        let shapes = |displays: &[(i32, &str)]| {
-            let display = |(width, kind): &(i32, &str)| json!({ "width": width, "height": 2000, "hasDigitizer": true, "displayType": kind });
-            let displays: Vec<_> = displays.iter().map(display).collect();
-            let capabilities = json!({ "capabilities": { "displays": displays } });
-            screen_shapes(&capabilities, &serde_json::Value::Null)
-        };
-        let phone = shapes(&[(1200, "integrated"), (7680, "scene")]);
-        assert_eq!(only_screen(&phone).map(|shape| shape.width), Some(1200.));
-        let folds = shapes(&[(1398, "integrated"), (2007, "integrated"), (7680, "scene")]);
-        assert_eq!(only_screen(&folds), None);
     }
 
     #[test]

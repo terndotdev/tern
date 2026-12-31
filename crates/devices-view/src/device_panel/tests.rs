@@ -20,13 +20,13 @@ impl Render for Tab {
     }
 }
 
-/// A window `width` by 600 with the tab of an Android device without a frame,
-/// so only its round corners are drawn over it, with nothing of Xcode's.
+/// A window `width` by 600 with the tab of an Android device, whose frame
+/// tern draws with nothing of Xcode's.
 fn tab(width: f32, cx: &mut TestAppContext) -> (Entity<Tab>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::component::init(cx);
         cx.set_global(Prefs {
-            device_frame: false,
+            device_frame: true,
             simulator_keyboard: DeviceKeyboard::Hardware,
             xcode_path: None,
             save_device_frame: |_, _| {},

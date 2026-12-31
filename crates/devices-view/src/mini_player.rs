@@ -657,13 +657,13 @@ impl Screen {
         }
     }
 
-    /// The radii of its card's corners at `width`: a device's own, and the
-    /// least there are for a window, which is square.
+    /// The radii of the screen's corners at `width`: a device's own, a
+    /// window's square.
     fn radii(&self, width: f32, cx: &App) -> [f32; 4] {
         match self {
-            Screen::Device(panel) => panel.read(cx).card_radii(width),
+            Screen::Device(panel) => panel.read(cx).screen_radii(width, cx),
             #[cfg(target_os = "macos")]
-            Screen::MacApp(_) => mini_player::corner_radii([0.; 4]),
+            Screen::MacApp(_) => [0.; 4],
         }
     }
 
@@ -756,7 +756,7 @@ fn render_player_card<H: Host>(
         return None;
     }
     let frame = mini_player::layout(&player, aspect, area);
-    let radii = screen.radii(frame.width, cx);
+    let radii = mini_player::corner_radii(screen.radii(frame.width, cx));
     let view = match &host.floating().view {
         Some(view) if view.read(cx).screen.id() == screen.id() => view.clone().into_any_element(),
         _ => {

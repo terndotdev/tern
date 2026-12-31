@@ -171,7 +171,6 @@ mod platform {
         };
         let Ok(output) = tokio::process::Command::new("pgrep")
             .args(["-g", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output()
             .await

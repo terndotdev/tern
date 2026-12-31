@@ -1,6 +1,6 @@
 //! Small helpers the terminal modules share.
 
-use std::process::{Output, Stdio};
+use std::process::Output;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,12 +35,12 @@ pub(crate) enum CommandFailure {
     Io(std::io::Error),
 }
 
-/// Runs `command` to completion with no input, killing it if it still runs after `timeout`.
+/// Runs `command` to completion, killing it if it still runs after `timeout`.
 pub(crate) async fn output_within(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<Output, CommandFailure> {
-    command.stdin(Stdio::null()).kill_on_drop(true);
+    command.kill_on_drop(true);
     match tokio::time::timeout(timeout, command.output()).await {
         Ok(result) => result.map_err(CommandFailure::Io),
         Err(_) => Err(CommandFailure::TimedOut),

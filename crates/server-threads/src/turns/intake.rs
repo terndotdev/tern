@@ -13,7 +13,6 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value};
 
 use super::ids;
-use crate::git;
 use crate::threads::control;
 use crate::threads::decide::{Effect, Event, Plan, Refusal};
 use crate::threads::thread::{self, Thread, iso};
@@ -571,23 +570,14 @@ pub(crate) fn workspace(
     Ok(root.map(|root| thread.text("worktreePath").map_or(root, str::to_owned)))
 }
 
-/// Whether `cwd` is in a Git repository, where a turn's checkpoints write refs. It counts as one
-/// when Git cannot say.
+/// Whether `cwd` is in a Git repository, where a turn's checkpoints write refs.
 pub fn in_repository(cwd: &str) -> bool {
-    finds_repository(
-        git::command(cwd, &["rev-parse", "--git-dir"]),
-        git::PATIENCE,
-    )
-}
-
-fn finds_repository(git: std::process::Command, patience: std::time::Duration) -> bool {
-    match git::answer(git, patience) {
-        Ok(answer) => answer.status.success(),
-        Err(error) => {
-            tracing::warn!(%error, "Git did not say whether the project is a repository");
-            true
-        }
-    }
+    std::process::Command::new("git")
+        .args(["-C", cwd, "rev-parse", "--git-dir"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_or(true, |status| status.success())
 }
 
 /// Checks `usageLimitContinuationOfRunId` and `usageLimitRecoveryRequestId`.

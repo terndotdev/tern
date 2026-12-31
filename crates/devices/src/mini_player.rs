@@ -14,7 +14,6 @@ use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
 use crate::DeviceKey;
-use crate::device_frame::ANDROID_ROUNDNESS;
 use crate::seat::{Identity, Seat};
 
 /// The space kept between the player and the edges of its area.
@@ -526,13 +525,6 @@ pub fn settle(frame: Frame, edge: Edge, held: f32, aspect: f32, area: Area) -> O
         return None;
     }
     Some(resize(frame, edge, Point::default(), aspect, area))
-}
-
-/// The radius of the corners of an Android screen drawn `width` by `height` on
-/// the card, as upstream's `resolveDeviceMiniPlayerCornerRadius`. Nothing says
-/// what its own are, and an emulator sends round ones filled with black.
-pub fn android_radius(width: f32, height: f32) -> f32 {
-    ANDROID_ROUNDNESS * width.min(height)
 }
 
 /// The radii of the card's corners for a screen whose own are `screen`.

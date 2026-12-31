@@ -3,7 +3,6 @@
 //! forks, rollback and recovery (`turns`). The two call each other throughout, so they share a
 //! crate.
 
-mod git;
 pub mod threads;
 pub mod turns;
 mod unwind;

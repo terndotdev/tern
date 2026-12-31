@@ -106,17 +106,16 @@ pub fn device_screen_off() -> Hsla {
     black()
 }
 
-/// The rim and the buttons of the body drawn around a device's screen when
-/// there is no picture of its own frame, in either theme: a dark gray that
-/// parts the body from a dark page and stays quiet on a light one.
-pub fn device_rim() -> Hsla {
-    rgb(0x4b4e55).into()
+/// The metal of a device's body drawn around its screen, as upstream's 3D
+/// phone has it (`phoneScene.ts`), in either theme.
+pub fn device_metal() -> Hsla {
+    rgb(0xb5bcc7).into()
 }
 
-/// The face of that body around the screen, near the black of a screen that is
-/// off, in either theme.
-pub fn device_face() -> Hsla {
-    rgb(0x111214).into()
+/// The glass of a device's face around its screen, as upstream's 3D phone
+/// has it, in either theme.
+pub fn device_glass() -> Hsla {
+    rgb(0x141820).into()
 }
 
 /// What a GitHub state badge says by its color.
