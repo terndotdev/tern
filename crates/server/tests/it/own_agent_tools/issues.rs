@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -74,10 +73,10 @@ impl FakeGitHub {
         let host = listener.local_addr()?.to_string();
         let bin = scratch.join("fake-bin");
         std::fs::create_dir(&bin)?;
-        let gh = bin.join("gh");
         let auth_log = scratch.join("fake-gh.log");
-        std::fs::write(
-            &gh,
+        tern_server_stand_ins::write(
+            &bin,
+            "gh",
             r#"#!/bin/sh
 set -eu
 test "$#" = 4
@@ -86,14 +85,15 @@ test "$1 $2 $3 $4" = "auth token --hostname $FAKE_HOST"
 printf '%s\n' issue-fixture-token
 "#,
         )?;
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700))?;
         let credentials = Credentials::new(
             [
                 (OsString::from("PATH"), bin.into_os_string()),
                 (OsString::from("HOME"), scratch.as_os_str().to_owned()),
                 (OsString::from("FAKE_HOST"), host.clone().into()),
                 (OsString::from("AUTH_LOG"), auth_log.as_os_str().to_owned()),
-            ],
+            ]
+            .into_iter()
+            .chain(system_root()),
             Some(scratch.to_owned()),
         );
         let matcher = Matcher::builder().build();
@@ -110,7 +110,7 @@ printf '%s\n' issue-fixture-token
                 let (stream, _) = listener.accept().await?;
                 let serve = async {
                     let stream = acceptor.accept(stream).await?;
-                    http1::Builder::new()
+                    let served = http1::Builder::new()
                         .keep_alive(false)
                         .serve_connection(
                             TokioIo::new(stream),
@@ -124,8 +124,13 @@ printf '%s\n' issue-fixture-token
                                 )
                             }),
                         )
-                        .await?;
-                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+                        .await;
+                    match served {
+                        // The client has its answer and closed first. Windows then resets the
+                        // connection.
+                        Err(error) if !error.is_shutdown() => Err(error.into()),
+                        _ => FixtureResult::Ok(()),
+                    }
                 };
                 tokio::time::timeout(PATIENCE, serve)
                     .await

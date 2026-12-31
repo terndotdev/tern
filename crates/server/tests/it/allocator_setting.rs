@@ -1,5 +1,7 @@
 //! tern's app starts `tern-server` with a setting for macOS's allocator (#615), which the server
 //! must not hand to the shells, agents and commands it runs.
+
+// Not on Linux, Windows: the setting is of the memory allocator of macOS.
 #![cfg(target_os = "macos")]
 
 use std::io::{BufRead as _, BufReader};

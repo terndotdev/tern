@@ -129,7 +129,8 @@ async fn serve_fake_connection(
         .with_upgrades()
         .await
     {
-        if error.is_incomplete_message() || error.is_closed() {
+        // The client is done and closed first, which Windows can say as the hub closes too.
+        if error.is_incomplete_message() || error.is_closed() || error.is_shutdown() {
             return Ok(());
         }
         return Err(format!("serve fake hub connection: {error}"));

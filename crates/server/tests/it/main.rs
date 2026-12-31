@@ -43,7 +43,6 @@ mod own_shell_reads;
 mod own_source_control;
 mod own_stop;
 mod own_thread_reads;
-#[cfg(target_os = "linux")]
 mod own_thread_resources;
 mod own_threads;
 mod own_turn_failure;

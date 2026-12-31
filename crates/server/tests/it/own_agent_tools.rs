@@ -7,7 +7,6 @@ mod coordination;
 mod delegated_progress;
 mod delegated_wait;
 mod interrupt;
-#[cfg(unix)]
 mod issues;
 mod metadata;
 mod new_thread_defaults;

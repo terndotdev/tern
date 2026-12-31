@@ -126,6 +126,7 @@ async fn a_version_check_that_hangs_ends_with_a_server_that_is_killed() -> TestR
     Ok(())
 }
 
+// Not on macOS, Linux: `it_stops_when_the_app_exits_while_its_standard_input_stays_open` covers it.
 #[cfg(windows)]
 #[tokio::test]
 async fn it_stops_when_the_app_is_ended_while_its_standard_input_stays_open() -> TestResult {
@@ -155,6 +156,7 @@ async fn it_stops_when_the_app_is_ended_while_its_standard_input_stays_open() ->
     Ok(())
 }
 
+// Not on Windows: `it_stops_when_the_app_is_ended_while_its_standard_input_stays_open` covers it.
 #[cfg(unix)]
 #[tokio::test]
 async fn it_stops_when_the_app_exits_while_its_standard_input_stays_open() -> TestResult {
@@ -194,6 +196,7 @@ while [ ! -e "$2" ]; do sleep 0.05; done"#,
     Ok(())
 }
 
+// Not on Windows: it has no signals.
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_stops_it_even_when_started_with_signals_blocked() -> TestResult {
