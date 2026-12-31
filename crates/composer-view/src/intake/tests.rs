@@ -3,7 +3,9 @@ use gpui_kit::{
     Context, Entity, Image, ImageFormat, IntoElement, Render, SharedString, TestAppContext,
     VisualTestContext, Window,
 };
+use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged, State};
+use tern_protocol::attachments::Attachment;
 
 use super::{Host, Intake, Preview, Source, attach, remove};
 
@@ -39,6 +41,15 @@ impl Host for Composer {
 
     fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
         self.draft.iter_mut().find(|staged| staged.id == id)
+    }
+
+    fn finish_elsewhere(
+        &mut self,
+        _: &str,
+        _: Result<Attachment, AttachError>,
+        _: Option<Preview>,
+        _: &mut Context<Self>,
+    ) {
     }
 }
 

@@ -166,10 +166,6 @@ impl ThreadView {
         }
         let Restore { place, draft } = sent.restore;
         let shows = self.held.place() == Some(&place);
-        if shows {
-            // The approvals it was to decline wait for an answer again.
-            self.responding.clear();
-        }
         self.held.give_back(place, draft, cx);
         self.set_rows(cx);
         cx.notify();

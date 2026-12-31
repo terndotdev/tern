@@ -104,11 +104,11 @@ impl intake::Host for ThreadView {
         if !self.can_attach() {
             return Intake::Nowhere;
         }
-        match self.active_question() {
-            Some(active)
-                if active.question.allow_custom_answer == Some(false)
-                    || !active.can_respond
-                    || self.responding.contains(&active.request) =>
+        match self.question() {
+            Some(shown)
+                if shown.active.question.allow_custom_answer == Some(false)
+                    || !shown.active.can_respond
+                    || shown.responding =>
             {
                 Intake::Question
             }
@@ -125,13 +125,23 @@ impl intake::Host for ThreadView {
         self.attach_error = reason;
     }
 
-    /// One in the draft of another thread, or in the answer to another
-    /// question.
+    /// One in the draft of another thread.
     fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
-        self.held
-            .put_away()
-            .chain(self.answering.attached_mut())
-            .find(|staged| staged.id == id)
+        self.held.put_away().find(|staged| staged.id == id)
+    }
+
+    fn finish_elsewhere(
+        &mut self,
+        id: &str,
+        result: Result<Attachment, AttachError>,
+        preview: Option<Preview>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ThreadViewEvent::FileRead {
+            file: id.to_owned(),
+            result,
+            preview,
+        });
     }
 }
 

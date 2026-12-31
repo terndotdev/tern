@@ -50,12 +50,12 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 assert!(this.panel().tabs().is_active(&tab));
 
                 begin(this, Pane::Main, cx);
-                begin(this, Pane::Beside, cx);
-                refuse(this, Some("child"), Attempt::Action, cx);
+                let beside = begin(this, Pane::Beside, cx);
+                refuse_begun(this, beside, cx);
                 assert_eq!(said(this, cx), Said::in_tab(Attempt::Action, cx), "{tab:?}");
                 // Only what waited for that thread is over.
                 assert!(
-                    !waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    !waits(this, Pane::Beside) && waits(this, Pane::Main),
                     "{tab:?}"
                 );
 
@@ -65,7 +65,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 let expected = Said::in_conversation(Attempt::Change, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
                 assert!(
-                    waits(this, Pane::Beside, cx) && !waits(this, Pane::Main, cx),
+                    waits(this, Pane::Beside) && !waits(this, Pane::Main),
                     "{tab:?}"
                 );
 
@@ -76,7 +76,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 let expected = Said::in_footer(Attempt::Action, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
                 assert!(
-                    waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    waits(this, Pane::Beside) && waits(this, Pane::Main),
                     "{tab:?}"
                 );
                 this.dismiss_error(cx);
@@ -87,7 +87,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 let expected = Said::in_conversation(Attempt::Action, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
                 assert!(
-                    waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    waits(this, Pane::Beside) && waits(this, Pane::Main),
                     "{tab:?}"
                 );
 
@@ -137,10 +137,10 @@ const LEAVES: [Leave; 9] = [
 ];
 
 /// Runs `check` on a window whose tab beside `a` waits for the server, and
-/// has just left the screen, for each way it can.
+/// has just left the screen, for each way it can, with how what it waits for is refused.
 fn leave_tabs(
     cx: &mut TestAppContext,
-    check: fn(&mut Workspace, &str, bool, &mut Context<Workspace>),
+    check: fn(&mut Workspace, Vec<Refused>, &str, bool, &mut Context<Workspace>),
 ) {
     let (workspace, cx) = open_with_children(cx);
     cx.update(|window, cx| {
@@ -149,9 +149,9 @@ fn leave_tabs(
                 for (name, still_open, leave) in LEAVES {
                     this.select(Some(id("a")), cx);
                     open(this, cx);
-                    begin(this, Pane::Beside, cx);
+                    let begun = begin(this, Pane::Beside, cx);
                     leave(this, &tab, window, cx);
-                    check(this, &format!("{tab:?} {name}"), still_open, cx);
+                    check(this, begun, &format!("{tab:?} {name}"), still_open, cx);
 
                     // As it was, for the next.
                     this.close_settings(window, cx);
@@ -176,12 +176,12 @@ fn the_footer_says_what_was_refused_in_a_tab_that_is_off_the_screen() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn off_screen_in_scratch(cx: &mut TestAppContext) {
-    leave_tabs(cx, |this, name, _, cx| {
-        refuse(this, Some("child"), Attempt::Action, cx);
+    leave_tabs(cx, |this, begun, name, _, cx| {
+        refuse_begun(this, begun, cx);
         let expected = Said::in_footer(Attempt::Action, cx);
         assert_eq!(said(this, cx), expected, "{name}");
         // Its buttons are not left waiting for the user to come back to.
-        assert!(!waits(this, Pane::Beside, cx), "{name}");
+        assert!(!waits(this, Pane::Beside), "{name}");
     });
 }
 
@@ -193,9 +193,9 @@ fn with_the_sidebar_put_away_an_open_tab_keeps_what_was_refused_there() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
-    leave_tabs(cx, |this, name, still_open, cx| {
+    leave_tabs(cx, |this, begun, name, still_open, cx| {
         this.sidebar_hidden = true;
-        refuse(this, Some("child"), Attempt::Action, cx);
+        refuse_begun(this, begun, cx);
         let expected = if still_open {
             Said::in_tab(Attempt::Action, cx)
         } else {
@@ -474,24 +474,23 @@ fn a_message_that_was_refused_leaves_the_approvals_it_declined_to_answer() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn declined_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_children(cx);
-    let (main, side) = workspace.update(cx, |this, cx| {
+    let side = workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
-        (
-            this.stage.conversations.main.clone(),
-            this.stage.conversations.beside.clone(),
-        )
+        begin(this, Pane::Main, cx);
+        wait_for_approval(this, Pane::Beside, cx);
+        this.stage.conversations.beside.clone()
     });
-    for view in [&main, &side] {
-        view.update(cx, |view, cx| {
-            view.respond(an_approval(), ApprovalDecision::Decline, cx)
-        });
-    }
+    let responding = |this: &Workspace, pane| {
+        let shown = this.talk_shown(pane);
+        shown.responding.contains(&an_approval())
+    };
     let message = send_from(&side, &workspace, "Do this instead", cx);
     workspace.update(cx, |this, cx| {
+        assert!(responding(this, Pane::Beside), "it was declined");
         refuse_message(this, message, "child", cx);
-        assert!(!side.read(cx).responding(&an_approval()));
-        assert!(main.read(cx).responding(&an_approval()));
+        assert!(!responding(this, Pane::Beside));
+        assert!(responding(this, Pane::Main));
     });
 }
 

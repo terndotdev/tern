@@ -56,6 +56,15 @@ pub trait Host: Sized + 'static {
     /// The attachment `id` of what the composer put away, such as the draft
     /// of another thread.
     fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>>;
+
+    /// Ends taking in `id`, which the composer does not hold any more, wherever that is.
+    fn finish_elsewhere(
+        &mut self,
+        id: &str,
+        result: Result<Attachment, AttachError>,
+        preview: Option<Preview>,
+        cx: &mut Context<Self>,
+    );
 }
 
 /// Something to attach, before it is read.
@@ -231,13 +240,16 @@ fn finish<V: Host>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    // Its draft, or the answer to another question, may have been put away
-    // meanwhile.
+    // Its draft may have been put away meanwhile.
     if let Some(staged) = view.put_away(id) {
         staged.complete(result, preview);
         return;
     }
     let attachments = view.attachments();
+    if !attachments.holds(id) {
+        view.finish_elsewhere(id, result, preview, cx);
+        return;
+    }
     let context_id = by_id(attachments, id).map(Staged::context_id);
     let finished = attachments.finish(id, result, preview);
     // The reason shows above the card too, as upstream reports it, for the

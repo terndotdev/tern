@@ -7,18 +7,19 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Draft};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::facts::Facts;
-use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_core::outgoing::Outgoing;
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
+use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
@@ -28,7 +29,7 @@ use tern_protocol::thread::{
 };
 
 use crate::prefs::{self, Prefs, TextSize};
-use crate::state::{self, OpenTalk, StreamId, TalkAsk, TalkChange};
+use crate::state::{self, AnswerStep, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange};
 use crate::workspace::McpSignIns;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -110,14 +111,6 @@ pub struct ThreadView {
     rewind_supported: bool,
     /// Whether the server starts threads without a project.
     offers_no_project: bool,
-    /// Approvals answered and not yet resolved. Their buttons stay disabled,
-    /// so a second click does not send a second answer.
-    responding: HashSet<RuntimeRequestId>,
-    /// The question shown of the pending requests, and the answers given so
-    /// far with the files attached to them.
-    answering: Answering<Staged<attach::Preview>>,
-    /// Moves on after a single choice is picked, as upstream does 200ms on.
-    _question_advance: Option<Task<()>>,
     /// The question banner's focus, which a click on it takes from the
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
@@ -232,10 +225,22 @@ pub struct SideChatDraft {
 pub enum ThreadViewEvent {
     /// What the user asks of the conversation, by the stream it was drawn for.
     Ask(StreamId, TalkAsk),
-    /// A message to send with attachments, stored first, after the
-    /// commands that go before it, such as declining the approvals it
-    /// redirects.
-    Send(Command, Vec<Outgoing>, Vec<Command>),
+    /// The user goes on from the question shown. The state gets its answer with the files
+    /// that are attached to it.
+    LeaveQuestion {
+        stream: StreamId,
+        question: QuestionKey,
+        step: AnswerStep,
+        files: Vec<Staged<attach::Preview>>,
+    },
+    /// A file that is no longer in the composer was read, or why not.
+    FileRead {
+        file: String,
+        result: Result<Attachment, AttachError>,
+        preview: Option<attach::Preview>,
+    },
+    /// A message to send with attachments, stored first. It declines the approvals that wait.
+    Send(Command, Vec<Outgoing>),
     /// The first message of a new subagent of the thread, sent with
     /// `command`, whose id names the subagent and the message
     /// (`tern_protocol::command::started_subagent_thread`).
@@ -257,9 +262,6 @@ pub enum ThreadViewEvent {
     ChangeProjectFolder,
     /// The new thread on screen, without its project.
     StartWithoutProject,
-    /// Answers to questions, with the files attached to each answer by
-    /// question id, stored first.
-    Answer(Command, Vec<(String, Vec<Outgoing>)>),
     /// A stored attachment whose bytes to fetch, to show a sent image.
     LoadAttachment(String),
     /// A stored file a message carries, by its id and name, to open in the
@@ -415,9 +417,6 @@ impl ThreadView {
             pages,
             outbox: Default::default(),
             launching: None,
-            responding: HashSet::new(),
-            answering: Answering::default(),
-            _question_advance: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
             _scrolling: scrolling,
@@ -604,20 +603,13 @@ impl ThreadView {
             .map(str::to_owned)
     }
 
-    /// Lets go of what waited here for a command of `thread` that the server
-    /// refused, if the view shows that thread.
+    /// Lets the notice of a restart offer its retry again, as the server refused a command of
+    /// `thread`, if the view shows that thread.
     pub fn command_refused(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
-        if self.open.as_ref() != Some(thread) {
-            return;
-        }
-        if self.conversation.end_retry() {
+        if self.open.as_ref() == Some(thread) && self.conversation.end_retry() {
             self.set_rows(cx);
+            cx.notify();
         }
-        // The failed command may be an answer, so let the user answer again,
-        // with the files attached to it back in the composer.
-        self.responding.clear();
-        self.restore_answer(cx);
-        cx.notify();
     }
 
     /// Takes in that the project in the folder `old` is in `new` now.
@@ -697,8 +689,6 @@ impl ThreadView {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.conversation.scroller().read(cx).cancel_drag();
         self.conversation.reset();
-        self.responding.clear();
-        self.answering = Answering::default();
         self.retry_sent_images(cx);
         self.set_rows(cx);
         cx.notify();
@@ -729,24 +719,7 @@ impl ThreadView {
         let _span = crate::perf::span("thread item");
         let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
         let changes_facts = Facts::follow(&item);
-        let conversation = &mut self.conversation;
-        conversation.thread.apply(item);
-        // What was given for a request that no longer waits is of no more use.
-        let pending: HashSet<RuntimeRequestId> = conversation
-            .thread
-            .pending_approvals(conversation.locale)
-            .into_iter()
-            .map(|approval| approval.request_id.clone())
-            .chain(
-                conversation
-                    .thread
-                    .pending_questions()
-                    .into_iter()
-                    .map(|pending| pending.request_id.clone()),
-            )
-            .collect();
-        self.responding.retain(|request| pending.contains(request));
-        self.answering.retain(&pending);
+        self.conversation.thread.apply(item);
         if snapshot {
             // It drops a page still on its way, so none would go on to a
             // question picked on the rail.
@@ -800,13 +773,12 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.held.history.is_open() && self.active_question().is_some() {
+        if self.held.history.is_open() && self.question().is_some() {
             self.held.end_browsing();
         }
         self.held.show_waiting(window, cx);
         menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
-        self.prepare_questions();
         let width = column_width(cx);
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.

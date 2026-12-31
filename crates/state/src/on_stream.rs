@@ -1,6 +1,8 @@
 use tern_conversation::facts::Facts;
 use tern_core::Unique;
 
+use super::answers::Answers;
+
 /// One stream of a conversation's items. It gets another each time the server sends its thread
 /// anew, so what comes of the one before changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +15,7 @@ pub(super) struct OnStream {
     facts: Facts,
     /// Whether a stop went out and the run has not ended yet.
     stopping: bool,
+    answers: Answers,
 }
 
 impl OnStream {
@@ -21,6 +24,7 @@ impl OnStream {
             id: StreamId(Unique::fresh()),
             facts: Facts::none(),
             stopping: false,
+            answers: Answers::none(),
         }
     }
 
@@ -39,11 +43,24 @@ impl OnStream {
             working,
             // Read from the facts as it is needed.
             completed: _,
+            // The answers look at both.
+            approvals: _,
+            questions: _,
         } = &facts;
         if !working {
             self.stopping = false;
         }
+        self.answers.hear(&facts);
         self.facts = facts;
+    }
+
+    pub(super) fn answers(&self) -> &Answers {
+        &self.answers
+    }
+
+    /// The answers, with the facts they go by.
+    pub(super) fn answers_mut(&mut self) -> (&mut Answers, &Facts) {
+        (&mut self.answers, &self.facts)
     }
 
     /// Notes a stop, unless one is on its way.
@@ -55,8 +72,9 @@ impl OnStream {
         self.stopping
     }
 
-    /// The server refused something of the thread, which may have been the stop.
+    /// The server refused something of the thread, which may have been the stop or an answer.
     pub(super) fn refused(&mut self) {
         self.stopping = false;
+        self.answers.refused();
     }
 }

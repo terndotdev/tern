@@ -9,6 +9,7 @@ use gpui_kit::{Bounds, Entity, Pixels, Subscription};
 use tern_protocol::ids::ThreadId;
 use tokio::sync::oneshot;
 
+use super::Pictures;
 use crate::state::Pane;
 use crate::thread_view::{SideChatDraft, ThreadView};
 
@@ -31,6 +32,8 @@ pub(in crate::workspace) struct Conversations {
     /// Who waits for a side chat that is on its way, by the side chat. The state says when
     /// that ends, and has no use for what they wait with.
     pub(in crate::workspace) askers: HashMap<ThreadId, Asker>,
+    /// What the state has of the files of their composers.
+    pub(in crate::workspace) pictures: Pictures,
     /// Where that and the pinned card beside it were last laid out, in window coordinates,
     /// to tell whether the card fits.
     pub(in crate::workspace) area: Rc<Cell<Bounds<Pixels>>>,

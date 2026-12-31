@@ -46,6 +46,7 @@ impl Window {
             | Request::Git { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::Answer { .. }
             | Request::TellBrowsers { .. }
             | Request::CloseDevice { .. }
             | Request::ReadFile { .. }

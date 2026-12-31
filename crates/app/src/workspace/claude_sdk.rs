@@ -21,17 +21,18 @@ use tern_providers_view::provider_settings::{claude_sdk_install_alert, server_te
 use tern_providers_view::text::t as providers_text;
 
 impl Workspace {
-    /// Holds `event`, a message, when it goes to a Claude instance of the
-    /// active server that has no SDK, and asks to install it unless an
-    /// install is under way. Returns whether it held it.
+    /// Holds `event`, a message with what goes `before` it, when it goes to a
+    /// Claude instance of the active server that has no SDK, and asks to
+    /// install it unless an install is under way. Returns whether it held it.
     pub(super) fn hold_for_claude_sdk(
         &mut self,
         event: &ThreadViewEvent,
+        before: &[Command],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let (instance, message, thread, send) = match event {
-            ThreadViewEvent::Send(command, images, before) => {
+            ThreadViewEvent::Send(command, images) => {
                 let Command::MessageDispatch {
                     thread_id,
                     message_id,
@@ -50,7 +51,7 @@ impl Workspace {
                     HeldSend::Message {
                         command: Box::new(command.clone()),
                         attachments: images.clone(),
-                        before: before.clone(),
+                        before: before.to_vec(),
                     },
                 )
             }

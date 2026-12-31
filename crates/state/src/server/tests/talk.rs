@@ -2,7 +2,7 @@
 //! starts over, or until the user goes on.
 
 use tern_conversation::facts::Facts;
-use tern_core::command::Attempt;
+use tern_core::command::{Attempt, Refused};
 use tern_core::panel::PanelTab;
 use tern_protocol::command::Command;
 use tern_protocol::ids::RunId;
@@ -25,11 +25,12 @@ fn facts(working: bool, completed: Option<&str>) -> Facts {
     Facts {
         working,
         completed: completed.map(|run| RunId(run.into())),
+        ..Facts::none()
     }
 }
 
 /// As [`window`], with the thread `child` beside the thread `a`.
-fn window_of_two() -> (Window, ServerId) {
+pub(super) fn window_of_two() -> (Window, ServerId) {
     let (mut window, server) = window();
     window.tab(TabChange::Open(PanelTab::Subagent(id("child"))));
     assert_eq!(window.state.talk(Pane::Beside).thread, Some(id("child")));
@@ -37,11 +38,11 @@ fn window_of_two() -> (Window, ServerId) {
 }
 
 impl Window {
-    fn stream(&self, pane: Pane) -> StreamId {
+    pub(super) fn stream(&self, pane: Pane) -> StreamId {
         self.state.talk(pane).stream
     }
 
-    fn talk_shown(&self, pane: Pane) -> ShownTalk {
+    pub(super) fn talk_shown(&self, pane: Pane) -> ShownTalk {
         let [main, beside] = self.state.shown().talks;
         match pane {
             Pane::Main => main,
@@ -49,24 +50,26 @@ impl Window {
         }
     }
 
-    fn tells(&mut self, stream: StreamId, facts: Facts) {
+    pub(super) fn tells(&mut self, stream: StreamId, facts: Facts) {
         self.take(Input::Talk(TalkChange::Told { stream, facts }));
     }
 
-    /// The threads that are stopped by what the user asks.
-    fn stop_talk(&mut self, stream: StreamId) -> Vec<String> {
+    /// The command that goes as the user stops the thread, if one does.
+    fn stop_talk(&mut self, stream: StreamId) -> Option<Command> {
         let ask = TalkAsk::Stop;
         let out = self.take(Input::Talk(TalkChange::Asked { stream, ask }));
-        let stops = out.requests.into_iter().map(|request| {
+        assert!(out.requests.len() <= 1);
+        out.requests.into_iter().next().map(|request| {
             let Request::Dispatch { command, .. } = request else {
                 panic!("only a command goes");
             };
-            let Command::ThreadStop { thread_id, .. } = *command else {
-                panic!("only a stop goes, not {command:?}");
-            };
-            thread_id.0
-        });
-        stops.collect()
+            *command
+        })
+    }
+
+    pub(super) fn refuse_talk(&mut self, command: &Command) -> Out {
+        let thread = Refused::of(command).thread.unwrap();
+        self.take(Input::Talk(TalkChange::Refused(thread)))
     }
 
     fn fail(&mut self, pane: Pane, failure: TalkFailure) {
@@ -88,8 +91,9 @@ fn a_stop_goes_once_to_its_own_thread_and_ends_with_the_run_or_the_refusal() {
     ] {
         let stream = window.stream(pane);
         window.tells(stream, facts(true, None));
-        assert_eq!(window.stop_talk(stream), [thread]);
-        assert_eq!(window.stop_talk(stream), [""; 0], "one is on its way");
+        let stop = window.stop_talk(stream).unwrap();
+        assert!(matches!(&stop, Command::ThreadStop { thread_id, .. } if *thread_id == id(thread)));
+        assert_eq!(window.stop_talk(stream), None, "one is on its way");
         assert!(window.talk_shown(pane).stopping && !window.talk_shown(other).stopping);
         // Still at it.
         window.tells(stream, facts(true, None));
@@ -99,13 +103,8 @@ fn a_stop_goes_once_to_its_own_thread_and_ends_with_the_run_or_the_refusal() {
         window.tells(stream, facts(true, None));
         assert!(!window.talk_shown(pane).stopping);
 
-        window.stop_talk(stream);
-        window.take(Input::Talk(TalkChange::Refused(id("b"))));
-        assert!(
-            window.talk_shown(pane).stopping,
-            "that was another thread's"
-        );
-        window.take(Input::Talk(TalkChange::Refused(id(thread))));
+        let stop = window.stop_talk(stream).unwrap();
+        window.refuse_talk(&stop);
         assert!(!window.talk_shown(pane).stopping);
     }
 }
@@ -142,7 +141,7 @@ fn a_stream_starts_over_only_as_the_connection_or_the_thread_does() {
     assert_eq!(main.failure, Some(failed()), "it is the thread's");
 
     // What was drawn or read before does nothing.
-    assert_eq!(window.stop_talk(first[0]), [""; 0]);
+    assert_eq!(window.stop_talk(first[0]), None);
     window.tells(first[0], facts(false, Some("run")));
     assert_eq!(streams(&window), second);
 
