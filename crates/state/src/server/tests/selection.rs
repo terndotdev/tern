@@ -1,7 +1,7 @@
 //! Where the window is on the server on screen, and what goes with that.
 
 use tern_protocol::command::Command;
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::ThreadId;
 
 use super::*;
 
@@ -62,8 +62,10 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::FollowConversation { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. } => panic!("a visit is a command"),
         }
     }
@@ -80,7 +82,7 @@ fn only_what_is_not_on_screen_yet_moves_the_window() {
 
     // A new thread is left for the thread, and for nothing.
     for to in [Some(id("a")), None] {
-        window.take(Input::Draft(ProjectId("project".into())));
+        window.take(new_thread("project"));
         assert_eq!(window.state.draft().unwrap().0, "project");
         assert_eq!(window.state.selected(), None);
         assert!(window.moves(Input::Select(to.clone())));
@@ -111,10 +113,7 @@ fn a_thread_that_the_server_does_not_list_can_be_on_screen() {
 
 #[test]
 fn nothing_of_a_server_is_on_screen_once_it_is_left() {
-    for input in [
-        Input::Select(Some(id("a"))),
-        Input::Draft(ProjectId("project".into())),
-    ] {
+    for input in [Input::Select(Some(id("a"))), new_thread("project")] {
         let (mut window, _) = window();
         window.take(input);
         window.take(Input::ServerLeft);

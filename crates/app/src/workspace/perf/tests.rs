@@ -98,7 +98,7 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
 
     let at = |workspace: &Entity<Workspace>, cx: &VisualTestContext| -> Vec<Pixels> {
         workspace.read_with(cx, |this, cx| {
-            let rows = this.thread_view.read(cx).rows_in_view(cx);
+            let rows = this.stage.conversations.main.read(cx).rows_in_view(cx);
             rows.into_iter().map(|(_, end)| end).collect()
         })
     };
@@ -122,7 +122,7 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     for _ in 0..80 {
         frame(cx);
     }
-    let view = workspace.read_with(cx, |this, _| this.thread_view.clone());
+    let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
     assert!(view.read_with(cx, |view, cx| view.is_at_top(cx)));
     assert!(cx.update(|_, cx| UnderWay::take(cx).is_none()));
 }

@@ -95,7 +95,8 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             };
             assert_eq!(driver(this, cx).as_deref(), Some("codex"));
             let choice = |this: &Workspace, slug: &str| {
-                this.models
+                this.state
+                    .models()
                     .iter()
                     .find(|choice| choice.slug == slug)
                     .cloned()

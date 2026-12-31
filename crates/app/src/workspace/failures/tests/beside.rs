@@ -44,7 +44,10 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_children(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let (main, side) = (this.thread_view.clone(), this.side_view.clone());
+            let (main, side) = (
+                this.stage.conversations.main.clone(),
+                this.side_view.clone(),
+            );
             for (tab, open) in tabs() {
                 this.select(Some(id("a")), cx);
                 open(this, cx);
@@ -366,7 +369,7 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
                 }
                 refuse_message(this, MessageId("resume".into()), "b", cx);
 
-                begin(&this.thread_view.clone(), cx);
+                begin(&this.stage.conversations.main.clone(), cx);
                 this.dismiss_error(cx);
                 refuse_from(this, &server(SERVER), fork, cx);
                 assert!(!this.side_chats.is_starting());
@@ -377,13 +380,13 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
                 };
                 assert_eq!(said(this, cx), expected);
                 this.select(Some(id("a")), cx);
-                assert_eq!(this.thread_view.read(cx).typed(cx), QUESTION);
+                assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
                 this.dismiss_error(cx);
                 this.select(None, cx);
             });
         });
         // Taken out of the composer for the next.
-        let view = workspace.read_with(cx, |this, _| this.thread_view.clone());
+        let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
         workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
         fill(&view, "", cx);
     }
@@ -416,10 +419,10 @@ fn timeout_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(footer.is_some(), next == "b");
                 this.dismiss_error(cx);
                 this.select(Some(id("a")), cx);
-                assert_eq!(this.thread_view.read(cx).typed(cx), QUESTION);
+                assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
             });
         });
-        let view = workspace.read_with(cx, |this, _| this.thread_view.clone());
+        let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
         fill(&view, "", cx);
     }
 }
@@ -465,7 +468,10 @@ fn declined_in_scratch(cx: &mut TestAppContext) {
     let (main, side) = workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
-        (this.thread_view.clone(), this.side_view.clone())
+        (
+            this.stage.conversations.main.clone(),
+            this.side_view.clone(),
+        )
     });
     for view in [&main, &side] {
         view.update(cx, |view, cx| {
@@ -500,7 +506,10 @@ fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
         this.receive(&server(SERVER), Event::Config(without_sdk), cx);
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
-        (this.thread_view.clone(), this.side_view.clone())
+        (
+            this.stage.conversations.main.clone(),
+            this.side_view.clone(),
+        )
     });
     write(&main, "From the thread", cx);
     write(&side, "From the tab", cx);

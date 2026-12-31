@@ -14,7 +14,13 @@ fn id(id: &str) -> ThreadId {
 /// quit left the drawer open if `drawer_was_open`.
 fn window(drawer_was_open: bool) -> (Window, ServerId) {
     let mut window = Window::new();
-    window.state = State::new(Locale::English, true, drawer_was_open, window.now);
+    window.state = State::new(
+        Locale::English,
+        true,
+        drawer_was_open,
+        Default::default(),
+        window.now,
+    );
     let server = window.follow(HOME, "token");
     window.take(Input::ServerShown(key(HOME)));
     window.shell(server, two_threads(None));
@@ -110,7 +116,9 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::FollowConversation { .. }
         | Request::Stash(_)
+        | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only terminals close"),
     });
     closes.collect()

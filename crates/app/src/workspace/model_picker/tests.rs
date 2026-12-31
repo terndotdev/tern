@@ -18,7 +18,7 @@ fn projection(instance: &str) -> ThreadProjection {
 }
 
 fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
-    this.thread_view.update(cx, |view, cx| {
+    this.stage.conversations.main.update(cx, |view, cx| {
         let id = ThreadId("a".into());
         view.apply(
             &id,
@@ -47,6 +47,15 @@ fn settings_came_again(this: &mut Workspace, cx: &mut Context<Workspace>) {
     let settings = Box::new(server.config().unwrap().settings.clone());
     let server = server.id();
     this.take(Input::Settings { server, settings }, cx);
+}
+
+/// Has the active server call the provider of the second model `name`.
+fn provider_called(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
+    let mut providers = this.providers().to_vec();
+    providers[1].display_name = Some(name.into());
+    let from = this.servers().active_key().unwrap().clone();
+    this.receive(&from, Event::Providers(providers), cx);
+    assert_eq!(this.state.models()[1].provider, name);
 }
 
 fn setup(this: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -86,7 +95,7 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.answer_by(backend);
             setup(this, cx);
-            let models = &this.models;
+            let models = this.state.models();
             (models[0].clone(), models[1].clone(), models[2].clone())
         })
     });
@@ -203,7 +212,7 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
                 "server" => this.activate(&other, cx),
                 "connection" => this.set_link(&key, Link::Connecting, cx),
                 "backend" => this.answer_by(replacement.clone()),
-                "target" => this.models[1].provider = "Replacement".into(),
+                "target" => provider_called(this, "Replacement", cx),
                 "conversation" => load(this, projection("other"), cx),
                 "selection" => selected(this, "other", cx),
                 "settings" => settings_came_again(this, cx),
@@ -246,7 +255,7 @@ fn codex_shadow_switch_in_scratch(cx: &mut TestAppContext) {
             })).unwrap()),cx);
             this.select(Some(ThreadId("a".into())),cx);
             load(this,projection("codex"),cx);
-            let choice=|id:&str|this.models.iter().find(|m|m.instance_id==id).unwrap().clone();
+            let choice=|id:&str|this.state.models().iter().find(|m|m.instance_id==id).unwrap().clone();
             let managed=choice("managed");
             let pair=(choice("codex"),choice(shadow));
             this.pick_model_choice(&managed,cx);

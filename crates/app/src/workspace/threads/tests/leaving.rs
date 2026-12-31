@@ -129,7 +129,7 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     /// whether the footer does.
     fn says(&mut self) -> (bool, bool) {
         self.update(|this, _, cx| {
-            let conversation = [&this.thread_view, &this.side_view]
+            let conversation = [&this.stage.conversations.main, &this.side_view]
                 .iter()
                 .any(|view| view.read(cx).failure().is_some());
             (conversation, this.state.failure().is_some())
@@ -188,7 +188,7 @@ fn a_thread_that_was_not_settled_stays_and_says_why() {
 fn refused_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     desk.update(|this, window, cx| {
-        this.thread_view.update(cx, |view, cx| {
+        this.stage.conversations.main.update(cx, |view, cx| {
             view.fill_draft("Half a thought".into(), window, cx)
         });
     });
@@ -197,7 +197,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.open().as_deref(), Some("a"));
     assert_eq!(desk.says(), (false, true));
     assert_eq!(desk.notice(), None);
-    let typed = desk.update(|this, _, cx| this.thread_view.read(cx).typed(cx));
+    let typed = desk.update(|this, _, cx| this.stage.conversations.main.read(cx).typed(cx));
     assert_eq!(typed, "Half a thought");
 
     // It can be settled again.
@@ -540,7 +540,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         desk.update(|this, _, cx| {
             assert!(this.panel.tabs.is_active(&tab));
             assert!(this.side_view.read(cx).failure().is_some());
-            assert!(this.thread_view.read(cx).failure().is_none());
+            assert!(this.stage.conversations.main.read(cx).failure().is_none());
             assert!(this.state.failure().is_none());
         });
 

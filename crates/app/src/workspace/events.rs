@@ -52,6 +52,7 @@ impl Workspace {
             refused,
             changed,
             moved,
+            opening,
         } = match input {
             Some(input) => {
                 cx.notify();
@@ -91,6 +92,11 @@ impl Workspace {
                 folder,
                 message,
             } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
+            Left::Attachment { id, bytes } => {
+                if on_screen {
+                    self.attachment_came(id, bytes, opening, cx);
+                }
+            }
             Left::Terminals => {
                 if on_screen {
                     self.terminals_listed(cx);
@@ -180,7 +186,7 @@ impl Workspace {
                 let connected = status == ConnectionStatus::Connected;
                 // The next connection sends the open thread again from a snapshot.
                 if active && status == ConnectionStatus::Connecting {
-                    self.thread_view.update(cx, ThreadView::reset);
+                    self.stage.conversations.main.update(cx, ThreadView::reset);
                     self.side_view.update(cx, ThreadView::reset);
                 }
                 if !connected {
@@ -279,7 +285,9 @@ impl Workspace {
                             view.receive_files(query.clone(), result.clone(), cx)
                         });
                     }
-                    self.thread_view
+                    self.stage
+                        .conversations
+                        .main
                         .update(cx, |view, cx| view.receive_files(query, result, cx));
                 }
                 return;
@@ -326,7 +334,9 @@ impl Workspace {
             }
             Event::ResetCreditUsed(result) => self.reset_credit_used(result, cx),
             Event::PromptSuggestion(thread, suggestion) => {
-                self.thread_view
+                self.stage
+                    .conversations
+                    .main
                     .update(cx, |view, cx| view.set_suggestion(&thread, suggestion, cx));
             }
             Event::ContentsFound { ticket, result } => {
@@ -389,21 +399,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
                 return;
             }
-            Event::AttachmentBytes(id, result) => {
-                if let Some((name, owner)) = self.opening_attachments.remove(&id) {
-                    self.attachment_opened(name, result, owner, cx);
-                } else {
-                    // Either conversation may show the image.
-                    if self.side_view.read(cx).open_thread().is_some() {
-                        self.side_view.update(cx, |view, cx| {
-                            view.attachment_bytes(id.clone(), result.clone(), cx)
-                        });
-                    }
-                    self.thread_view
-                        .update(cx, |view, cx| view.attachment_bytes(id, result, cx));
-                    return;
-                }
-            }
             Event::TurnItem(thread, item) => {
                 let view = self.view_of(&thread, cx);
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
@@ -415,6 +410,7 @@ impl Workspace {
             | Event::Providers(_)
             | Event::ProvidersRefreshed(_)
             | Event::Launched(_)
+            | Event::AttachmentBytes(..)
             | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
@@ -489,7 +485,6 @@ impl Workspace {
                 self.read_archive(cx);
             }
             self.prune_picked();
-            self.sync_shell_thread(cx);
             // Nothing above selects, so the state decided by where the window is.
             debug_assert!(decided_at == Some(self.whereabouts()));
             for effect in opens {

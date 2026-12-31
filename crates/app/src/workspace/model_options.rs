@@ -21,7 +21,7 @@ impl Workspace {
         let (Some(saved), Some(run)) = (saved(server), self.runs.of(server)) else {
             return;
         };
-        send(run, self.model_options.missing_from(&saved));
+        send(run, self.state.model_options().missing_from(&saved));
     }
 
     /// Sends every server the options `selection` sets for its model, since
@@ -62,6 +62,7 @@ mod tests {
     use tern_providers::models::OptionValue;
 
     use super::*;
+    use crate::state::Input;
     use crate::workspace::{Target, test_support};
 
     const OTHER: &str = "ws://other.invalid";
@@ -130,8 +131,10 @@ mod tests {
         let mut old = add(OLD);
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                this.model_options.remember(&selection("fake-model", "low"));
-                this.model_options.remember(&selection("same", "low"));
+                let mut options = RememberedOptions::default();
+                options.remember(&selection("fake-model", "low"));
+                options.remember(&selection("same", "low"));
+                this.take(Input::ModelOptions(options), cx);
                 let kept = json!({ "modelOptionsByModel": { "codex": {
                     "same": [{ "id": "effort", "value": "low" }],
                     "theirs": [{ "id": "effort", "value": "high" }],

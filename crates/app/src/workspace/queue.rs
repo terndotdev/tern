@@ -11,7 +11,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    self, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Request, Shown,
+    self, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, OpeningFile, Out,
+    Request, Shown,
 };
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(super) struct After {
     pub(super) refused: Option<Origin>,
     pub(super) changed: bool,
     pub(super) moved: Vec<ProjectMoved>,
+    pub(super) opening: Option<OpeningFile>,
 }
 
 impl After {
@@ -32,6 +34,7 @@ impl After {
             refused: None,
             changed: false,
             moved: Vec::new(),
+            opening: None,
         }
     }
 }
@@ -46,6 +49,7 @@ impl Workspace {
             // For what is left of the old code of an event.
             changed: _,
             moved: _,
+            opening: _,
         } = self.apply(input, cx);
         // Only a server refuses, and what it says comes in by `take_in`.
         debug_assert!(refused.is_none());
@@ -62,8 +66,10 @@ impl Workspace {
             refused,
             changed,
             moved,
+            opening,
         } = self.apply(input, cx);
-        debug_assert!(effects.is_empty() && refused.is_none() && !changed && moved.is_empty());
+        debug_assert!(effects.is_empty() && refused.is_none() && opening.is_none());
+        debug_assert!(!changed && moved.is_empty());
     }
 
     /// Changes the state by `input`, keeps the connections and the views there have
@@ -77,6 +83,7 @@ impl Workspace {
             refused,
             changed,
             moved,
+            opening,
         } = self.state.apply(input, cx.background_executor().now());
         let Open {
             connected,
@@ -95,6 +102,7 @@ impl Workspace {
             refused,
             changed,
             moved,
+            opening,
         }
     }
 
@@ -192,6 +200,11 @@ impl Workspace {
                     backend.watch_provider_setup(instances);
                 }
             }
+            Request::FollowConversation { server, thread } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.open_thread(thread);
+                }
+            }
             Request::CloseTerminal {
                 server,
                 thread,
@@ -199,6 +212,11 @@ impl Workspace {
             } => {
                 if let Some(backend) = self.runs.backend(server) {
                     tern_terminal::server::close(backend, thread, terminal);
+                }
+            }
+            Request::LoadAttachment { server, attachment } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.load_attachment(attachment);
                 }
             }
             Request::Git { server, request } => match request {
@@ -339,12 +357,19 @@ impl Workspace {
             let Shown {
                 half_minutes,
                 toolbar,
+                conversation,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
             }
             if *toolbar != self.shown.toolbar {
                 self.show_toolbar(toolbar.clone(), cx);
+            }
+            if *conversation != self.shown.conversation {
+                self.stage
+                    .conversations
+                    .main
+                    .update(cx, |view, cx| view.show(conversation, cx));
             }
             self.shown = shown;
         }

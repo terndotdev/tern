@@ -75,7 +75,7 @@ impl Host for Workspace {
     }
 
     fn composer(&self, cx: &App) -> Rc<Cell<Bounds<Pixels>>> {
-        self.thread_view.read(cx).composer_cell()
+        self.stage.conversations.main.read(cx).composer_cell()
     }
 
     fn place_again(place: WindowPlace, cx: &App) -> WindowPlace {

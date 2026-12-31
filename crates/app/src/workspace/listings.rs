@@ -197,7 +197,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
         cx.notify();
     }

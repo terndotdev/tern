@@ -20,8 +20,10 @@ impl Window {
             | Request::MakeNoProject { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::FollowConversation { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
                 panic!("a card's refresh asks for its own check alone")
             }
@@ -50,9 +52,11 @@ impl Window {
             Request::FollowSetup { server, instances } => (server, instances),
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::FollowConversation { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_) => {
                 panic!("nobody asked for a check")

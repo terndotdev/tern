@@ -79,7 +79,9 @@ impl Window {
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
-                | Request::CloseTerminal { .. } => {}
+                | Request::FollowConversation { .. }
+                | Request::CloseTerminal { .. }
+                | Request::LoadAttachment { .. } => {}
             }
         }
         for status in statuses {

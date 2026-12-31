@@ -2,22 +2,23 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_core::{Answer, Asked, Shell, Ticket, Unique};
+use tern_core::{Answer, Asked, Kept, Memo, Shell, Ticket, Unique};
 use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
 use tern_notifications::{Ask, Notifier};
-use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::models::Models;
 use tern_providers::setup::{self, Progress, SetupState};
 use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
 use tern_terminal::Sessions;
 
-use super::Out;
 use super::connected::Connected;
 use super::terminals::{TerminalId, TerminalKey, Terminals};
+use super::{Out, Request};
 
 #[cfg(test)]
 mod tests;
@@ -74,7 +75,9 @@ pub struct Server {
     /// Its projects and threads, which stay while the connection is down.
     shell: Shell,
     /// What it can run, once it said.
-    config: Option<ServerConfig>,
+    config: Kept<Option<ServerConfig>>,
+    /// What its providers offer, worked out from the config while it is on screen.
+    models: Memo<Kept<Option<ServerConfig>>, Models>,
     /// Another one each time its settings come, also the same ones again: a
     /// question about them that was open before counts no more.
     settings_revision: Unique,
@@ -106,6 +109,8 @@ pub struct Server {
 struct Followed {
     /// The provider instances the server sets up itself.
     setup: Vec<String>,
+    /// The thread of the main conversation, whose items it streams.
+    conversation: Option<ThreadId>,
 }
 
 impl Server {
@@ -115,7 +120,13 @@ impl Server {
             token,
             link: Link::Connecting,
             shell: Shell::default(),
-            config: None,
+            config: Kept::new(None),
+            models: Memo::new(|config| {
+                config
+                    .get()
+                    .as_ref()
+                    .map_or_else(Models::default, Models::of)
+            }),
             settings_revision: Unique::fresh(),
             notifier: Notifier::default(),
             workflow_notifier: WorkflowNotifier::default(),
@@ -123,7 +134,10 @@ impl Server {
             provider_setup: HashMap::new(),
             checked: HashMap::new(),
             terminals: Terminals::new(),
-            followed: Followed { setup: Vec::new() },
+            followed: Followed {
+                setup: Vec::new(),
+                conversation: None,
+            },
             connected: None,
         }
     }
@@ -149,7 +163,16 @@ impl Server {
     }
 
     pub fn config(&self) -> Option<&ServerConfig> {
-        self.config.as_ref()
+        self.config.get().as_ref()
+    }
+
+    pub(super) fn work_out_models(&mut self) {
+        self.models.of(&self.config);
+    }
+
+    /// What its providers offer, while it is the server on screen.
+    pub(super) fn models(&self) -> Option<&Models> {
+        self.models.known(&self.config)
     }
 
     pub fn settings_revision(&self) -> Unique {
@@ -164,6 +187,12 @@ impl Server {
 
     pub fn offers_no_project(&self) -> bool {
         self.no_project_folder().is_some()
+    }
+
+    /// Whether it forks side chats, once it said what it can.
+    pub fn forks_side_chats(&self) -> Option<bool> {
+        let environment = self.config()?.environment.as_ref();
+        Some(environment.is_some_and(|environment| environment.capabilities.side_chats))
     }
 
     pub fn is_no_project(&self, project: &ProjectShell) -> bool {
@@ -277,7 +306,7 @@ impl Server {
     }
 
     pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {
-        self.config = Some(config);
+        *self.config.change() = Some(config);
         self.settings_revision = Unique::fresh();
         // The folder that tells the project may be new.
         self.name_no_project(locale);
@@ -285,7 +314,7 @@ impl Server {
 
     /// It names its providers in its config first.
     pub(super) fn take_providers(&mut self, providers: Vec<ServerProvider>) {
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             config.providers = providers;
         }
     }
@@ -353,23 +382,38 @@ impl Server {
         &mut self.terminals
     }
 
-    /// The provider instances whose setup to follow from now on, in place of those
-    /// before, if they are others.
-    pub(super) fn follow_setup(&mut self) -> Option<Vec<String>> {
-        let setup = self.config().map_or_else(Vec::new, |config| {
+    /// Has it send from now on what the window calls for while it is on screen, where
+    /// that differs from what it was asked last: the setup of its provider instances, and
+    /// the items of `thread`, that of the main conversation.
+    ///
+    /// A connection that comes back calls for neither. The backend has them sent anew
+    /// before it says that it is connected, and asking for the thread once more would cut
+    /// its stream off and start another.
+    pub(super) fn follow(&mut self, thread: Option<&ThreadId>, out: &mut Out) {
+        let server = self.id;
+        let instances = self.config().map_or_else(Vec::new, |config| {
             setup::set_up_by_server(&config.providers, &config.settings.provider_instances)
         });
-        let Followed { setup: before } = &mut self.followed;
-        if *before == setup {
-            return None;
+        let Followed {
+            setup,
+            conversation,
+        } = &mut self.followed;
+        if *setup != instances {
+            setup.clone_from(&instances);
+            out.requests
+                .push(Request::FollowSetup { server, instances });
         }
-        before.clone_from(&setup);
-        Some(setup)
+        if conversation.as_ref() != thread {
+            *conversation = thread.cloned();
+            let thread = conversation.clone();
+            out.requests
+                .push(Request::FollowConversation { server, thread });
+        }
     }
 
     pub(super) fn take_settings(&mut self, settings: ServerSettings) {
         self.settings_revision = Unique::fresh();
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             config.settings = settings;
         }
     }
@@ -377,7 +421,7 @@ impl Server {
     /// Shows the usage windows whose reset time has come by `now` as reset, since
     /// the numbers they carry are no longer true.
     pub(super) fn pass_resets(&mut self, now: Timestamp) {
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             usage_limits::clear_passed_resets(&mut config.providers, now);
         }
     }
@@ -389,7 +433,7 @@ impl Server {
             model,
             favorite,
         } = change;
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             let starred = config.settings.favorites.as_deref().unwrap_or_default();
             let starred = model_picker::set_favorite(starred, provider, model, *favorite);
             config.settings.favorites = Some(starred);
@@ -398,7 +442,7 @@ impl Server {
 
     /// Calls its No project what `locale` does.
     pub(super) fn name_no_project(&mut self, locale: Locale) {
-        let config = self.config.as_ref();
+        let config = self.config.get().as_ref();
         let folder = config.and_then(|config| config.scratch_workspace_root.as_deref());
         no_project::name_in(&mut self.shell.projects, folder, locale);
     }

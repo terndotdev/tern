@@ -179,7 +179,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     // The sidebar's search and the composer, with text typed and with a
     // syllable an input method still composes.
     let search = workspace.read_with(cx, |this, _| this.search.clone());
-    let composer = workspace.read_with(cx, |this, _| this.thread_view.clone());
+    let composer = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
     for composing in [false, true] {
         cx.update(|window, cx| search.focus_handle(cx).focus(window, cx));
         draw(cx);

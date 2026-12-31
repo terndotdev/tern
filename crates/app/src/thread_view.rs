@@ -28,6 +28,7 @@ use tern_protocol::thread::{
 };
 
 use crate::prefs::{self, Prefs, TextSize};
+use crate::state;
 use crate::workspace::McpSignIns;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -460,10 +461,21 @@ impl ThreadView {
         self.side_pane = true;
     }
 
-    /// Says whether the server forks side chats, `None` until its config
-    /// arrives.
-    pub fn set_side_chat_support(&mut self, supported: Option<bool>) {
-        self.side_chat_support = supported;
+    /// Goes on with what the window knows now of the thread and its server.
+    pub fn show(&mut self, shown: &state::Conversation, cx: &mut Context<Self>) {
+        let state::Conversation {
+            row,
+            can_rewind,
+            forks_side_chats,
+            offers_no_project,
+        } = shown;
+        self.set_shell_thread(row.clone(), cx);
+        self.set_rewind_supported(*can_rewind, cx);
+        self.side_chat_support = *forks_side_chats;
+        if self.offers_no_project != *offers_no_project {
+            self.offers_no_project = *offers_no_project;
+            cx.notify();
+        }
     }
 
     /// The thread on screen, if any.
@@ -518,15 +530,6 @@ impl ThreadView {
             self.take_in(carried, cx);
         }
         cx.notify();
-    }
-
-    /// Offers to start the new thread on screen without its project, on a
-    /// server that can.
-    pub fn set_offers_no_project(&mut self, offers: bool, cx: &mut Context<Self>) {
-        if self.offers_no_project != offers {
-            self.offers_no_project = offers;
-            cx.notify();
-        }
     }
 
     /// Shows an empty conversation whose first message starts a subagent
@@ -669,6 +672,12 @@ impl ThreadView {
     #[cfg(test)]
     pub(crate) fn failure(&self) -> Option<&(Attempt, SharedString)> {
         self.command_error.as_ref()
+    }
+
+    /// Whether the server ended the open thread's stream.
+    #[cfg(test)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.conversation.closed.is_some()
     }
 
     /// What the composer holds, once it draws it.

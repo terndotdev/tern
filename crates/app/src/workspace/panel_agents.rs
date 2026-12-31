@@ -421,7 +421,9 @@ impl Workspace {
         if let Some(opened) = self.show_agents_side_chat(&row.id, cx) {
             return Ok(Doing::Done(opened));
         }
-        if let Some(blocked) = side_chat::blocked(Some(row), self.side_chat_support()) {
+        let server = self.servers().active();
+        let forks = server.and_then(state::Server::forks_side_chats);
+        if let Some(blocked) = side_chat::blocked(Some(row), forks) {
             return Err(match blocked {
                 Blocked::SideChat => "This thread is a side chat itself, so it has none.",
                 Blocked::Subagent => "A subagent's thread has no side chat.",

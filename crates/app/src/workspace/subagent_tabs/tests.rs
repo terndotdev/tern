@@ -114,7 +114,8 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
             // The main view's still change the thread.
             assert_eq!(this.settings_target(), Some(Target::Thread(id("a"))));
             let other = this
-                .models
+                .state
+                .models()
                 .iter()
                 .find(|choice| choice.slug == "other-model")
                 .cloned();
@@ -165,7 +166,7 @@ fn language_in_scratch(cx: &mut TestAppContext) {
             let expected = tern_composer_view::text::text(locale).composer_placeholder;
             workspace.read_with(cx, |this, cx| {
                 assert_eq!(this.beside_shown(cx).as_ref(), Some(&tab));
-                for view in [&this.thread_view, &this.side_view] {
+                for view in [&this.stage.conversations.main, &this.side_view] {
                     let shown = view.read(cx).shown_placeholder(cx);
                     assert_eq!(shown, expected, "{tab:?} in {locale:?}");
                 }

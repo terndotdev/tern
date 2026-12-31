@@ -130,22 +130,24 @@ impl Workspace {
             return;
         };
         let carried = if carries {
-            self.thread_view.update(cx, |view, cx| view.take_draft(cx))
+            self.stage
+                .conversations
+                .main
+                .update(cx, |view, cx| view.take_draft(cx))
         } else {
             None
         };
+        let chosen = self.state.chosen().filter(|_| carries).cloned();
+        let chosen = chosen.unwrap_or_default();
         self.select(None, cx);
         self.leave_page();
-        self.take(Input::Draft(project), cx);
+        self.take(Input::Draft { project, chosen }, cx);
         self.show_own_panel(cx);
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
-        if !carries {
-            self.draft_overrides = new_thread::Overrides::default();
-        }
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
-        self.thread_view.update(cx, |view, cx| {
+        self.stage.conversations.main.update(cx, |view, cx| {
             let project = (!without_project).then(|| title.into());
             view.start_draft(project, carried, cx)
         });
@@ -169,7 +171,7 @@ impl Workspace {
                     send_launch(backend, launch, images)
                 }
             }
-            Err(reason) => self.thread_view.update(cx, |view, cx| {
+            Err(reason) => self.stage.conversations.main.update(cx, |view, cx| {
                 view.send_failed(&message, reason, cx);
             }),
         }
@@ -192,7 +194,7 @@ impl Workspace {
         let Some(workspace) = branches::strategy(new.choice(), new.refs()) else {
             return Err(tern_git_view::text::t(cx).no_base_branch.into());
         };
-        let settings = self.draft_settings(&project, &self.draft_overrides);
+        let settings = self.current_settings(&Target::Draft(project.clone()));
         if let Some((model, runtime, _)) = &settings
             && !new_thread::permits_launch(model, runtime, self.providers())
         {
@@ -265,7 +267,7 @@ impl Workspace {
             (None, None) => return,
         };
         let enabled = match picker {
-            Picker::Model => !self.models.is_empty(),
+            Picker::Model => !self.state.models().is_empty(),
             Picker::Mode => self.current_settings(&target).is_some(),
             Picker::Workspace => self.draft_offers_git(cx),
         };

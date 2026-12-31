@@ -16,6 +16,7 @@
 mod actions;
 mod clock;
 mod connected;
+mod conversation;
 mod failure;
 mod for_window;
 mod git;
@@ -24,13 +25,16 @@ mod on_screen;
 mod openings;
 mod place;
 mod server;
+mod settings;
 mod terminals;
 
 use std::time::Instant;
 
 pub use clock::Counts;
+pub use conversation::Conversation;
 pub use failure::Failure;
 use for_window::ForWindow;
+pub use for_window::OpeningFile;
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
@@ -42,6 +46,8 @@ pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
+use tern_composer::command::Setting;
+use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_core::{Answer, Ticket, is_settled};
@@ -53,6 +59,8 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::model_options::RememberedOptions;
+use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_thread};
@@ -68,6 +76,9 @@ pub enum Ask {
     ToggleSettle,
     TogglePin,
     RegenerateTitle,
+    /// To start on this model or in this mode, of a new thread. What a thread goes on
+    /// with names it ([`Input::Set`]).
+    StartOn(Setting),
     Terminals(TerminalAsk),
     Git(GitAsk),
 }
@@ -93,8 +104,21 @@ pub enum Input {
         thread: ThreadId,
         title: String,
     },
-    /// It goes to a new thread in this project of the server on screen.
-    Draft(ProjectId),
+    /// It goes to a new thread in this project of the server on screen, which starts on
+    /// what was `chosen` for the one whose place it takes, if that carries on.
+    Draft {
+        project: ProjectId,
+        chosen: Overrides,
+    },
+    /// The user picks this for a thread, which need not be the one on screen: it can be
+    /// that of the conversation beside it, or one that a dialog asked about.
+    Set {
+        thread: ThreadId,
+        setting: Setting,
+    },
+    /// The options that the user last chose for each model, as the preferences have them
+    /// now.
+    ModelOptions(RememberedOptions),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -230,6 +254,14 @@ pub enum Input {
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
     ConnectForm(Step),
+    /// The user opens a file that a message on the server on screen carries.
+    OpenAttachment {
+        attachment: String,
+        opening: OpeningFile,
+    },
+    /// The server on screen sent the bytes of this attachment, or could not. It is one
+    /// that the user opens or an image that a conversation shows.
+    AttachmentCame(String),
     Terminals(TerminalChange),
     Git(GitChange),
     /// Something failed that no conversation says, whichever server is on screen
@@ -263,6 +295,9 @@ pub struct Out {
     /// The projects that have another folder since [`Input::Shell`]. The old code
     /// takes along what it keeps by the folder.
     pub moved: Vec<ProjectMoved>,
+    /// Who opened the attachment of [`Input::AttachmentCame`], if the user did. Its bytes
+    /// do not go through the state.
+    pub opening: Option<OpeningFile>,
 }
 
 impl Out {
@@ -274,6 +309,7 @@ impl Out {
             refused: None,
             changed: false,
             moved: Vec::new(),
+            opening: None,
         }
     }
 
@@ -330,12 +366,23 @@ pub enum Request {
         server: ServerId,
         instances: Vec<String>,
     },
+    /// To stream the items of this thread to the main conversation in place of the one
+    /// before, or of none.
+    FollowConversation {
+        server: ServerId,
+        thread: Option<ThreadId>,
+    },
     /// To end this terminal's shell, if it has not ended, and to no longer follow
     /// it.
     CloseTerminal {
         server: ServerId,
         thread: ThreadId,
         terminal: String,
+    },
+    /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
+    LoadAttachment {
+        server: ServerId,
+        attachment: String,
     },
     Git {
         server: ServerId,
@@ -390,12 +437,14 @@ pub enum Effect {
 
 /// What the views draw that the window does not draw itself. A view draws again
 /// when its part differs from the last one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Shown {
     /// For the times ago on the Workflows page: another number each half minute.
     pub half_minutes: u64,
     /// The line under the composer of the new thread on screen, and the place it is of.
     pub toolbar: Option<(PlaceId, Toolbar)>,
+    /// What the main conversation is given besides the items of its thread.
+    pub conversation: Conversation,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -438,9 +487,15 @@ pub struct State {
 
 impl State {
     /// `drawer_was_open` says whether the last quit left the terminal drawer open.
-    pub fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
+    pub fn new(
+        locale: Locale,
+        active: bool,
+        drawer_was_open: bool,
+        model_options: RememberedOptions,
+        now: Instant,
+    ) -> Self {
         Self {
-            window: ForWindow::new(locale, active, drawer_was_open, now),
+            window: ForWindow::new(locale, active, drawer_was_open, model_options, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
@@ -461,12 +516,10 @@ impl State {
 
     /// Asks for what the state calls for now and was not asked for yet.
     fn compare(&mut self, out: &mut Out) {
-        if let Some(server) = self.servers.active_mut()
-            && let Some(instances) = server.follow_setup()
-        {
-            let server = server.id();
-            out.requests
-                .push(Request::FollowSetup { server, instances });
+        let thread = self.selected().cloned();
+        if let Some(server) = self.servers.active_mut() {
+            server.work_out_models();
+            server.follow(thread.as_ref(), out);
         }
         self.follow_git(out);
         self.follow_stashes();
@@ -509,7 +562,11 @@ impl State {
                 }
                 return out;
             }
-            Input::Draft(project) => self.on_screen.go(Place::Draft(Draft::new(project))),
+            Input::Draft { project, chosen } => {
+                self.on_screen.go(Place::Draft(Draft::new(project, chosen)));
+            }
+            Input::Set { thread, setting } => return self.set_of(thread, setting),
+            Input::ModelOptions(options) => self.window.remember_options(options),
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
@@ -691,6 +748,24 @@ impl State {
                 }
             }
             Input::ConnectForm(step) => self.window.step_form(step),
+            Input::OpenAttachment {
+                attachment,
+                opening,
+            } => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.servers.active() {
+                    self.window.open_file(attachment.clone(), opening);
+                    let server = server.id();
+                    out.requests
+                        .push(Request::LoadAttachment { server, attachment });
+                }
+                return out;
+            }
+            Input::AttachmentCame(attachment) => {
+                let mut out = Out::nothing();
+                out.opening = self.window.file_came(&attachment);
+                return out;
+            }
             Input::Terminals(change) => return self.change_terminals(change),
             Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
@@ -770,6 +845,7 @@ impl State {
                     return self.regenerate_title(thread, origin);
                 }
             }
+            Ask::StartOn(setting) => self.start_on(setting),
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
             Ask::Git(ask) => return self.ask_of_git(ask),
         }
@@ -946,6 +1022,11 @@ impl State {
             .map(|(key, _)| key)
     }
 
+    /// The options the user last chose for each model.
+    pub fn model_options(&self) -> &RememberedOptions {
+        self.window.model_options()
+    }
+
     pub fn servers(&self) -> &Servers<Server> {
         &self.servers
     }
@@ -966,6 +1047,7 @@ impl State {
         Shown {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
+            conversation: self.conversation(),
         }
     }
 
@@ -1001,6 +1083,12 @@ impl State {
         let selected = self.selected()?;
         let mut rows = self.servers.active()?.shell().threads.iter();
         rows.find(|row| &row.id == selected)
+    }
+
+    /// The models that the server on screen can run a thread on.
+    pub fn models(&self) -> &[ModelChoice] {
+        let models = self.servers.active().and_then(Server::models);
+        models.map_or(&[], Models::choices)
     }
 
     /// The title of the thread on screen, if it was opened as one that the lists may
@@ -1099,7 +1187,10 @@ mod tests {
     /// A state, and when it began.
     fn state() -> (State, Instant) {
         let now = Instant::now();
-        (State::new(Locale::English, true, false, now), now)
+        (
+            State::new(Locale::English, true, false, Default::default(), now),
+            now,
+        )
     }
 
     #[test]
@@ -1120,7 +1211,7 @@ mod tests {
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
         let now = Instant::now();
-        let mut state = State::new(Locale::Korean, true, false, now);
+        let mut state = State::new(Locale::Korean, true, false, Default::default(), now);
         assert_eq!(state.locale(), Locale::Korean);
         state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
@@ -1129,7 +1220,7 @@ mod tests {
     #[test]
     fn the_window_is_active_as_it_was_last_told() {
         let now = Instant::now();
-        let mut state = State::new(Locale::English, false, false, now);
+        let mut state = State::new(Locale::English, false, false, Default::default(), now);
         assert!(!state.window_active());
         for active in [true, true, false] {
             state.apply(Input::Activated(active), now);

@@ -48,7 +48,7 @@ fn open_thread(
     let scroller = workspace.update(cx, |this, cx| {
         this.select(Some(ThreadId("a".into())), cx);
         answer(this, "a", &answers(5), cx);
-        this.thread_view.read(cx).scroller().clone()
+        this.stage.conversations.main.read(cx).scroller().clone()
     });
     for _ in 0..3 {
         draw(cx);
@@ -71,7 +71,7 @@ fn pin(workspace: &Entity<Workspace>, pinned: bool, cx: &mut VisualTestContext) 
 fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
     let strip = cx.debug_bounds("scrollbar-strip").unwrap();
     let (pane, composer) = workspace.read_with(cx, |this, cx| {
-        let composer = this.thread_view.read(cx).composer_cell();
+        let composer = this.stage.conversations.main.read(cx).composer_cell();
         (this.thread_panel_area.get(), composer.get())
     });
     [strip, pane, composer]
@@ -274,7 +274,7 @@ fn the_middle_in_scratch(cx: &mut TestAppContext) {
     // The composer grows with what is typed.
     let composer = places(&workspace, cx)[2];
     cx.update(|window, cx| {
-        let view = workspace.read(cx).thread_view.clone();
+        let view = workspace.read(cx).stage.conversations.main.clone();
         view.update(cx, |view, cx| view.focus_composer(window, cx));
     });
     for _ in 0..6 {

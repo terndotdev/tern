@@ -12,6 +12,8 @@ use uuid::Uuid;
 use tern_core::Shell;
 use tern_providers_interface::{modes, provider_status};
 
+use crate::command::{Setting, Settings};
+
 /// The modes a thread starts in when nothing suggests others, as on the web.
 const DEFAULT_RUNTIME_MODE: &str = "full-access";
 const DEFAULT_INTERACTION_MODE: &str = "default";
@@ -204,6 +206,16 @@ pub struct Overrides {
     pub interaction_mode: Option<String>,
 }
 
+impl Overrides {
+    pub fn set(&mut self, setting: Setting) {
+        match setting {
+            Setting::Model(model) => self.model = Some(model),
+            Setting::RuntimeMode(mode) => self.runtime_mode = Some(mode),
+            Setting::InteractionMode(mode) => self.interaction_mode = Some(mode),
+        }
+    }
+}
+
 /// The model and modes of a draft. A composer choice wins. The server's
 /// saved selections carry their own options, while Automatic uses the
 /// client's remembered options for legacy project and recent choices.
@@ -213,7 +225,7 @@ pub fn resolve(
     overrides: &Overrides,
     config: Option<&ServerConfig>,
     restore: impl FnOnce(ModelSelection) -> ModelSelection,
-) -> Option<(ModelSelection, String, String)> {
+) -> Option<Settings> {
     resolve_at(shell, project, overrides, config, restore, Timestamp::now())
 }
 
@@ -224,7 +236,7 @@ fn resolve_at(
     config: Option<&ServerConfig>,
     restore: impl FnOnce(ModelSelection) -> ModelSelection,
     now: Timestamp,
-) -> Option<(ModelSelection, String, String)> {
+) -> Option<Settings> {
     let latest = latest_thread(shell, project);
     let project = shell
         .projects
@@ -306,7 +318,7 @@ pub fn permits_launch(
 /// `workspace` says, or `None` when there is nothing to send.
 pub fn launch(
     project: ProjectId,
-    (model_selection, runtime_mode, interaction_mode): (ModelSelection, String, String),
+    (model_selection, runtime_mode, interaction_mode): Settings,
     workspace: WorkspaceStrategy,
     text: &str,
     images: bool,
@@ -372,7 +384,7 @@ mod tests {
         shell: &Shell,
         project: &ProjectId,
         providers: &[ServerProvider],
-    ) -> Option<(ModelSelection, String, String)> {
+    ) -> Option<Settings> {
         super::resolve(
             shell,
             project,
@@ -387,7 +399,7 @@ mod tests {
         project: &ProjectId,
         overrides: &Overrides,
         providers: &[ServerProvider],
-    ) -> Option<(ModelSelection, String, String)> {
+    ) -> Option<Settings> {
         super::resolve(
             shell,
             project,

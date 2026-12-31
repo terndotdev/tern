@@ -57,35 +57,43 @@ pub fn send_message(
     })
 }
 
-/// The command that moves a thread to `model`, or `None` when it is on it.
-pub fn set_model(
-    thread: ThreadId,
-    current: &ModelSelection,
-    model: ModelSelection,
-) -> Option<Command> {
-    (current != &model).then(|| Command::ThreadModelSet {
-        command_id: new_id(),
-        thread_id: thread,
-        model_selection: model,
-    })
+/// The model a thread runs on, its runtime mode and its interaction mode.
+pub type Settings = (ModelSelection, String, String);
+
+/// One of them, as the user picks another.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Setting {
+    Model(ModelSelection),
+    RuntimeMode(String),
+    InteractionMode(String),
 }
 
-/// The command that sets a thread's runtime mode, or `None` when it is in it.
-pub fn set_runtime_mode(thread: ThreadId, current: &str, mode: &str) -> Option<Command> {
-    (current != mode).then(|| Command::ThreadRuntimeModeSet {
-        command_id: new_id(),
-        thread_id: thread,
-        runtime_mode: mode.to_owned(),
-    })
-}
-
-/// The command that sets a thread's interaction mode, or `None` when it is in it.
-pub fn set_interaction_mode(thread: ThreadId, current: &str, mode: &str) -> Option<Command> {
-    (current != mode).then(|| Command::ThreadInteractionModeSet {
-        command_id: new_id(),
-        thread_id: thread,
-        interaction_mode: mode.to_owned(),
-    })
+/// The command that has a thread with the settings `current` go on with `setting`, or
+/// `None` when it has that already.
+pub fn set(thread: ThreadId, current: &Settings, setting: Setting) -> Option<Command> {
+    let (model, runtime_mode, interaction_mode) = current;
+    let command_id = new_id();
+    match setting {
+        Setting::Model(picked) => (picked != *model).then_some(Command::ThreadModelSet {
+            command_id,
+            thread_id: thread,
+            model_selection: picked,
+        }),
+        Setting::RuntimeMode(picked) => {
+            (picked != *runtime_mode).then_some(Command::ThreadRuntimeModeSet {
+                command_id,
+                thread_id: thread,
+                runtime_mode: picked,
+            })
+        }
+        Setting::InteractionMode(picked) => {
+            (picked != *interaction_mode).then_some(Command::ThreadInteractionModeSet {
+                command_id,
+                thread_id: thread,
+                interaction_mode: picked,
+            })
+        }
+    }
 }
 
 /// The command that lets a held queue go on.
@@ -157,14 +165,23 @@ mod tests {
 
     #[test]
     fn a_setting_already_in_place_is_not_sent() {
-        assert_eq!(set_runtime_mode(thread(), "auto", "auto"), None);
-        assert!(set_runtime_mode(thread(), "auto", "full-access").is_some());
-        assert_eq!(set_interaction_mode(thread(), "plan", "plan"), None);
         let model = |name: &str| {
-            ModelSelection(serde_json::json!({ "instanceId": "codex", "model": name }))
+            let selection = serde_json::json!({ "instanceId": "codex", "model": name });
+            Setting::Model(ModelSelection(selection))
         };
-        assert_eq!(set_model(thread(), &model("a"), model("a")), None);
-        assert!(set_model(thread(), &model("a"), model("b")).is_some());
+        let Setting::Model(on) = model("a") else {
+            unreachable!()
+        };
+        let current = (on, "auto".to_owned(), "plan".to_owned());
+        let runtime = |mode: &str| Setting::RuntimeMode(mode.into());
+        let interaction = |mode: &str| Setting::InteractionMode(mode.into());
+        for same in [model("a"), runtime("auto"), interaction("plan")] {
+            assert_eq!(set(thread(), &current, same), None);
+        }
+        // A runtime mode is no interaction mode, though it may be called the same.
+        for other in [model("b"), runtime("plan"), interaction("auto")] {
+            assert!(set(thread(), &current, other).is_some());
+        }
     }
 
     #[test]

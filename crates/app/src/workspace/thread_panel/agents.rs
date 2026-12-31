@@ -17,7 +17,7 @@ impl Workspace {
         agents::summary(
             parent,
             child,
-            self.thread_view.read(cx).subagents(),
+            self.stage.conversations.main.read(cx).subagents(),
             &self.shell().threads,
             self.agent_providers(),
             cx,
@@ -33,7 +33,9 @@ impl Workspace {
             && !prefs::get(cx).thread_sections.is_folded(Section::Agents)
             && self.subagents_fold.is_open(true)
             && self
-                .thread_view
+                .stage
+                .conversations
+                .main
                 .read(cx)
                 .subagents()
                 .iter()
@@ -46,7 +48,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<(AnyElement, Option<String>)> {
         let parent = self.state.selected()?;
-        let records = self.thread_view.read(cx).subagents();
+        let records = self.stage.conversations.main.read(cx).subagents();
         let providers = self.agent_providers();
         let handoffs = self.selected_thread().map_or_else(Vec::new, |thread| {
             tern_sidebar::hover_card::handoffs(thread, providers)

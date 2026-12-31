@@ -1,5 +1,6 @@
 //! Wires [`tern_providers_view::model_picker::ModelPicker`] to [`Workspace`].
 
+use tern_composer::command::Setting;
 use tern_protocol::server::{FavoriteChange, ModelFavorite};
 use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPickerState};
 
@@ -94,7 +95,11 @@ impl Workspace {
     fn picked(&self, pane: Pane) -> Option<(Target, ModelSelection, Option<usize>)> {
         let target = self.settings_target_in(pane)?;
         let (selection, _, _) = self.current_settings(&target)?;
-        let index = self.models.iter().position(|choice| choice.is(&selection));
+        let index = self
+            .state
+            .models()
+            .iter()
+            .position(|choice| choice.is(&selection));
         Some((target, selection, index))
     }
 
@@ -107,7 +112,7 @@ impl Workspace {
             .map(|(selection, _, _)| selection);
         ModelPickerState {
             enabled: target.is_some(),
-            models: self.models.clone(),
+            models: self.state.models().to_vec(),
             providers: self.providers().to_vec(),
             favorites: self.favorites().to_vec(),
             selection,
@@ -169,7 +174,7 @@ impl Workspace {
         let selection = prefs::get(cx)
             .model_options
             .selection(choice, current.as_ref());
-        self.set_model(target, selection, cx);
+        self.pick_setting(target, Setting::Model(selection), cx);
     }
 
     /// Stars or unstars `choice`. The star shows at once; the server keeps it,
@@ -209,7 +214,7 @@ impl Workspace {
         if prefs::remember_model_options(&next, cx) {
             self.send_model_options(&next);
         }
-        self.set_model(target, next, cx);
+        self.pick_setting(target, Setting::Model(next), cx);
     }
 
     pub(super) fn picker_jump(&mut self, n: usize, cx: &mut Context<Self>) {

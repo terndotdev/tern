@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
+use tern_core::panel::owners::Owner;
 use tern_l10n::Locale;
+use tern_providers::model_options::RememberedOptions;
 
 use super::clock::{Clock, Counts};
 
@@ -18,16 +21,38 @@ pub(super) struct ForWindow {
     /// Whether the terminal drawer was open at the last quit and none has opened
     /// since.
     restores_drawer: bool,
+    /// The options the user last chose for each model, whichever server offers it, as the
+    /// preferences keep them.
+    model_options: RememberedOptions,
+    /// The files of messages that the user opened and whose bytes have not come, by the
+    /// attachment. They wait on while another server is on screen.
+    opening_files: HashMap<String, OpeningFile>,
+}
+
+/// A file of a message that opens in a panel once its bytes are there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OpeningFile {
+    pub name: String,
+    /// Whose panel it opens in, wherever the user is by then.
+    pub panel: Owner,
 }
 
 impl ForWindow {
-    pub(super) fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
+    pub(super) fn new(
+        locale: Locale,
+        active: bool,
+        drawer_was_open: bool,
+        model_options: RememberedOptions,
+        now: Instant,
+    ) -> Self {
         Self {
             locale,
             active,
             clock: Clock::new(now),
             connect_form: Form::new(),
             restores_drawer: drawer_was_open,
+            model_options,
+            opening_files: HashMap::new(),
         }
     }
 
@@ -70,6 +95,23 @@ impl ForWindow {
 
     pub(super) fn restores_drawer(&self) -> bool {
         self.restores_drawer
+    }
+
+    pub(super) fn remember_options(&mut self, options: RememberedOptions) {
+        self.model_options = options;
+    }
+
+    pub(super) fn model_options(&self) -> &RememberedOptions {
+        &self.model_options
+    }
+
+    pub(super) fn open_file(&mut self, attachment: String, opening: OpeningFile) {
+        self.opening_files.insert(attachment, opening);
+    }
+
+    /// Who waits for the bytes of `attachment`, which are there now.
+    pub(super) fn file_came(&mut self, attachment: &str) -> Option<OpeningFile> {
+        self.opening_files.remove(attachment)
     }
 
     pub(super) fn clock(&self) -> &Clock {

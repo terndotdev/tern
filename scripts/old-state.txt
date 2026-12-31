@@ -4,9 +4,6 @@
 # branch does not list, so the list only shrinks.
 
 Workspace.picked
-Workspace.models
-Workspace.draft_overrides
-Workspace.model_options
 Workspace.archive
 Workspace.focus_before_archive
 Workspace.listing
@@ -28,7 +25,6 @@ Workspace._search_changes
 Workspace.notice
 Workspace.notice_email
 Workspace.file_notice
-Workspace.opening_attachments
 Workspace.model_picker
 Workspace.side_model_picker
 Workspace.step_agent_picker
@@ -38,7 +34,6 @@ Workspace.starting_subagents
 Workspace.mode_picker_focus
 Workspace.open_picker
 Workspace.focus_before_picker
-Workspace.thread_view
 Workspace.sidebar_hidden
 Workspace.thread_panel_open
 Workspace.thread_panel_hover
@@ -73,7 +68,6 @@ Workspace.next_files
 Workspace.files_pane_dragged
 Workspace.docks
 Workspace.text_panes
-Workspace.no_rewind
 Workspace.device
 Workspace.device_setup
 Workspace.user_devices
@@ -90,14 +84,11 @@ Workspace.claude_install
 Workspace.claude_sdk_waits
 Workspace.claude_sdk_asking
 Workspace.node_lock
-Workspace._thread_view_events
 Workspace.side_view
 Workspace._side_view_events
 Workspace.side_chats
 Workspace._side_chat_wait
 Workspace.side_chat_asked
-Workspace._thread_view_changes
-Workspace._thread_view_follows
 Workspace._unseen_changes
 
 Server.limited_runs

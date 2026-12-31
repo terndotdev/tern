@@ -3,7 +3,7 @@
 
 use tern_core::command::{delete_thread, rename_thread};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{CommandId, ProjectId, ThreadId};
+use tern_protocol::ids::{CommandId, ThreadId};
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command::{archive_thread, pin_thread, settle_thread};
 use tern_sidebar::undo::{Action, NOTICE_FOR};
@@ -49,8 +49,10 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::FollowConversation { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
+        | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
     requests.collect()
@@ -374,7 +376,7 @@ fn what_was_asked_of_a_place_the_window_has_left_is_dropped() {
             window.take(Input::Select(None));
             window.take(Input::Select(Some(id("a"))));
         },
-        |window| drop(window.take(Input::Draft(ProjectId("project".into())))),
+        |window| drop(window.take(new_thread("project"))),
         |window| {
             window.take(Input::ServerLeft);
             window.take(Input::Select(Some(id("a"))));

@@ -99,7 +99,9 @@ impl Workspace {
         };
         let find = tern_conversation::find::query_for_snippet(&found.snippet, &query);
         let message = found.message_id.clone();
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .update(cx, |view, cx| view.open_find_at(find, message, window, cx));
     }
 

@@ -4,7 +4,7 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use super::*;
-use tern_composer::command;
+use tern_composer::command::{Setting, Settings};
 use tern_providers_interface::provider_status;
 use tern_providers_view::modes::{self as modes_view, Runtime, Shortcut};
 use tern_providers_view::provider_notice::{self, Refresh};
@@ -13,123 +13,43 @@ impl Workspace {
     /// The model and modes of what `target` names: a thread, the new thread
     /// in a project, or the new subagent of a thread, which starts as a new
     /// thread in the thread's project would.
-    pub(super) fn current_settings(
-        &self,
-        target: &Target,
-    ) -> Option<(ModelSelection, String, String)> {
+    pub(super) fn current_settings(&self, target: &Target) -> Option<Settings> {
         match target {
-            Target::Thread(id) => self
-                .shell()
-                .threads
-                .iter()
-                .find(|thread| &thread.id == id)
-                .map(|thread| {
-                    (
-                        thread.model_selection.clone(),
-                        thread.runtime_mode.clone(),
-                        thread.interaction_mode.clone(),
-                    )
-                }),
-            Target::Draft(project) => self.draft_settings(project, &self.draft_overrides),
+            Target::Thread(id) => self.state.settings_of(id),
+            Target::Draft(project) => self.state.settings_of_new(project, self.state.chosen()?),
             Target::NewSubagent(parent) => {
-                let project = self
-                    .shell()
-                    .threads
-                    .iter()
-                    .find(|thread| &thread.id == parent)?
-                    .project_id
-                    .clone();
-                let overrides = self.subagent_overrides.get(parent).cloned();
-                self.draft_settings(&project, &overrides.unwrap_or_default())
+                let mut threads = self.shell().threads.iter();
+                let project = &threads.find(|thread| &thread.id == parent)?.project_id;
+                let chosen = self.subagent_overrides.get(parent).cloned();
+                self.state
+                    .settings_of_new(project, &chosen.unwrap_or_default())
             }
         }
     }
 
-    pub(super) fn draft_settings(
-        &self,
-        project: &ProjectId,
-        overrides: &new_thread::Overrides,
-    ) -> Option<(ModelSelection, String, String)> {
-        new_thread::resolve(
-            self.shell(),
-            project,
-            overrides,
-            self.server_config(),
-            |model| self.model_options.restore(model, &self.models),
-        )
-    }
-
-    pub(super) fn set_model(
+    /// Has `target` go on with `setting`, as the user picked it.
+    pub(super) fn pick_setting(
         &mut self,
         target: Target,
-        model: ModelSelection,
+        setting: Setting,
         cx: &mut Context<Self>,
     ) {
-        self.forget_failure(cx);
         match target {
-            Target::Draft(_) => self.draft_overrides.model = Some(model),
-            Target::NewSubagent(parent) => {
-                self.subagent_overrides.entry(parent).or_default().model = Some(model)
+            // A menu can still be open once another place shows.
+            Target::Draft(project) if self.state.draft() != Some(&project) => {}
+            Target::Draft(_) => {
+                self.take(Input::At(self.state.place(), Ask::StartOn(setting)), cx);
             }
-            Target::Thread(id) => {
-                if let Some((current, _, _)) = self.current_settings(&Target::Thread(id.clone()))
-                    && let Some(command) = command::set_model(id, &current, model)
-                    && let Some(backend) = self.backend()
-                {
-                    backend.dispatch(command);
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn set_runtime_mode(&mut self, target: Target, mode: &str, cx: &mut Context<Self>) {
-        self.forget_failure(cx);
-        match target {
-            Target::Draft(_) => self.draft_overrides.runtime_mode = Some(mode.to_owned()),
             Target::NewSubagent(parent) => {
+                self.forget_failure(cx);
                 self.subagent_overrides
                     .entry(parent)
                     .or_default()
-                    .runtime_mode = Some(mode.to_owned())
+                    .set(setting);
+                cx.notify();
             }
-            Target::Thread(id) => {
-                if let Some((_, current, _)) = self.current_settings(&Target::Thread(id.clone()))
-                    && let Some(command) = command::set_runtime_mode(id, &current, mode)
-                    && let Some(backend) = self.backend()
-                {
-                    backend.dispatch(command);
-                }
-            }
+            Target::Thread(thread) => self.take(Input::Set { thread, setting }, cx),
         }
-        cx.notify();
-    }
-
-    pub(super) fn set_interaction_mode(
-        &mut self,
-        target: Target,
-        mode: &str,
-        cx: &mut Context<Self>,
-    ) {
-        self.forget_failure(cx);
-        match target {
-            Target::Draft(_) => self.draft_overrides.interaction_mode = Some(mode.to_owned()),
-            Target::NewSubagent(parent) => {
-                self.subagent_overrides
-                    .entry(parent)
-                    .or_default()
-                    .interaction_mode = Some(mode.to_owned())
-            }
-            Target::Thread(id) => {
-                if let Some((_, _, current)) = self.current_settings(&Target::Thread(id.clone()))
-                    && let Some(command) = command::set_interaction_mode(id, &current, mode)
-                    && let Some(backend) = self.backend()
-                {
-                    backend.dispatch(command);
-                }
-            }
-        }
-        cx.notify();
     }
 
     /// The target of the pickers: the new thread on screen, else the
@@ -163,7 +83,7 @@ impl Workspace {
         let settings = self.current_settings(&target);
         let current = settings
             .as_ref()
-            .and_then(|(model, _, _)| self.models.iter().find(|choice| choice.is(model)));
+            .and_then(|(model, _, _)| self.state.models().iter().find(|choice| choice.is(model)));
         let plan = settings
             .as_ref()
             .is_some_and(|(_, _, interaction)| interaction == modes::PLAN_INTERACTION_MODE);
@@ -172,8 +92,10 @@ impl Workspace {
             let workspace = cx.weak_entity();
             let pick = move |mode: &'static str, cx: &mut App| {
                 let target = target.clone();
-                let _ =
-                    workspace.update(cx, |this, cx| this.set_interaction_mode(target, mode, cx));
+                let _ = workspace.update(cx, |this, cx| {
+                    let mode = Setting::InteractionMode(mode.into());
+                    this.pick_setting(target, mode, cx)
+                });
             };
             modes_view::plan_toggle(plan, pick, cx).size(px(tern_panel_view::top_bar::BAR_BUTTON))
         });
@@ -184,7 +106,7 @@ impl Workspace {
     /// supports.
     fn runtime_settings(&self, target: &Target) -> Option<Runtime> {
         let (model, current, _) = self.current_settings(target)?;
-        let choice = self.models.iter().find(|choice| choice.is(&model));
+        let choice = self.state.models().iter().find(|choice| choice.is(&model));
         let offered =
             modes::runtime_modes(choice.and_then(|choice| choice.runtime_modes.as_deref()));
         Some(Runtime { current, offered })
@@ -197,7 +119,9 @@ impl Workspace {
     ) -> impl Fn(&'static str, &mut App) + 'static {
         move |mode, cx| {
             let target = target.clone();
-            let _ = workspace.update(cx, |this, cx| this.set_runtime_mode(target, mode, cx));
+            let _ = workspace.update(cx, |this, cx| {
+                this.pick_setting(target, Setting::RuntimeMode(mode.into()), cx)
+            });
         }
     }
 

@@ -2,6 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_backend::{Backend, Event, RecordedCall};
+use tern_composer::command::Setting;
 use tern_connections::servers::ServerKey;
 use tern_core::{RpcError, Shell};
 use tern_protocol::command::WorkspaceStrategy;
@@ -11,7 +12,7 @@ use tern_protocol::shell::ShellStreamItem;
 
 use crate::prefs::{self, Language};
 use crate::workspace::test_support::{self, SERVER, open_window};
-use crate::workspace::{Workspace, t};
+use crate::workspace::{Target, Workspace, t};
 
 const SCRATCH: &str = "/tern/scratch";
 
@@ -111,7 +112,8 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
     assert!(!shows(offer, cx));
     workspace.update(cx, |this, cx| {
         configure(this, Some(SCRATCH), cx);
-        this.draft_overrides.runtime_mode = Some("approval-required".into());
+        let mode = Setting::RuntimeMode("approval-required".into());
+        this.pick_setting(Target::Draft(ProjectId("project".into())), mode, cx);
     });
     assert!(shows(offer, cx));
     cx.update(|window, cx| window.click(offer, cx));
@@ -126,7 +128,7 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
         list(this, cx);
         assert_eq!(this.state.draft(), Some(&no_project()));
         assert!(!this.state.awaits_no_project());
-        let chosen = this.draft_overrides.runtime_mode.as_deref();
+        let chosen = this.state.chosen().unwrap().runtime_mode.as_deref();
         assert_eq!(chosen, Some("approval-required"));
 
         // It works in a folder of its own, so there is no workspace or
@@ -150,7 +152,7 @@ fn opens_in_scratch(cx: &mut TestAppContext) {
         this.select(Some(ThreadId("a".into())), cx);
         this.new_thread_without_project(false, cx);
         assert_eq!(this.state.draft(), Some(&no_project()));
-        assert_eq!(this.draft_overrides, Default::default());
+        assert_eq!(this.state.chosen(), Some(&Default::default()));
     });
 }
 

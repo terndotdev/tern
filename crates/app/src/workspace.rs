@@ -57,7 +57,9 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Ask, Failure, Input, Link, PlaceId, ProjectMoved, ServerId, State};
+use crate::state::{
+    self, Ask, Failure, Input, Link, OpeningFile, PlaceId, ProjectMoved, ServerId, State,
+};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -172,7 +174,7 @@ use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use run::{Run, Runs};
-use stage::{Chrome, Pickers, Stage};
+use stage::{Chrome, Conversations, Pickers, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -266,14 +268,6 @@ pub struct Workspace {
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// The models the server can start a thread with.
-    models: Vec<ModelChoice>,
-    /// What the user chose for the new thread.
-    draft_overrides: new_thread::Overrides,
-    /// The options the user last chose for each model, as the preferences
-    /// keep them, for reading the new thread's model where there is no
-    /// `App`.
-    model_options: tern_providers::model_options::RememberedOptions,
     /// The archive page while it shows in place of the conversation.
     archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
     /// Where focus was before the archive opened, to go back to.
@@ -321,10 +315,6 @@ pub struct Workspace {
     notice_email: Option<SharedString>,
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
-    /// The files messages carry being fetched to open, by attachment id,
-    /// with their names and whose panel asked.
-    opening_attachments:
-        std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
     /// The composer's model picker.
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
@@ -346,7 +336,6 @@ pub struct Workspace {
     /// Where focus was before a shortcut opened a picker, to go back to
     /// once it closes.
     focus_before_picker: Option<FocusHandle>,
-    thread_view: Entity<ThreadView>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
     /// Whether the thread panel is open, pinned beside the conversation or
@@ -410,8 +399,6 @@ pub struct Workspace {
     docks: Docks,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
-    /// The provider instances that cannot rewind a conversation.
-    no_rewind: std::collections::HashSet<String>,
     /// The devices the selected thread shows, in the panel or apart from it.
     device: Vec<devices::ShownDevice>,
     /// The setup of the server's devices, while it is open.
@@ -447,7 +434,6 @@ pub struct Workspace {
     claude_sdk_asking: std::rc::Weak<()>,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
-    _thread_view_events: Subscription,
     /// The conversation of the side chat open beside the thread, in the
     /// panel.
     side_view: Entity<ThreadView>,
@@ -459,12 +445,6 @@ pub struct Workspace {
     _side_chat_wait: Option<Task<()>>,
     /// The agent that waits for the side chat on its way, if one asked for it.
     side_chat_asked: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
-    /// Keeps the Changes tab on the thread's turns as they end.
-    _thread_view_changes: Subscription,
-    /// Draws the conversation again whenever the workspace changes, since
-    /// the conversation is cached and draws the workspace's composer
-    /// controls.
-    _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
 }
@@ -526,7 +506,8 @@ impl Workspace {
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder(sidebar_text(cx).search_placeholder));
         let language_changes = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
-            this.model_options = prefs::get(cx).model_options;
+            let options = prefs::get(cx).model_options;
+            this.take(Input::ModelOptions(options), cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -572,15 +553,18 @@ impl Workspace {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
         });
-        // The conversation is drawn from its cache unless it changed, so a
-        // device's frames, a terminal's output or any other view drawing
-        // again does not lay its rows out again. It draws the workspace's
-        // composer controls, so it draws again whenever the workspace does.
         let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
         let mut previous_route = Vec::new();
-        let thread_view_follows = cx.observe_self(move |this, cx| {
+        let update_ends = cx.observe_self(move |this, cx| {
             this.show(cx);
-            this.thread_view.update(cx, |_, cx| cx.notify());
+            // The conversation is drawn from its cache unless it changed, so a
+            // device's frames, a terminal's output or any other view drawing
+            // again does not lay its rows out again. It draws the workspace's
+            // composer controls, so it draws again whenever the workspace does.
+            this.stage
+                .conversations
+                .main
+                .update(cx, |_, cx| cx.notify());
             let route = this.shown_alerts();
             if route != previous_route {
                 if this.state.window_active() {
@@ -637,6 +621,7 @@ impl Workspace {
             locale,
             window.is_window_active(),
             saved_panels.terminal.mode != PanelMode::Collapsed,
+            prefs::get(cx).model_options,
             cx.background_executor().now(),
         );
         let mut this = Self {
@@ -652,6 +637,12 @@ impl Workspace {
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
+                    _update_ends: update_ends,
+                },
+                conversations: Conversations {
+                    main: thread_view,
+                    _main_events: thread_view_events,
+                    _main_changes: thread_view_changes,
                 },
                 pickers: Pickers { branches },
                 terminals: stage::Terminals::new(),
@@ -664,7 +655,6 @@ impl Workspace {
             notice: None,
             notice_email: None,
             file_notice: None,
-            opening_attachments: std::collections::HashMap::new(),
             model_picker,
             side_model_picker,
             step_agent_picker,
@@ -692,10 +682,6 @@ impl Workspace {
             usage: None,
             focus_before_usage: None,
             usage_reset: None,
-            models: Vec::new(),
-            draft_overrides: new_thread::Overrides::default(),
-            model_options: prefs::get(cx).model_options,
-            thread_view,
             sidebar_hidden: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: Hover::new(cx),
@@ -733,7 +719,6 @@ impl Workspace {
             files_pane_dragged: false,
             docks: Docks::default(),
             text_panes: Default::default(),
-            no_rewind: Default::default(),
             device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
             user_devices: Default::default(),
@@ -745,7 +730,6 @@ impl Workspace {
             _google_sign_in: limits::watch_google_sign_in(cx),
             claude: Default::default(),
             claude_install: None,
-            _thread_view_events: thread_view_events,
             claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
             side_view,
@@ -753,8 +737,6 @@ impl Workspace {
             side_chats: Default::default(),
             _side_chat_wait: None,
             side_chat_asked: None,
-            _thread_view_changes: thread_view_changes,
-            _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
         };
         for endpoint in saved.endpoints {
@@ -909,12 +891,16 @@ impl Workspace {
                 }
             }
             ThreadViewEvent::OpenAttachment(id, name) => {
-                if let Some(backend) = this.backend() {
-                    backend.load_attachment(id.clone());
-                    let owner = this.panels.on_screen().clone();
-                    this.opening_attachments
-                        .insert(id.clone(), (name.clone(), owner));
-                }
+                let opening = OpeningFile {
+                    name: name.clone(),
+                    panel: this.panels.on_screen().clone(),
+                };
+                let attachment = id.clone();
+                let open = Input::OpenAttachment {
+                    attachment,
+                    opening,
+                };
+                this.take(open, cx);
             }
             ThreadViewEvent::FollowOutput(thread, item) => {
                 if let Some(backend) = this.backend() {
@@ -994,7 +980,7 @@ impl Workspace {
         }
         // The one beside the thread shows its side chat, a subagent of it or
         // the new subagent it starts.
-        for view in [&self.thread_view, &self.side_view] {
+        for view in [&self.stage.conversations.main, &self.side_view] {
             view.update(cx, |view, cx| view.relocalize(locale, window, cx));
         }
         cx.notify();
@@ -1093,7 +1079,10 @@ impl Workspace {
                     for incoming in batch.drain(..) {
                         this.take_in(id, incoming, cx);
                     }
-                    this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.stage
+                        .conversations
+                        .main
+                        .update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.show(cx);
                 });
@@ -1152,7 +1141,7 @@ impl Workspace {
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
-        self.thread_view.update(cx, ThreadView::reset);
+        self.stage.conversations.main.update(cx, ThreadView::reset);
         self.side_view.update(cx, ThreadView::reset);
     }
 
@@ -1187,54 +1176,18 @@ impl Workspace {
                 self.show_settings(settings, cx);
             }
             None => {
-                self.models.clear();
-                self.no_rewind.clear();
                 cx.set_global(ServerSettingsShown(None));
                 crate::set_menus(cx);
             }
         }
         self.show_providers(cx);
-        self.sync_rewind(cx);
-        // `/side` asks the server to fork a side chat, which not every
-        // server can.
-        let side_chats = self.side_chat_support();
-        let no_project = self.offers_no_project();
-        self.thread_view.update(cx, |view, cx| {
-            view.set_side_chat_support(side_chats);
-            view.set_offers_no_project(no_project, cx);
-        });
     }
 
-    /// Whether the active server forks side chats, once it said so.
-    fn side_chat_support(&self) -> Option<bool> {
-        let environment = &self.server_config()?.environment;
-        Some(
-            environment
-                .as_ref()
-                .is_some_and(|environment| environment.capabilities.side_chats),
-        )
-    }
-
-    /// Takes in the active server's providers: the models they offer and
-    /// whether they can rewind.
+    /// Shows what the active server's providers are now.
     fn apply_providers(&mut self, cx: &mut Context<Self>) {
-        let Some(config) = self
-            .state
-            .servers()
-            .active()
-            .and_then(|server| server.config())
-        else {
-            return;
-        };
-        self.models = models::choices(config);
-        self.no_rewind = config
-            .providers
-            .iter()
-            .filter(|provider| provider.supports_conversation_rollback == Some(false))
-            .map(|provider| provider.instance_id.clone())
-            .collect();
-        self.show_providers(cx);
-        self.sync_rewind(cx);
+        if self.server_config().is_some() {
+            self.show_providers(cx);
+        }
     }
 
     /// Stops following the server at `key` and forgets what it sent.
@@ -1388,18 +1341,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the thread view whether the selected thread's provider can
-    /// rewind.
-    fn sync_rewind(&mut self, cx: &mut Context<Self>) {
-        let instance = self
-            .selected_thread()
-            .and_then(|thread| thread.model_selection.0.get("instanceId"))
-            .and_then(|id| id.as_str());
-        let supported = instance.is_none_or(|instance| !self.no_rewind.contains(instance));
-        self.thread_view
-            .update(cx, |view, cx| view.set_rewind_supported(supported, cx));
-    }
-
     /// Keeps the server's settings where the menu bar reads them.
     fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
         cx.set_global(ServerSettingsShown(Some(settings)));
@@ -1435,13 +1376,6 @@ impl Workspace {
         if let Some(backend) = self.backend() {
             backend.update_settings(patch);
         }
-    }
-
-    /// Tells the thread view about the selected thread as the shell has it.
-    fn sync_shell_thread(&mut self, cx: &mut Context<Self>) {
-        let thread = self.selected_thread().cloned();
-        self.thread_view
-            .update(cx, |view, cx| view.set_shell_thread(thread, cx));
     }
 
     /// The folder the selected thread works in: its worktree, else its
@@ -1567,7 +1501,9 @@ impl Workspace {
     /// and drawing every row's Markdown again for each made the whole window
     /// slow while a device showed.
     fn cached_thread_view(&self) -> impl IntoElement + use<> {
-        self.thread_view
+        self.stage
+            .conversations
+            .main
             .clone()
             .cached(StyleRefinement::default().size_full())
     }
@@ -1602,7 +1538,9 @@ impl Workspace {
                 Some(_) => look::TOP_BAR_HEIGHT + step_bar::HEIGHT,
                 None => look::TOP_BAR_HEIGHT,
             };
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, _| view.above = px(above));
             return main
                 .children(step_bar)
@@ -1670,7 +1608,7 @@ impl Render for Workspace {
         // What the panel opened in the image viewer shows over it, also where
         // the panel has the conversation's place and so nothing draws it.
         let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {
-            let thread_view = self.thread_view.read(cx);
+            let thread_view = self.stage.conversations.main.read(cx);
             (thread_view.render_viewer(), thread_view.render_menu())
         });
         // A separate window opens on the main window's display.
@@ -1683,7 +1621,9 @@ impl Render for Workspace {
             // goes on under the card, for its scrollbar at the edge.
             let card = self.render_pinned_thread_card(window, cx);
             let card_room = self.pinned_card_room(cx);
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, _| view.card_room = card_room);
             let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
             let conversation = div()
@@ -2017,7 +1957,7 @@ pub(crate) fn new_thread_settings(cx: &App) -> Option<(&ServerKey, &ServerConfig
     Some((
         workspace.servers().active_key()?,
         workspace.server_config()?,
-        &workspace.models,
+        workspace.state.models(),
     ))
 }
 
