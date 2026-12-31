@@ -79,6 +79,13 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
     .ok()?
 }
 
+/// [`render`]'s SVG with the palette's background behind it, for where the
+/// diagram shows or goes on its own. Without it, another app would show the
+/// light lines and text of a dark theme on white.
+pub fn render_on_background(source: &str, palette: &Palette) -> Option<String> {
+    render(source, palette).map(|svg| style::on_background(svg, &palette.background))
+}
+
 /// The renderer's theme for `palette`: Mermaid's own light or dark one for
 /// charts, with the app's colors for everything else.
 fn theme(palette: &Palette) -> Theme {
