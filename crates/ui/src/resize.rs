@@ -145,13 +145,3 @@ impl LastDrag {
         last.upgrade()?.downcast().ok()
     }
 }
-
-/// What shows under the pointer while something is dragged that moves with
-/// it: nothing.
-pub struct NoDragImage;
-
-impl Render for NoDragImage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}

@@ -2020,9 +2020,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &FindInThread, window, cx| this.find_in_thread(window, cx)),
             )
             // A drag on the floating player ends wherever it is let go.
-            .on_drop(
-                cx.listener(|this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx)),
-            )
+            .child(on_release(cx.listener(
+                |this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx),
+            )))
             .size_full()
             .bg(cx.theme().background)
             .child(title_bar)
