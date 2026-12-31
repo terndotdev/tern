@@ -124,6 +124,38 @@ impl PanelTab {
     }
 }
 
+/// How much room the panel, or the terminal drawer, has beside the conversation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PanelMode {
+    /// None: it is put away.
+    #[default]
+    Collapsed,
+    Expanded,
+    /// All of it, in place of the conversation.
+    Maximized,
+}
+
+impl PanelMode {
+    /// The mode of that name in the settings, if there is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "collapsed" => Some(Self::Collapsed),
+            "expanded" => Some(Self::Expanded),
+            "maximized" => Some(Self::Maximized),
+            _ => None,
+        }
+    }
+
+    /// The name settings store.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Collapsed => "collapsed",
+            Self::Expanded => "expanded",
+            Self::Maximized => "maximized",
+        }
+    }
+}
+
 /// Which of the panel's tools the user hid.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ToolLayout {
