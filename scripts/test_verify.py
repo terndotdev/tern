@@ -140,6 +140,27 @@ class TestEnvironment(unittest.TestCase):
         )
 
 
+class RustfmtNotes(unittest.TestCase):
+    def notes(self, printed):
+        notes = []
+        with mock.patch.object(verify, "run", return_value=(True, printed)), mock.patch.object(
+            verify, "build", return_value=True
+        ):
+            self.assertTrue(verify.lint(["crates/leaf/src/a.rs"], ["tern-leaf"], notes))
+        return notes
+
+    def test_a_file_rustfmt_changed_is_named_from_the_repository(self):
+        path = os.path.join("crates", "leaf", "src", "a.rs")
+        whole = os.path.join(verify.ROOT, path)
+        # On Windows rustfmt prints `\\?\C:\...`, which stopped the run before clippy.
+        for printed in (whole, "\\\\?\\" + whole):
+            self.assertEqual(self.notes(printed + "\n"), [f"rustfmt changed {path}; commit it"])
+
+    def test_a_file_on_another_drive_keeps_its_whole_path(self):
+        with mock.patch.object(verify.os.path, "relpath", side_effect=ValueError):
+            self.assertEqual(self.notes("/share/a.rs"), ["rustfmt changed /share/a.rs; commit it"])
+
+
 class Verify(unittest.TestCase):
     """Whole runs on a scratch repository, with the commands recorded, not run."""
 

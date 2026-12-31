@@ -364,12 +364,22 @@ def packages(names):
     return [part for name in names for part in ("-p", name)]
 
 
+def in_repository(path):
+    """A path rustfmt printed, as seen from the repository. On Windows it starts
+    with `\\\\?\\`, and a mapped drive's has another root, so that one stays whole."""
+    path = path.removeprefix("\\\\?\\")
+    try:
+        return os.path.relpath(path, ROOT)
+    except ValueError:
+        return path
+
+
 def lint(files, changed, notes):
     if files:
         # `-l` names the files it changed.
         passed, formatted = run(["rustfmt", "--edition", EDITION, "-l", *files], capture=True)
         for path in formatted.splitlines():
-            notes.append(f"rustfmt changed {os.path.relpath(path, ROOT)}; commit it")
+            notes.append(f"rustfmt changed {in_repository(path)}; commit it")
         if not passed:
             return False
     command = [cargo(), "clippy", *packages(changed)]
