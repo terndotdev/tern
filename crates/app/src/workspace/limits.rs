@@ -14,6 +14,9 @@ use tern_usage::limits::ResetStatus;
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl Server {
     pub(super) fn remember_usage(&mut self, providers: &[ServerProvider]) {
         self.usage_reports = providers
