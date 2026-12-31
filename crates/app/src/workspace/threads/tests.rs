@@ -59,7 +59,7 @@ fn offers(this: &Workspace, cx: &App) -> bool {
 
 /// Whether the window says anything, in the footer or as a notice.
 fn says(this: &Workspace) -> bool {
-    this.error.is_some() || this.notice.is_some()
+    this.state.failure().is_some() || this.notice.is_some()
 }
 
 /// Asks for a new title for the thread `a`, and gives the command that went.
@@ -99,11 +99,11 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
             let refused = Refused::of(&rename);
             receive(this, Event::CommandFailed(refused, "no".into()), cx);
             assert!(!offers(this, cx), "another command was refused");
-            this.error = None;
+            this.forget_failure(cx);
 
             let refused = Refused::of(&command);
             receive(this, Event::CommandFailed(refused, "no".into()), cx);
-            assert!(this.error.is_some());
+            assert!(this.state.failure().is_some());
             assert!(offers(this, cx));
 
             // The server took it all the same, and its answer was lost with

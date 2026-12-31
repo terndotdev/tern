@@ -148,13 +148,25 @@ impl Workspace {
             return;
         }
         let server = (!active).then(|| self.server_name(from)).flatten();
-        self.error = Some(Failure {
+        let failure = Failure {
             attempt,
-            reason,
-            server: server.map(Into::into),
+            reason: reason.into(),
+            server,
             without_folder: None,
-        });
-        cx.notify();
+        };
+        self.fail(failure, cx);
+    }
+
+    /// Has the footer say what failed.
+    pub(super) fn fail(&mut self, failure: impl Into<Failure>, cx: &mut Context<Self>) {
+        self.take(Input::Failed(failure.into()), cx);
+    }
+
+    /// Puts away what failed, as the user goes on.
+    pub(super) fn forget_failure(&mut self, cx: &mut Context<Self>) {
+        if self.state.failure().is_some() {
+            self.take(Input::FailureGone, cx);
+        }
     }
 
     /// Whether `view` is where the user reads what failed. It is while it is

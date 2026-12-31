@@ -23,7 +23,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // What says that the folder is missing stays until it is there.
-        self.error.take_if(|error| error.without_folder.is_none());
+        let failure = self.state.failure();
+        if failure.is_some_and(|failure| failure.without_folder.is_none()) {
+            self.forget_failure(cx);
+        }
         let (Some(server), Some(run)) = (
             self.servers().get(&project.server),
             self.run(&project.server),
@@ -100,13 +103,13 @@ impl Workspace {
         let server = (!active)
             .then(|| self.server_name(&project.server))
             .flatten();
-        self.error = Some(Failure {
+        let failure = Failure {
             attempt: Attempt::Message,
-            reason: SharedString::default(),
-            server: server.map(Into::into),
+            reason: String::new(),
+            server,
             without_folder: Some(project),
-        });
-        cx.notify();
+        };
+        self.fail(failure, cx);
         true
     }
 
@@ -122,16 +125,7 @@ impl Workspace {
                 run.old.terminals.follow_folder(old, new, cx);
             }
         }
-        for ProjectMoved {
-            project: id,
-            old,
-            new,
-        } in moved
-        {
-            self.error.take_if(|error| {
-                let said = error.without_folder.as_ref();
-                said.is_some_and(|project| &project.server == from && project.id == id)
-            });
+        for ProjectMoved { old, new, .. } in moved {
             prefs::move_project_folder(from.origin(), &old, &new, cx);
             if self.servers().is_active(from) {
                 for view in [&self.thread_view, &self.side_view] {

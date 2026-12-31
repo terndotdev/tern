@@ -155,8 +155,8 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
 /// The folder that the composer says is not there, and the project the footer says it of.
 fn said(this: &Workspace, cx: &App) -> (Option<String>, Option<String>) {
     let view = this.thread_view.read(cx);
-    let footer = this.error.as_ref();
-    let footer = footer.and_then(|error| error.without_folder.clone());
+    let footer = this.state.failure();
+    let footer = footer.and_then(|failure| failure.without_folder.clone());
     (
         view.missing_folder().map(ToString::to_string),
         footer.map(|project| project.id.0),

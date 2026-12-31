@@ -76,7 +76,7 @@ impl Workspace {
             return;
         }
         self.focus_before_listing = self.replace_page(window, cx);
-        self.error = None;
+        self.forget_failure(cx);
         let project = self.opening_project(cx);
         let page = match kind {
             ListingKind::Pulls => {
@@ -193,7 +193,7 @@ impl Workspace {
         // The new thread takes the page's place.
         self.new_thread(project.clone(), cx);
         if self.draft.as_ref() != Some(&project) {
-            self.error = Some(tern_listings_view::text::t(cx).project_gone.into());
+            self.fail(tern_listings_view::text::t(cx).project_gone, cx);
             cx.notify();
             return;
         }

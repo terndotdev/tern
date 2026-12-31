@@ -35,7 +35,6 @@ Workspace.panel_focus
 Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
-Workspace.error
 Workspace.notice
 Workspace.notice_email
 Workspace.file_notice
@@ -107,7 +106,6 @@ Workspace.claude
 Workspace.claude_install
 Workspace.claude_sdk_waits
 Workspace.claude_sdk_asking
-Workspace.connect_form
 Workspace.node_lock
 Workspace._thread_view_events
 Workspace.side_view
@@ -119,8 +117,6 @@ Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
 
-Server.notifier
-Server.notifier_timer
 Server.limited_runs
 Server.usage_prompt
 Server.usage_reports
@@ -129,9 +125,7 @@ Server.device_state_loaded
 Server.terminals
 Server.scheduled
 Server.workflows
-Server.workflow_notifier
 Server.coordination
-Server.worker_notifier
 Server.provider_setup
 Server.setup_watched
 Server.card_refreshing

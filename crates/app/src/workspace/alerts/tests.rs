@@ -254,6 +254,48 @@ fn batch_in_scratch(cx: &mut TestAppContext) {
     assert!(!told(cx), "it was told of already");
 }
 
+// The user saw the thread end. Asked once the next one is open, the window would
+// take it for one that ended behind their back.
+#[test]
+fn a_thread_that_ends_on_screen_as_the_next_one_opens_tells_nothing() {
+    run("next_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn next_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let told = |toast, cx: &mut VisualTestContext| cx.debug_bounds(toast).is_some();
+    let send = |statuses: [ShellThreadStatus; 2], started: Option<&str>, cx: &mut _| {
+        workspace.update(cx, |this: &mut Workspace, cx| {
+            let mut shell = this.shell().clone();
+            for (thread, status) in shell.threads.iter_mut().zip(statuses) {
+                thread.status = status;
+                thread.latest_run_completed_at =
+                    (status == ShellThreadStatus::Completed).then(|| "2026-12-01T12:05:00Z".into());
+            }
+            shell.threads.extend(started.map(thread));
+            let rows = Event::Shell(test_support::snapshot(shell));
+            this.receive(&ServerKey(SERVER.into()), rows, cx);
+        });
+        draw(cx);
+    };
+    send([ShellThreadStatus::Running; 2], None, cx);
+    workspace.update(cx, |this, _| {
+        assert_eq!(this.selected, Some(ThreadId("a".into())));
+        this.launched = Some(ThreadId("c".into()));
+    });
+    send([ShellThreadStatus::Completed; 2], Some("c"), cx);
+    workspace.read_with(cx, |this, _| {
+        assert_eq!(this.selected, Some(ThreadId("c".into())));
+    });
+    assert!(!told("toast-wss://fake.invalid#a", cx));
+    assert!(
+        told("toast-wss://fake.invalid#b", cx),
+        "nobody saw this one end"
+    );
+}
+
 #[test]
 fn a_thread_that_waited_tells_a_moment_after_its_work_ends() {
     run("waited_in_scratch");

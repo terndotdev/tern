@@ -8,10 +8,11 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_composer::new_thread;
 use tern_composer::relocate;
+use tern_connections::form::{Form, Step};
 use tern_connections::node::NoNode;
 use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
-use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
+use tern_connections_view::connect::{Fields, add_server, render_connect};
 use tern_connections_view::folder_change;
 use tern_connections_view::local::add_local_on_launch;
 use tern_connections_view::presence::Watcher;
@@ -26,7 +27,6 @@ use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
 use tern_git::changes::Scope;
 use tern_listings_view::link_menu::LinkMenu;
-use tern_notifications::Notifier;
 use tern_notifications::present::DismissToasts;
 use tern_notifications_view::{notify, toast};
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
@@ -59,7 +59,7 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Input, Link, ProjectMoved, ServerId, State};
+use crate::state::{self, Failure, Input, Link, ProjectMoved, ServerId, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -197,10 +197,6 @@ pub(crate) use workflows::are_on as workflows_are_on;
 /// What of a server has not moved to [`state::Server`] yet. It lasts as long as
 /// the server's [`Run`].
 struct Server {
-    /// Decides when the server's threads notify.
-    notifier: Notifier,
-    /// Has it look again when a completion it held back is due.
-    notifier_timer: Option<Task<()>>,
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
     /// The open usage confirmation, invalidated when its instance changes.
@@ -217,15 +213,9 @@ struct Server {
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
     workflows: tern_scheduled::workflows::state::Workflows,
-    /// Decides when the server's workflow runs and the agents of their steps
-    /// notify.
-    workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
-    /// Decides when the workers among them notify that the thread lists leave
-    /// out.
-    worker_notifier: tern_notifications::coordination::WorkerNotifier,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -246,10 +236,6 @@ impl Server {
     /// What a server holds that sent nothing yet.
     fn new() -> Self {
         Self {
-            notifier: Notifier::default(),
-            notifier_timer: None,
-            workflow_notifier: Default::default(),
-            worker_notifier: Default::default(),
             limited_runs: Default::default(),
             usage_prompt: None,
             usage_reports: Default::default(),
@@ -360,8 +346,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// What last failed, and why.
-    error: Option<Failure>,
     /// News of a change that went through, such as a title kept.
     notice: Option<SharedString>,
     /// An account's email in [`Self::notice`], which shows masked until the
@@ -510,8 +494,6 @@ pub struct Workspace {
     claude_sdk_waits: tern_providers::claude_sdk::Waits<ServerKey, claude_sdk::Wait>,
     /// The dialog asking to install the SDK, while it is open.
     claude_sdk_asking: std::rc::Weak<()>,
-    /// The connect form, shown while no server is connected.
-    connect_form: ConnectForm,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
     _thread_view_events: Subscription,
@@ -540,7 +522,7 @@ impl Workspace {
     pub fn new(saved: saved::Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         tern_notifications_view::notify::attach_main_window(window);
         let locale = text::locale(cx);
-        let connect_form = ConnectForm::new(locale, window, cx);
+        let connect_fields = Fields::new(locale, window, cx);
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
         // The composer shows the mode and model controls, which the
         // workspace keeps.
@@ -711,13 +693,13 @@ impl Workspace {
                 chrome: Chrome {
                     focus_handle,
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
+                    connect_fields,
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
                 },
             },
             door: Door::new(window, cx),
-            connect_form,
             node_lock: None,
             runs: Runs::default(),
             selected: None,
@@ -726,7 +708,6 @@ impl Workspace {
             draft: None,
             launched: None,
             no_project: None,
-            error: None,
             notice: None,
             notice_email: None,
             file_notice: None,
@@ -840,9 +821,10 @@ impl Workspace {
         }
         // A later server may have started after the first one failed.
         if !this.servers().is_empty()
-            && let Some(error) = this.connect_form.error.take()
+            && let Some(error) = this.state.connect_form().error().map(str::to_owned)
         {
-            this.notice = Some(error);
+            this.take(Input::ConnectForm(Step::Say(None)), cx);
+            this.notice = Some(error.into());
         }
         let active = saved
             .active
@@ -853,9 +835,8 @@ impl Workspace {
             this.switch_to(&active, cx);
         }
         if let Some(error) = saved.error {
-            let error =
-                (tern_connections_view::text::text(locale).session_unreadable)(&error.0).into();
-            this.connection_error(error);
+            let error = (tern_connections_view::text::text(locale).session_unreadable)(&error.0);
+            this.connection_error(error, cx);
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
@@ -1053,7 +1034,8 @@ impl Workspace {
         }
         self.take(Input::Language(locale), cx);
         self.sidebar_epoch += 1;
-        self.connect_form.relocalize(locale, window, cx);
+        let fields = &self.stage.chrome.connect_fields;
+        fields.relocalize(locale, window, cx);
         self.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
         });
@@ -1101,18 +1083,22 @@ impl Workspace {
         );
     }
 
-    fn connection_error(&mut self, error: SharedString) {
-        let message = if self.servers().is_empty() {
-            &mut self.connect_form.error
-        } else {
-            &mut self.notice
+    /// Says that a server cannot be reached, after what was said of another: on the
+    /// connect form while that shows, else as a notice.
+    fn connection_error(&mut self, error: String, cx: &mut Context<Self>) {
+        let on_form = self.servers().is_empty();
+        let previous = match on_form {
+            true => self.state.connect_form().error(),
+            false => self.notice.as_deref(),
         };
-        if let Some(previous) = message
-            && previous != &error
-        {
-            *previous = format!("{previous} {error}").into();
+        let error = match previous {
+            Some(previous) if previous != error => format!("{previous} {error}"),
+            _ => error,
+        };
+        if on_form {
+            self.take(Input::ConnectForm(Step::Say(Some(error))), cx);
         } else {
-            *message = Some(error);
+            self.notice = Some(error.into());
         }
     }
 
@@ -1139,7 +1125,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<ServerKey> {
         let Ok((backend, (to, mut events))) = started else {
-            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into());
+            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into(), cx);
             cx.notify();
             return None;
         };
@@ -1231,7 +1217,6 @@ impl Workspace {
         // not remember which was open on each.
         self.leave_workflows();
         self.take_workflows_list();
-        self.error = None;
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
@@ -1632,7 +1617,7 @@ impl Workspace {
             if let Some(link) = thread_links::parse(href) {
                 self.open_thread_link(link, window, cx);
             } else {
-                self.error = Some(conversation_text(cx).thread_link_not_found.into());
+                self.fail(conversation_text(cx).thread_link_not_found, cx);
                 cx.notify();
             }
             return;
@@ -1703,7 +1688,7 @@ impl Workspace {
                 .cloned(),
         };
         let Some(server) = server else {
-            self.error = Some(conversation_text(cx).thread_link_not_found.into());
+            self.fail(conversation_text(cx).thread_link_not_found, cx);
             cx.notify();
             return;
         };
@@ -2231,52 +2216,18 @@ pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App)
     });
 }
 
-/// Something that failed, as the sidebar says it.
-#[derive(Debug, Clone)]
-struct Failure {
-    attempt: Attempt,
-    reason: SharedString,
-    /// The server that refused it, unless it is the one on screen.
-    server: Option<SharedString>,
-    /// The project whose folder it did not find, which is what it then says,
-    /// with a button that changes the folder.
-    without_folder: Option<ServerProject>,
-}
-
-impl Failure {
-    fn says(&self, cx: &App) -> String {
-        let failed = match &self.without_folder {
-            Some(_) => folder_change::missing(cx).to_owned(),
-            None => tern_composer_view::text::t(cx).failed(self.attempt, &self.reason),
-        };
-        match &self.server {
-            Some(server) => format!("{server}: {failed}"),
-            None => failed,
+/// What the sidebar says of `failure`.
+fn failure_text(failure: &Failure, cx: &App) -> String {
+    let failed = match &failure.without_folder {
+        Some(_) => folder_change::missing(cx).to_owned(),
+        None => {
+            let reason = SharedString::from(&failure.reason);
+            tern_composer_view::text::t(cx).failed(failure.attempt, &reason)
         }
-    }
-}
-
-impl From<SharedString> for Failure {
-    /// A failure of something that was neither a message nor a change.
-    fn from(reason: SharedString) -> Self {
-        Self {
-            attempt: Attempt::Action,
-            reason,
-            server: None,
-            without_folder: None,
-        }
-    }
-}
-
-impl From<String> for Failure {
-    fn from(reason: String) -> Self {
-        SharedString::from(reason).into()
-    }
-}
-
-impl From<&'static str> for Failure {
-    fn from(reason: &'static str) -> Self {
-        SharedString::from(reason).into()
+    };
+    match &failure.server {
+        Some(server) => format!("{server}: {failed}"),
+        None => failed,
     }
 }
 

@@ -10,11 +10,30 @@ use crate::state::{Counts, Effect, Out, Shown};
 #[cfg(test)]
 mod tests;
 
+/// What is left of [`Out`] once the news in it is told.
+pub(super) struct After {
+    pub(super) effects: Vec<Effect>,
+    pub(super) refused: Option<Origin>,
+    pub(super) changed: bool,
+    pub(super) moved: Vec<ProjectMoved>,
+}
+
+impl After {
+    pub(super) fn nothing() -> Self {
+        Self {
+            effects: Vec::new(),
+            refused: None,
+            changed: false,
+            moved: Vec::new(),
+        }
+    }
+}
+
 impl Workspace {
     /// Takes `input` in and carries out what it leads to. The window draws again
     /// after each, as it reads what it draws itself from the state.
     pub(super) fn take(&mut self, input: Input, cx: &mut Context<Self>) {
-        let Out {
+        let After {
             effects,
             refused,
             // For what is left of the old code of an event.
@@ -26,14 +45,30 @@ impl Workspace {
         for effect in effects {
             self.carry_out(effect, cx);
         }
+        cx.notify();
     }
 
-    /// Changes the state by `input` and ends the connections it no longer needs.
-    pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> Out {
-        let out = self.state.apply(input, cx.background_executor().now());
+    /// Changes the state by `input`, ends the connections it no longer needs and
+    /// tells what is new. That comes before all else, as whether it shows goes by
+    /// what is on screen until then.
+    pub(super) fn apply(&mut self, input: Input, cx: &mut App) -> After {
+        let Out {
+            news,
+            effects,
+            refused,
+            changed,
+            moved,
+        } = self.state.apply(input, cx.background_executor().now());
         self.runs.keep(self.state.open());
-        cx.notify();
-        out
+        for (server, news) in news {
+            self.tell_news(&server, &news, cx);
+        }
+        After {
+            effects,
+            refused,
+            changed,
+            moved,
+        }
     }
 
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
@@ -94,7 +129,7 @@ impl Workspace {
             cx.background_executor().timer(wait).await;
             door.enter(&this, cx, |this, cx| {
                 this.wake = None;
-                this.take(Input::Woke, cx);
+                this.take(Input::Woke(Timestamp::now()), cx);
             })
             .await;
         });

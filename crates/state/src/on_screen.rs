@@ -1,19 +1,24 @@
+use tern_connections::servers::ServerProject;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
-use super::{Effect, Out};
+use super::{Effect, Failure, Out};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
     /// The actions on its threads that it has not answered yet.
     awaited: Awaited,
+    /// What failed last. It is here also when it is no server's, as when a file
+    /// was not saved: going to another server puts either away.
+    failure: Option<Failure>,
 }
 
 impl OnScreen {
     pub(super) fn new() -> Self {
         Self {
             awaited: Awaited::none(),
+            failure: None,
         }
     }
 
@@ -44,6 +49,20 @@ impl OnScreen {
         }
         self.awaited.answer(command, taken);
         out
+    }
+
+    pub(super) fn fail(&mut self, failure: Option<Failure>) {
+        self.failure = failure;
+    }
+
+    /// Puts away that the folder of `project` is not there, once it has another.
+    pub(super) fn folder_changed(&mut self, project: &ServerProject) {
+        self.failure
+            .take_if(|failure| failure.without_folder.as_ref() == Some(project));
+    }
+
+    pub(super) fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
     }
 
     pub(super) fn awaited(&self) -> &Awaited {

@@ -65,7 +65,7 @@ impl Workspace {
         model: ModelSelection,
         cx: &mut Context<Self>,
     ) {
-        self.error = None;
+        self.forget_failure(cx);
         match target {
             Target::Draft(_) => self.draft_overrides.model = Some(model),
             Target::NewSubagent(parent) => {
@@ -84,7 +84,7 @@ impl Workspace {
     }
 
     pub(super) fn set_runtime_mode(&mut self, target: Target, mode: &str, cx: &mut Context<Self>) {
-        self.error = None;
+        self.forget_failure(cx);
         match target {
             Target::Draft(_) => self.draft_overrides.runtime_mode = Some(mode.to_owned()),
             Target::NewSubagent(parent) => {
@@ -111,7 +111,7 @@ impl Workspace {
         mode: &str,
         cx: &mut Context<Self>,
     ) {
-        self.error = None;
+        self.forget_failure(cx);
         match target {
             Target::Draft(_) => self.draft_overrides.interaction_mode = Some(mode.to_owned()),
             Target::NewSubagent(parent) => {
@@ -316,7 +316,7 @@ impl Workspace {
     ) {
         self.providers_refreshing = false;
         if let Err(error) = result {
-            self.error = Some(error.into());
+            self.fail(error, cx);
         }
         cx.notify();
     }

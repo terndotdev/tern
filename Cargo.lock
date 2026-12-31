@@ -10525,6 +10525,7 @@ dependencies = [
  "tern-connections",
  "tern-core",
  "tern-l10n",
+ "tern-notifications",
  "tern-protocol",
  "tern-providers",
  "tern-sidebar",

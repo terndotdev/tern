@@ -15,7 +15,7 @@ impl Workspace {
         if self.archive.is_some() {
             return;
         }
-        self.error = None;
+        self.forget_failure(cx);
         self.focus_before_archive = self.replace_page(window, cx);
         let host = Rc::new(WorkspaceHost(cx.weak_entity()));
         let page = cx.new(|cx| ArchivePage::new(host, cx));

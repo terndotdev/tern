@@ -120,7 +120,7 @@ impl Workspace {
         let Some(answer) = self.backend().map(ask) else {
             return;
         };
-        self.error = None;
+        self.forget_failure(cx);
         let answer = cx.spawn(async move |this, cx| {
             // A backend that stopped dropped the question.
             let made = answer
@@ -148,11 +148,11 @@ impl Workspace {
             Err(refusal) => {
                 self.no_project = None;
                 let t = t(cx);
-                self.error = Some(match refusal {
+                let failure: Failure = match refusal {
                     Refusal::TooOld => t.server_needs_projects.into(),
                     Refusal::Failed(reason) => (t.could_not_start_without_project)(&reason).into(),
-                });
-                cx.notify();
+                };
+                self.fail(failure, cx);
             }
         }
     }

@@ -1,6 +1,11 @@
+use std::time::Instant;
+
 use jiff::Timestamp;
 use tern_core::{Shell, Unique};
 use tern_l10n::Locale;
+use tern_notifications::coordination::WorkerNotifier;
+use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
+use tern_notifications::{Ask, Notifier};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
@@ -8,6 +13,7 @@ use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
 
 use super::Out;
+use super::connected::Connected;
 
 #[cfg(test)]
 mod tests;
@@ -68,6 +74,16 @@ pub struct Server {
     /// Another one each time its settings come, also the same ones again: a
     /// question about them that was open before counts no more.
     settings_revision: Unique,
+    /// Decides when its threads notify. What it holds back outlives a connection,
+    /// but not the time until it is due.
+    notifier: Notifier,
+    /// Decides when its workflow runs and the agents of their steps notify.
+    workflow_notifier: WorkflowNotifier,
+    /// Decides when the workers of its coordinators notify that the thread lists
+    /// leave out.
+    worker_notifier: WorkerNotifier,
+    /// `Some` while [`Self::link`] is [`Link::Connected`].
+    connected: Option<Connected>,
 }
 
 impl Server {
@@ -79,6 +95,10 @@ impl Server {
             shell: Shell::default(),
             config: None,
             settings_revision: Unique::fresh(),
+            notifier: Notifier::default(),
+            workflow_notifier: WorkflowNotifier::default(),
+            worker_notifier: WorkerNotifier::default(),
+            connected: None,
         }
     }
 
@@ -133,11 +153,22 @@ impl Server {
     pub(super) fn set_link(&mut self, link: Link) -> bool {
         let was_connected = self.is_connected();
         self.link = link;
+        if !self.is_connected() {
+            self.connected = None;
+            // A run may start there unseen.
+            self.notifier.pause();
+            self.workflow_notifier.threads_sent(false);
+        } else if !was_connected {
+            self.connected = Some(Connected::new());
+        }
         was_connected != self.is_connected()
     }
 
     /// Tells whether a row changed and which projects have another folder now.
     pub(super) fn take_shell(&mut self, item: ShellStreamItem, locale: Locale) -> Out {
+        if matches!(item, ShellStreamItem::Synchronized) {
+            self.workflow_notifier.threads_sent(true);
+        }
         let of_projects = is_of_projects(&item);
         let before = if of_projects {
             self.folders()
@@ -176,6 +207,39 @@ impl Server {
             })
         });
         moved.collect()
+    }
+
+    /// What its threads came to since the last time. `now` and `time` are the same
+    /// moment, by the window's clock and by the computer's.
+    pub(super) fn news_of_threads(&mut self, now: Instant, time: Timestamp) -> News {
+        let news = self.notifier.news(&self.shell, time);
+        if let Some(connected) = &mut self.connected {
+            connected.hold(self.notifier.due(), now, time);
+        }
+        news
+    }
+
+    /// What of its threads was held back until `now`, though none changed.
+    pub(super) fn news_held(&mut self, now: Instant, time: Timestamp) -> Option<News> {
+        let time = self.connected.as_ref()?.is_due(now, time)?;
+        Some(self.news_of_threads(now, time))
+    }
+
+    /// When [`Self::news_held`] has something next.
+    pub(super) fn wakes(&self) -> Option<Instant> {
+        self.connected.as_ref()?.wakes()
+    }
+
+    pub(super) fn news_of_runs(&mut self, waiting: Option<Vec<Waiting>>) -> News {
+        self.workflow_notifier.observe(waiting)
+    }
+
+    pub(super) fn news_of_steps(&mut self, asks: Option<Vec<Ask>>) -> News {
+        self.workflow_notifier.observe_steps(asks)
+    }
+
+    pub(super) fn news_of_workers(&mut self, asks: Option<Vec<Ask>>) -> News {
+        self.worker_notifier.observe(asks)
     }
 
     pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {

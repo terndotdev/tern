@@ -8,9 +8,9 @@
 
 use tern_protocol::coordination::{CoordinationAskKind, CoordinationOrigin, CoordinationThread};
 
-use crate::AlertKind;
-use crate::asks::{Ask, Asks};
+use crate::asks::Asks;
 use crate::workflows::News;
+use crate::{AlertKind, Ask};
 
 /// Remembers what one server's delegated workers ask, to tell when one asks for
 /// more.
@@ -18,30 +18,29 @@ use crate::workflows::News;
 pub struct WorkerNotifier(Asks);
 
 impl WorkerNotifier {
-    /// Takes in every thread of the server's coordinators, or `None` while it
-    /// has not said, as when another one took its place.
-    pub fn observe<'a>(
-        &mut self,
-        threads: Option<impl Iterator<Item = &'a CoordinationThread>>,
-    ) -> News {
-        let asks = threads.map(|threads| {
-            let delegated =
-                threads.filter(|thread| thread.origin == Some(CoordinationOrigin::Delegated));
-            delegated.flat_map(|thread| {
-                thread.asks.iter().map(|ask| Ask {
-                    thread: &thread.thread_id,
-                    request: &ask.id,
-                    kind: match ask.kind {
-                        CoordinationAskKind::Approval => AlertKind::Approval,
-                        _ => AlertKind::Input,
-                    },
-                    body: &thread.title,
-                    muted: false,
-                })
-            })
-        });
+    /// Takes in what the workers ask ([`asks`]), or `None` while the server has
+    /// not said, as when another one took its place.
+    pub fn observe(&mut self, asks: Option<Vec<Ask>>) -> News {
         self.0.observe(asks)
     }
+}
+
+/// What the delegated ones among `threads`, those of a server's coordinators, ask.
+pub fn asks<'a>(threads: impl Iterator<Item = &'a CoordinationThread>) -> Vec<Ask> {
+    let delegated = threads.filter(|thread| thread.origin == Some(CoordinationOrigin::Delegated));
+    let asks = delegated.flat_map(|thread| {
+        thread.asks.iter().map(|ask| Ask {
+            thread: thread.thread_id.clone(),
+            request: ask.id.clone(),
+            kind: match ask.kind {
+                CoordinationAskKind::Approval => AlertKind::Approval,
+                _ => AlertKind::Input,
+            },
+            body: thread.title.clone(),
+            muted: false,
+        })
+    });
+    asks.collect()
 }
 
 #[cfg(test)]

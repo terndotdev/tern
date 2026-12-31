@@ -9,8 +9,8 @@ use tern_protocol::preview_automation::RequestItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
+use super::queue::After;
 use super::route::{Left, route};
-use crate::state::Out;
 
 /// What comes over one server's channel, by the source that sent it. Each source
 /// is given a [`Sink`](tern_backend::Sink) for its variant as the window starts
@@ -46,18 +46,23 @@ impl Workspace {
         };
         let on_screen = self.servers().is_active(&from);
         let (input, left) = route(server, incoming, on_screen);
-        let Out {
+        let After {
             effects,
             refused,
             changed,
             moved,
-        } = input.map_or_else(Out::nothing, |input| self.apply(input, cx));
+        } = match input {
+            Some(input) => {
+                cx.notify();
+                self.apply(input, cx)
+            }
+            None => After::nothing(),
+        };
         match left {
             Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
-            Left::Shell {
-                of_projects,
-                synchronized,
-            } => self.shell_came(&from, of_projects, synchronized, changed, moved, cx),
+            Left::Shell { of_projects } => {
+                self.shell_came(&from, of_projects, changed, moved, cx);
+            }
             Left::Config => self.config_came(&from, cx),
             Left::Providers => self.providers_came(&from, cx),
             Left::Terminal(event) => match event {
@@ -134,7 +139,8 @@ impl Workspace {
                 self.drop_server(from, cx);
                 let t = servers_text(cx);
                 if self.servers().is_empty() {
-                    self.connect_form.error = Some(t.session_rejected.into());
+                    let rejected = Step::Say(Some(t.session_rejected.into()));
+                    self.take(Input::ConnectForm(rejected), cx);
                 } else {
                     self.notice = Some((t.server_session_rejected)(&name).into());
                 }
@@ -170,9 +176,6 @@ impl Workspace {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
                     old.usage_prompt = None;
                     old.limits_timer = None;
-                    old.notifier.pause();
-                    old.workflow_notifier.threads_sent(false);
-                    old.notifier_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
@@ -202,7 +205,7 @@ impl Workspace {
                     // not connect: tern does not try again on its own.
                     let name = self.server_name(from).unwrap_or_default();
                     let error = (servers_text(cx).server_unencrypted)(&name);
-                    self.connection_error(error.into());
+                    self.connection_error(error, cx);
                 }
                 cx.notify();
                 return;
@@ -464,18 +467,14 @@ impl Workspace {
         &mut self,
         from: &ServerKey,
         of_projects: bool,
-        synchronized: bool,
         changed: bool,
         moved: Vec<ProjectMoved>,
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
-        let Some(server) = self.state.servers().get(from) else {
+        let Some(server) = self.servers().get(from) else {
             return;
         };
-        if synchronized && let Some(run) = self.runs.of_mut(server) {
-            run.old.workflow_notifier.threads_sent(true);
-        }
         let shell = server.shell();
         if shell.synchronized {
             static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -488,8 +487,7 @@ impl Workspace {
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
         self.sidebar_epoch += 1;
-        // Any server's thread can notify, as its row changes.
-        self.tell_of_threads(from, Timestamp::now(), cx);
+        // The threads that are listed have told by now.
         self.tell_of_steps(from, cx);
         self.claude_runs_changed(from, cx);
         if let Some(present) = &present {
@@ -515,7 +513,7 @@ impl Workspace {
             self.open_no_project(cx);
             self.sync_started_subagents(cx);
             self.sync_side_chats(cx);
-            self.settle_regenerations();
+            self.settle_regenerations(cx);
             self.track_visit(cx);
             self.sync_pull_request(cx);
             self.sync_docker(cx);
@@ -602,9 +600,10 @@ impl Workspace {
         let t = servers_text(cx);
         let failure = (t.session_remove_failed)(&error.to_string());
         if self.servers().is_empty()
-            && self.connect_form.error.as_deref() == Some(t.session_rejected)
+            && self.state.connect_form().error() == Some(t.session_rejected)
         {
-            self.connect_form.error = Some(format!("{} {failure}", t.session_rejected).into());
+            let failure = format!("{} {failure}", t.session_rejected);
+            self.take(Input::ConnectForm(Step::Say(Some(failure))), cx);
         } else {
             // Keep any error a newer pairing put on the connect form.
             let rejected = (t.server_session_rejected)(name);

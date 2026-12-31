@@ -6,12 +6,16 @@ use tern_connections_view::host::Host;
 use super::*;
 
 impl Host for Workspace {
-    fn connect_form(&self) -> &ConnectForm {
-        &self.connect_form
+    fn connect_form(&self) -> &Form {
+        self.state.connect_form()
     }
 
-    fn connect_form_mut(&mut self) -> &mut ConnectForm {
-        &mut self.connect_form
+    fn step_form(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.take(Input::ConnectForm(step), cx);
+    }
+
+    fn connect_fields(&self) -> &Fields {
+        &self.stage.chrome.connect_fields
     }
 
     fn following_any(&self) -> bool {
@@ -98,7 +102,7 @@ mod tests {
                         .is_none()
                 );
                 assert!(this.servers().is_empty());
-                let message = this.connect_form.error.as_ref().unwrap().to_string();
+                let message = this.state.connect_form().error().unwrap().to_owned();
                 assert!(message.contains("restart tern"));
                 assert!(!message.contains("private detail"));
                 let backend = Backend::unconnected();

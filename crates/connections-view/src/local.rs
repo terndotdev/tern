@@ -5,12 +5,14 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_connections::form::Step;
 use tern_connections::local_server::{self, PLACEHOLDER_TOKEN};
 use tern_connections::saved;
 use tern_connections::servers::ServerKey;
 use tern_core::Endpoint;
 use tern_ui::look::Lucide;
 
+use crate::connect::leave_dialog;
 use crate::host::Host;
 use crate::prefs;
 use crate::text::t;
@@ -34,10 +36,10 @@ pub fn add_local_on_launch<H: Host>(this: &mut H, cx: &mut Context<H>) {
 /// Adds this Mac's server and connects to it. Beside other servers it joins
 /// the sidebar, leaving the one on screen.
 pub fn add_local<H: Host>(this: &mut H, cx: &mut Context<H>) {
-    if this.connect_form().saving_local {
+    if this.connect_form().is_saving_local() {
         return;
     }
-    this.connect_form_mut().saving_local = true;
+    this.step_form(Step::SavingLocal(true), cx);
     let endpoint = Endpoint {
         origin: local_origin(cx),
         bearer_token: PLACEHOLDER_TOKEN.to_owned(),
@@ -49,7 +51,7 @@ pub fn add_local<H: Host>(this: &mut H, cx: &mut Context<H>) {
     cx.spawn(async move |this, cx| {
         let (endpoint, result) = saving.await;
         let _ = this.update(cx, |this, cx| {
-            this.connect_form_mut().saving_local = false;
+            this.step_form(Step::SavingLocal(false), cx);
             if let Err(error) = result {
                 this.show_notice((t(cx).connected_but_unsaved)(&error.to_string()).into());
             }
@@ -78,11 +80,7 @@ pub fn render_local<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> Op
         .on_click(move |_, window, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 // Added from the dialog that adds a server, which it ends.
-                if std::mem::take(&mut this.connect_form_mut().adding_server)
-                    && window.has_active_dialog(cx)
-                {
-                    window.close_dialog(cx);
-                }
+                leave_dialog(this, window, cx);
                 add_local(this, cx);
             });
         });

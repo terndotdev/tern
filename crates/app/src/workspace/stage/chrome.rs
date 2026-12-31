@@ -2,6 +2,7 @@
 //! itself.
 
 use gpui_kit::{FocusHandle, Subscription};
+use tern_connections_view::connect::Fields;
 use tern_connections_view::presence::Watcher;
 
 pub(in crate::workspace) struct Chrome {
@@ -11,6 +12,8 @@ pub(in crate::workspace) struct Chrome {
     /// part of the state, as it hears of every move of the pointer, and each
     /// input draws the window again.
     pub(in crate::workspace) presence: Watcher,
+    /// The connect form's. What it says and does is in the state.
+    pub(in crate::workspace) connect_fields: Fields,
     pub(in crate::workspace) _window_activation: Subscription,
     /// The preferences, of which the language is one.
     pub(in crate::workspace) _language_changes: Subscription,

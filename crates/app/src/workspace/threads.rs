@@ -13,7 +13,7 @@ impl Workspace {
     /// Asks for a folder and adds it as a project: in macOS's picker for a
     /// server on this Mac, or from the server's own folders otherwise.
     pub(super) fn pick_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.error = None;
+        self.forget_failure(cx);
         if self.folder_picker() == folders::Picker::Server {
             if let Some(backend) = self.backend().cloned() {
                 folder_browser::open(backend, window, cx);
@@ -69,7 +69,7 @@ impl Workspace {
         if busy || self.regenerating.iter().any(|asked| asked.thread == thread) {
             return;
         }
-        self.error = None;
+        self.forget_failure(cx);
         self.notice = None;
         let (request, command) = title::regenerate(thread);
         self.take(Input::CommandSent(Box::new(command.clone()), origin), cx);
@@ -92,7 +92,7 @@ impl Workspace {
         if let Some(asked) = asked.find(|asked| &asked.id == command) {
             asked.taken_at = Some(sequence);
             // The rows may have come this far before the answer did.
-            self.settle_regenerations();
+            self.settle_regenerations(cx);
             cx.notify();
         }
     }
@@ -117,7 +117,7 @@ impl Workspace {
     }
 
     /// Tells how the title generations that ended went.
-    pub(super) fn settle_regenerations(&mut self) {
+    pub(super) fn settle_regenerations(&mut self, cx: &mut Context<Self>) {
         // The rows, apart from the rest of the workspace this changes.
         let shell = active_shell(&self.state);
         let mut ended = Vec::new();
@@ -134,9 +134,7 @@ impl Workspace {
             match outcome {
                 Outcome::Renamed | Outcome::Dropped => {}
                 Outcome::Kept => self.notice = Some(t.title_kept.into()),
-                Outcome::Failed(reason) => {
-                    self.error = Some((t.title_failed)(reason.as_deref()).into())
-                }
+                Outcome::Failed(reason) => self.fail((t.title_failed)(reason.as_deref()), cx),
             }
         }
     }
@@ -166,7 +164,7 @@ impl Workspace {
         };
         let id = thread.id.clone();
         if is_settled(thread) {
-            self.error = None;
+            self.forget_failure(cx);
             self.send(
                 sidebar_command::unsettle_thread(id),
                 Origin::Conversation,
@@ -190,7 +188,7 @@ impl Workspace {
         if self.backend().is_none() {
             return;
         }
-        self.error = None;
+        self.forget_failure(cx);
         let settles: Vec<(CommandId, ThreadId)> = threads
             .into_iter()
             .filter_map(|thread| {
@@ -373,7 +371,7 @@ impl Workspace {
     pub(super) fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.backend().is_some() {
             // The error shown is about an earlier command.
-            self.error = None;
+            self.forget_failure(cx);
             self.send(command, Origin::Sidebar, cx);
             cx.notify();
         }
@@ -449,7 +447,7 @@ impl Workspace {
         let Some(undo) = self.undos.take(active_shell(&self.state), Timestamp::now()) else {
             return;
         };
-        self.error = None;
+        self.forget_failure(cx);
         for command in undo.commands {
             let sent = Input::CommandSent(Box::new(command.clone()), Origin::Sidebar);
             self.take(sent, cx);
@@ -507,7 +505,7 @@ impl Workspace {
 
     /// Moves pinned `thread` one place up or down the pinned list.
     pub(super) fn move_pin(&mut self, thread: &ThreadId, up: bool, cx: &mut Context<Self>) {
-        self.error = None;
+        self.forget_failure(cx);
         for (id, key) in pin_order::move_in(self.shell(), thread, up, Timestamp::now()) {
             self.send(sidebar_command::reorder_pin(id, key), Origin::Sidebar, cx);
         }
@@ -521,10 +519,10 @@ impl Workspace {
         project: ProjectId,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.runs, &self.state) else {
+        let Some(backend) = self.backend().cloned() else {
             return;
         };
-        self.error = None;
+        self.forget_failure(cx);
         match relocate::move_thread(self.shell(), &thread, &project, self.environment()) {
             Some(launch) => {
                 let first = launch.initial_message.message_id.clone();
@@ -532,7 +530,7 @@ impl Workspace {
                 backend.launch(launch, Vec::new());
             }
             None => {
-                self.error = Some(t(cx).no_machine_to_reference.into());
+                self.fail(t(cx).no_machine_to_reference, cx);
             }
         }
         cx.notify();

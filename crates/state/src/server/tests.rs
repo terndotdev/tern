@@ -1,14 +1,17 @@
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
 use tern_l10n::Locale;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 
-use super::super::{Input, Out, State};
+use super::super::{Failure, Input, Out, State};
 use super::{Link, ProjectMoved, Server, ServerId};
+
+mod news;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";
@@ -22,14 +25,18 @@ fn key(origin: &str) -> ServerKey {
 /// The state of a window, which has the inputs come one after the other.
 struct Window {
     state: State,
+    began: Instant,
     now: Instant,
 }
 
 impl Window {
     fn new() -> Self {
         let now = Instant::now();
-        let state = State::new(Locale::English, true, now);
-        Self { state, now }
+        Self {
+            state: State::new(Locale::English, true, now),
+            began: now,
+            now,
+        }
     }
 
     fn take(&mut self, input: Input) -> Out {
@@ -51,8 +58,13 @@ impl Window {
     }
 
     fn shell(&mut self, server: ServerId, item: Value) -> bool {
+        self.shell_out(server, item).changed
+    }
+
+    fn shell_out(&mut self, server: ServerId, item: Value) -> Out {
         let item = serde_json::from_value(item).unwrap();
-        self.take(Input::Shell { server, item }).changed
+        let time = Timestamp::UNIX_EPOCH;
+        self.take(Input::Shell { server, item, time })
     }
 
     fn config(&mut self, server: ServerId, config: Value) {
@@ -81,6 +93,14 @@ fn rows(status: &str) -> Value {
             "lineage": { "relationshipToParent": null }, "status": status,
             "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
         }]
+    } })
+}
+
+/// The project `id`, which is in `folder` now.
+fn project(sequence: u64, id: &str, folder: &str) -> Value {
+    json!({ "kind": "project.updated", "sequence": sequence, "project": {
+        "id": id, "title": id, "workspaceRoot": folder,
+        "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
     } })
 }
 
@@ -300,16 +320,7 @@ fn only_what_can_change_a_project_is_of_projects() {
 fn a_project_moved_only_when_it_is_there_before_and_after_in_another_folder() {
     let mut window = Window::new();
     let id = window.follow(HOME, "token");
-    let mut moved = |item: Value| {
-        let item = serde_json::from_value(item).unwrap();
-        window.take(Input::Shell { server: id, item }).moved
-    };
-    let project = |sequence: u64, id: &str, folder: &str| {
-        json!({ "kind": "project.updated", "sequence": sequence, "project": {
-            "id": id, "title": id, "workspaceRoot": folder,
-            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
-        } })
-    };
+    let mut moved = |item: Value| window.shell_out(id, item).moved;
     let to = |old: &str, new: &str| ProjectMoved {
         project: ProjectId("project".into()),
         old: old.into(),
@@ -324,4 +335,33 @@ fn a_project_moved_only_when_it_is_there_before_and_after_in_another_folder() {
     assert_eq!(moved(rows("idle")), [to("/new", SCRATCH)]);
     let removed = json!({ "kind": "project.removed", "sequence": 5, "projectId": "project" });
     assert_eq!(moved(removed), [], "a project that is gone");
+}
+
+#[test]
+fn a_missing_folder_is_said_until_its_own_project_has_another() {
+    let of = |origin: &str, id: &str| ServerProject::new(key(origin), ProjectId(id.into()));
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    let away = window.follow(AWAY, "away");
+    for server in [home, away] {
+        window.shell(server, rows("idle"));
+        window.shell(server, project(2, "other", "/other"));
+    }
+    window.take(Input::Failed(Failure {
+        without_folder: Some(of(HOME, "project")),
+        ..Failure::from("")
+    }));
+    let said = |window: &Window| window.state.failure().is_some();
+
+    window.shell(home, project(3, "project", SCRATCH));
+    window.shell(home, project(4, "other", "/new"));
+    window.shell(away, project(3, "project", "/new"));
+    assert!(said(&window));
+    window.shell(home, project(5, "project", "/new"));
+    assert!(!said(&window));
+
+    // What says nothing of a folder stays when one changes.
+    window.take(Input::Failed("other".into()));
+    window.shell(home, project(6, "project", "/newer"));
+    assert!(said(&window));
 }

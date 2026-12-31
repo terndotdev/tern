@@ -91,7 +91,7 @@ fn no_tab_opens_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
             let file = page(path.clone());
             this.open_html_link(file, Some(folder.clone()), false, window, cx);
-            assert!(this.error.is_none());
+            assert!(this.state.failure().is_none());
         });
     });
     source_asked(&workspace, &folder, &path, cx);

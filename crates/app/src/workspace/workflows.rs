@@ -69,7 +69,7 @@ impl Workspace {
         if self.workflows.is_some() {
             return;
         }
-        self.error = None;
+        self.forget_failure(cx);
         let behind = self.take_workflows_list();
         self.focus_before_workflows = self.replace_page(window, cx);
         // The last page can have gone with it open.
@@ -375,7 +375,7 @@ impl Workspace {
 
     /// Mutes `run` of the active server or unmutes it. What the agents of its
     /// steps ask goes by their threads' keys, not by the run's.
-    pub(super) fn toggle_run_mute(&mut self, run: &WorkflowRunId, cx: &mut App) {
+    pub(super) fn toggle_run_mute(&mut self, run: &WorkflowRunId, cx: &mut Context<Self>) {
         if let Some(run) = self.scoped_run(run) {
             mutes::toggle(run.key(), cx);
             self.tell_of_steps(&run.server, cx);

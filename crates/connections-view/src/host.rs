@@ -1,17 +1,20 @@
 //! What the servers views ask of the window that holds them. The app's
-//! workspace implements [`Host`]: it keeps the connect form's state and the
-//! servers it follows.
+//! workspace implements [`Host`]: it has the connect form and the servers it
+//! follows.
 
 use gpui_kit::{Context, SharedString, Window};
+use tern_connections::form::{Form, Step};
 use tern_connections::servers::ServerKey;
 use tern_core::Endpoint;
 
-use crate::connect::ConnectForm;
+use crate::connect::Fields;
 
 pub trait Host: Sized + 'static {
-    /// The connect form's fields and what pairing from it is doing.
-    fn connect_form(&self) -> &ConnectForm;
-    fn connect_form_mut(&mut self) -> &mut ConnectForm;
+    /// What the connect form says and what it is doing.
+    fn connect_form(&self) -> &Form;
+    /// Has the form take a step, and draws it again.
+    fn step_form(&mut self, step: Step, cx: &mut Context<Self>);
+    fn connect_fields(&self) -> &Fields;
     /// Whether tern follows any server.
     fn following_any(&self) -> bool;
     /// Whether tern follows the server at `key`.

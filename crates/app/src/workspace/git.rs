@@ -267,7 +267,7 @@ impl Workspace {
             return;
         };
         if let Err(reason) = result {
-            self.error = Some((t(cx).could_not_switch_branch)(&reason).into());
+            self.fail((t(cx).could_not_switch_branch)(&reason), cx);
         }
         // The folder's checked-out branch changed, or the thread moved.
         self.list_draft_refs(cx);

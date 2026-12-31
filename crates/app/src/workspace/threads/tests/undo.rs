@@ -40,7 +40,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(notice(&workspace, cx), Some((Action::Settled, 2)));
     refuse(&workspace, &settles[0], cx);
     assert_eq!(notice(&workspace, cx), Some((Action::Settled, 1)));
-    assert!(workspace.read_with(cx, |this, _| this.error.is_some()));
+    assert!(workspace.read_with(cx, |this, _| this.state.failure().is_some()));
 
     // What a refused action had ended is back for the rest of its own time.
     cx.executor().advance_clock(second);

@@ -30,6 +30,7 @@ use tern_protocol::shell::{PendingRuntimeRequestSummary, ShellThreadStatus, Thre
 use tern_core::shell::{is_settled, is_snoozed};
 use tern_core::{Shell, is_usage_limited, waits_on_background_work};
 
+pub use asks::Ask;
 use workflows::{Need, News};
 
 /// How long a completion stays held back once the work the thread waited on

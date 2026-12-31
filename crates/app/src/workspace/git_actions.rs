@@ -72,7 +72,7 @@ impl Workspace {
                 }));
             }
             Err(Failed { phase, reason }) => {
-                self.error = Some((t(cx).git_step_failed)(phase, &reason).into());
+                self.fail((t(cx).git_step_failed)(phase, &reason), cx);
             }
         }
         self.refresh_git();
@@ -163,7 +163,7 @@ impl Workspace {
                     return;
                 }
                 if !current.is_some_and(|status| status.is_repo && status.ref_name == expected) {
-                    this.error = Some(t(cx).git_checkout_changed.into());
+                    this.fail(t(cx).git_checkout_changed, cx);
                     this.refresh_git();
                     cx.notify();
                     return;
@@ -200,7 +200,7 @@ impl Workspace {
         .input();
         backend.run_git_action(input);
         self.thread_git.runs.start(id, cwd);
-        self.error = None;
+        self.forget_failure(cx);
         cx.notify();
     }
 

@@ -259,12 +259,10 @@ impl Workspace {
     ) {
         match self.page_target(path, folder) {
             Ok(target) => self.open_in_preview(target, window, cx),
-            Err(error) => {
-                self.error = tern_preview_view::text::t(cx)
-                    .address_error(&error)
-                    .map(Into::into);
-                cx.notify();
-            }
+            Err(error) => match tern_preview_view::text::t(cx).address_error(&error) {
+                Some(reason) => self.fail(reason, cx),
+                None => self.forget_failure(cx),
+            },
         }
     }
 

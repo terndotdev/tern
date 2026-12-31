@@ -144,7 +144,7 @@ impl Workspace {
                     run.old.card_refreshing.remove(&instance);
                 }
                 if let Err(error) = result {
-                    this.error = Some(error.into());
+                    this.fail(error, cx);
                 }
                 if this.servers().is_active(&key) {
                     this.show_providers(cx);

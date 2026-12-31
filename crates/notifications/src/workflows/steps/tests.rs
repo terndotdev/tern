@@ -38,7 +38,7 @@ fn step(id: &str, request: Option<(&str, &str)>) -> ThreadShell {
 /// Takes in `threads` on a server that has `run` alone.
 fn observe(notifier: &mut WorkflowNotifier, threads: &[ThreadShell], run: &WorkflowRun) -> News {
     let find = |origin: &WorkflowOrigin| Some(run).filter(|run| run.run_id == origin.run_id);
-    notifier.observe_steps(Some(threads), find, |_| false)
+    notifier.observe_steps(Some(asks(threads, find, |_| false)))
 }
 
 /// A notifier whose server sent its threads.
@@ -121,11 +121,11 @@ fn another_server_at_the_address_starts_over_once_it_sent_its_threads() {
     let old = [step("a", Some(("one", "command")))];
     assert_eq!(observe(&mut notifier, &old, &run).alerts.len(), 1);
     notifier.threads_sent(false);
-    let news = notifier.observe_steps(None, |_| None, |_| false);
+    let news = notifier.observe_steps(None);
     assert_eq!((news.settled, news.alerts), (vec![about("a")], vec![]));
 
     // Its runs come first, while the threads are still those of the old one.
-    let elsewhere = notifier.observe_steps(Some(&old), |_| None, |_| false);
+    let elsewhere = notifier.observe_steps(Some(asks(&old, |_| None, |_| false)));
     assert_eq!(elsewhere, News::default());
     let threads = [step("b", Some(("two", "command")))];
     assert_eq!(observe(&mut notifier, &threads, &run), News::default());
@@ -140,7 +140,7 @@ fn a_request_waits_for_the_run_to_be_known_and_goes_with_its_end() {
     let (mut notifier, mut run) = (watching(), run());
     let asks = [step("a", Some(("one", "command")))];
     // The threads and the runs come apart from each other.
-    let unknown = notifier.observe_steps(Some(&asks), |_| None, |_| false);
+    let unknown = notifier.observe_steps(Some(super::asks(&asks, |_| None, |_| false)));
     assert_eq!(unknown, News::default());
     assert_eq!(observe(&mut notifier, &asks, &run).alerts.len(), 1);
 
@@ -159,11 +159,11 @@ fn a_muted_run_tells_nothing_of_its_steps_also_once_it_is_not_muted() {
     let first = [step("a", Some(("one", "command")))];
     assert_eq!(observe(&mut notifier, &first, &run).alerts.len(), 1);
     // What it told before goes away as it is muted.
-    let news = notifier.observe_steps(Some(&first), find, muted);
+    let news = notifier.observe_steps(Some(asks(&first, find, muted)));
     assert_eq!((news.settled, news.alerts), (vec![about("a")], vec![]));
 
     let second = [step("a", Some(("two", "user_input")))];
-    let news = notifier.observe_steps(Some(&second), find, muted);
+    let news = notifier.observe_steps(Some(asks(&second, find, muted)));
     assert_eq!(news, News::default());
     assert_eq!(observe(&mut notifier, &second, &run), News::default());
     let third = [step("a", Some(("three", "command")))];

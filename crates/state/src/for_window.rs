@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use tern_connections::form::{Form, Step};
 use tern_l10n::Locale;
 
 use super::clock::{Clock, Counts};
@@ -12,6 +13,8 @@ pub(super) struct ForWindow {
     /// themselves what notifications would say.
     active: bool,
     clock: Clock,
+    /// The connect form, which is there with no server too.
+    connect_form: Form,
 }
 
 impl ForWindow {
@@ -20,6 +23,7 @@ impl ForWindow {
             locale,
             active,
             clock: Clock::new(now),
+            connect_form: Form::new(),
         }
     }
 
@@ -46,6 +50,14 @@ impl ForWindow {
 
     pub(super) fn count(&mut self, counts: Counts) {
         self.clock.count(counts);
+    }
+
+    pub(super) fn step_form(&mut self, step: Step) {
+        self.connect_form.take(step);
+    }
+
+    pub(super) fn connect_form(&self) -> &Form {
+        &self.connect_form
     }
 
     pub(super) fn clock(&self) -> &Clock {

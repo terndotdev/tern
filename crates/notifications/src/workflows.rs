@@ -39,8 +39,25 @@ impl Need {
     }
 }
 
-/// A run that needs the user, with the questions open on it.
-pub type Waiting<'a> = (&'a WorkflowRun, Vec<&'a WorkflowQuestion>);
+/// A run that needs the user.
+#[derive(Debug)]
+pub struct Waiting {
+    run: WorkflowRunId,
+    /// What it is about, as an alert names it.
+    subject: String,
+    needs: Vec<(Need, AlertKind)>,
+}
+
+impl Waiting {
+    /// `questions` are those open on `run`.
+    pub fn new(run: &WorkflowRun, questions: &[&WorkflowQuestion]) -> Self {
+        Self {
+            run: run.run_id.clone(),
+            subject: subject(run).to_owned(),
+            needs: needs(run, questions),
+        }
+    }
+}
 
 /// What changed for the user since the runs were seen last.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -64,7 +81,7 @@ pub struct WorkflowNotifier {
 impl WorkflowNotifier {
     /// Takes in every run that needs the user now, or `None` while the
     /// server has not said, as when another one took its place.
-    pub fn observe(&mut self, waiting: Option<Vec<Waiting<'_>>>) -> News {
+    pub fn observe(&mut self, waiting: Option<Vec<Waiting>>) -> News {
         let mut news = News::default();
         let Some(waiting) = waiting else {
             self.seen.clear();
@@ -73,14 +90,14 @@ impl WorkflowNotifier {
         };
         let first = self.open.is_none();
         let mut open = Vec::new();
-        for (run, questions) in waiting {
-            for (need, kind) in needs(run, &questions) {
-                let need = (run.run_id.clone(), need);
+        for waiting in waiting {
+            for (need, kind) in waiting.needs {
+                let need = (waiting.run.clone(), need);
                 if self.seen.insert(need.clone()) && !first {
                     news.alerts.push(Alert {
                         about: About::Run(need.0.clone(), need.1.clone()),
                         kind,
-                        body: subject(run).to_owned(),
+                        body: waiting.subject.clone(),
                     });
                 }
                 open.push(need);

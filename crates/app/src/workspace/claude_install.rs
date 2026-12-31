@@ -136,7 +136,7 @@ impl Workspace {
             let result = answer.await.unwrap_or(Ok(()));
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = result {
-                    this.error = Some(error.into());
+                    this.fail(error, cx);
                 }
                 let found = this.claude_listed(&key);
                 let next = this

@@ -130,7 +130,7 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
             let conversation = [&this.thread_view, &this.side_view]
                 .iter()
                 .any(|view| view.read(cx).failure().is_some());
-            (conversation, this.error.is_some())
+            (conversation, this.state.failure().is_some())
         })
     }
 
@@ -322,7 +322,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(desk.says(), says, "refused: {refused}, back: {back}");
             desk.update(|this, _, cx| {
                 this.switch_to(&home, cx);
-                this.error = None;
+                this.forget_failure(cx);
             });
         }
     }
@@ -517,7 +517,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             assert!(this.panel.tabs.is_active(&tab));
             assert!(this.side_view.read(cx).failure().is_some());
             assert!(this.thread_view.read(cx).failure().is_none());
-            assert!(this.error.is_none());
+            assert!(this.state.failure().is_none());
         });
 
         let taken = delete(&mut desk);
