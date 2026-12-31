@@ -587,10 +587,6 @@ impl Workspace {
             self.state.forms_match(self.stage.pages.forms.keys()),
             "each form that waits hears once"
         );
-        let counts = self.counts(cx);
-        if counts != self.state.counts() {
-            self.take(Input::Counts(counts), cx);
-        }
         let shows = prefs::get(cx)
             .thread_sections
             .is_visible(Section::Resources);
@@ -688,6 +684,11 @@ impl Workspace {
                 alerts::dismiss(seen, cx);
             }
             self.shown = shown;
+        }
+        // As the conversations are now: one works from the moment that it is given a message.
+        let counts = self.counts(cx);
+        if counts != self.state.counts() {
+            self.take(Input::Counts(counts), cx);
         }
         self.wake_at(self.state.wakes().earliest(), cx);
     }
