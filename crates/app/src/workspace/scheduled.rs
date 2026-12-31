@@ -113,7 +113,8 @@ fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
     let workspace = workspace(cx)?;
     let workspace = workspace.read(cx);
     workspace
-        .draft_settings(project, &new_thread::Overrides::default())
+        .state
+        .settings_of_new(project, &new_thread::Overrides::default())
         .map(|(model, _, _)| model)
 }
 

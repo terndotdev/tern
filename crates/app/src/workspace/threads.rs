@@ -134,15 +134,14 @@ impl Workspace {
         } else {
             None
         };
+        let chosen = self.state.chosen().filter(|_| carries).cloned();
+        let chosen = chosen.unwrap_or_default();
         self.select(None, cx);
         self.leave_page();
-        self.take(Input::Draft(project), cx);
+        self.take(Input::Draft { project, chosen }, cx);
         self.show_own_panel(cx);
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
-        if !carries {
-            self.draft_overrides = new_thread::Overrides::default();
-        }
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
         self.thread_view.update(cx, |view, cx| {
@@ -192,7 +191,7 @@ impl Workspace {
         let Some(workspace) = branches::strategy(new.choice(), new.refs()) else {
             return Err(tern_git_view::text::t(cx).no_base_branch.into());
         };
-        let settings = self.draft_settings(&project, &self.draft_overrides);
+        let settings = self.current_settings(&Target::Draft(project.clone()));
         if let Some((model, runtime, _)) = &settings
             && !new_thread::permits_launch(model, runtime, self.providers())
         {

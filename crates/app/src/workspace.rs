@@ -266,12 +266,6 @@ pub struct Workspace {
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// What the user chose for the new thread.
-    draft_overrides: new_thread::Overrides,
-    /// The options the user last chose for each model, as the preferences
-    /// keep them, for reading the new thread's model where there is no
-    /// `App`.
-    model_options: tern_providers::model_options::RememberedOptions,
     /// The archive page while it shows in place of the conversation.
     archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
     /// Where focus was before the archive opened, to go back to.
@@ -522,7 +516,8 @@ impl Workspace {
         let search = cx
             .new(|cx| InputState::new(window, cx).placeholder(sidebar_text(cx).search_placeholder));
         let language_changes = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
-            this.model_options = prefs::get(cx).model_options;
+            let options = prefs::get(cx).model_options;
+            this.take(Input::ModelOptions(options), cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -633,6 +628,7 @@ impl Workspace {
             locale,
             window.is_window_active(),
             saved_panels.terminal.mode != PanelMode::Collapsed,
+            prefs::get(cx).model_options,
             cx.background_executor().now(),
         );
         let mut this = Self {
@@ -688,8 +684,6 @@ impl Workspace {
             usage: None,
             focus_before_usage: None,
             usage_reset: None,
-            draft_overrides: new_thread::Overrides::default(),
-            model_options: prefs::get(cx).model_options,
             thread_view,
             sidebar_hidden: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,

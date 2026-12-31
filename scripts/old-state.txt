@@ -4,8 +4,6 @@
 # branch does not list, so the list only shrinks.
 
 Workspace.picked
-Workspace.draft_overrides
-Workspace.model_options
 Workspace.archive
 Workspace.focus_before_archive
 Workspace.listing

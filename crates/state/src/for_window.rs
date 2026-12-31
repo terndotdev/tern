@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
 use tern_l10n::Locale;
+use tern_providers::model_options::RememberedOptions;
 
 use super::clock::{Clock, Counts};
 
@@ -18,16 +19,26 @@ pub(super) struct ForWindow {
     /// Whether the terminal drawer was open at the last quit and none has opened
     /// since.
     restores_drawer: bool,
+    /// The options the user last chose for each model, whichever server offers it, as the
+    /// preferences keep them.
+    model_options: RememberedOptions,
 }
 
 impl ForWindow {
-    pub(super) fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
+    pub(super) fn new(
+        locale: Locale,
+        active: bool,
+        drawer_was_open: bool,
+        model_options: RememberedOptions,
+        now: Instant,
+    ) -> Self {
         Self {
             locale,
             active,
             clock: Clock::new(now),
             connect_form: Form::new(),
             restores_drawer: drawer_was_open,
+            model_options,
         }
     }
 
@@ -70,6 +81,14 @@ impl ForWindow {
 
     pub(super) fn restores_drawer(&self) -> bool {
         self.restores_drawer
+    }
+
+    pub(super) fn remember_options(&mut self, options: RememberedOptions) {
+        self.model_options = options;
+    }
+
+    pub(super) fn model_options(&self) -> &RememberedOptions {
+        &self.model_options
     }
 
     pub(super) fn clock(&self) -> &Clock {

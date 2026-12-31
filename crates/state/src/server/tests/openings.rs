@@ -185,7 +185,7 @@ fn no_new_thread_opens_over_what_the_user_went_to() {
     let goes: [fn() -> Input; 3] = [
         || Input::Select(Some(id("b"))),
         || Input::Select(None),
-        || Input::Draft(project("mine")),
+        || new_thread("mine"),
     ];
     for goes in goes {
         let (mut window, server) = window();
@@ -249,7 +249,7 @@ fn a_gone_thread_is_left_and_one_that_opens_goes_before_that() {
         title: "Child".into(),
     });
     assert!(window.list(server, listing(&["b"], false)).is_empty());
-    window.take(Input::Draft(project("mine")));
+    window.take(new_thread("mine"));
     assert!(window.list(server, listing(&[], false)).is_empty());
 }
 

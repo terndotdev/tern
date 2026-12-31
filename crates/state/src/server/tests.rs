@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tern_composer::new_thread::Overrides;
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_l10n::Locale;
 use tern_protocol::ids::ProjectId;
@@ -19,6 +20,7 @@ mod news;
 mod openings;
 mod providers;
 mod selection;
+mod settings;
 mod stashes;
 mod terminals;
 
@@ -42,7 +44,7 @@ impl Window {
     fn new() -> Self {
         let now = Instant::now();
         Self {
-            state: State::new(Locale::English, true, false, now),
+            state: State::new(Locale::English, true, false, Default::default(), now),
             began: now,
             now,
         }
@@ -83,6 +85,14 @@ impl Window {
 
     fn server(&self, origin: &str) -> &Server {
         self.state.servers().get(&key(origin)).unwrap()
+    }
+}
+
+/// Goes to a new thread in `project`, for which nothing is chosen.
+fn new_thread(project: &str) -> Input {
+    Input::Draft {
+        project: ProjectId(project.into()),
+        chosen: Overrides::default(),
     }
 }
 
