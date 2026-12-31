@@ -12,6 +12,7 @@ use std::time::Duration;
 
 pub mod fake_provider;
 pub mod paths;
+pub mod ports;
 pub mod replay;
 pub mod tls;
 

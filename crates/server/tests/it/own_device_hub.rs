@@ -1,6 +1,5 @@
 //! A running fake hub behind the Rust device route, with scratch sessions and credentials.
 
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +28,6 @@ use tern_server_devices::{
     PlatformAvailability,
 };
 use tern_server_scheduled::workflows::engine::Templates;
-use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -40,6 +38,7 @@ use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body
 use tokio_tungstenite::tungstenite::protocol::Role;
 use url::Url;
 
+use crate::common::ports::{OwnPort, refused};
 use crate::common::{PATIENCE, TestResult, serve_on_loopback};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
@@ -71,7 +70,10 @@ struct FakeHub {
 
 impl FakeHub {
     async fn start() -> TestResult<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Self::serve(TcpListener::bind("127.0.0.1:0").await?)
+    }
+
+    fn serve(listener: TcpListener) -> TestResult<Self> {
         let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
         let (seen, incoming) = mpsc::unbounded_channel();
         let worker = tokio::spawn(async move {
@@ -947,24 +949,11 @@ async fn native_agent_screenshots_require_the_threads_live_device_claim() -> Tes
     Ok(())
 }
 
-/// Waits until nothing accepts connections on `address`. On Unix, a process that another test is
-/// starting holds a copy of this one's sockets until its exec, so a listener closed meanwhile
-/// takes connections a moment longer. Nobody answers those: they end when the last copy closes.
-async fn refused(address: SocketAddr) {
-    while let Ok(mut held) = TcpStream::connect(address).await {
-        let _ = held.read(&mut [0]).await;
-    }
-}
-
 #[tokio::test]
 async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> TestResult {
-    let mut hub = FakeHub::start().await?;
+    let (port, listener) = OwnPort::listen().await?;
+    let mut hub = FakeHub::serve(listener)?;
     let mut url = hub.origin.join("api/devices/ws")?;
-    let address = url
-        .socket_addrs(|| None)?
-        .into_iter()
-        .next()
-        .ok_or("fake hub has no loopback address")?;
     url.set_scheme("ws")
         .map_err(|_| "invalid fake hub WebSocket scheme")?;
     let (mut socket, _) =
@@ -975,7 +964,7 @@ async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> Test
 
     let (socket_end, listener_end) = tokio::join!(
         tokio::time::timeout(PATIENCE, socket.next()),
-        tokio::time::timeout(PATIENCE, refused(address)),
+        tokio::time::timeout(PATIENCE, refused(port.address)),
     );
     assert_eq!(
         (socket_end.is_ok(), listener_end.is_ok()),
