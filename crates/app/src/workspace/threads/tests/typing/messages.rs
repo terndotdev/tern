@@ -225,6 +225,60 @@ fn twice_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_message_that_nobody_answers_for_any_more_comes_back_if_its_thread_lacks_it() {
+    run("messages::paired_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn paired_again_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let mine = ("Hello".to_owned(), files(&["shot.png"]));
+    for arrived in [false, true] {
+        desk.type_in(&view, "Hello");
+        desk.attach(&view, "shot.png");
+        desk.press(&view, false);
+        let said = desk.said_once();
+        // Its connection goes with whoever waited for the answer.
+        desk.update(|this, cx| {
+            let shell = this.shell().clone();
+            let started = (
+                Backend::unconnected(),
+                tokio::sync::mpsc::unbounded_channel(),
+            );
+            this.finish_start(server(SERVER), "again".into(), Ok(started), cx);
+            this.change_shell(|now| *now = shell, cx);
+            this.select(Some(id("a")), cx);
+        });
+        assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        let empty = snapshot("a", &Told::default());
+        let mut whole = snapshot(
+            "a",
+            &Told {
+                runs: vec![("run", "running", "Hello")],
+                ..Told::default()
+            },
+        );
+        whole["projection"]["messages"][0]["id"] = json!(said.message.0);
+        desk.hears("a", [if arrived { whole.clone() } else { empty }]);
+        if arrived {
+            assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        } else {
+            assert_eq!(desk.shows(&view), mine);
+            // The old connection may still have brought it by then. It shows, the text
+            // stays, and nothing goes by itself.
+            desk.hears("a", [whole]);
+            assert_eq!(desk.shows(&view), mine);
+            desk.type_in(&view, "");
+            view.update(desk.cx, |view, _| view.attachments().take());
+        }
+        let sent = desk.update(serve);
+        desk.sent = sent;
+    }
+}
+
+#[test]
 fn nothing_goes_while_a_file_is_read() {
     run("messages::read_in_scratch");
 }

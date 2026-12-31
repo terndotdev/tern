@@ -89,6 +89,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::AskForSdk { .. }
+        | Effect::LookFor(..)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)

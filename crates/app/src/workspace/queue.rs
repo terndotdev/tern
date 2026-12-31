@@ -497,6 +497,13 @@ impl Workspace {
             Effect::AskForSdk { server, instance } => {
                 self.ask_for_claude_sdk(server, instance, cx);
             }
+            Effect::LookFor(pane, sought) => {
+                let view = self.stage.conversations.of(pane).read(cx);
+                let sought = sought.into_iter();
+                let looked = sought.map(|sought| (view.has(&sought), sought));
+                let looked = looked.map(|(has, sought)| (sought, has)).collect();
+                self.take(Input::Talk(TalkChange::LookedFor(looked)), cx);
+            }
             Effect::TreesMoved => self.show_trees(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),

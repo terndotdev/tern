@@ -68,6 +68,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::AskForSdk { .. }
+        | Effect::LookFor(..)
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::OpenAfter(_)

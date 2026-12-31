@@ -94,7 +94,7 @@ pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
-pub use sending::{CannotSend, SendAsk};
+pub use sending::{CannotSend, SendAsk, Sought};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -684,6 +684,9 @@ pub enum Effect {
         server: ServerKey,
         instance: String,
     },
+    /// This conversation looks for what went to its thread by a connection that is no more,
+    /// and says what of it is there ([`TalkChange::LookedFor`]).
+    LookFor(Pane, Vec<Sought>),
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
     TreesMoved,
@@ -1160,6 +1163,7 @@ impl State {
                     }
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
+                self.look_for_started(&key, &mut out);
                 return out;
             }
             Input::Config {

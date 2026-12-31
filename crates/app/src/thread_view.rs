@@ -32,7 +32,8 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{
-    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, Starts, StreamId, TalkAsk, TalkChange,
+    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, Sought, Starts, StreamId, TalkAsk,
+    TalkChange,
 };
 use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;

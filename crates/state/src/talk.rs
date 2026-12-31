@@ -26,7 +26,7 @@ use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
-use super::sending::{CannotSend, SendAsk};
+use super::sending::{CannotSend, SendAsk, Sought};
 use super::{Effect, Out, Server, ServerId, State};
 
 /// Which of the two conversations.
@@ -102,6 +102,9 @@ pub enum TalkChange {
     Send { pane: Pane, ask: Box<SendAsk> },
     /// The server's copies of these messages show.
     Echoed(Vec<MessageId>),
+    /// The conversation looked for these ([`Effect::LookFor`]), and says of each whether it
+    /// has it.
+    LookedFor(Vec<(Sought, bool)>),
     /// The composer goes `from` where it was, with what it `held` there, to where the
     /// conversation is now. It gets what is kept for that
     /// ([`Reply::Draft`](super::Reply::Draft)).
@@ -439,8 +442,12 @@ impl State {
         match change {
             TalkChange::Told { stream, facts } => {
                 if let Some((pane, talk)) = talks.on(stream) {
+                    let came = facts.loaded && !talk.facts().loaded;
                     talk.on_stream.hear(facts);
                     self.look_at_edit(pane, &mut out);
+                    if came {
+                        self.look_for_lost(pane, &mut out);
+                    }
                 }
             }
             TalkChange::Asked { stream, ask } => {
@@ -468,6 +475,7 @@ impl State {
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
             TalkChange::Send { pane, ask } => return self.send_held(pane, *ask, now),
             TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
+            TalkChange::LookedFor(looked) => return self.looked_for(looked),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
             TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),

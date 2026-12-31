@@ -14,6 +14,8 @@ use crate::thread::{PendingQuestions, QueuedText, Thread};
 /// What a conversation says of itself to the window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Facts {
+    /// Whether the thread is there, as its first snapshot came.
+    pub loaded: bool,
     /// Whether a run is under way or about to be ([`Thread::is_working`]).
     pub working: bool,
     /// The latest run, once it completed and nothing waits for the user: the one whose
@@ -60,6 +62,7 @@ impl Facts {
     /// Those of a thread whose stream has said nothing yet.
     pub fn none() -> Self {
         Self {
+            loaded: false,
             working: false,
             completed: None,
             approvals: Vec::new(),
@@ -87,6 +90,7 @@ impl Facts {
             .collect();
         let is_idle = !working && approvals.is_empty() && questions.is_empty();
         Self {
+            loaded: thread.projection.is_some(),
             working,
             completed: is_idle.then(|| thread.completed_run().cloned()).flatten(),
             approvals,
