@@ -19,6 +19,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use tern_providers::claude_accounts::{Account, AccountError, Home};
 use tern_providers::claude_add::{Choice, Phase};
+use tern_providers::claude_shown::ShownAccounts;
 use tern_providers::claude_usage::CheckFailure;
 use tern_providers::provider_settings::{can_add_claude_accounts, mask_email, mask_email_in};
 use tern_providers::usage_limits;
@@ -77,7 +78,7 @@ enum Check {
 impl Check {
     /// The account in use reads its limits from the server, so what a
     /// check said before the switch no longer holds for it.
-    fn of(account: &Account, shown: &AccountsShown) -> Self {
+    fn of(account: &Account, shown: &ShownAccounts) -> Self {
         if shown.signed_in.as_deref() == Some(account.id.as_str()) {
             Check::Idle
         } else if shown.checks.checking(&account.id) {
@@ -426,7 +427,7 @@ impl ClaudeAccountsView {
     /// the card.
     fn render_accounts(
         &self,
-        shown: &AccountsShown,
+        shown: &ShownAccounts,
         accounts: Vec<AnyElement>,
         cx: &App,
     ) -> AnyElement {
@@ -522,7 +523,7 @@ impl ClaudeAccountsView {
             .label(at.add)
             .tooltip(at.add_help)
             .loading(matches!(
-                adding.as_ref().map(|adding| &adding.phase),
+                adding.as_ref().map(|shown| &shown.adding.phase),
                 Some(Phase::Preparing)
             ))
             .disabled(!shown.local || !can_add || shown.loading || shown.busy || adding.is_some())
@@ -547,7 +548,7 @@ impl ClaudeAccountsView {
         index: usize,
         count: usize,
         account: &Account,
-        shown: &AccountsShown,
+        shown: &ShownAccounts,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let at = at(cx);
@@ -708,7 +709,8 @@ impl ClaudeAccountsView {
 /// Adding an account: what it waits for, with the sign-in's terminal, or
 /// the question it ends with, as upstream's onboarding terminal sits in a
 /// bordered box with a strip above it.
-fn render_adding(adding: AddShown, cx: &App) -> AnyElement {
+fn render_adding(shown: AddShown, cx: &App) -> AnyElement {
+    let AddShown { adding, terminal } = shown;
     let at = at(cx);
     let theme = cx.theme();
     let muted = theme.muted_foreground;
@@ -721,7 +723,7 @@ fn render_adding(adding: AddShown, cx: &App) -> AnyElement {
             .bg(theme.background)
             .overflow_hidden()
     };
-    match (&adding.phase, adding.terminal) {
+    match (&adding.phase, terminal) {
         (Phase::Preparing, _) => div()
             .text_xs()
             .text_color(muted)

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use gpui_kit::Entity;
 use gpui_kit::VisualTestContext;
 use tern_backend::{ConnectionStatus, Event};
+use tern_providers::claude_shown::ShownAccounts;
 use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
 
 use super::super::{
@@ -253,8 +254,9 @@ impl Desk<'_> {
         self.act(|cx| switch_claude_account(account.into(), cx));
     }
 
-    fn shown<R>(&mut self, read: impl FnOnce(&AccountsShown) -> R) -> R {
-        self.cx.update(|_, cx| read(cx.global()))
+    fn shown<R>(&mut self, read: impl FnOnce(&ShownAccounts) -> R) -> R {
+        self.cx
+            .update(|_, cx| read(&cx.global::<AccountsShown>().0))
     }
 
     fn signed_in(&mut self) -> Option<String> {
@@ -512,7 +514,7 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
     desk.act(add_claude_account);
     let folder = desk.new_folder(&before);
     let adding = desk.adding().unwrap();
-    assert_eq!(adding.phase, Phase::SigningIn);
+    assert_eq!(adding.adding.phase, Phase::SigningIn);
     assert!(adding.terminal.is_some());
     desk.act(cancel_adding_claude);
     assert!(desk.adding().is_none());
@@ -559,7 +561,7 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
     let keeping = Phase::Keeping {
         added: "two".into(),
     };
-    assert_eq!(desk.adding().unwrap().phase, keeping);
+    assert_eq!(desk.adding().unwrap().adding.phase, keeping);
     desk.act(cancel_adding_claude);
     assert!(folder.exists());
     desk.wait(SECOND * 2);
@@ -587,7 +589,7 @@ fn steps_in_scratch(cx: &mut TestAppContext) {
     // A second step while one is under way is not taken up.
     desk.act(|cx| {
         rename_claude_account("two".into(), "Work".into(), cx);
-        assert!(cx.global::<AccountsShown>().busy);
+        assert!(cx.global::<AccountsShown>().0.busy);
         rename_claude_account("two".into(), "Studio".into(), cx);
     });
     let mail = |id: &str| format!("{id}@example.com");
@@ -639,7 +641,7 @@ fn again_in_scratch(cx: &mut TestAppContext) {
     let before = desk.made();
     desk.act(|cx| sign_in_claude_again("two".into(), cx));
     let folder = desk.new_folder(&before);
-    let again = desk.adding().unwrap().again.unwrap();
+    let again = desk.adding().unwrap().adding.again.unwrap();
     assert_eq!(again.text, "two@example.com");
     sign_in(&folder, "two");
     desk.look();
@@ -647,7 +649,7 @@ fn again_in_scratch(cx: &mut TestAppContext) {
     let finished = Phase::Finished {
         added: "two".into(),
     };
-    assert_eq!(desk.adding().unwrap().phase, finished);
+    assert_eq!(desk.adding().unwrap().adding.phase, finished);
     let names = ["one", "two", "three"].map(|id| format!("{id}@example.com"));
     assert_eq!(desk.names(), names);
     desk.folders.insert("two".into(), folder);

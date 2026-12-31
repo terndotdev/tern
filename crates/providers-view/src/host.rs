@@ -8,18 +8,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{AnyView, App, Global, Window};
-use jiff::Timestamp;
 use tern_backend::SetupCall;
-use tern_protocol::ids::RunId;
 use tern_protocol::provider_setup::{AuthMethod, AuthSelectAccountInput, SavedAccount};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
-use tern_providers::claude_accounts::{
-    self as logic, Account, AccountError, Accounts, Offer, ShownName,
-};
-use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_switch as switching;
-use tern_providers::claude_usage::Checks;
+use tern_providers::claude_add::Choice;
+use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 pub use tern_providers::setup::SetupState;
 use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
@@ -259,18 +253,9 @@ impl Global for ClaudeAddShown {}
 
 #[derive(Clone)]
 pub struct AddShown {
-    pub phase: Phase,
+    pub adding: ShownAdding,
     /// The terminal the sign-in runs in.
     pub terminal: Option<AnyView>,
-    /// The name of the account the user is signing in to again, when they
-    /// asked to.
-    pub again: Option<ShownName>,
-    /// The name of the account Claude runs with.
-    pub active: Option<ShownName>,
-    /// The name of the account added, once the folder names it.
-    pub added: Option<ShownName>,
-    /// Whether the finish asks to switch to the account added.
-    pub can_switch: bool,
 }
 
 /// Installing Claude Code, where its card reads it.
@@ -289,52 +274,9 @@ pub struct InstallShown {
 /// The accounts, where the settings, the thread panel and the thread read
 /// them.
 #[derive(Debug, Clone, Default)]
-pub struct AccountsShown {
-    pub accounts: Vec<Account>,
-    /// The local store has yet to return its first list.
-    pub loading: bool,
-    /// The account Claude runs with: the one the folder in use is signed
-    /// in to.
-    pub signed_in: Option<String>,
-    /// Whether the active server runs on this Mac.
-    pub local: bool,
-    pub busy: bool,
-    pub error: Option<AccountError>,
-    /// The active server's Claude runs a usage limit stopped, whose notices
-    /// offer a switch.
-    pub limited_runs: std::collections::HashSet<RunId>,
-    /// Going back up the order, waiting for Claude turns to end: the
-    /// account it goes back to, and when it switches anyway.
-    pub waiting: Option<(ShownName, Timestamp)>,
-    /// Every account is at its limit, with when tern carries on if an
-    /// account says when it resets.
-    pub all_limited: Option<Option<Timestamp>>,
-    /// The account the user switched to while Claude turns ran, until they
-    /// end.
-    pub running_notice: Option<ShownName>,
-    /// Checking the limits of the accounts not in use, and why a check
-    /// failed.
-    pub checks: Checks,
-}
+pub struct AccountsShown(pub ShownAccounts);
 
 impl Global for AccountsShown {}
-
-impl AccountsShown {
-    /// What to offer about a Claude limit on the active server.
-    pub fn offer(&self) -> Offer {
-        let accounts = Accounts {
-            accounts: self.accounts.clone(),
-            ..Accounts::default()
-        };
-        logic::offer(self.local, &accounts, self.signed_in.as_deref())
-    }
-
-    /// The accounts Claude can switch to other than the one in use, the
-    /// first with room before the rest, which are in the user's order.
-    pub fn others(&self) -> Vec<&Account> {
-        switching::others(&self.accounts, self.signed_in.as_deref(), Timestamp::now())
-    }
-}
 
 /// The server's answer to a setup step: done, or why it failed.
 pub type SetupAnswer = oneshot::Receiver<Result<(), String>>;
@@ -354,7 +296,7 @@ pub struct Host {
     /// until the server answers.
     pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
     /// Checks the limits of every Claude account not in use, each once, and
-    /// notes it in [`AccountsShown::checks`].
+    /// notes it in [`ShownAccounts::checks`].
     pub check_claude_accounts: fn(&mut App),
     /// Switches Claude to an account.
     pub switch_claude_account: fn(String, &mut App),
@@ -365,7 +307,7 @@ pub struct Host {
     /// Ends adding a Claude account with the user's answer.
     pub finish_adding_claude: fn(Choice, &mut App),
     /// Moves an account to a slot in the user's order
-    /// ([`switching::move_account`]).
+    /// ([`tern_providers::claude_switch::move_account`]).
     pub move_claude_account: fn(String, usize, &mut App),
     /// Names an account.
     pub rename_claude_account: fn(String, String, &mut App),
@@ -489,9 +431,9 @@ pub fn sign_in_claude_again(id: String, cx: &mut App) {
 }
 
 /// The accounts, as the workspace last showed them.
-pub fn accounts_shown(cx: &App) -> AccountsShown {
+pub fn accounts_shown(cx: &App) -> ShownAccounts {
     cx.try_global::<AccountsShown>()
-        .cloned()
+        .map(|shown| shown.0.clone())
         .unwrap_or_default()
 }
 
