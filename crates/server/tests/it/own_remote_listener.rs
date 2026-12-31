@@ -1,6 +1,7 @@
 //! Turning the listener for clients on other computers on and off while the server runs: what ends
 //! with it and what goes on, what a second call or a taken port leads to, and who may do it.
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -8,13 +9,18 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::common::ports::{OwnPort, refused};
 use crate::common::{PATIENCE, Socket, TestResult, call, connect, connect_with_status};
 use crate::own_access::{http_with, pairing_form};
-use crate::own_remote::{GUESSED_AT, HOST, STRANGER, Server, now_ms, start};
+use crate::own_remote::{GUESSED_AT, HOST, STRANGER, Server, now_ms, start, start_with};
 
 const STATE: &str = "/api/remote-listener";
 const START: &str = "/api/remote-listener/start";
 const STOP: &str = "/api/remote-listener/stop";
+/// Any port that is free. A test that starts the listener again asks for this, since another test
+/// may have been given the port it had before. One that needs that very port, or connects to it
+/// while the listener is off, takes an [`OwnPort`].
+const ANY_PORT: &str = "127.0.0.1:0";
 
 fn administrator(server: &Server) -> TestResult<String> {
     let issued = server.own.access.issue_app_session(now_ms());
@@ -54,6 +60,25 @@ fn on(port: u16) -> (u16, Value) {
     (200, json!({ "listening": true, "address": address }))
 }
 
+/// The port that `state` says the server listens on, if it does.
+fn port_in(state: &Value) -> TestResult<Option<u16>> {
+    let Some(address) = state["address"].as_str() else {
+        return Ok(None);
+    };
+    Ok(Some(address.parse::<SocketAddr>()?.port()))
+}
+
+/// Whether `server` answers remote clients on `port`, and not someone who was given it since.
+async fn listens_on(server: &Server, port: u16) -> TestResult<bool> {
+    let path = "/.well-known/tern/environment";
+    let Ok((_, _, answer)) = http_with(port, "GET", path, &[("Host", HOST)], "").await else {
+        return Ok(false);
+    };
+    let answer: Value = serde_json::from_str(&answer).unwrap_or(Value::Null);
+    let environment = server.own.environment().ok_or("not described")?;
+    Ok(answer["environmentId"] == environment.id.as_str())
+}
+
 async fn ends(what: &str, end: impl Future<Output = ()>) -> TestResult {
     Ok(tokio::time::timeout(PATIENCE, end)
         .await
@@ -69,7 +94,8 @@ async fn answers(socket: &mut Socket, id: u64) -> TestResult {
 #[tokio::test]
 async fn stopping_closes_what_came_through_it_and_nothing_else() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let server = start(dir.path()).await?;
+    let (port, listener) = OwnPort::listen().await?;
+    let server = start_with(dir.path(), listener).await?;
     let app = administrator(&server)?;
     let phone = server.token(&["orchestration:read"]).await?;
     let mut here = connect(&format!("ws://127.0.0.1:{}/ws", server.local), &app).await?;
@@ -114,16 +140,12 @@ async fn stopping_closes_what_came_through_it_and_nothing_else() -> TestResult {
     })
     .await?;
     assert!(received.len() < size, "the whole file was sent");
-    assert!(
-        TcpStream::connect(("127.0.0.1", server.remote))
-            .await
-            .is_err()
-    );
+    ends("the port", refused(port.address)).await?;
     assert_eq!(ask(server.local, &app, ("GET", STATE), "").await?, off());
     answers(&mut here, 1).await?;
 
-    // On the same port right after, for the device that was paired before.
-    let address = format!("127.0.0.1:{}", server.remote);
+    // On the same port again, for the device that was paired before.
+    let address = port.address.to_string();
     assert_eq!(start_on(&server, &app, &address).await?, on(server.remote));
     let mut outside = server.open_as_a_browser(&phone).await?;
     answers(&mut outside, 1).await?;
@@ -134,7 +156,7 @@ async fn stopping_closes_what_came_through_it_and_nothing_else() -> TestResult {
 #[tokio::test]
 async fn turning_it_off_and_on_forgives_nobody_who_guessed_codes() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let server = start(dir.path()).await?;
+    let mut server = start(dir.path()).await?;
     let app = administrator(&server)?;
     server.own.remote.set_clock(|| GUESSED_AT);
     for _ in 0..5 {
@@ -144,8 +166,9 @@ async fn turning_it_off_and_on_forgives_nobody_who_guessed_codes() -> TestResult
     // The wait runs on while the listener is off, and is over after 30 seconds.
     server.own.remote.set_clock(|| GUESSED_AT + 29_999);
     stop(&server, &app).await?;
-    let address = format!("127.0.0.1:{}", server.remote);
-    assert_eq!(start_on(&server, &app, &address).await?.0, 200);
+    let (status, started) = start_on(&server, &app, ANY_PORT).await?;
+    assert_eq!(status, 200, "{started}");
+    server.remote = port_in(&started)?.ok_or("it did not start")?;
     assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 429);
     server.own.remote.set_clock(|| GUESSED_AT + 30_000);
     assert_eq!(server.pair(STRANGER, "WRQNGCQDE234").await?.0, 401);
@@ -162,10 +185,10 @@ async fn a_call_that_changes_nothing_or_fails_leaves_the_state_it_names() -> Tes
     let state = async || ask(server.local, &app, ("GET", STATE), "").await;
 
     // Starting what runs does not disturb who is connected.
-    for same in [format!("127.0.0.1:{}", server.remote), "127.0.0.1:0".into()] {
+    for same in [format!("127.0.0.1:{}", server.remote), ANY_PORT.into()] {
         assert_eq!(start_on(&server, &app, &same).await?, on(server.remote));
     }
-    let taken = TcpListener::bind("127.0.0.1:0").await?;
+    let taken = TcpListener::bind(ANY_PORT).await?;
     let taken = format!("127.0.0.1:{}", taken.local_addr()?.port());
     let (status, answer) = start_on(&server, &app, &taken).await?;
     assert_eq!(
@@ -177,8 +200,8 @@ async fn a_call_that_changes_nothing_or_fails_leaves_the_state_it_names() -> Tes
 
     assert_eq!(stop(&server, &app).await?, off());
     assert_eq!(stop(&server, &app).await?, off());
-    let taken = TcpListener::bind("127.0.0.1:0").await?;
-    let busy = format!("127.0.0.1:{}", taken.local_addr()?.port());
+    let (port, taken) = OwnPort::listen().await?;
+    let busy = port.address.to_string();
     for (address, status, reason) in [
         (busy.as_str(), 409, "address_in_use"),
         ("0.0.0.0:0", 400, "address_not_loopback"),
@@ -195,7 +218,11 @@ async fn a_call_that_changes_nothing_or_fails_leaves_the_state_it_names() -> Tes
         (400, &json!("invalid_payload"))
     );
     drop(taken);
-    assert_eq!(start_on(&server, &app, &busy).await?.0, 200);
+    ends("the port", refused(port.address)).await?;
+    assert_eq!(
+        start_on(&server, &app, &busy).await?,
+        on(port.address.port())
+    );
     Ok(())
 }
 
@@ -204,24 +231,33 @@ async fn calls_at_once_leave_it_as_the_state_says() -> TestResult {
     let dir = tempfile::tempdir()?;
     let server = start(dir.path()).await?;
     let app = administrator(&server)?;
-    let address = format!("127.0.0.1:{}", server.remote);
+    let mut before = Some(server.remote);
     for _ in 0..5 {
         let (a, b, c, d) = tokio::join!(
-            start_on(&server, &app, &address),
+            start_on(&server, &app, ANY_PORT),
             stop(&server, &app),
-            start_on(&server, &app, &address),
+            start_on(&server, &app, ANY_PORT),
             stop(&server, &app),
         );
-        assert_eq!([a?.0, b?.0, c?.0, d?.0], [200; 4]);
+        let (a, c) = (a?, c?);
+        assert_eq!([a.0, b?.0, c.0, d?.0], [200; 4]);
         let (_, state) = ask(server.local, &app, ("GET", STATE), "").await?;
-        let connects = TcpStream::connect(("127.0.0.1", server.remote));
-        if state["listening"] == true {
-            tokio::time::timeout(PATIENCE, connects).await??;
-        } else {
-            // Windows takes two seconds to say that nobody listens.
-            let connected = tokio::time::timeout(Duration::from_millis(300), connects).await;
-            assert!(!matches!(connected, Ok(Ok(_))), "it listens while off");
+        let now = port_in(&state)?;
+        assert_eq!(state["listening"], now.is_some(), "{state}");
+        if let Some(port) = now {
+            assert!(listens_on(&server, port).await?, "it is off: {state}");
         }
+        // Nor does it listen where it did before, or did for a moment.
+        for port in [before, port_in(&a.1)?, port_in(&c.1)?] {
+            let Some(port) = port.filter(|_| port != now) else {
+                continue;
+            };
+            // Windows takes two seconds to say that nobody listens.
+            let still = listens_on(&server, port);
+            let still = tokio::time::timeout(Duration::from_millis(300), still).await;
+            assert!(!matches!(still, Ok(Ok(true))), "it listens on {port} too");
+        }
+        before = now;
     }
     Ok(())
 }
@@ -229,11 +265,11 @@ async fn calls_at_once_leave_it_as_the_state_says() -> TestResult {
 #[tokio::test]
 async fn nothing_that_connects_while_it_stops_slips_through() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let server = start(dir.path()).await?;
+    let (mut port, listener) = OwnPort::listen().await?;
+    let server = start_with(dir.path(), listener).await?;
     let phone = server.token(&["orchestration:read"]).await?;
-    let address = format!("ws://127.0.0.1:{}/ws", server.remote);
-    let at = format!("127.0.0.1:{}", server.remote);
     for round in 0..10 {
+        let address = format!("ws://{}/ws", port.address);
         let opening: Vec<_> = (0..8)
             .map(|_| {
                 let (address, phone) = (address.clone(), phone.clone());
@@ -255,7 +291,10 @@ async fn nothing_that_connects_while_it_stops_slips_through() -> TestResult {
                 .await?;
             }
         }
-        let started = server.own.remote.start(&server.own, &at).await;
+        // Another one, since the last may be in use a moment longer ([`refused`]).
+        let (next, listener) = OwnPort::listen().await?;
+        port = next;
+        let started = server.own.remote.serve(&server.own, listener).await;
         started.map_err(|error| format!("start again: {error:?}"))?;
     }
     Ok(())
