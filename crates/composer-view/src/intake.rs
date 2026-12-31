@@ -53,10 +53,6 @@ pub trait Host: Sized + 'static {
     /// Shows above the card why a file was turned away, or takes that away.
     fn set_attach_error(&mut self, reason: Option<SharedString>);
 
-    /// The attachment `id` of what the composer put away, such as the draft
-    /// of another thread.
-    fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>>;
-
     /// Ends taking in `id`, which the composer does not hold any more, wherever that is.
     fn finish_elsewhere(
         &mut self,
@@ -240,12 +236,8 @@ fn finish<V: Host>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    // Its draft may have been put away meanwhile.
-    if let Some(staged) = view.put_away(id) {
-        staged.complete(result, preview);
-        return;
-    }
     let attachments = view.attachments();
+    // Its draft may have been put away meanwhile.
     if !attachments.holds(id) {
         view.finish_elsewhere(id, result, preview, cx);
         return;

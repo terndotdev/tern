@@ -32,8 +32,7 @@ impl Workspace {
                 NoSideChat::NotConnected => t.side_chat_not_started,
                 NoSideChat::AnotherStarts => t.side_chat_already_starting,
             };
-            let main = &self.stage.conversations.main;
-            main.update(cx, |view, cx| view.take_side_chat_back(*draft, cx));
+            self.take_draft_back(Pane::Main, draft.restore(), cx);
             self.fail_in(
                 Pane::Main,
                 TalkFailure::Of(Attempt::Message, reason.into()),
@@ -85,8 +84,7 @@ impl Workspace {
                 // An agent hears that as nobody can answer it any more. No conversation is on
                 // screen to say it to the user, who finds the question where they typed it.
                 if let Asker::User(draft) = asker {
-                    let main = &self.stage.conversations.main;
-                    main.update(cx, |view, cx| view.take_side_chat_back(*draft, cx));
+                    self.take_draft_back(Pane::Main, draft.restore(), cx);
                 }
                 return;
             }
@@ -129,8 +127,7 @@ impl Workspace {
     fn side_chat_not_started(&mut self, asker: Asker, reason: String, cx: &mut Context<Self>) {
         match asker {
             Asker::User(draft) => {
-                let main = &self.stage.conversations.main;
-                main.update(cx, |view, cx| view.take_side_chat_back(*draft, cx));
+                self.take_draft_back(Pane::Main, draft.restore(), cx);
             }
             Asker::Agent(opened) => {
                 // As above.

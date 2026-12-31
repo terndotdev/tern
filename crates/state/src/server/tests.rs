@@ -26,6 +26,7 @@ mod conversation;
 mod devices;
 mod docker;
 mod draft;
+mod drafts;
 mod file_saves;
 mod files;
 mod git;
@@ -140,6 +141,7 @@ fn new_thread(project: &str) -> Input {
     Input::Draft {
         project: ProjectId(project.into()),
         chosen: Overrides::default(),
+        carries: false,
     }
 }
 

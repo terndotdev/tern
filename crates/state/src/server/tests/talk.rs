@@ -9,7 +9,8 @@ use tern_protocol::ids::RunId;
 use tern_protocol::thread::PromptSuggestion;
 
 use super::super::super::{
-    OpenTalk, Pane, PanelChange, ShownTalk, StreamId, TabChange, TalkAsk, TalkChange, TalkFailure,
+    DraftPlace, OpenTalk, Pane, PanelChange, ShownTalk, StreamId, TabChange, TalkAsk, TalkChange,
+    TalkFailure,
 };
 use super::beside::{id, select, window};
 use super::*;
@@ -50,8 +51,8 @@ impl Window {
         }
     }
 
-    pub(super) fn tells(&mut self, stream: StreamId, facts: Facts) {
-        self.take(Input::Talk(TalkChange::Told { stream, facts }));
+    pub(super) fn tells(&mut self, stream: StreamId, facts: Facts) -> Out {
+        self.take(Input::Talk(TalkChange::Told { stream, facts }))
     }
 
     /// The command that goes as the user stops the thread, if one does.
@@ -152,8 +153,13 @@ fn a_stream_starts_over_only_as_the_connection_or_the_thread_does() {
 
     // The one on screen alone is another.
     window.take(select("b"));
-    let OpenTalk { thread, stream } = window.state.talk(Pane::Main);
+    let OpenTalk {
+        thread,
+        stream,
+        place,
+    } = window.state.talk(Pane::Main);
     assert_eq!(thread, Some(id("b")));
+    assert_eq!(place, Some(DraftPlace::Thread(id("b"))));
     assert_ne!(stream, second[0]);
     assert_eq!(window.talk_shown(Pane::Main).failure, None);
 }

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use tern_protocol::ids::{RunId, RuntimeRequestId};
 use tern_protocol::thread::{
-    ResponseCapabilityKind, RunStatus, ThreadChange, ThreadStreamItem, TurnItemContent,
-    UserInputQuestion,
+    MessageRole, ResponseCapabilityKind, RunStatus, ThreadChange, ThreadStreamItem,
+    TurnItemContent, UserInputQuestion,
 };
 
-use crate::thread::{PendingQuestions, Thread};
+use crate::thread::{PendingQuestions, QueuedText, Thread};
 
 /// What a conversation says of itself to the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +26,8 @@ pub struct Facts {
     pub approvals: Vec<WaitingApproval>,
     /// The questions that wait, the oldest first.
     pub questions: Arc<[WaitingQuestions]>,
+    /// The messages that wait in the queue, in the order they go.
+    pub queued: Arc<[QueuedText]>,
 }
 
 /// An approval that the provider waits on.
@@ -62,6 +64,7 @@ impl Facts {
             completed: None,
             approvals: Vec::new(),
             questions: Arc::from([]),
+            queued: Arc::from([]),
         }
     }
 
@@ -88,6 +91,7 @@ impl Facts {
             completed: is_idle.then(|| thread.completed_run().cloned()).flatten(),
             approvals,
             questions,
+            queued: thread.queued_texts().into(),
         }
     }
 
@@ -105,8 +109,9 @@ impl Facts {
             ThreadChange::TurnItem(item) => {
                 matches!(item.content, TurnItemContent::UserInputRequest { .. })
             }
+            // One that waits in the queue may read differently.
+            ThreadChange::Message(message) => message.role == MessageRole::User,
             ThreadChange::RunAttempt(_)
-            | ThreadChange::Message(_)
             | ThreadChange::Thread(_)
             | ThreadChange::ProviderSession(_)
             | ThreadChange::ProviderSessionDetached(_)

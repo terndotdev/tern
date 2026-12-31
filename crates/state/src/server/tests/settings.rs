@@ -107,7 +107,11 @@ fn what_is_picked_for_a_new_thread_goes_as_another_place_shows() {
         // Such as the new thread without a project that takes the place of this one.
         let chosen = window.state.chosen().unwrap().clone();
         let project = ProjectId("project".into());
-        window.take(Input::Draft { project, chosen });
+        window.take(Input::Draft {
+            project,
+            chosen,
+            carries: true,
+        });
         assert_eq!(window.starts_on().0, model("other"));
 
         let place = window.state.place();

@@ -58,7 +58,7 @@ pub enum State {
 }
 
 /// One attachment in the composer. `P` is the app's preview of an image.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Staged<P> {
     pub id: String,
     pub name: String,

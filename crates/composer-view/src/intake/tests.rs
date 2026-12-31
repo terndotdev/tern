@@ -41,17 +41,16 @@ impl Host for Composer {
         self.error = reason;
     }
 
-    fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
-        self.draft.iter_mut().find(|staged| staged.id == id)
-    }
-
     fn finish_elsewhere(
         &mut self,
-        _: &str,
-        _: Result<Arc<Attachment>, AttachError>,
-        _: Option<Preview>,
+        id: &str,
+        result: Result<Arc<Attachment>, AttachError>,
+        preview: Option<Preview>,
         _: &mut Context<Self>,
     ) {
+        let mut kept = self.draft.iter_mut();
+        let staged = kept.find(|staged| staged.id == id).unwrap();
+        staged.complete(result, preview);
     }
 }
 

@@ -244,10 +244,6 @@ impl intake::Host for Example {
     }
 
     /// The example keeps no drafts.
-    fn put_away(&mut self, _: &str) -> Option<&mut Staged<Preview>> {
-        None
-    }
-
     fn finish_elsewhere(
         &mut self,
         _: &str,

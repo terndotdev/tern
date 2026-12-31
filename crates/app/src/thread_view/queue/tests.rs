@@ -3,7 +3,7 @@ use gpui_kit::{
     size,
 };
 use serde_json::{Value, json};
-use tern_protocol::ids::{RunId, ThreadId};
+use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::{RunStatus, ThreadStreamItem};
 
 use super::{Row, ThreadView};
@@ -99,10 +99,6 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
     // history, without turning tail-following back on.
     view.update_in(cx, |view, window, cx| {
         view.edit_last_queued(&crate::EditQueued, window, cx);
-        assert_eq!(
-            view.queued_edit.as_ref().unwrap().run(),
-            &RunId("run-3".into())
-        );
         assert!(view.held.field.focus_handle(cx).is_focused(window));
     });
     cx.run_until_parked();

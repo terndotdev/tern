@@ -58,9 +58,9 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, AnswerAsk, Ask, Failure, Input, Launch, Link, OpeningFile, Pane, PanelChange, Picker,
-    PlaceId, ProjectMoved, Reply, SaveChange, ServerId, State, SubagentChange, TalkAsk, TalkChange,
-    TalkFailure, Target,
+    self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Link, OpeningFile, Pane, PanelChange,
+    Picker, PlaceId, ProjectMoved, Reply, SaveChange, ServerId, State, SubagentChange, TalkAsk,
+    TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -730,6 +730,22 @@ impl Workspace {
                 };
                 let (stream, ask) = (*stream, TalkAsk::Answer(leave));
                 this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+                view.update(cx, |view, cx| view.settle(window, cx));
+            }
+            ThreadViewEvent::BeginEdit { stream, run, held } => {
+                let held = this.stage.conversations.pictures.give_draft(held.clone());
+                let (stream, run) = (*stream, run.clone());
+                let ask = EditAsk::Begin { run, held };
+                this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
+                view.update(cx, |view, cx| {
+                    view.settle(window, cx);
+                    view.go_to_end(cx);
+                });
+            }
+            ThreadViewEvent::EndEdit { stream, saves } => {
+                let ask = saves.clone().map_or(EditAsk::Cancel, EditAsk::Save);
+                let stream = *stream;
+                this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
                 view.update(cx, |view, cx| view.settle(window, cx));
             }
             ThreadViewEvent::FileRead {

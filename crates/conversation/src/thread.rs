@@ -19,7 +19,7 @@ use tern_protocol::thread::{
     UserMessageInputIntent,
 };
 
-pub use tern_conversation_interface::{QueuedMessage, Sender, SentAttachment};
+pub use tern_conversation_interface::{QueuedMessage, QueuedText, Sender, SentAttachment};
 
 mod history;
 mod queue;

@@ -22,7 +22,6 @@ impl ThreadView {
     pub(super) fn set_rows(&mut self, cx: &mut Context<Self>) {
         let _span = crate::perf::span("rows");
         self.settle_outbox();
-        self.end_stale_queued_edit(cx);
         if self.conversation.read_context_usage() {
             cx.emit(ThreadViewEvent::ContextUsageChanged);
         }

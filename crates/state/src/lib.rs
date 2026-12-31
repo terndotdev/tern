@@ -24,6 +24,7 @@ mod connected;
 mod conversation;
 mod devices;
 mod docker;
+mod drafts;
 mod failure;
 mod file_saves;
 mod files;
@@ -64,6 +65,7 @@ pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
 pub use docker::{DockerId, ShownDocker};
+pub use drafts::{DraftPlace, EditAsk, QueueNotice};
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
@@ -164,10 +166,12 @@ pub enum Input {
         parent: Option<ThreadId>,
     },
     /// It goes to a new thread in this project of the server on screen, which starts on
-    /// what was `chosen` for the one whose place it takes, if that carries on.
+    /// what was `chosen` for the one whose place it takes, if that carries on. What was
+    /// typed for that one goes along too if it `carries`.
     Draft {
         project: ProjectId,
         chosen: Overrides,
+        carries: bool,
     },
     /// The user picks this for a thread, which need not be the one on screen: it can be
     /// that of the conversation beside it, or one that a dialog asked about.
@@ -432,6 +436,8 @@ pub enum Reply {
     Browser(OpenedBrowser),
     /// What goes with the device of [`DevicesChange::Closes`].
     DeviceClosed(ClosedDevice),
+    /// What the composer of [`TalkChange::Turned`] holds now.
+    Draft(tern_composer::drafts::Draft<File>),
     /// What goes before the message of [`TalkChange::Declines`].
     Declines(Vec<Command>),
 }
@@ -674,6 +680,12 @@ pub enum Effect {
     Save(SaveEffect),
     /// A composer holds something else now.
     Compose(Compose),
+    /// A draft came back to this composer, which can take it
+    /// ([`TalkChange::BringBack`]).
+    DraftBack(Pane),
+    /// This composer holds the edit of a message that left the queue, and is to give its
+    /// text ([`TalkChange::EditOvertaken`]).
+    EditOvertaken(Pane),
     /// A single choice showed for long enough, so the user goes on from it with what the
     /// composer holds.
     AnswerOn(Pane),
@@ -863,9 +875,17 @@ impl State {
                 }
                 return out;
             }
-            Input::Draft { project, chosen } => {
+            Input::Draft {
+                project,
+                chosen,
+                carries,
+            } => {
                 let mut out = Out::nothing();
+                let from = self.draft_place(Pane::Main);
                 self.go(Place::Draft(Draft::new(project, chosen)), now, &mut out);
+                if carries {
+                    self.carry_draft(from);
+                }
                 return out;
             }
             Input::Set { thread, setting } => return self.set_of(thread, setting),
@@ -984,11 +1004,16 @@ impl State {
             }
             Input::Linked { server, link } => {
                 let on_screen = self.servers.active().map(Server::id) == Some(server);
-                if on_screen && link == Link::Connecting {
+                let starts_over = on_screen && link == Link::Connecting;
+                let followed = self.server_mut(server);
+                let mut out = Out::of(followed.is_some_and(|server| server.set_link(link)));
+                if starts_over {
                     self.on_screen.talks_mut().start_over();
+                    for pane in [Pane::Main, Pane::Beside] {
+                        self.look_at_edit(pane, &mut out);
+                    }
                 }
-                let server = self.server_mut(server);
-                return Out::of(server.is_some_and(|server| server.set_link(link)));
+                return out;
             }
             Input::Shell {
                 server: id,

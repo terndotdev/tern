@@ -13,6 +13,7 @@ use tern_protocol::ids::ThreadId;
 
 use super::super::{CommandCatalog, ThreadView, ThreadViewEvent};
 use crate::prefs::Prefs;
+use crate::state::DraftPlace;
 
 fn set_draft(
     view: &Entity<ThreadView>,
@@ -46,7 +47,7 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
     view.update(cx, |view, cx| {
         let thread = ThreadId("list-thread".into());
         view.open = Some(thread.clone());
-        view.move_draft(cx);
+        view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
         let sent = sent.clone();
         cx.subscribe_self(move |_, event: &ThreadViewEvent, _| {
             if let ThreadViewEvent::Send(Command::MessageDispatch { text, .. }, ..) = event {

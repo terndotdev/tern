@@ -12,6 +12,7 @@ use tern_core::panel::PanelTab;
 
 use super::*;
 use crate::state::{Notice, SideChatChange};
+use crate::thread_view::{Restore, TakenBack};
 
 #[cfg(test)]
 mod tests;
@@ -78,8 +79,19 @@ impl Workspace {
         let reason = SharedString::from(reason);
         let sender = [Pane::Main, Pane::Beside].into_iter().find_map(|pane| {
             let view = self.stage.conversations.of(pane);
-            let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
-            Some((shows.then_some(pane), attempt))
+            let taken = view.update(cx, |view, cx| view.take_back(message, cx))?;
+            Some((pane, taken))
+        });
+        let sender = sender.map(|(pane, taken)| {
+            let TakenBack {
+                attempt,
+                shows,
+                restore,
+            } = taken;
+            if let Some(restore) = restore {
+                self.take_draft_back(pane, restore, cx);
+            }
+            (shows.then_some(pane), attempt)
         });
         if let Some(project) = folder_missing {
             let pane = sender.and_then(|(pane, _)| pane);
@@ -105,9 +117,24 @@ impl Workspace {
     ) {
         let view = self.stage.conversations.of(pane);
         let taken = view.update(cx, |view, cx| view.take_back(message, cx));
-        if let Some((attempt, _)) = taken {
+        if let Some(TakenBack {
+            attempt, restore, ..
+        }) = taken
+        {
+            if let Some(restore) = restore {
+                self.take_draft_back(pane, restore, cx);
+            }
             self.fail_in(pane, TalkFailure::Of(attempt, reason), cx);
         }
+    }
+
+    /// Has what a composer of `pane` held go back to where it was typed, unless something was
+    /// typed there since.
+    pub(super) fn take_draft_back(&mut self, pane: Pane, restore: Restore, cx: &mut Context<Self>) {
+        let Restore { place, draft } = restore;
+        let draft = self.stage.conversations.pictures.give_draft(draft);
+        let back = TalkChange::GiveBack { pane, place, draft };
+        self.take(Input::Talk(back), cx);
     }
 
     /// Has the conversation in `pane` say that this failed.

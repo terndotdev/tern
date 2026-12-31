@@ -39,7 +39,7 @@ fn approvals(waiting: &[(&str, bool)]) -> Facts {
 }
 
 /// A request with a question for each of `names`, that takes `yes`, `no` or what is typed.
-fn questions(name: &str, names: &[&str]) -> Facts {
+pub(super) fn questions(name: &str, names: &[&str]) -> Facts {
     let option = |label: &str| json!({ "label": label, "description": "" });
     let asked = names.iter().map(|name| {
         let question = json!({
@@ -61,7 +61,7 @@ fn questions(name: &str, names: &[&str]) -> Facts {
 }
 
 /// A file of a composer, read to its end or not.
-fn file(name: &str, read: bool) -> File {
+pub(super) fn file(name: &str, read: bool) -> File {
     let mut files = ComposerAttachments::default();
     let id = files.begin(name, false).id.clone();
     if read {

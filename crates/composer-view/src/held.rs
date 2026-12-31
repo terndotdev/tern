@@ -1,14 +1,12 @@
 //! What the composer holds: its text, the files attached to it and the sent
-//! prompts the user browses in it, with the drafts of the places it is not
-//! on, which `tern_composer::drafts` keeps. What takes the text's place
+//! prompts the user browses in it. The drafts of the places it is not on are
+//! kept elsewhere (`tern_composer::drafts`). What takes the text's place
 //! where no window is at hand waits for the next render.
-
-use std::hash::Hash;
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{App, Entity, Window};
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
-use tern_composer::drafts::{Draft, Drafts};
+use tern_composer::drafts::Draft;
 
 use crate::chips::with_mention_chips;
 use crate::history::History;
@@ -17,8 +15,7 @@ use crate::intake::Preview;
 #[cfg(test)]
 mod tests;
 
-/// What the composer holds, and the drafts of the places it is not on. `P`
-/// names a place, such as a thread.
+/// What the composer holds. `P` names a place, such as a thread.
 pub struct Held<P> {
     /// The text field, as [`crate::field::new`] makes it.
     pub field: Entity<TextareaState>,
@@ -31,10 +28,9 @@ pub struct Held<P> {
     waiting: Option<String>,
     /// Where the text and files belong.
     place: Option<P>,
-    drafts: Drafts<P, Staged<Preview>>,
 }
 
-impl<P: Eq + Hash> Held<P> {
+impl<P: PartialEq> Held<P> {
     /// Nothing yet, in `field`, on no place.
     pub fn new(field: Entity<TextareaState>) -> Self {
         Self {
@@ -43,7 +39,6 @@ impl<P: Eq + Hash> Held<P> {
             history: History::default(),
             waiting: None,
             place: None,
-            drafts: Drafts::default(),
         }
     }
 
@@ -75,8 +70,23 @@ impl<P: Eq + Hash> Held<P> {
         self.waiting = Some(draft.text);
     }
 
+    /// A copy of what it holds.
+    pub fn draft(&self, cx: &App) -> Draft<Staged<Preview>> {
+        Draft {
+            text: self.text(cx),
+            attachments: self.attachments.items().to_vec(),
+        }
+    }
+
+    /// Whether it holds nothing, so that a draft can come back to it.
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.waiting.is_none()
+            && self.field.read(cx).value().trim().is_empty()
+            && self.attachments.is_empty()
+    }
+
     /// Takes what it holds, for what is to take its place.
-    pub fn take(&mut self, cx: &App) -> Draft<Staged<Preview>> {
+    fn take(&mut self, cx: &App) -> Draft<Staged<Preview>> {
         let text = self.text(cx);
         self.waiting = None;
         Draft {
@@ -109,40 +119,19 @@ impl<P: Eq + Hash> Held<P> {
         }
     }
 
-    /// Keeps what it holds for the place it is on, and brings back the draft
-    /// kept for `place`. Returns whether that was another place.
-    pub fn move_to(&mut self, place: Option<P>, cx: &App) -> bool {
+    /// Goes to `place`, and gives where it was with what it held there. It is to
+    /// [`hold`](Self::hold) what is kept for `place` next. `None` where it is
+    /// there already.
+    pub fn leave(
+        &mut self,
+        place: Option<P>,
+        cx: &App,
+    ) -> Option<(Option<P>, Draft<Staged<Preview>>)> {
         if place == self.place {
-            return false;
+            return None;
         }
         self.end_browsing();
-        let current = self.take(cx);
-        let kept = self
-            .drafts
-            .switch(self.place.take(), current, place.as_ref());
-        self.place = place;
-        self.hold(kept);
-        true
-    }
-
-    /// Gives `draft` back to `place`, as when its message did not go: to the
-    /// composer while it is there and holds nothing since, or to the drafts.
-    pub fn give_back(&mut self, place: P, draft: Draft<Staged<Preview>>, cx: &App) {
-        if self.place.as_ref() == Some(&place) {
-            let empty = self.waiting.is_none()
-                && self.field.read(cx).value().trim().is_empty()
-                && self.attachments.is_empty();
-            if empty {
-                self.hold(draft);
-            }
-        } else {
-            self.drafts.put_back(place, draft);
-        }
-    }
-
-    /// The attachments of the drafts it is not on, to finish one that was on
-    /// its way in when its draft was put away.
-    pub fn put_away(&mut self) -> impl Iterator<Item = &mut Staged<Preview>> {
-        self.drafts.attachments_mut()
+        let held = self.take(cx);
+        Some((std::mem::replace(&mut self.place, place), held))
     }
 }

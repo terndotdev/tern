@@ -389,6 +389,8 @@ impl Window {
                 | Effect::Git(_)
                 | Effect::Save(_)
                 | Effect::Compose(_)
+                | Effect::DraftBack(_)
+                | Effect::EditOvertaken(_)
                 | Effect::AnswerOn(_)
                 | Effect::AnswerRefused(_)) => panic!("{other:?}"),
             })

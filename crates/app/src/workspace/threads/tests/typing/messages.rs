@@ -175,9 +175,9 @@ fn read_in_scratch(cx: &mut TestAppContext) {
 
     // It is read to its end where the draft waits.
     desk.update(|this, cx| this.select(Some(id("b")), cx));
-    view.update(desk.cx, |view, _| {
+    view.update(desk.cx, |view, cx| {
         let read = attachments::attach("notes.md", b"# Notes".to_vec());
-        view.put_away(&file).unwrap().complete(read, None);
+        view.finish_elsewhere(&file, read, None, cx);
     });
     desk.update(|this, cx| this.select(Some(id("a")), cx));
     desk.press(&view, false);
