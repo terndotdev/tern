@@ -5,10 +5,10 @@
 
 use std::io::Cursor;
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{Lucide, Spinner};
 use tern_ui::pictures::cover;
 
@@ -79,9 +79,7 @@ fn sent_cell<V: ImageHost>(
                     .object_fit(ObjectFit::Cover),
                 corners,
             );
-            let cell = cell
-                .child(picture)
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx));
+            let cell = cell.child(picture).live_tooltip(tooltip);
             match open {
                 Some((items, index, view)) => images::viewable(cell, items, index, view),
                 None => cell,

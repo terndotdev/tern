@@ -11,7 +11,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -28,6 +27,7 @@ use crate::email;
 use crate::host::{self, AccountsShown, AddShown, ClaudeAddShown, ProvidersShown};
 use crate::prefs::{self, Prefs};
 use crate::text::{AccountStrings, t};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 fn at(cx: &App) -> &'static AccountStrings {
@@ -240,7 +240,7 @@ fn summary(
         div()
             .id(SharedString::from(format!("default-{}", account.id)))
             .child(account_badge(muted, at.default_badge))
-            .tooltip(|window, cx| Tooltip::new(self::at(cx).default_help).build(window, cx))
+            .live_tooltip(at.default_help)
     });
     // Who it is, when the name does not already say.
     let who: Vec<&str> = [
@@ -644,9 +644,7 @@ impl ClaudeAccountsView {
         .id(("account-grip", index))
         .when(draggable, |this| {
             this.cursor_grab()
-                .tooltip(move |window, cx| {
-                    Tooltip::new(self::at(cx).drag_to_reorder).build(window, cx)
-                })
+                .live_tooltip(self::at(cx).drag_to_reorder)
                 .on_drag(dragged, move |dragged, _, _, cx| {
                     let index = dragged.index;
                     let _ = view.update(cx, |view, cx| {

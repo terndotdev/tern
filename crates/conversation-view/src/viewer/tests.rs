@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use gpui_kit::component::Theme;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Image, ImageFormat, ImageSource,
-    IntoElement, ParentElement as _, Pixels, Point, Render, RenderImage, Styled as _, Subscription,
-    TestAppContext, VisualTestContext, Window, div,
+    AnyElement, App, AppContext as _, Background, Context, Entity, Hsla, Image, ImageFormat,
+    ImageSource, IntoElement, ParentElement as _, Pixels, Point, Render, RenderImage, Styled as _,
+    Subscription, TestAppContext, VisualTestContext, Window, div, point, px, rgb,
 };
 use tempfile::TempDir;
 use tern_conversation::image_viewer::Extent;
@@ -249,4 +251,122 @@ fn an_attachment_is_freed_with_the_viewer_too(cx: &mut TestAppContext) {
     assert_freed(whole, cx);
     // Nor is it left in GPUI's own cache, which lets go of nothing.
     assert!(!cx.update(|_, cx| image.is_asset_cached(cx)));
+}
+
+/// The tooltip's fill, which nothing else in the window has.
+const TOOLTIP: u32 = 0x7a135e;
+
+/// A picture in the conversation that opens the viewer, with the pointer moved
+/// onto it.
+fn point_at_picture<'a>(
+    folder: &TempDir,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<View>,
+    Items,
+    Point<Pixels>,
+    &'a mut VisualTestContext,
+) {
+    let (view, cx) = window(cx);
+    let items: Items = Rc::from([file(folder, "one.png")]);
+    cx.update(|_, cx| {
+        Theme::global_mut(cx).tokens.popover = Hsla::from(rgb(TOOLTIP)).into();
+        images::preload(&items[0], cx);
+    });
+    let (shown, opener) = (items.clone(), view.downgrade());
+    let picture = move |cx: &App| {
+        let most = Extent::new(480., 480.);
+        let cell = images::thumbnail("image".into(), &shown[0], most, cx)
+            .map(|cell| images::viewable(cell, &shown, 0, &opener));
+        div().children(cell).into_any_element()
+    };
+    draw(&view, picture, cx);
+    let middle = cx.debug_bounds("thumbnail-picture").unwrap().center();
+    cx.simulate_mouse_move(middle, None, Default::default());
+    (view, items, middle, cx)
+}
+
+/// Whether the next frame has a tooltip. No timer runs before it.
+fn tooltip_shows(cx: &mut VisualTestContext) -> bool {
+    cx.update(next_frame_has_tooltip)
+}
+
+fn next_frame_has_tooltip(window: &mut Window, cx: &mut App) -> bool {
+    window.refresh();
+    window.draw(cx).clear(cx);
+    let fill: Background = rgb(TOOLTIP).into();
+    window
+        .painted_quads()
+        .iter()
+        .any(|quad| quad.background == fill)
+}
+
+fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    cx.run_until_parked();
+}
+
+/// Opens the viewer with the pointer still, and says whether the first frame
+/// that has the viewer has a tooltip.
+fn tooltip_shows_as_viewer_opens(
+    view: &Entity<View>,
+    items: Items,
+    cx: &mut VisualTestContext,
+) -> bool {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
+        next_frame_has_tooltip(window, cx)
+    })
+}
+
+// The path of the picture stayed over the viewer until the pointer left the
+// place where the small picture was.
+#[gpui_kit::test]
+fn the_tooltip_of_a_picture_goes_in_the_first_frame_of_the_viewer(cx: &mut TestAppContext) {
+    let folder = TempDir::new().unwrap();
+    let (view, items, middle, cx) = point_at_picture(&folder, cx);
+    wait(600, cx);
+    assert!(tooltip_shows(cx));
+
+    assert!(!tooltip_shows_as_viewer_opens(&view, items, cx));
+    assert!(cx.debug_bounds("image-viewer").is_some());
+
+    let beside = middle + point(px(2.), px(0.));
+    cx.simulate_mouse_move(beside, None, Default::default());
+    wait(600, cx);
+    assert!(!tooltip_shows(cx));
+}
+
+// A pointer that moved a little after the click had the path come up over the
+// viewer half a second later.
+#[gpui_kit::test]
+fn a_tooltip_still_to_come_does_not_show_over_the_viewer(cx: &mut TestAppContext) {
+    let folder = TempDir::new().unwrap();
+    let (view, items, _, cx) = point_at_picture(&folder, cx);
+    wait(200, cx);
+    assert!(!tooltip_shows(cx));
+
+    assert!(!tooltip_shows_as_viewer_opens(&view, items, cx));
+    wait(600, cx);
+    assert!(!tooltip_shows(cx));
+}
+
+#[gpui_kit::test]
+fn a_picture_has_its_tooltip_again_once_the_viewer_closed(cx: &mut TestAppContext) {
+    let folder = TempDir::new().unwrap();
+    let (view, items, middle, cx) = point_at_picture(&folder, cx);
+    wait(600, cx);
+    open(&view, &items, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("image-viewer").is_none());
+    assert!(!tooltip_shows(cx));
+
+    let beside = middle + point(px(2.), px(0.));
+    cx.simulate_mouse_move(beside, None, Default::default());
+    wait(400, cx);
+    assert!(!tooltip_shows(cx));
+    wait(200, cx);
+    assert!(tooltip_shows(cx));
 }

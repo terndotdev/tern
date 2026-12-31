@@ -24,6 +24,7 @@ use tern_conversation::image_viewer::{self as logic, Extent, ImageLocation, Imag
 use tern_conversation::outbox::Handoff;
 use tern_core::paths;
 use tern_ui::copy_feedback::copy_from_menu;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::pictures::decode::{self, Fit, Head};
 use tern_ui::pictures::{self, unreadable};
@@ -818,9 +819,7 @@ pub fn thumbnail(
             .border_color(border.opacity(0.4))
             .children(picture)
             .children(spinner)
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            }),
+            .live_tooltip(tooltip),
     )
 }
 

@@ -5,11 +5,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_scheduled::workflows::layout::{self, Flow};
 use tern_scheduled::workflows::viewport::{Extent, Map, Viewport};
+use tern_ui::live_tooltip::LiveTooltip as _;
 
 use super::super::text::t;
 use super::view::FlowView;
@@ -152,7 +152,7 @@ impl Drawn {
             // No step under it is pressed, but the wheel still moves the flow.
             .block_mouse_except_scroll()
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(moves).build(window, cx))
+            .live_tooltip(moves)
             .child(picture)
             .child(view.clone().move_by_map(map));
         Some(card.into_any_element())
