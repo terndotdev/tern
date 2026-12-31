@@ -303,6 +303,10 @@ impl Session {
             state,
             settled == TurnEnd::Completed || options.child_turns_continue,
         );
+        // A Stop's cancel ends the tools with the turn, and a Stop that sends none notes them itself.
+        if settled != TurnEnd::Interrupted {
+            self.note_outliving_tools(state, settled == TurnEnd::Completed);
+        }
         let Some(mut turn) = state.active_turn.take() else {
             return;
         };

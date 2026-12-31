@@ -38,6 +38,9 @@ pub(crate) fn initial_state(input: &Value) -> State {
         generations: 0,
         candidate: None,
         runtime_restart_required: false,
+        models_at_start: Vec::new(),
+        had_turn: false,
+        refused_models: HashMap::new(),
         provider_session: Map::new(),
         active_turn: None,
         active_session_id: None,
@@ -81,6 +84,7 @@ pub(crate) fn initial_state(input: &Value) -> State {
         tool_call_files: HashMap::new(),
         executed_model: None,
         detached_tools: Default::default(),
+        outliving_tools: HashSet::new(),
         wakes: Default::default(),
         open_agent_requests: HashSet::new(),
         #[cfg(test)]
@@ -170,12 +174,23 @@ impl Session {
         if let Some(previous) = previous {
             previous.close().await;
         }
+        // Read before the agent starts: a list that changes while it does is news to it.
+        let models = self.listed_models();
         let generation = self.lock().generation;
         let runtime = self
             .make_runtime(generation, resume, self.thread_id())
             .await?;
-        self.lock().runtime = Some(runtime.clone());
-        Ok(runtime)
+        {
+            let mut state = self.lock();
+            if !state.closed {
+                self.note_agent_start(&mut state, models);
+                state.runtime = Some(runtime.clone());
+                return Ok(runtime);
+            }
+        }
+        // The session closed while the agent started, so nothing else would stop it.
+        runtime.close().await;
+        Err(AcpError::transport("The ACP session is closed").into())
     }
 
     /// `flavor.makeRuntime` with the handlers of `generation`, its events followed.
@@ -477,6 +492,7 @@ impl Session {
         state.compaction_markers.clear();
         state.completed_compaction_ids.clear();
         state.snapshot = Snapshot::default();
+        state.outliving_tools.clear();
         Ok(true)
     }
 

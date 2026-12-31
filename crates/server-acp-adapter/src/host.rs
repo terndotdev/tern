@@ -13,11 +13,17 @@ use super::mcp::SelfInvocation;
 /// A provider instance's settings entry by its id.
 pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 
+/// The ids of the models the provider registry lists for an instance now.
+pub type ListedModels = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
 /// What the server lends the adapter.
 pub struct AcpHost {
     /// A provider instance's settings entry (`providerInstances[id]`, secrets materialized),
     /// read when a session opens.
     pub instance: InstanceSettings,
+    /// What the person chooses a model from, asked when an agent starts and when one refuses a
+    /// model.
+    pub models: ListedModels,
     /// The environment an agent's starts from.
     pub environment: HostEnvironment,
     /// How the bridge runs itself, for the MCP stdio entry.

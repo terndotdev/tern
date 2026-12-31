@@ -20,6 +20,7 @@ use crate::{AcpHost, SelfInvocation};
 pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     let host = Arc::new(AcpHost {
         instance: Arc::new(|_| None),
+        models: Arc::new(|_| Vec::new()),
         environment: Arc::new(HashMap::new),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
@@ -159,4 +160,13 @@ async fn a_session_the_agent_cannot_load_starts_over() {
     };
     first.terminated(AcpError::transport("gone")).await;
     assert!(!session.lock().runtime_restart_required);
+}
+
+/// A session's close does not wait for an agent on its way, which nothing else would stop.
+#[tokio::test]
+async fn a_session_that_closed_while_its_agent_started_keeps_no_agent() {
+    let (session, _agents) = session(input(None), 1);
+    session.close().await;
+    assert!(session.spawn_runtime(None).await.is_err());
+    assert!(session.lock().runtime.is_none());
 }

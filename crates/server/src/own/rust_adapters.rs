@@ -122,6 +122,7 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let defaults = started.registry.default_instances();
+    let registry = Arc::downgrade(&started.registry);
     AcpHost {
         instance: Arc::new(move |instance_id| {
             let settings = settings.upgrade()?;
@@ -129,6 +130,11 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
             let mut entry = instance_entry(&current, &defaults, instance_id)?;
             settings.apply_provider_defaults(&mut entry);
             Some(entry)
+        }),
+        models: Arc::new(move |instance_id| {
+            registry.upgrade().map_or_else(Vec::new, |registry| {
+                listed_models(&registry.current(), instance_id)
+            })
         }),
         environment: environment.clone(),
         // Agents reach the thread's MCP server through `tern-server acp-mcp-bridge`.
@@ -336,6 +342,15 @@ fn snapshot_catalog(providers: &Value, instance_id: &str) -> ModelCatalog {
         })
         .collect();
     ModelCatalog { models }
+}
+
+/// The ids of the models `providers` (`ServerProvider[]`) lists for `instance_id`.
+fn listed_models(providers: &Value, instance_id: &str) -> Vec<String> {
+    snapshot_catalog(providers, instance_id)
+        .models
+        .into_iter()
+        .map(|model| model.model.slug)
+        .collect()
 }
 
 /// The environment agents start in: tern-server's with what the login shell sets (`fixPath`),

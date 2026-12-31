@@ -101,6 +101,11 @@ impl Failure {
         }
     }
 
+    /// Whether the agent refused the turn's model.
+    pub fn refuses_model(&self) -> bool {
+        self.tag() == "AcpModelSelectionError"
+    }
+
     /// `refusedWithSessionIntact`: the agent refused the model, or `/compact`, before any prompt.
     pub fn refused_with_session_intact(&self) -> bool {
         matches!(
@@ -134,6 +139,22 @@ pub fn model_selection(model: &str, cause: Value) -> Tagged {
         json!({ "model": model }),
         Some(cause),
     )
+}
+
+/// [`model_selection`] from an agent that started before tern listed the model, and that tern
+/// cannot start anew now. `busy` when that is only for the work it still has.
+pub fn outdated_agent(model: &str, busy: bool, cause: Value) -> Tagged {
+    let mut error = model_selection(model, cause);
+    error.message = if busy {
+        format!(
+            "This agent was started before \"{model}\" was available, and it still has work or a question open. Send the message again once that is done, or open a new thread to use the model."
+        )
+    } else {
+        format!(
+            "This agent was started before \"{model}\" was available. Open a new thread to use it."
+        )
+    };
+    error
 }
 
 #[cfg(test)]

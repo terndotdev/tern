@@ -37,7 +37,7 @@ use tern_server_provider::adapter::{Answer, Opened, ProviderAdapter, SessionRunt
 use tern_server_provider::selection_transition::acp_selection_transition;
 use tern_server_provider::{AdapterError, EventSink};
 
-pub use host::{AcpHost, InstanceSettings};
+pub use host::{AcpHost, InstanceSettings, ListedModels};
 pub use instance::{REGISTRY_AGENT, UNSUPPORTED_COMMAND, refusal, runs_local_agent};
 pub use mcp::SelfInvocation;
 

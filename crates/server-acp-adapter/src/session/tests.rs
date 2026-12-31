@@ -22,6 +22,7 @@ use crate::{AcpHost, SelfInvocation};
 pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
         instance: Arc::new(|_| None),
+        models: Arc::new(|_| Vec::new()),
         environment: Arc::new(HashMap::new),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),

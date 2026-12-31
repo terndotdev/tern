@@ -96,6 +96,7 @@ impl Session {
             );
         }
         let update = &notification["update"];
+        self.note_outliving_tool_end(state, update);
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "available_commands_update" => {
                 let names = update["availableCommands"]

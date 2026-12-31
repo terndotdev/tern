@@ -27,6 +27,11 @@ use crate::tool_item::{
 /// `TOOL_UPDATE_PERSIST_EVERY`.
 const TOOL_UPDATE_PERSIST_EVERY: usize = 10;
 
+/// The tool call that shows a terminal of the agent's no tool call embeds.
+pub(crate) fn agent_terminal_tool_id(terminal_id: &str) -> String {
+    format!("acp-agent-terminal:{terminal_id}")
+}
+
 /// `sessionScopedId`.
 pub(crate) fn session_scoped_id(session_id: &str, native_id: &str) -> String {
     json!([session_id, native_id]).to_string()
@@ -403,7 +408,7 @@ impl Session {
             .cloned();
         let projected = linked
             .clone()
-            .unwrap_or_else(|| vec![format!("acp-agent-terminal:{terminal_id}")]);
+            .unwrap_or_else(|| vec![agent_terminal_tool_id(terminal_id)]);
         let output = js_tail(&next.output, MAX_AGENT_TERMINAL_OUTPUT_CHARS);
         let projected: Vec<(String, Option<AcpToolCallState>)> = projected
             .into_iter()

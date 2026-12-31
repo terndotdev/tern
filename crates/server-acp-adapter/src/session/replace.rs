@@ -81,6 +81,7 @@ impl Session {
             generation,
             runtime: None,
         };
+        let models = self.listed_models();
         let runtime = self.make_runtime(generation, None, thread_id).await?;
         guard.runtime = Some(runtime.clone());
         let started = self.start_tapped(&runtime, None).await?;
@@ -100,6 +101,7 @@ impl Session {
             let previous = state.runtime.replace(runtime);
             state.generation = generation;
             self.commit_replacement_session(&mut state, &started);
+            self.note_agent_start(&mut state, models);
             for notification in &candidate.staged {
                 self.project_session_update(&mut state, notification);
             }
@@ -129,6 +131,7 @@ impl Session {
         state.snapshot = Snapshot::default();
         // The released commands died with the replaced agent.
         self.fail_released_tools(state);
+        state.outliving_tools.clear();
         // The replaced agent's wakes and the offer made for them are stale.
         self.reset_wakes(state);
         // The carried-over subagents belonged to the replaced agent.
