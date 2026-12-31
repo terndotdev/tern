@@ -28,7 +28,7 @@ fn open_composer(cx: &mut TestAppContext) -> (Entity<TextareaState>, &mut Visual
     });
     draw(cx);
     cx.update(|window, cx| {
-        let thread_view = workspace.read(cx).thread_view.clone();
+        let thread_view = workspace.read(cx).stage.conversations.main.clone();
         thread_view.update(cx, |view, cx| view.focus_composer(window, cx));
     });
     draw(cx);

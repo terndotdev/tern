@@ -36,7 +36,9 @@ impl Workspace {
         } else if self.dock_hides_conversation(cx) {
             window.focus(&self.stage.chrome.focus_handle, cx);
         } else {
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, cx| view.focus_composer(window, cx));
         }
     }

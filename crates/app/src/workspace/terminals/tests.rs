@@ -95,7 +95,7 @@ fn focused(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 fn composer_has_focus(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
         let has = window.focused(cx);
-        let conversation = workspace.read(cx).thread_view.clone();
+        let conversation = workspace.read(cx).stage.conversations.main.clone();
         conversation.update(cx, |view, cx| view.focus_composer(window, cx));
         let composer = window.focused(cx);
         match &has {

@@ -195,7 +195,9 @@ impl Workspace {
     /// open searches the threads instead.
     fn find_in_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.selected().is_some() {
-            self.thread_view
+            self.stage
+                .conversations
+                .main
                 .update(cx, |view, cx| view.open_find(window, cx));
         } else {
             self.focus_thread_search(window, cx);

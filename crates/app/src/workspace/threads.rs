@@ -130,7 +130,10 @@ impl Workspace {
             return;
         };
         let carried = if carries {
-            self.thread_view.update(cx, |view, cx| view.take_draft(cx))
+            self.stage
+                .conversations
+                .main
+                .update(cx, |view, cx| view.take_draft(cx))
         } else {
             None
         };
@@ -144,7 +147,7 @@ impl Workspace {
         self.sync_panel_terminals();
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
-        self.thread_view.update(cx, |view, cx| {
+        self.stage.conversations.main.update(cx, |view, cx| {
             let project = (!without_project).then(|| title.into());
             view.start_draft(project, carried, cx)
         });
@@ -168,7 +171,7 @@ impl Workspace {
                     send_launch(backend, launch, images)
                 }
             }
-            Err(reason) => self.thread_view.update(cx, |view, cx| {
+            Err(reason) => self.stage.conversations.main.update(cx, |view, cx| {
                 view.send_failed(&message, reason, cx);
             }),
         }

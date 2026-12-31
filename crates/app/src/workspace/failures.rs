@@ -54,7 +54,7 @@ impl Workspace {
             // Nobody can read the footer then, so the conversation on screen
             // says it of a thread that is not.
             let own = thread.and_then(|thread| self.showing(&thread, cx));
-            let view = own.unwrap_or_else(|| self.thread_view.clone());
+            let view = own.unwrap_or_else(|| self.stage.conversations.main.clone());
             self.say_in(Some(view), from, attempt, reason, cx);
         } else if origin == Some(Origin::Sidebar) {
             self.say_in(None, from, attempt, reason, cx);
@@ -80,7 +80,7 @@ impl Workspace {
         self.subagent_refused(message);
         self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
-        let sender = [&self.thread_view, &self.side_view]
+        let sender = [&self.stage.conversations.main, &self.side_view]
             .into_iter()
             .find_map(|view| {
                 let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
@@ -112,7 +112,7 @@ impl Workspace {
     ) {
         let view = match thread {
             Some(thread) => self.showing(thread, cx),
-            None => Some(self.thread_view.clone()),
+            None => Some(self.stage.conversations.main.clone()),
         };
         self.say_in(view, from, attempt, reason, cx);
     }

@@ -202,7 +202,7 @@ impl Desk<'_> {
 
     fn focus_composer(&mut self) {
         self.update(|this, window, cx| {
-            let view = this.thread_view.clone();
+            let view = this.stage.conversations.main.clone();
             view.update(cx, |view, cx| view.focus_composer(window, cx));
         });
     }
@@ -211,7 +211,7 @@ impl Desk<'_> {
     fn composer_has_keys(&mut self) -> bool {
         self.cx.update(|window, cx| {
             let has = window.focused(cx);
-            let view = self.workspace.read(cx).thread_view.clone();
+            let view = self.workspace.read(cx).stage.conversations.main.clone();
             view.update(cx, |view, cx| view.focus_composer(window, cx));
             let composer = window.focused(cx);
             match &has {

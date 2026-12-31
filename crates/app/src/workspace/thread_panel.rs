@@ -213,14 +213,14 @@ impl Workspace {
     /// The agent's newest task list, in the card's task list section.
     fn render_tasks_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         self.state.draft().is_none().then_some(())?;
-        let steps = self.thread_view.read(cx).task_list()?;
+        let steps = self.stage.conversations.main.read(cx).task_list()?;
         tern_thread_panel_view::tasks::section(steps, cx)
     }
 
     /// The model's context window, shown only when the thread has usage to
     /// show.
     fn render_context_section(&self, cx: &App) -> Option<(AnyElement, String)> {
-        let usage = self.thread_view.read(cx).context_usage()?;
+        let usage = self.stage.conversations.main.read(cx).context_usage()?;
         Some(tern_conversation_view::context_usage::section(usage, cx))
     }
 }
