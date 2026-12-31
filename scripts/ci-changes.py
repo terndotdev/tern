@@ -46,7 +46,7 @@ line, on standard input. `--all` selects everything. The crates come from
 `cargo metadata`, which it runs only when a crate is selected.
 
 usage: scripts/ci-changes.py --event
-       git diff --name-only <base> <head> | scripts/ci-changes.py
+       git diff --name-only --no-renames <base> <head> | scripts/ci-changes.py
        scripts/ci-changes.py --all
 """
 
@@ -486,7 +486,9 @@ def fetch_missing(commit):
 def changed_paths(base, head):
     for commit in (base, head):
         fetch_missing(commit)
-    return git("diff", "--name-only", base, head, capture=True).splitlines()
+    # Without `--no-renames`, Git names only where a moved file went, and what it left,
+    # such as a crate that still needs it, would not be checked.
+    return git("diff", "--name-only", "--no-renames", base, head, capture=True).splitlines()
 
 
 def reader(commit):
