@@ -22,7 +22,8 @@ def metadata(root, cargo):
             cwd=root,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            # What cargo writes on every system, whatever the system's own encoding is.
+            encoding="utf-8",
         )
     except OSError as error:
         raise Unreadable(f"Could not run {cargo}: {error}") from None
@@ -31,12 +32,19 @@ def metadata(root, cargo):
     return json.loads(result.stdout)
 
 
-def read_crates(metadata):
+def read_crates(metadata, paths=os.path):
     """Each crate's folder in the repository, whether it has a library, the
     crates its library builds with (normal and build dependencies) and the
-    ones only its tests and examples add (dev-dependencies)."""
+    ones only its tests and examples add (dev-dependencies).
+
+    `paths` reads cargo's paths, which are the system's own. The folders have
+    `/` on every system, as Git's paths do, or no file would have an `owner`.
+    """
     root = metadata["workspace_root"]
     names = {package["name"] for package in metadata["packages"]}
+
+    def folder(manifest):
+        return paths.relpath(paths.dirname(manifest), root).replace(paths.sep, "/")
 
     def used(package, kinds):
         return sorted(
@@ -51,7 +59,7 @@ def read_crates(metadata):
 
     return {
         package["name"]: {
-            "folder": os.path.relpath(os.path.dirname(package["manifest_path"]), root),
+            "folder": folder(package["manifest_path"]),
             "lib": any(
                 kind in ("lib", "rlib", "proc-macro")
                 for target in package["targets"]
@@ -65,7 +73,7 @@ def read_crates(metadata):
 
 
 def owner(path, crates):
-    """The crate whose folder holds `path`, the deepest one when folders nest."""
+    """The crate whose folder holds `path`, one of Git's, the deepest one when folders nest."""
     holders = [name for name, crate in crates.items() if path.startswith(crate["folder"] + "/")]
     return max(holders, key=lambda name: len(crates[name]["folder"]), default=None)
 

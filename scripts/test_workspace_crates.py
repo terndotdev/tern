@@ -4,7 +4,14 @@ which crates a change to one affects.
 usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 """
 
+import json
+import ntpath
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import workspace_crates
 
@@ -65,6 +72,41 @@ class ReadCrates(unittest.TestCase):
             },
         )
         self.assertTrue(crates["tern-codegen"]["lib"])
+
+    def test_windows_paths_give_the_folders_git_names(self):
+        # With `crates\l10n`, no changed file had a crate on Windows, and scripts/verify
+        # passed there without checking anything.
+        root = "C:\\Users\\Jo\\tern"
+        packages = [
+            {
+                "name": name,
+                "manifest_path": f"{root}\\crates\\{folder}\\Cargo.toml",
+                "dependencies": [],
+                "targets": [],
+            }
+            for name, folder in (("tern-l10n", "l10n"), ("tern-server", "server"))
+        ]
+        crates = workspace_crates.read_crates(
+            {"workspace_root": root, "packages": packages}, ntpath
+        )
+        self.assertEqual(crates["tern-l10n"]["folder"], "crates/l10n")
+        self.assertEqual(workspace_crates.owner("crates/l10n/src/lib.rs", crates), "tern-l10n")
+        self.assertIsNone(workspace_crates.owner("crates/server-vcs/src/lib.rs", crates))
+
+    def test_cargo_is_read_as_utf_8_on_every_system(self):
+        # Read in a Korean Windows' own encoding, a repository under a folder with a Korean
+        # name stopped scripts/verify with a UnicodeDecodeError.
+        answer = {"workspace_root": "/김 조/tern"}
+        with tempfile.TemporaryDirectory() as root:
+            # Python stands in for cargo, and runs the file its first argument names.
+            text = json.dumps(answer, ensure_ascii=False)
+            stand_in = f"import sys\nsys.stdout.buffer.write({text!r}.encode())\n"
+            Path(root, "metadata").write_text(stand_in, encoding="utf-8")
+            with mock.patch.object(
+                workspace_crates.subprocess, "run", wraps=subprocess.run
+            ) as run:
+                self.assertEqual(workspace_crates.metadata(root, sys.executable), answer)
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
 
 
 class Graph(unittest.TestCase):

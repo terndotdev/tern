@@ -20,7 +20,9 @@ Each cargo command that builds waits for one of the machine's build slots
 (scripts/cargo-slot).
 
 A stage that fails stops the ones after it. Files outside the crates run
-nothing here: it names the CI jobs that check them.
+nothing here: it names the CI jobs that check them. A file under crates/ that
+no crate's folder holds fails the run, since nothing checks it, unless the
+change deletes it.
 
 usage: scripts/verify [--base <ref>] [--json]
 """
@@ -129,7 +131,7 @@ def new_source(path):
 
 # Changes when what `workspace_crates.read_crates` records does, so a kept
 # graph of another shape is read again.
-CRATES_FORMAT = "2"
+CRATES_FORMAT = "3"
 
 
 def manifests_key():
@@ -456,6 +458,11 @@ def print_report(report):
     for stage in report["stages"]:
         reason = f" ({stage['reason']})" if "reason" in stage else ""
         print(f"  {stage['result']:<8}{stage['seconds']:>7.1f}s  {stage['stage']}{reason}")
+    for path in report["unowned"]:
+        print(
+            f"failed: nothing checked {path}, which is in no crate's folder. Move it into one, add "
+            "its crate's Cargo.toml, or, if no build reads it, say so in RULES in scripts/ci-changes.py"
+        )
     for note in report["notes"]:
         print(f"note: {note}")
     for item in report["skipped"]:
@@ -500,7 +507,16 @@ def verify(base_ref):
     # Stage 0 already compiles the changed crates.
     users = [name for name in workspace_crates.users_of(public, crates) if name not in changed]
 
+    # What a crate should hold and none does. A deleted file is left to CI, as
+    # when its crate is removed: a crate that still used that one would have kept
+    # cargo from reading the workspace.
+    outside = [path for path in others if ci_changes.CRATE in ci_changes.needs_of(path)]
+    unowned = [path for path in outside if os.path.lexists(os.path.join(ROOT, path))]
+    deleted = [path for path in outside if path not in unowned]
+
     notes = []
+    if deleted:
+        notes.append(f"deleted and in no crate's folder, so nothing ran for: {', '.join(deleted)}")
     nextest = bool(changed) and has_nextest()
     if changed and not nextest:
         notes.append(
@@ -522,11 +538,12 @@ def verify(base_ref):
     )
     return {
         "base": base,
-        "passed": all(stage["result"] != "failed" for stage in stages),
+        "passed": not unowned and all(stage["result"] != "failed" for stage in stages),
         "crates": changed,
         "public": public,
         "users": users,
         "stages": stages,
+        "unowned": unowned,
         "notes": notes,
         "skipped": left_to_ci(owned, others, changed, nextest, crates),
     }

@@ -285,6 +285,34 @@ class Verify(unittest.TestCase):
             ],
         )
 
+    def test_a_file_under_crates_that_no_crate_holds_fails_the_run(self):
+        self.write("crates/new/src/lib.rs", "")
+        self.write("crates/notes.txt", "")
+        self.write("crates/README.md", "")
+        self.write("crates/leaf/src/a.rs", "")
+        report = verify.verify("main")
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["unowned"], ["crates/new/src/lib.rs", "crates/notes.txt"])
+        # What does belong to a crate is checked all the same.
+        self.assertEqual(self.results(report), ["passed", "passed", "skipped"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            verify.print_report(report)
+        self.assertIn("failed: nothing checked crates/new/src/lib.rs", output.getvalue())
+
+    def test_removing_a_crate_passes_and_names_its_files(self):
+        for path in ("crates/old/Cargo.toml", "crates/notes.txt"):
+            self.write(path, "")
+        self.commit()
+        self.git("branch", "-f", "main")
+        for path in ("crates/old/Cargo.toml", "crates/notes.txt"):
+            (self.root / path).unlink()
+        report = verify.verify("main")
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["unowned"], [])
+        (note,) = report["notes"]
+        self.assertIn("nothing ran for: crates/notes.txt, crates/old/Cargo.toml", note)
+
     def test_without_nextest_cargo_test_runs_and_the_report_says_so(self):
         self.nextest = False
         self.write("crates/leaf/src/a.rs", "")
@@ -351,6 +379,21 @@ class Cache(unittest.TestCase):
                 Path(folder, "target", "verify", "crates.json").write_text("{")
                 verify.read_workspace()
                 self.assertEqual(run.call_count, 3)
+
+    def test_crates_an_older_version_kept_are_read_again(self):
+        # Format 2 kept `crates\a` on Windows, which goes on hiding the crate.
+        metadata = json.dumps({"workspace_root": "/w", "packages": []})
+        asked = subprocess.CompletedProcess([], 0, stdout=metadata, stderr="")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            verify, "ROOT", folder
+        ), mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}):
+            with mock.patch.object(verify, "CRATES_FORMAT", "2"):
+                old = {"key": verify.manifests_key(), "crates": {"a": {"folder": "crates\\a"}}}
+            kept = Path(folder, "verify", "crates.json")
+            kept.parent.mkdir()
+            kept.write_text(json.dumps(old))
+            with mock.patch.object(verify.subprocess, "run", return_value=asked):
+                self.assertEqual(verify.read_workspace(), {})
 
 
 if __name__ == "__main__":
