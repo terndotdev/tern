@@ -3,6 +3,7 @@
 
 mod allocator_setting;
 mod antigravity_switch;
+mod app_input;
 mod bridge;
 mod claude_pipe;
 mod codex_app_server;
