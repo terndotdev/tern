@@ -19,8 +19,8 @@ fn leave_project(view: &Entity<ThreadView>, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
         let carried = view.take_draft(cx);
         // The workspace lets go of the thread on screen in between.
-        view.open(None, cx);
-        view.start_draft(None, carried, cx);
+        view.go(None, cx);
+        view.begin_draft(None, carried, cx);
     });
 }
 
@@ -33,13 +33,15 @@ fn what_was_typed_goes_along_to_a_thread_without_a_project(cx: &mut TestAppConte
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(ThreadView::new);
     view.update(cx, |view, cx| {
-        view.start_draft(Some("tern".into()), None, cx)
+        view.go(None, cx);
+        view.begin_draft(Some("tern".into()), None, cx)
     });
     write(&view, "Sketch a parser", cx);
     leave_project(&view, cx);
     assert_eq!(text(&view, cx), "Sketch a parser");
     view.update(cx, |view, cx| {
-        view.start_draft(Some("tern".into()), None, cx)
+        view.go(None, cx);
+        view.begin_draft(Some("tern".into()), None, cx)
     });
     assert_eq!(text(&view, cx), "");
 
@@ -48,7 +50,8 @@ fn what_was_typed_goes_along_to_a_thread_without_a_project(cx: &mut TestAppConte
     leave_project(&view, cx);
     assert_eq!(text(&view, cx), "Sketch a parser");
     view.update(cx, |view, cx| {
-        view.start_draft(Some("tern".into()), None, cx)
+        view.go(None, cx);
+        view.begin_draft(Some("tern".into()), None, cx)
     });
     assert_eq!(text(&view, cx), "Fix the build");
 }

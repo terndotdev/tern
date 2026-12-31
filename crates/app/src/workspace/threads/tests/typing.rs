@@ -126,7 +126,7 @@ impl Desk<'_> {
             .read_with(self.cx, |this, _| this.stage.conversations.beside.clone())
     }
 
-    /// Has the server send this of the thread, all in one update of the window.
+    /// Has the server send this of the thread, all in one batch.
     fn hears(&mut self, thread: &str, items: impl IntoIterator<Item = Value>) {
         let items: Vec<_> = items
             .into_iter()
@@ -136,6 +136,11 @@ impl Desk<'_> {
             for item in items {
                 receive(this, Event::Thread(id(thread), item), cx);
             }
+            // As a batch of a server's events ends.
+            for view in this.stage.conversations.views() {
+                view.update(cx, |view, cx| view.flush_rows(cx));
+            }
+            this.show(cx);
         });
         self.draw();
     }

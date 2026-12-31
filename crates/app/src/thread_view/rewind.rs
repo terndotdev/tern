@@ -25,8 +25,8 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if self.conversation.thread.is_working() {
-            self.command_error = Some((Attempt::Action, t(cx).stop_before_rewinding.into()));
-            cx.notify();
+            let why = t(cx).stop_before_rewinding.to_owned();
+            self.ask(TalkAsk::Fail(Attempt::Action, why), cx);
             return;
         }
         let Some(projection) = &self.conversation.thread.projection else {
@@ -52,12 +52,11 @@ impl rewind_dialog::Host for ThreadView {
             return;
         };
         let Some(command) = rewind::rewind(thread, projection, turn_count, restore_files) else {
-            self.command_error = Some((Attempt::Action, t(cx).nothing_to_rewind.into()));
-            cx.notify();
+            let why = t(cx).nothing_to_rewind.to_owned();
+            self.ask(TalkAsk::Fail(Attempt::Action, why), cx);
             return;
         };
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command));
+        self.dispatch(command, cx);
         // The message goes back into the composer, after anything already typed.
         let typed = self.held.field.read(cx).value();
         self.held.put_text(if typed.trim().is_empty() {

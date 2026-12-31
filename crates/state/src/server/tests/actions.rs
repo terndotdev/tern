@@ -237,7 +237,7 @@ fn only_a_wake_ends_the_time_to_undo() {
     window.now = ends + SECOND / 2;
     let runs = Box::new(workflow_runs(window.time()));
     let quiet = [
-        Input::UpdateEnded,
+        Input::UpdateEnded(window.time()),
         Input::Workflows(WorkflowsChange::Came {
             server,
             event: WorkflowEvent::Runs(runs),

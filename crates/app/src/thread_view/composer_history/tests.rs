@@ -192,12 +192,10 @@ fn switching_threads_keeps_the_draft_while_only_browsing(cx: &mut TestAppContext
     input(&view, cx, "My draft", 0);
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "Prior prompt");
-    view.update(cx, |view, cx| view.open(Some(ThreadId("other".into())), cx));
+    view.update(cx, |view, cx| view.go(Some(ThreadId("other".into())), cx));
     cx.run_until_parked();
     assert_eq!(value(&view, cx), "");
-    view.update(cx, |view, cx| {
-        view.open(Some(ThreadId("history".into())), cx)
-    });
+    view.update(cx, |view, cx| view.go(Some(ThreadId("history".into())), cx));
     cx.run_until_parked();
     assert_eq!(value(&view, cx), "My draft");
 }

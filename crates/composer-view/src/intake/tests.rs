@@ -29,7 +29,7 @@ impl Host for Composer {
         self.intake
     }
 
-    fn clear_errors(&mut self) {
+    fn clear_errors(&mut self, _: &mut Context<Self>) {
         self.error = None;
     }
 

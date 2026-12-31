@@ -12,11 +12,11 @@ use crate::timeline::{self, Entry};
 use crate::user_message::{Attribution, SteerMark};
 use tern_l10n::Locale;
 use tern_protocol::thread::{
-    ApprovalDecision, ApprovalOption, MessageRole, PlanStep, ProjectedTurnItem, PromptSuggestion,
-    ProviderSession, ResponseCapabilityKind, Run, RunAttempt, RunAttemptStatus, RunStatus,
-    RuntimeRequestKind, RuntimeRequestStatus, ThreadChange, ThreadProjection, ThreadStreamItem,
-    TurnCapabilities, TurnItem, TurnItemContent, TurnItemStatus, TurnItemVisibility,
-    UserInputQuestion, UserMessageInputIntent,
+    ApprovalDecision, ApprovalOption, MessageRole, PlanStep, ProjectedTurnItem, ProviderSession,
+    ResponseCapabilityKind, Run, RunAttempt, RunAttemptStatus, RunStatus, RuntimeRequestKind,
+    RuntimeRequestStatus, ThreadChange, ThreadProjection, ThreadStreamItem, TurnCapabilities,
+    TurnItem, TurnItemContent, TurnItemStatus, TurnItemVisibility, UserInputQuestion,
+    UserMessageInputIntent,
 };
 
 pub use tern_conversation_interface::{QueuedMessage, Sender, SentAttachment};

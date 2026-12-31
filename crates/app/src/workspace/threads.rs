@@ -132,7 +132,8 @@ impl Workspace {
         let project = projects.find(|project| Some(&project.id) == self.state.draft());
         let project = project.filter(|project| !self.is_no_project_here(project));
         let title = project.map(|project| project.title.clone().into());
-        view.update(cx, |view, cx| view.start_draft(title, carried, cx));
+        let talk = self.state.talk(Pane::Main);
+        view.update(cx, |view, cx| view.start_draft(talk, title, carried, cx));
     }
 
     /// Starts a thread from the draft on screen with its first message,
@@ -152,9 +153,7 @@ impl Workspace {
                     send_launch(backend, launch, images)
                 }
             }
-            Err(reason) => self.stage.conversations.main.update(cx, |view, cx| {
-                view.send_failed(&message, reason, cx);
-            }),
+            Err(reason) => self.send_failed(Pane::Main, &message, reason, cx),
         }
     }
 

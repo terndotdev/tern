@@ -27,7 +27,7 @@ impl ThreadView {
     }
 
     /// Whether the thread works, or a message just sent is about to make it.
-    pub(super) fn working(&self) -> bool {
+    pub(crate) fn working(&self) -> bool {
         self.conversation.thread.is_working() || self.outbox.busy(self.shown_thread())
     }
 
@@ -132,21 +132,6 @@ impl ThreadView {
     pub(super) fn settle_outbox(&mut self) {
         let handoffs = self.outbox.settle(&self.conversation.thread);
         images::hand_over(&self.sent_images, handoffs);
-    }
-
-    /// Takes back a message the server did not take, as [`Self::take_back`]
-    /// does, and says why. Returns whether the message was one sent here.
-    pub fn send_failed(
-        &mut self,
-        message: &MessageId,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some((attempt, _)) = self.take_back(message, cx) else {
-            return false;
-        };
-        self.say_failure(attempt, reason.into(), cx);
-        true
     }
 
     /// Takes back a message the server did not take, and gives what it held

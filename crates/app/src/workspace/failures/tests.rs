@@ -7,7 +7,6 @@ use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::approvals::Host as _;
-use tern_conversation_view::turns::Host as _;
 use tern_core::Shell;
 use tern_core::command::{Attempt, Refused};
 use tern_core::panel::{PanelTab, ToolTab};
@@ -18,6 +17,7 @@ use tern_protocol::thread::ApprovalDecision;
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use crate::prefs;
+use crate::state::{Input, Pane, TalkAsk, TalkChange, TalkFailure};
 use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
@@ -85,13 +85,14 @@ fn words(attempt: Attempt, cx: &App) -> String {
 
 fn said(this: &Workspace, cx: &App) -> Said {
     let t = tern_composer_view::text::t(cx);
-    let says = |view: &Entity<ThreadView>| {
-        let failure = view.read(cx).failure();
-        failure.map(|(attempt, reason)| t.failed(*attempt, reason))
+    let says = |pane| match this.talk_shown(pane).failure {
+        Some(TalkFailure::Of(attempt, reason)) => Some(t.failed(attempt, &reason)),
+        Some(TalkFailure::NoFolder(folder)) => panic!("{folder} is there"),
+        None => None,
     };
     Said {
-        conversation: says(&this.stage.conversations.main),
-        tab: says(&this.stage.conversations.beside),
+        conversation: says(Pane::Main),
+        tab: says(Pane::Beside),
         footer: this
             .state
             .failure()
@@ -139,19 +140,26 @@ fn an_approval() -> RuntimeRequestId {
     RuntimeRequestId("approval".into())
 }
 
-/// Presses Stop and answers an approval in `view`, whose buttons then wait
+/// Presses Stop and answers an approval in `pane`, whose buttons then wait
 /// for the server.
-fn begin(view: &Entity<ThreadView>, cx: &mut Context<Workspace>) {
-    view.update(cx, |view, cx| {
-        view.stop(cx);
+fn begin(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) {
+    let stream = this.state.talk(pane).stream;
+    let ask = TalkAsk::Stop;
+    this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+    this.stage.conversations.of(pane).update(cx, |view, cx| {
         view.respond(an_approval(), ApprovalDecision::Accept, cx);
     });
 }
 
 /// Whether what [`begin`] pressed still waits.
-fn waits(view: &Entity<ThreadView>, cx: &App) -> bool {
-    let view = view.read(cx);
-    let (stopping, responding) = (view.stopping(), view.responding(&an_approval()));
+fn waits(this: &Workspace, pane: Pane, cx: &App) -> bool {
+    let stopping = this.talk_shown(pane).stopping;
+    let responding = this
+        .stage
+        .conversations
+        .of(pane)
+        .read(cx)
+        .responding(&an_approval());
     assert_eq!(stopping, responding, "one goes with the other");
     stopping
 }
@@ -351,8 +359,7 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             for (name, cover, uncover) in COVERS {
                 this.select(Some(id("a")), cx);
-                let view = this.stage.conversations.main.clone();
-                begin(&view, cx);
+                begin(this, Pane::Main, cx);
                 cover(this, window, cx);
                 refuse(this, Some("a"), Attempt::Action, cx);
                 assert_eq!(
@@ -361,7 +368,7 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
                     "{name}"
                 );
                 // What the refusal ends is over all the same.
-                assert!(!waits(&view, cx), "{name}");
+                assert!(!waits(this, Pane::Main, cx), "{name}");
 
                 // Back on it, the conversation does not say it as news.
                 uncover(this, window, cx);
@@ -586,8 +593,8 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("theirs")), cx);
             // Two servers can name a thread alike.
             this.open_subagent_tab(id("a"), cx);
-            begin(&this.stage.conversations.main.clone(), cx);
-            begin(&this.stage.conversations.beside.clone(), cx);
+            begin(this, Pane::Main, cx);
+            begin(this, Pane::Beside, cx);
             let name = this.server_name(&server(SERVER)).unwrap();
             let of_home = |attempt, cx: &App| Said {
                 footer: Some(format!("{name}: {}", words(attempt, cx))),
@@ -599,8 +606,8 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 refuse_from(this, &server(SERVER), refused, cx);
                 assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
                 // Nothing under way on the server on screen ends with it.
-                assert!(waits(&this.stage.conversations.main, cx));
-                assert!(waits(&this.stage.conversations.beside, cx));
+                assert!(waits(this, Pane::Main, cx));
+                assert!(waits(this, Pane::Beside, cx));
                 this.dismiss_error(cx);
             }
 

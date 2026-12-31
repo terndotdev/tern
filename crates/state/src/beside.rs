@@ -88,7 +88,7 @@ impl State {
     /// goes to the conversation of its thread.
     pub(super) fn show_beside(&mut self, shows: Beside, out: &mut Out) {
         if *self.on_screen.beside() != shows {
-            *self.on_screen.beside_mut() = shows;
+            self.on_screen.show_beside(shows);
             out.effects.push(Effect::BesideMoved);
         }
     }

@@ -50,9 +50,9 @@ impl Workspace {
     /// Has the main view show the selected thread, whose items the state has the server
     /// send.
     fn open_conversation(&mut self, cx: &mut Context<Self>) {
-        let (thread, folder) = (self.state.selected().cloned(), self.thread_folder());
+        let (talk, folder) = (self.state.talk(Pane::Main), self.thread_folder());
         self.stage.conversations.main.update(cx, |view, cx| {
-            view.open(thread, cx);
+            view.open(talk, cx);
             view.set_folder(folder, cx);
         });
     }

@@ -16,6 +16,7 @@ use tern_sidebar::settings::Grouping;
 use tern_terminal::server::TerminalEvent;
 
 use crate::prefs;
+use crate::state::{Pane, TalkFailure};
 use crate::workspace::Workspace;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{self, FOLDER, SERVER, follow_channel, open_window};
@@ -151,14 +152,14 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The folder that the composer says is not there, and the project the footer says it of.
-fn said(this: &Workspace, cx: &App) -> (Option<String>, Option<String>) {
-    let view = this.stage.conversations.main.read(cx);
+fn said(this: &Workspace) -> (Option<String>, Option<String>) {
+    let folder = match this.talk_shown(Pane::Main).failure {
+        Some(TalkFailure::NoFolder(folder)) => Some(folder),
+        Some(TalkFailure::Of(..)) | None => None,
+    };
     let footer = this.state.failure();
     let footer = footer.and_then(|failure| failure.without_folder.clone());
-    (
-        view.missing_folder().map(ToString::to_string),
-        footer.map(|project| project.id.0),
-    )
+    (folder, footer.map(|project| project.id.0))
 }
 
 /// Has the server refuse to start a thread in `moved`, whose folder is gone.
@@ -188,28 +189,28 @@ fn missing_in_scratch(cx: &mut TestAppContext) {
             // The user left the new thread, so the sidebar says it, and still does when they put
             // the dialog away.
             refuse_start(this, cx);
-            assert_eq!(said(this, cx), (None, Some("moved".to_owned())));
+            assert_eq!(said(this), (None, Some("moved".to_owned())));
             let project = ServerProject::new(ServerKey(SERVER.into()), ProjectId("moved".into()));
             this.change_project_folder(project, window, cx);
-            assert_eq!(said(this, cx), (None, Some("moved".to_owned())));
+            assert_eq!(said(this), (None, Some("moved".to_owned())));
             update(this, 2, "/new/place", cx);
-            assert_eq!(said(this, cx), (None, None));
+            assert_eq!(said(this), (None, None));
 
             // Still on the new thread, they read it above the composer.
             update(this, 3, "/old/place", cx);
-            this.stage.conversations.main.update(cx, |view, cx| {
-                view.say_missing_folder("/old/place".into(), cx)
-            });
-            assert_eq!(said(this, cx), (old.clone(), None));
+            this.fail_in(Pane::Main, TalkFailure::NoFolder("/old/place".into()), cx);
+            assert_eq!(said(this), (old.clone(), None));
             // Another failure there takes its place, and the other way round.
-            this.stage.conversations.main.update(cx, |view, cx| {
-                view.say_failure(Attempt::Action, "no".into(), cx);
-                assert!(view.missing_folder().is_none());
-                view.say_missing_folder("/old/place".into(), cx);
-                assert!(view.failure().is_none());
-            });
+            this.fail_in(
+                Pane::Main,
+                TalkFailure::Of(Attempt::Action, "no".into()),
+                cx,
+            );
+            assert_eq!(said(this), (None, None));
+            this.fail_in(Pane::Main, TalkFailure::NoFolder("/old/place".into()), cx);
+            assert_eq!(said(this), (old.clone(), None));
             update(this, 4, "/new/place", cx);
-            assert_eq!(said(this, cx), (None, None));
+            assert_eq!(said(this), (None, None));
         });
     });
 }

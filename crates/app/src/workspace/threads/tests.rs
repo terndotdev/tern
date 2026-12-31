@@ -13,7 +13,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRe
 use tern_sidebar::awaited::Origin;
 use tern_sidebar_view::menus::Host as _;
 
-use crate::state::{Ask, Input};
+use crate::state::{Ask, Input, Pane, TalkFailure};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window};
 

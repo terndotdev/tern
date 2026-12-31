@@ -29,7 +29,8 @@ use super::run::Run;
 use super::stage::Asker;
 use crate::prefs;
 use crate::state::{
-    BrowserChange, Input, Link, OpenFileChange, PanelChange, Reply, ServerId, TabChange,
+    BrowserChange, Input, Link, OpenFileChange, Pane, PanelChange, Reply, ServerId, ShownTalk,
+    TabChange,
 };
 
 mod scratch;
@@ -129,6 +130,15 @@ impl Workspace {
         };
         let asker = Asker::Agent(tokio::sync::oneshot::channel().0);
         assert!(self.ask_for_side_chat(fork, asker, cx).is_ok());
+    }
+
+    /// What the conversation in `pane` draws from now on.
+    pub(super) fn talk_shown(&self, pane: Pane) -> ShownTalk {
+        let [main, beside] = self.state.shown().talks;
+        match pane {
+            Pane::Main => main,
+            Pane::Beside => beside,
+        }
     }
 
     pub(super) fn id_of(&self, key: &ServerKey) -> ServerId {

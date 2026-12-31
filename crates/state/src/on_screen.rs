@@ -20,6 +20,7 @@ use super::pages::OfServer;
 use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
 use super::side_chats::SideChatsBeside;
+use super::talk::Talks;
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
@@ -39,6 +40,7 @@ pub(super) struct OnScreen {
     new_thread: NewThread,
     panels: Panels<Panel>,
     beside: Beside,
+    talks: Talks,
     side_chats: SideChatsBeside,
     files: FilesAsked,
     /// The devices of the thread on screen that something draws, in the order they came.
@@ -67,6 +69,7 @@ impl OnScreen {
             new_thread: NewThread::new(),
             panels: Panels::new(),
             beside: Beside::Nothing,
+            talks: Talks::none(),
             side_chats: SideChatsBeside::none(),
             files: FilesAsked::none(),
             devices: Vec::new(),
@@ -111,6 +114,7 @@ impl OnScreen {
         if place.draft().is_some() {
             self.new_thread = NewThread::new();
         }
+        self.talks.go(&place);
         self.place = place;
         self.stay = PlaceId::fresh();
     }
@@ -193,8 +197,17 @@ impl OnScreen {
         &self.beside
     }
 
-    pub(super) fn beside_mut(&mut self) -> &mut Beside {
-        &mut self.beside
+    pub(super) fn show_beside(&mut self, shows: Beside) {
+        self.talks.show_beside(&shows);
+        self.beside = shows;
+    }
+
+    pub(super) fn talks(&self) -> &Talks {
+        &self.talks
+    }
+
+    pub(super) fn talks_mut(&mut self) -> &mut Talks {
+        &mut self.talks
     }
 
     pub(super) fn side_chats(&self) -> &SideChatsBeside {

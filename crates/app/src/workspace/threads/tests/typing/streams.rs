@@ -57,7 +57,10 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
     view.update(desk.cx, |view, cx| {
         view.stop(cx);
         view.respond(approval.clone(), ApprovalDecision::Accept, cx);
-        view.say_failure(Attempt::Change, REFUSED.into(), cx);
+    });
+    desk.update(|this, cx| {
+        let failure = TalkFailure::Of(Attempt::Change, REFUSED.into());
+        this.fail_in(Pane::Main, failure, cx);
     });
     desk.type_in(&view, "Half a thought");
     desk.attach(&view, "shot.png");
