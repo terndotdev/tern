@@ -11,6 +11,7 @@ use tern_server_codex::provider::chatgpt::{REQUIRED_SCOPE, Record, Saved, Store}
 
 use super::*;
 use crate::driver::UsageAccess;
+use crate::testing::PATIENCE;
 
 const FAKE_CODEX: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
@@ -557,15 +558,15 @@ async fn a_login_outside_tern_and_a_redeemed_reset_show_on_the_row() {
         json!({ "account": null, "requiresOpenaiAuth": true }),
     );
     std::fs::write(home.join("auth.json"), "{}").unwrap();
-    let mut signed_out = false;
-    for _ in 0..100 {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if instance.snapshot().get()["auth"]["status"] == "unauthenticated" {
-            signed_out = true;
-            break;
+    let signed_out = async {
+        let mut changes = instance.snapshot().subscribe();
+        while changes.borrow_and_update()["auth"]["status"] != "unauthenticated" {
+            changes.changed().await.unwrap();
         }
-    }
-    assert!(signed_out, "{:#}", instance.snapshot().get());
+    };
+    tokio::time::timeout(PATIENCE, signed_out)
+        .await
+        .unwrap_or_else(|_| panic!("still signed in: {:#}", instance.snapshot().get()));
     instance.close();
 }
 

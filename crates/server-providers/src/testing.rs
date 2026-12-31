@@ -7,6 +7,7 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -17,6 +18,10 @@ use crate::background::Background;
 use crate::driver::{CreateInput, Driver, Host, Instance, Metadata};
 use crate::manifest::Manifest;
 use crate::snapshot::{Check, ManagedSnapshot, UsageProbe};
+
+/// How long a test waits for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What a scripted check answers: the instance and the number of the check, from 1.
 pub type Script = Arc<dyn Fn(&str, usize) -> Value + Send + Sync>;

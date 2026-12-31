@@ -181,7 +181,7 @@ async fn the_first_turn_after_selection_uses_the_new_registration() {
         .run(Operation::SteerTurn, input.clone())
         .await
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+    tokio::time::timeout(PATIENCE, events.recv())
         .await
         .unwrap()
         .unwrap();
@@ -245,7 +245,7 @@ async fn logout_during_catalog_discovery_invalidates_selection() {
         .create(&driver, "work", json!({"setupMode":"managed"}))
         .await;
     let codex = codex_instance(&instance).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         let delayed = async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();

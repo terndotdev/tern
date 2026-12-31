@@ -4,6 +4,7 @@ use std::net::TcpListener;
 use sha2::{Digest, Sha512};
 
 use super::*;
+use crate::testing::PATIENCE;
 use release::parse_release;
 
 /// A release host on 127.0.0.1 that serves `files` by path, and counts what it served.
@@ -135,7 +136,7 @@ fn installer(dir: &Path, releases: Releases) -> (Arc<ManagedInstaller>, Arc<Mute
 }
 
 async fn finished(installer: &ManagedInstaller) -> Value {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let state = installer.state();
             if !running(&state) && state["operationId"].is_string() {

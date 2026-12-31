@@ -159,7 +159,7 @@ async fn nothing_new_runs_on_a_sign_in_while_it_changes_and_what_ran_stops() {
     drop(access);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancelled_or_expired_sign_in_frees_the_provider() {
     let (flow, _, waiting) = flow(DEFAULT_TIMEOUT);
     let started = flow.start("alice", no_sessions(), None).await.unwrap();
@@ -170,10 +170,13 @@ async fn a_cancelled_or_expired_sign_in_frees_the_provider() {
     assert_eq!(cancelled["phase"], "cancelled");
     assert!(!flow.is_changing());
 
-    let (flow, _, waiting) = self::flow(Duration::from_millis(30));
+    let (flow, _, waiting) = self::flow(DEFAULT_TIMEOUT);
     flow.start("alice", no_sessions(), None).await.unwrap();
     waiting.await.unwrap();
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    let moment = Duration::from_millis(10);
+    tokio::time::sleep(DEFAULT_TIMEOUT - moment).await;
+    assert_eq!(flow.current()["phase"], "waiting");
+    tokio::time::sleep(moment * 2).await;
     assert_eq!(flow.current()["phase"], "failed");
     assert_eq!(flow.current()["message"], "Sign-in expired. Start again.");
     assert!(!flow.is_changing());

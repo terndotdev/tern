@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::json;
 use tern_server_acp_antigravity::profile::BrowserHelper;
 
@@ -8,6 +9,7 @@ use super::status::SIGN_IN_MESSAGE;
 use super::*;
 use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
+use crate::testing::PATIENCE;
 
 mod accounts;
 mod existing;
@@ -177,13 +179,24 @@ impl Fixture {
     /// lets go of a program only once it has ended.
     async fn replace_agy(&self, script: &str) {
         let next = tern_server_stand_ins::write(self.dir.path(), "next", script).unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(PATIENCE, async {
             while std::fs::rename(&next, &self.agy).is_err() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("agy is replaced once it has ended");
+    }
+
+    /// Has a client look at the providers' statuses until the test ends, however long it takes.
+    fn show_statuses(&self) {
+        let report = json!({
+            "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+            "scopes": [{ "type": "provider-status" }],
+        });
+        let later = Timestamp::now() + SignedDuration::from_hours(1);
+        let leases = &self.host.background;
+        leases.report_at("fixture", 1, &report, later).unwrap();
     }
 
     /// The user's own stored sign-in, as `agy acp --login` writes it.
@@ -245,7 +258,7 @@ impl Fixture {
 
 async fn until(snapshot: &ManagedSnapshot, ready: impl Fn(&Value) -> bool) -> Value {
     let mut changes = snapshot.subscribe();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let current = changes.borrow_and_update().clone();
             if ready(&current) {
@@ -259,7 +272,7 @@ async fn until(snapshot: &ManagedSnapshot, ready: impl Fn(&Value) -> bool) -> Va
 }
 
 async fn until_phase(flow: &AuthFlow, phase: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let current = flow.current();
             if current["phase"] == phase {
@@ -370,10 +383,7 @@ async fn periodic_status_checks_keep_the_signed_in_accounts_limits() {
         r#"{"token":{"refresh_token":"r"},"id_token_email":"fixture@example.invalid"}"#,
     )
     .unwrap();
-    fixture.host.background.report("fixture", 1, &json!({
-        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
-        "scopes": [{"type": "provider-status"}],
-    })).unwrap();
+    fixture.show_statuses();
 
     let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
     let snapshot = instance.snapshot();
@@ -415,7 +425,7 @@ async fn a_throwaway_agent_whose_work_is_dropped_is_still_stopped() {
     // Work that timed out or was stopped drops its runtime without closing it.
     drop(disposable);
     // Windows says so of a connection whose program was stopped as an error.
-    let _ = tokio::time::timeout(Duration::from_secs(10), ended)
+    let _ = tokio::time::timeout(PATIENCE, ended)
         .await
         .expect("the dropped agent kept running");
     instance.close();
@@ -615,10 +625,7 @@ async fn the_users_agy_is_never_asked_to_sign_in_by_background_work() {
 async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again() {
     let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 100}));
     fixture.sign_in("expired");
-    fixture.host.background.report("fixture", 1, &json!({
-        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
-        "scopes": [{"type": "provider-status"}],
-    })).unwrap();
+    fixture.show_statuses();
     let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
     let snapshot = instance.snapshot().clone();
     snapshot.start();
@@ -628,7 +635,7 @@ async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again(
     .await;
     // Checks go on, and none of them starts agy on the refused sign-in again.
     let checks = fixture.count("--version");
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(PATIENCE, async {
         while fixture.count("--version") < checks + 5 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

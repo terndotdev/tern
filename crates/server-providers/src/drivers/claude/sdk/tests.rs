@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
-use std::time::Duration;
 
 use sha2::{Digest, Sha512};
 use tern_server_claude::pipe::fake::FakeSdk;
 
 use super::*;
+use crate::testing::PATIENCE;
 
 const VERSION: &str = "1.2.3";
 
@@ -152,7 +152,7 @@ async fn install(installer: &Arc<SdkInstaller>) -> Value {
 async fn ended(installer: &Arc<SdkInstaller>, operation: &Value) -> Value {
     let operation = operation.clone();
     let mut changes = installer.state.subscribe();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             {
                 let state = changes.borrow_and_update();
