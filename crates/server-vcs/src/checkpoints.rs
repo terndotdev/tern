@@ -1541,6 +1541,13 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
+    /// A repository that gives a file back as it was, whatever the Git of who runs the test does
+    /// with line endings.
+    async fn init(repo: &Path) {
+        git(repo, &["init", "-q", "-b", "main"]).await;
+        git(repo, &["config", "core.autocrlf", "false"]).await;
+    }
+
     fn root_scope(thread_id: &str, cwd: &Path) -> Map<String, Value> {
         json!({
             "id": ids::root_scope(thread_id),
@@ -1564,7 +1571,7 @@ mod tests {
     async fn capture_diff_and_restore_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).await;
+        init(repo).await;
         std::fs::write(repo.join("README.md"), "# Hello\n").unwrap();
         git(repo, &["add", "-A"]).await;
         git(repo, &["commit", "-q", "-m", "initial"]).await;
@@ -1677,7 +1684,7 @@ mod tests {
     async fn checkpoints_under_the_former_name_keep_working() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).await;
+        init(repo).await;
         std::fs::write(repo.join("README.md"), "first\n").unwrap();
         git(repo, &["add", "-A"]).await;
         git(repo, &["commit", "-q", "-m", "initial"]).await;
@@ -1762,7 +1769,7 @@ mod tests {
     async fn poisoned_checkpoint_state_keeps_edits_and_saved_refs() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).await;
+        init(repo).await;
         let file = repo.join("a.txt");
         std::fs::write(&file, "saved").unwrap();
         git(repo, &["add", "-A"]).await;
@@ -1810,7 +1817,7 @@ mod tests {
     async fn restore_reports_git_index_lock_detail() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).await;
+        init(repo).await;
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         git(repo, &["add", "-A"]).await;
         git(repo, &["commit", "-q", "-m", "initial"]).await;
@@ -1865,7 +1872,7 @@ mod tests {
     async fn a_side_chat_turn_records_missing_checkpoints_without_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path();
-        git(repo, &["init", "-q", "-b", "main"]).await;
+        init(repo).await;
         std::fs::write(repo.join("a.txt"), "1\n").unwrap();
         git(repo, &["add", "-A"]).await;
         git(repo, &["commit", "-q", "-m", "initial"]).await;
