@@ -157,6 +157,14 @@ fn fake_claude(scratch: &Path, works: bool) -> String {
     path.display().to_string()
 }
 
+/// The name of the one folder that was made.
+fn only_folder() -> String {
+    let mut folders = fs::read_dir(profiles::profiles_dir().unwrap()).unwrap();
+    let folder = folders.next().unwrap().unwrap();
+    assert!(folders.next().is_none());
+    folder.file_name().into_string().unwrap()
+}
+
 /// A new account folder signed in to `id`.
 fn folder_for(id: &str, default_home: &Path) -> (String, PathBuf) {
     let name = profiles::make_folder(default_home).unwrap();
@@ -723,12 +731,13 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| add_claude_account(cx));
     draw(cx);
     let (folder, terminal, id) = cx.update(|_, cx| {
-        let adding = workspace.read(cx).claude.adding.as_ref().unwrap();
-        let terminal = adding.terminal.as_ref().unwrap();
+        let this = workspace.read(cx);
+        let id = this.state.adding_terminal().unwrap();
+        let view = this.stage.terminals.setup.view(id).unwrap();
         (
-            adding.flow.folder().unwrap().to_owned(),
-            terminal.view.clone(),
-            terminal.id.clone(),
+            only_folder(),
+            view.clone(),
+            this.state.setup_terminal(id).unwrap().name.clone(),
         )
     });
     let thread = ThreadId(add::TERMINAL_THREAD.to_owned());
@@ -760,15 +769,15 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
     }
     cx.update(|_, cx| {
-        let adding = workspace.read(cx).claude.adding.as_ref().unwrap();
+        let adding = workspace.read(cx).state.shown_adding().unwrap();
         let added = "first".into();
-        assert_eq!(adding.flow.phase(), &Phase::Finished { added });
+        assert_eq!(adding.phase, Phase::Finished { added });
     });
     cx.update(|_, cx| finish_adding_claude(Choice::Switch, cx));
     draw(cx);
     cx.update(|_, cx| {
         let state = &workspace.read(cx).state;
-        assert!(workspace.read(cx).claude.adding.is_none());
+        assert_eq!(state.shown_adding(), None);
         assert_eq!(state.claude_signed_in(), Some("first"));
         assert_eq!(state.shown_accounts().error, None);
     });

@@ -539,9 +539,9 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
     desk.act(add_claude_account);
     let folder = desk.new_folder(&before);
     let (key, terminal) = desk.workspace.read_with(desk.cx, |this, _| {
-        let terminal = this.claude.adding.as_ref().unwrap().terminal.as_ref();
-        let terminal = terminal.unwrap();
-        (terminal.server.clone(), terminal.id.clone())
+        let terminal = this.state.adding_terminal().unwrap();
+        let terminal = this.state.setup_terminal(terminal).unwrap();
+        (terminal.server.clone(), terminal.name.clone())
     });
     let exited = AttachEvent::Exited { exit_code: Some(0) };
     let thread = ThreadId(add::TERMINAL_THREAD.to_owned());

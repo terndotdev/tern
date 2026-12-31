@@ -113,10 +113,12 @@ impl Workspace {
         let Open {
             connected,
             terminals,
+            setup_terminals,
             watches,
         } = self.state.open();
         self.runs.keep(&connected, &watches);
         self.keep_terminal_views(terminals, cx);
+        self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {
             self.tell_news(&server, &news, cx);
         }
@@ -392,6 +394,7 @@ impl Workspace {
                 conversation,
                 controls,
                 accounts,
+                adding,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -408,7 +411,7 @@ impl Workspace {
             if *controls != self.shown.controls {
                 self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
             }
-            if *accounts != self.shown.accounts {
+            if *accounts != self.shown.accounts || *adding != self.shown.adding {
                 self.show_accounts(cx);
             }
             self.shown = shown;
