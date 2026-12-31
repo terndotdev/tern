@@ -370,6 +370,7 @@ mod tests {
 
     use super::*;
 
+    // Not on Windows: the server knows a file there by its size and time alone.
     #[cfg(unix)]
     #[test]
     fn a_rename_between_listing_and_open_retries_on_the_next_scan() {

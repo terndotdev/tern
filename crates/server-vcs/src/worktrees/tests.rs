@@ -166,6 +166,7 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
 
 /// The other worktree's `commondir` is there and still empty as Git first reads it: a pipe stands
 /// in for it, which ends without a word, and what belongs there is in its place by then.
+// Not on Windows: it keeps no pipe among files.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_worktree_is_made_while_another_git_is_half_way_through_one() {
