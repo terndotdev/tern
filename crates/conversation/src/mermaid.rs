@@ -75,7 +75,9 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
         let kind = detect_type(&source).ok()?;
         let diagram = parse(kind, &source).ok()?;
         let svg = match &diagram {
-            Diagram::Flowchart(db) => flowchart::render(db, &config).map(style::flowchart),
+            Diagram::Flowchart(db) => {
+                flowchart::render(db, &config, text::has_wide(&source)).map(style::flowchart)
+            }
             Diagram::Sequence(_) => render_with_config(&diagram, &config)
                 .ok()
                 .map(style::sequence),
@@ -308,6 +310,19 @@ graph TD
         }
         let latin = render("stateDiagram-v2\n  [*] --> A", &palette(false)).unwrap_or_default();
         assert!(latin.contains("\ntext { font-family: trebuchet ms, "));
+    }
+
+    #[test]
+    fn only_a_flowchart_with_wide_letters_gets_wider_gaps_in_its_lines() {
+        let gap = |source: &str| {
+            let svg = render(source, &palette(false)).unwrap_or_default();
+            let (before, _) = svg.split_once("\" height=\"22\" class=\"edge-label-bg\"")?;
+            before.rsplit_once('"')?.1.parse::<f64>().ok()
+        };
+        let near = |width: Option<f64>, to: f64| width.is_some_and(|w| (w - to).abs() < 0.01);
+        assert!(near(gap("flowchart LR\n  A[Order] -->|OK| B"), 22.4));
+        assert!(near(gap("flowchart LR\n  A[주문] -->|OK| B"), 27.2));
+        assert!(near(gap("flowchart LR\n  A[Order] -->|있음| B"), 40.));
     }
 
     #[test]

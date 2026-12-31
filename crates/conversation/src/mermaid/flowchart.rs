@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 use selkie::diagrams::flowchart::FlowchartDb;
 use selkie::layout::{
     CharacterSizeEstimator, LayoutDirection, LayoutGraph, LayoutNode, NodeShape, Point,
-    ToLayoutGraph, layout,
+    SizeEstimator, ToLayoutGraph, layout,
 };
 use selkie::render::{RenderConfig, SvgRenderer};
 
-use super::style;
+use super::{style, text};
 
 mod spread;
 
@@ -38,18 +38,23 @@ const SPREAD: f64 = 8.;
 const NEAR: f64 = 4.;
 
 /// The SVG of `db` with its edges routed square, or `None` when it cannot
-/// be laid out or drawn.
-pub(super) fn render(db: &FlowchartDb, config: &RenderConfig) -> Option<String> {
-    let graph = db
-        .to_layout_graph(&CharacterSizeEstimator::default())
-        .ok()?;
+/// be laid out or drawn. With `wide`, its labels get the room wide letters
+/// take; without, it keeps the renderer's own layout.
+pub(super) fn render(db: &FlowchartDb, config: &RenderConfig, wide: bool) -> Option<String> {
+    let sizes: &dyn SizeEstimator = if wide {
+        &text::Sizes
+    } else {
+        &CharacterSizeEstimator::default()
+    };
+    let graph = db.to_layout_graph(sizes).ok()?;
     let mut graph = layout(graph).ok()?;
     let clusters: HashSet<&str> = db.subgraphs().iter().map(|s| s.id.as_str()).collect();
-    let routes = route(&mut graph, &clusters);
+    let routes = route(&mut graph, &clusters, wide);
     let svg = SvgRenderer::new(config.clone())
         .render_flowchart(db, &graph)
         .ok()?;
-    Some(draw_routes(svg, &routes))
+    let svg = draw_routes(svg, &routes);
+    Some(if wide { style::widen_labels(&svg) } else { svg })
 }
 
 /// An edge's route: the edge's id and its points, in the diagram's frame.
@@ -160,8 +165,9 @@ impl Frame {
 
 /// Routes `graph`'s edges square, sets each edge's points and label to its
 /// route, and moves the diagram so every route fits in it. Edges to a
-/// cluster, `clusters`, keep the renderer's own path.
-fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
+/// cluster, `clusters`, keep the renderer's own path. `wide` is as in
+/// [`render`].
+fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>, wide: bool) -> Vec<Route> {
     let frame = Frame(graph.options.direction);
     let nodes: Vec<(String, Node)> = graph
         .nodes
@@ -268,7 +274,7 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
         .iter()
         .map(|(index, _, _)| graph.edges.get(*index).and_then(|edge| edge.label.clone()))
         .collect();
-    fit(graph, &mut routes, &labels);
+    fit(graph, &mut routes, &labels, wide);
 
     routes
         .into_iter()
@@ -286,14 +292,17 @@ fn route(graph: &mut LayoutGraph, clusters: &HashSet<&str>) -> Vec<Route> {
 
 /// Moves the diagram right and down when a route or its label, `labels`,
 /// runs above or left of it, and widens it when one runs past it, so none
-/// is cut off.
+/// is cut off. `wide` is as in [`render`].
 fn fit(
     graph: &mut LayoutGraph,
     routes: &mut [(usize, Vec<Point>, Point)],
     labels: &[Option<String>],
+    wide: bool,
 ) {
-    // A label's box, as the renderer sizes it: 12px text and its padding.
+    // Half a label's box, as `style::widen_labels` sizes it or else as the
+    // renderer does, with a little to spare.
     let reach = |label: &Option<String>| match label {
+        Some(text) if wide => (style::label_width(text) / 2. + 2., 13.),
         Some(text) => (text.chars().count() as f64 * 3.6 + 6., 13.),
         None => (0., 0.),
     };
@@ -1010,7 +1019,8 @@ mod tests {
             panic!("{source:?} lays out");
         };
         let clusters: Vec<String> = db.subgraphs().iter().map(|s| s.id.clone()).collect();
-        let routes = route(&mut graph, &clusters.iter().map(String::as_str).collect());
+        let names = clusters.iter().map(String::as_str).collect();
+        let routes = route(&mut graph, &names, false);
         (graph, routes, clusters)
     }
 
@@ -1349,7 +1359,7 @@ mod tests {
             panic!("it parses");
         };
         let config = RenderConfig::default();
-        assert!(render(&db, &config).is_some_and(|svg| svg.contains("<svg")));
+        assert!(render(&db, &config, false).is_some_and(|svg| svg.contains("<svg")));
     }
 
     #[test]

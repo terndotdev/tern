@@ -9201,6 +9201,7 @@ dependencies = [
  "tern-l10n",
  "tern-protocol",
  "unicode-segmentation",
+ "unicode-width",
  "uuid",
 ]
 
