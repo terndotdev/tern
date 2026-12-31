@@ -5,19 +5,13 @@ use std::collections::HashMap;
 use gpui_kit::{App, Entity, Focusable as _, Subscription, Window};
 use tern_terminal_view::TerminalView;
 
-use crate::state::TerminalId;
-
-/// Where a terminal that ended showed, whose place another takes there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::workspace) enum Refocus {
-    Drawer,
-    Panel,
-}
+use crate::state::{Refocus, TerminalId};
 
 pub(in crate::workspace) struct Terminals {
     views: HashMap<TerminalId, (Entity<TerminalView>, Subscription)>,
-    /// Set as the terminal on screen ends. The next frame that shows the
-    /// conversation's place gives the keys to what took the terminal's.
+    /// Where the keys go next. Who has the window gives them at once. As a shell
+    /// ends by itself there is none, so the next frame that shows the conversation's
+    /// place does.
     pub(in crate::workspace) refocus: Option<Refocus>,
 }
 

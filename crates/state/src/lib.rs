@@ -35,7 +35,7 @@ pub use openings::Made;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
-pub use terminals::{TerminalAct, TerminalChange, TerminalId};
+pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_core::{Answer, Ticket, is_settled};
@@ -61,6 +61,7 @@ pub enum Ask {
     ToggleSettle,
     TogglePin,
     RegenerateTitle,
+    Terminals(TerminalAsk),
 }
 
 /// What reaches the window and changes what it knows.
@@ -364,6 +365,8 @@ pub enum Effect {
     /// The user, or an agent, closed the terminal drawer on screen, or its last
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
+    /// The keys go there, as what the user asked of a terminal is done.
+    Refocus(Refocus),
 }
 
 /// What the views draw that the window does not draw itself. A view draws again
@@ -731,6 +734,7 @@ impl State {
                     return self.regenerate_title(thread, origin);
                 }
             }
+            Ask::Terminals(ask) => return self.ask_of_terminals(ask),
         }
         out
     }

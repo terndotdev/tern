@@ -68,7 +68,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::NoProjectRefused(_)
         | Effect::Moved
         | Effect::VisitDue
-        | Effect::DrawerClosed => panic!("nothing else goes on"),
+        | Effect::DrawerClosed
+        | Effect::Refocus(_) => panic!("nothing else goes on"),
     });
     effects.collect()
 }

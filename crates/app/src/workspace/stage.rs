@@ -5,7 +5,7 @@ mod chrome;
 mod terminals;
 
 pub(super) use chrome::Chrome;
-pub(super) use terminals::{Refocus, Terminals};
+pub(super) use terminals::Terminals;
 
 pub(super) struct Stage {
     pub(super) chrome: Chrome,
