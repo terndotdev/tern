@@ -17,8 +17,8 @@ use tokio::time::{Instant, sleep};
 
 /// How long a test in a process of its own may take. It only stops one that
 /// hangs. On CI's Windows an ordinary one took up to 27 seconds, and the two
-/// that draw a diagram now and then wait some 25 seconds more, most likely for
-/// the disk they read the fonts from (#1858).
+/// that draw a diagram now and then need some 25 seconds more to look through
+/// the installed fonts for the first time. Why that is slow is not known (#1858).
 const PATIENCE: Duration = Duration::from_secs(2 * 60);
 
 struct Scratch(PathBuf);
