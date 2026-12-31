@@ -272,6 +272,20 @@ pub enum Recorded {
     ),
 }
 
+/// What a backend made with [`Backend::record_git`] was asked.
+#[cfg(feature = "testing")]
+pub enum RecordedGit {
+    Status {
+        request: u64,
+        cwd: String,
+        local_only: bool,
+    },
+    Action(RunStackedActionInput),
+    /// Made with [`Backend::call`], such as the look at the branch before an
+    /// action.
+    Call(RecordedCall),
+}
+
 /// A call to a backend made with [`Backend::record_calls`], which its test
 /// answers as the server would.
 #[cfg(feature = "testing")]
@@ -592,6 +606,37 @@ impl Backend {
                     _ => None,
                 })
                 .collect()
+        })
+    }
+
+    /// A backend that records what it is asked about Git, without opening a
+    /// connection. Each time, the calls come after the rest.
+    #[cfg(feature = "testing")]
+    pub fn record_git() -> (Self, impl FnMut() -> Vec<RecordedGit>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let (calls, mut called) = mpsc::unbounded_channel();
+        let backend = Self {
+            requests,
+            sessions: watch::channel(None).1,
+            calls: Some(calls),
+        };
+        (backend, move || {
+            let requests = std::iter::from_fn(|| received.try_recv().ok());
+            let git = requests.filter_map(|request| match request {
+                Request::GitStatus {
+                    request,
+                    cwd,
+                    local_only,
+                } => Some(RecordedGit::Status {
+                    request,
+                    cwd,
+                    local_only,
+                }),
+                Request::RunGitAction(input) => Some(RecordedGit::Action(input)),
+                _ => None,
+            });
+            let calls = std::iter::from_fn(|| called.try_recv().ok());
+            git.chain(calls.map(RecordedGit::Call)).collect()
         })
     }
 
