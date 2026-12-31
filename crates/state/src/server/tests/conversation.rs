@@ -31,6 +31,7 @@ impl Window {
             | Request::FollowSetup { .. }
             | Request::Limits { .. }
             | Request::Accounts(_)
+            | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }

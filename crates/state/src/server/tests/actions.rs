@@ -52,6 +52,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::FollowConversation { .. }
         | Request::Limits { .. }
         | Request::Accounts(_)
+        | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
@@ -76,6 +77,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::VisitDue
         | Effect::DrawerClosed
         | Effect::Accounts(_)
+        | Effect::HeldBack(_)
         | Effect::Refocus(_)
         | Effect::Git(_) => panic!("nothing else goes on"),
     });

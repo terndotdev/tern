@@ -7,9 +7,11 @@ use tern_l10n::Locale;
 #[cfg(test)]
 use tern_providers::claude_auto_switch::Rules;
 use tern_providers::claude_homes::Homes;
+use tern_providers::google_accounts::SignInWatch;
 use tern_providers::model_options::RememberedOptions;
 
 use super::accounts::{AccountPrefs, ClaudeAccounts};
+use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
 use super::notice::Notice;
 use super::watches::PanelAround;
@@ -85,6 +87,11 @@ pub(super) struct ForWindow {
     notice: Option<Notice>,
     /// The Claude accounts, which all servers on this computer share.
     claude: ClaudeAccounts,
+    /// The install of Claude Code under way, on the server that it began on.
+    claude_install: Option<Installing>,
+    held_messages: HeldMessages,
+    /// Who `agy` was last signed in as on this computer.
+    google_sign_in: SignInWatch,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -129,6 +136,9 @@ impl ForWindow {
             open_picker: None,
             notice: None,
             claude: ClaudeAccounts::new(claude_homes, accounts),
+            claude_install: None,
+            held_messages: HeldMessages::default(),
+            google_sign_in: SignInWatch::default(),
         }
     }
 
@@ -233,6 +243,22 @@ impl ForWindow {
 
     pub(super) fn claude_mut(&mut self) -> &mut ClaudeAccounts {
         &mut self.claude
+    }
+
+    pub(super) fn claude_install(&self) -> Option<&Installing> {
+        self.claude_install.as_ref()
+    }
+
+    pub(super) fn claude_install_mut(&mut self) -> &mut Option<Installing> {
+        &mut self.claude_install
+    }
+
+    pub(super) fn held_messages_mut(&mut self) -> &mut HeldMessages {
+        &mut self.held_messages
+    }
+
+    pub(super) fn google_sign_in_mut(&mut self) -> &mut SignInWatch {
+        &mut self.google_sign_in
     }
 
     pub(super) fn clock(&self) -> &Clock {

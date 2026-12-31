@@ -36,16 +36,26 @@ impl Run {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Runs {
     servers: HashMap<ServerId, Run>,
     /// Those of the Claude accounts, which are one list for all of them.
     pub(super) account_writes: ListWrites,
     /// Out of App Nap while every Claude account is at its limit.
     awake: Option<Awake>,
+    /// They look for a sign-in or a sign-out on this computer outside tern.
+    _sign_in_watches: [Task<()>; 2],
 }
 
 impl Runs {
+    pub(super) fn new(sign_in_watches: [Task<()>; 2]) -> Self {
+        Self {
+            servers: HashMap::new(),
+            account_writes: ListWrites::default(),
+            awake: None,
+            _sign_in_watches: sign_in_watches,
+        }
+    }
+
     pub(super) fn insert(&mut self, id: ServerId, run: Run) {
         self.servers.insert(id, run);
     }

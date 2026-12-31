@@ -82,6 +82,7 @@ impl Window {
                 | Request::FollowConversation { .. }
                 | Request::Limits { .. }
                 | Request::Accounts(_)
+                | Request::ClaudeSetup { .. }
                 | Request::Watch { .. }
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. } => {}

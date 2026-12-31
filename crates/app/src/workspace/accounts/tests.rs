@@ -690,7 +690,6 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
             let requests = add_server(this, &local, Vec::new(), cx);
             this.set_config(&local, config(), cx);
             this.activate(&local, cx);
-            this.show_providers(cx);
             this.open_claude_accounts(window, cx);
             requests
         })

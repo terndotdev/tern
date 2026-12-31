@@ -67,13 +67,7 @@ impl Workspace {
                 self.shell_came(&from, of_projects, changed, moved, effects, cx);
             }
             Left::Config => self.config_came(&from, cx),
-            Left::Providers => self.providers_came(&from, cx),
-            Left::ProviderSetup(instance) => {
-                if on_screen {
-                    self.show_providers(cx);
-                }
-                self.settle_claude_sdk_waits(&from, &instance, cx);
-            }
+            Left::Providers => self.providers_came(&from),
             Left::Nothing => {}
             // A terminal keeps running while its server or thread is not on screen.
             Left::TerminalStream {
@@ -200,8 +194,6 @@ impl Workspace {
                 old.coordination.status(&status);
                 self.sidebar_epoch += 1;
                 if active {
-                    // Whether a change can reach the server shows on the AI services.
-                    self.show_providers(cx);
                     if link_changed && let Some(listing) = &self.listing {
                         listing.refresh(cx);
                     }
@@ -224,8 +216,6 @@ impl Workspace {
             }
             Event::Settings(settings) => {
                 if active {
-                    // Hidden models and the user's order are settings.
-                    self.apply_providers(cx);
                     self.show_settings(settings, cx);
                     cx.notify();
                 }
@@ -528,16 +518,13 @@ impl Workspace {
     }
 
     /// What follows once the state has a server's providers.
-    fn providers_came(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
+    fn providers_came(&mut self, from: &ServerKey) {
         let server = self.servers().get(from);
         if server.and_then(state::Server::config).is_none() {
             // Its config says them again.
             return;
         }
         self.sidebar_epoch += 1;
-        if self.servers().is_active(from) {
-            self.apply_providers(cx);
-        }
     }
 
     fn rejected_cleanup_failed(
