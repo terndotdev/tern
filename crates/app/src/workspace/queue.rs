@@ -75,10 +75,6 @@ impl Workspace {
     /// the state.
     fn counts(&self, cx: &App) -> Counts {
         Counts {
-            threads: self.servers().iter().any(|(_, server)| {
-                let mut threads = server.shell().threads.iter();
-                threads.any(|thread| thread.status.is_live())
-            }),
             limits: self.thread_panel_shows() && self.limits_checked_lately(),
             agents: self.thread_panel_agent_clock(cx),
         }

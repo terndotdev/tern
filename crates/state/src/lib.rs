@@ -311,8 +311,9 @@ impl State {
 
     /// When to look again. It takes no `now`, so that no time can depend on it.
     pub fn wakes(&self) -> Wakes {
+        let working = self.servers.iter().any(|(_, server)| server.is_working());
         Wakes {
-            clock: self.window.clock().ends(),
+            clock: self.window.clock().ends(working),
         }
     }
 
@@ -355,16 +356,11 @@ mod tests {
 
     const HALF_SECOND: Duration = Duration::from_millis(500);
     const NOTHING: Counts = Counts {
-        threads: false,
         limits: false,
         agents: false,
     };
     /// Each thing alone that has the clock go by the second.
-    const EACH: [Counts; 3] = [
-        Counts {
-            threads: true,
-            ..NOTHING
-        },
+    const EACH: [Counts; 2] = [
         Counts {
             limits: true,
             ..NOTHING
@@ -441,8 +437,8 @@ mod tests {
     #[test]
     fn the_clock_goes_on_while_other_inputs_come_each_half_second() {
         let (mut state, began) = state();
-        let [working, ..] = EACH;
-        state.apply(Input::Counts(working), began);
+        let [limits, _] = EACH;
+        state.apply(Input::Counts(limits), began);
         let mut ends = Vec::new();
         for half_seconds in 1..=60 {
             let end = state.wakes().earliest();

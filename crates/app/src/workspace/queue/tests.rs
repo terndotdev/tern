@@ -180,7 +180,6 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
         workspace.read_with(cx, |this, _| this.state.counts())
     };
     let nothing = Counts {
-        threads: false,
         limits: false,
         agents: false,
     };
@@ -243,13 +242,6 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(counts(cx), limits);
     send(config(Timestamp::now() - 2 * SECOND * 60));
     assert_eq!(counts(cx), nothing);
-
-    send(at("b", ShellThreadStatus::Running, 1));
-    let threads = Counts {
-        threads: true,
-        ..nothing
-    };
-    assert_eq!(counts(cx), threads);
 }
 
 /// `CommandTaken` is an event the state takes a part of, the wait for the

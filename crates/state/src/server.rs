@@ -121,6 +121,11 @@ impl Server {
         no_project::is_no_project(project, self.no_project_folder())
     }
 
+    pub(super) fn is_working(&self) -> bool {
+        let mut threads = self.shell().threads.iter();
+        threads.any(|thread| thread.status.is_live())
+    }
+
     /// Whether that made the server reachable, or ended that it was.
     pub(super) fn set_link(&mut self, link: Link) -> bool {
         let was_connected = self.is_connected();
