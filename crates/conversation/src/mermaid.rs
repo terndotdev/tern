@@ -8,6 +8,7 @@ use markdown::mdast::Node;
 use selkie::diagrams::{Diagram, detect_type, parse, remove_directives};
 use selkie::render::{RenderConfig, Theme, render_with_config};
 
+mod colors;
 mod flowchart;
 mod style;
 mod text;
@@ -96,6 +97,7 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
                 .map(style::sequence),
             _ => render_with_config(&diagram, &config).ok(),
         }?;
+        let svg = colors::finish(kind, svg, palette);
         let svg = style::font(svg, &config.theme.font_family);
         Some(text::unspaced(&svg))
     }))

@@ -157,10 +157,15 @@ pub(super) fn widen_labels(svg: &str) -> String {
     })
 }
 
-/// The number in the attribute `name` of `tag`.
-fn number(tag: &str, name: &str) -> Option<f64> {
+/// The value of the attribute `name` of `tag`.
+pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let (_, value) = tag.split_once(&format!(" {name}=\""))?;
-    value.split_once('"')?.0.parse().ok()
+    Some(value.split_once('"')?.0)
+}
+
+/// The number in the attribute `name` of `tag`.
+pub(super) fn number(tag: &str, name: &str) -> Option<f64> {
+    attribute(tag, name)?.parse().ok()
 }
 
 /// `tag` with `value` in its attribute `name`.
@@ -235,7 +240,7 @@ fn replace_marker(mut svg: String, id: &str, marker: &str) -> String {
 
 /// `svg` with `css` at the end of its style sheet, where it wins over the
 /// renderer's own rules. Without a style sheet it is left as it is.
-fn with_css(mut svg: String, css: &str) -> String {
+pub(super) fn with_css(mut svg: String, css: &str) -> String {
     if let Some(end) = svg.find("</style>") {
         svg.insert_str(end, &format!("\n{css}\n"));
     }

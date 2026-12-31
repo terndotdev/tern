@@ -377,6 +377,9 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 }
 
 #[cfg(test)]
+mod contrast;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
