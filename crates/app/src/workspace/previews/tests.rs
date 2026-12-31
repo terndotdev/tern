@@ -21,6 +21,8 @@ use crate::workspace::Workspace;
 use crate::workspace::preview_agents::Asked;
 use crate::workspace::test_support::{self, open_window};
 
+mod agents;
+
 const FIRST: &str = "https://example.com/pull/1";
 const SECOND: &str = "https://example.com/pull/2";
 

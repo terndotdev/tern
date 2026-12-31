@@ -967,6 +967,11 @@ impl Backend {
         &self,
         input: CreateAssetUrlInput,
     ) -> oneshot::Receiver<Result<String, RpcError>> {
+        // The test gives the whole address, as this does.
+        #[cfg(feature = "testing")]
+        if self.calls.is_some() {
+            return self.call(CREATE_ASSET_URL, input);
+        }
         let (reply, answer) = oneshot::channel();
         let work: Work = Box::new(move |_, connection, endpoint| {
             let (connection, endpoint) = (connection.clone(), endpoint.clone());
