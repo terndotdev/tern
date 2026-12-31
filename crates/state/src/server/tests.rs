@@ -26,6 +26,7 @@ mod limits;
 mod models;
 mod news;
 mod openings;
+mod panels;
 mod providers;
 mod selection;
 mod settings;

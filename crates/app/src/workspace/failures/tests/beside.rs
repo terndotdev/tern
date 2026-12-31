@@ -7,7 +7,7 @@ use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
-use crate::state::{ClaudeSetupChange, Input, TerminalAct, TerminalChange};
+use crate::state::{ClaudeSetupChange, Input, TabChange, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -54,7 +54,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
             for (tab, open) in tabs() {
                 this.select(Some(id("a")), cx);
                 open(this, cx);
-                assert!(this.panel().tabs.is_active(&tab));
+                assert!(this.panel().tabs().is_active(&tab));
 
                 begin(&main, cx);
                 begin(&side, cx);
@@ -115,7 +115,7 @@ const LEAVES: [Leave; 9] = [
         this.open_changes(None, cx)
     }),
     ("with the panel", true, |this, _, _, cx| {
-        this.panel_mut().tabs.toggle_collapsed();
+        this.change_tabs_here(TabChange::Toggle, cx);
         this.sync_beside_view(cx);
     }),
     ("behind the archive", true, |this, _, window, cx| {
@@ -154,7 +154,7 @@ fn leave_tabs(
                     this.close_settings(window, cx);
                     this.leave_page();
                     this.select(Some(id("a")), cx);
-                    while let Some(tab) = this.panel().tabs.tabs().first().cloned() {
+                    while let Some(tab) = this.panel().tabs().tabs().first().cloned() {
                         this.close_panel_tab(&tab, cx);
                     }
                     this.dismiss_error(cx);

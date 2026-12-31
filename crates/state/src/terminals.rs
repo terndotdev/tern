@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use tern_core::Unique;
 use tern_core::menus::thread_folder;
+use tern_core::panel::PanelTab;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::MetadataEvent;
 use tern_terminal::Sessions;
@@ -27,8 +28,8 @@ pub enum TerminalChange {
         server: ServerId,
         event: MetadataEvent,
     },
-    /// This one of the thread on screen shows, so it has a view from now on. For
-    /// now the window says so, until the panels and the pages are in the state.
+    /// This one shows in the drawer of the thread on screen, so it has a view from now
+    /// on. For now the window says so, until the pages are in the state.
     Shows(String),
     /// The window draws the thread on screen, whose drawer opens again as the last
     /// quit left it ([`State::restores_drawer`]). For now, as above.
@@ -344,6 +345,55 @@ impl State {
             self.window.drawer_opened();
         } else if was_open && on_screen {
             out.effects.push(Effect::DrawerClosed);
+        }
+    }
+
+    /// Has the panel on screen have a tab for each terminal that the thread there has in
+    /// it, and for no other.
+    pub(super) fn follow_panel_terminals(&mut self) {
+        let shown = self.selected().zip(self.servers.active());
+        let terminals = shown.map_or(&[][..], |(thread, server)| server.terminals().panel(thread));
+        let tabs = self.panel().tabs().tabs().iter();
+        let tabs = || {
+            tabs.clone().filter_map(|tab| {
+                let PanelTab::Terminal(terminal) = tab else {
+                    return None;
+                };
+                Some(terminal)
+            })
+        };
+        let lags = tabs().any(|tab| !terminals.contains(tab))
+            || terminals
+                .iter()
+                .any(|terminal| !tabs().any(|tab| tab == terminal));
+        if lags {
+            let terminals = terminals.to_vec();
+            let panel = self.on_screen.panels_mut().shown_mut();
+            panel.show_terminals(&terminals);
+        }
+    }
+
+    /// The terminal in front in the panel on screen, if it has no view yet though it can
+    /// have one. It gets that with [`Input::UpdateEnded`](super::Input::UpdateEnded): one
+    /// that the window passes through does not show.
+    fn unseen_panel_terminal(&self) -> Option<&String> {
+        let Some(PanelTab::Terminal(terminal)) = self.panel().tabs().active() else {
+            return None;
+        };
+        let (row, server) = self.selected_thread().zip(self.servers.active())?;
+        thread_folder(row, &server.shell().projects)?;
+        server.terminals().tab(&row.id, terminal)?;
+        let key = (row.id.clone(), terminal.clone());
+        server.shown_terminal(&key).is_none().then_some(terminal)
+    }
+
+    pub fn panel_terminal_lags(&self) -> bool {
+        self.unseen_panel_terminal().is_some()
+    }
+
+    pub(super) fn show_panel_terminal(&mut self) {
+        if let Some(terminal) = self.unseen_panel_terminal().cloned() {
+            self.show_terminal(terminal);
         }
     }
 

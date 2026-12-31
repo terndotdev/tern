@@ -486,7 +486,6 @@ impl Workspace {
             self.sync_docker(cx);
             self.sync_project_search(cx);
             self.sync_files_tabs(cx);
-            self.sync_stashes(cx);
             if changed {
                 self.drop_gone_panels(cx);
             }

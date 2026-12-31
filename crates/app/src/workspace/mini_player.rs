@@ -16,6 +16,7 @@ pub(super) use tern_devices_view::mini_player::PlayerDrag;
 use tern_devices_view::mini_player::{Host, WindowPlace};
 
 use super::*;
+use crate::state::{DeviceChange, TabChange};
 use crate::window_state;
 
 #[cfg(test)]
@@ -60,7 +61,7 @@ impl Host for Workspace {
     }
 
     fn panel_source(&self) -> Option<Source> {
-        match self.panel().tabs.active()? {
+        match self.panel().tabs().active()? {
             tab @ PanelTab::Device { .. } => DeviceKey::of_tab(tab).map(Source::Device),
             PanelTab::MacApp => Some(Source::MacApp),
             PanelTab::Tool(_)
@@ -92,9 +93,7 @@ impl Host for Workspace {
             Some(Source::Device(device)) => self.show_device(&device, cx),
             Some(Source::MacApp) => {
                 self.floating.players.close(&thread);
-                self.panel_mut()
-                    .tabs
-                    .open(PanelTab::MacApp, &prefs::get(cx).panel_tools);
+                self.open_tab(self.panel().slot(), PanelTab::MacApp, cx);
             }
             None => {}
         }
@@ -108,8 +107,8 @@ impl Host for Workspace {
         let shown = self.floating.players.get(&thread);
         match shown.map(|player| player.source.clone()) {
             // A panel put away with the device's tab lets go of that too.
-            Some(Source::Device(device)) if self.panel().tabs.contains(&device.tab()) => {
-                self.let_go(self.panel().slot, &device.tab(), cx);
+            Some(Source::Device(device)) if self.panel().tabs().contains(&device.tab()) => {
+                self.let_go(&device.tab(), cx);
             }
             Some(Source::Device(device)) => {
                 self.put_away_device(&device, true, cx);
@@ -117,7 +116,7 @@ impl Host for Workspace {
             }
             Some(Source::MacApp) => {
                 self.floating.players.close(&thread);
-                self.let_go(self.panel().slot, &PanelTab::MacApp, cx);
+                self.let_go(&PanelTab::MacApp, cx);
             }
             None => {}
         }
@@ -161,25 +160,23 @@ impl Workspace {
         if self.screen_of(&source).is_none() {
             return;
         }
+        let slot = self.panel().slot();
         match &source {
             Source::MacApp => {
-                self.panel_mut().tabs.close(&PanelTab::MacApp);
+                self.change_tabs(slot, TabChange::Close(PanelTab::MacApp), cx);
             }
             // One that may restart is not there to float.
             Source::Device(device) if self.floating.is_waiting(&thread, device) => return,
             Source::Device(device) => {
-                self.panel_mut().device_tabs.forget(device);
-                match self.floating.players.get(&thread).map(|card| &card.source) {
-                    Some(Source::Device(before)) if before != device => {
-                        self.panels
-                            .shown_mut()
-                            .tabs
-                            .replace(&device.tab(), before.tab());
-                    }
-                    _ => {
-                        self.panel_mut().tabs.close(&device.tab());
-                    }
-                }
+                self.change_devices(slot, DeviceChange::Forget(device.clone()), cx);
+                let change = match self.floating.players.get(&thread).map(|card| &card.source) {
+                    Some(Source::Device(before)) if before != device => TabChange::Replace {
+                        old: device.tab(),
+                        new: before.tab(),
+                    },
+                    _ => TabChange::Close(device.tab()),
+                };
+                self.change_tabs(slot, change, cx);
             }
         }
         self.floating.players.open(thread, source);
@@ -237,7 +234,8 @@ impl Workspace {
         if let (Some(thread), Some(device)) = (self.thread_key(), self.last_device())
             && mini_player::floats_on_close(prefs::get(cx).auto_float, true)
         {
-            self.panel_mut().device_tabs.keep(device.clone());
+            let keep = DeviceChange::Keep(device.clone());
+            self.change_devices(self.panel().slot(), keep, cx);
             self.floating.players.offer(thread, device);
         }
     }
@@ -250,23 +248,23 @@ impl Workspace {
     /// in the window.
     pub(super) fn device_sessions_changed(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
         let run = self.servers().get(server).and_then(|at| self.runs.of(at));
-        let Some(state) = run.map(|run| &run.old.device_state) else {
+        let Some(devices) = run.map(|run| run.old.device_state.clone()) else {
             return;
         };
-        let now: std::collections::HashSet<(ThreadId, DeviceKey)> = state
+        let now: std::collections::HashSet<(ThreadId, DeviceKey)> = devices
             .sessions
             .iter()
             .map(|session| (session.thread_id.clone(), DeviceKey::of_session(session)))
             .collect();
         let opened = mini_player::opened(self.floating.sessions.get(server), &now);
         let on_screen = self.thread_key().filter(|thread| &thread.server == server);
-        self.user_devices.follow(state);
+        self.user_devices.follow(&devices);
         let floating = &mut self.floating;
-        let mut waits = floating.players.follow(state, |thread: &ServerThread| {
+        let mut waits = floating.players.follow(&devices, |thread: &ServerThread| {
             (&thread.server == server).then_some(&thread.id)
         });
         if let Some(thread) = &on_screen {
-            waits.extend(floating.follow_window(&thread.id, state));
+            waits.extend(floating.follow_window(&thread.id, &devices));
         }
         let active = self.servers().is_active(server);
         for (thread, device) in opened {
@@ -274,9 +272,15 @@ impl Workspace {
             // where they asked.
             let mut in_panel = self.user_devices.opened(&thread, &device);
             let owner = Owner::Thread(thread.clone());
-            if let Some(panel) = self.panels.of_mut(&owner).filter(|_| active) {
-                panel.device_tabs.know_again(&thread, state);
-                in_panel |= panel.device_tabs.is_wanted(&device);
+            let panel = self.state.panel_of(&owner).filter(|_| active);
+            if let Some(slot) = panel.map(state::Panel::slot) {
+                let again = DeviceChange::KnowAgain {
+                    thread: thread.clone(),
+                    now: Box::new(devices.clone()),
+                };
+                self.change_devices(slot, again, cx);
+                let panel = self.state.panel_at(slot);
+                in_panel |= panel.is_some_and(|panel| panel.device_tabs().is_wanted(&device));
             }
             let thread = ServerThread::new(server.clone(), thread);
             let in_window = on_screen.as_ref() == Some(&thread) && self.floating.window_is_taken();

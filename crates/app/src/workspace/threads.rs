@@ -142,9 +142,6 @@ impl Workspace {
         self.select(None, cx);
         self.leave_page();
         self.take(Input::Draft { project, chosen }, cx);
-        self.show_own_panel(cx);
-        // A draft has no terminals of its own.
-        self.sync_panel_terminals();
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
         self.stage.conversations.main.update(cx, |view, cx| {

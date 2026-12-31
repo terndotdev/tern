@@ -2,12 +2,15 @@
 //! and is reported.
 
 use tern_core::Ticket;
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::stash::{Action, Done, Failure, Op, Stash};
 use tern_git::testing;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
 
-use super::super::super::{GitChange, GitEffect, GitRequest, StashChange, StashRequest};
+use super::super::super::{
+    GitChange, GitEffect, GitRequest, PanelChange, StashChange, StashRequest, TabChange,
+};
 use super::*;
 
 const OTHER: &str = "/other";
@@ -119,8 +122,25 @@ impl Window {
         self.ask_git(Input::Select(Some(id(thread))))
     }
 
-    fn show(&mut self, tab: bool, changes: bool) -> Asked {
-        self.stash(StashChange::Show { tab, changes })
+    /// The tab of `tool` opens in the panel on screen, as an agent has it.
+    fn open_tool(&mut self, tool: ToolTab) {
+        let tab = TabChange::Open(PanelTab::Tool(tool));
+        let opens = PanelChange::In(self.state.panel().slot(), tab);
+        assert!(self.ask_git(Input::Panel(opens)).nothing());
+    }
+
+    /// Shows the changes of a stash in the Changes tab.
+    fn show_changes(&mut self) {
+        self.open_tool(ToolTab::Changes);
+        self.stash(StashChange::ChangesShow { oid: "one".into() });
+    }
+
+    /// The rows of the server at `origin` come again, as with each change of a thread.
+    fn rows_come(&mut self, origin: &str) -> Asked {
+        let server = self.server(origin).id();
+        let item = serde_json::from_value(three_threads()).unwrap();
+        let time = Timestamp::UNIX_EPOCH;
+        self.ask_git(Input::Shell { server, item, time })
     }
 
     fn answer_list(
@@ -163,16 +183,17 @@ fn push() -> Op {
 #[test]
 fn the_stashes_are_read_once_where_they_show() {
     let mut window = window(HOME);
-    assert!(window.show(false, false).nothing());
-    let (folder, first) = window.show(true, false).list.unwrap();
+    assert!(window.rows_come(HOME).nothing());
+    window.open_tool(ToolTab::SourceControl);
+    let (folder, first) = window.rows_come(HOME).list.unwrap();
     assert_eq!(folder, SCRATCH);
     // While they are read, and once they were, nobody has to read them again.
-    assert!(window.show(true, false).nothing());
+    assert!(window.rows_come(HOME).nothing());
     window.answer_list(first, Some(stashes()));
     assert_eq!(window.listed(), Some(3));
     for thread in ["b", "a"] {
-        window.select(thread);
-        assert!(window.show(true, true).nothing());
+        assert!(window.select(thread).list.is_none());
+        assert!(window.rows_come(HOME).nothing());
         assert_eq!(window.listed(), Some(3));
     }
     // Opening the tab reads again, and what is known shows until the answer.
@@ -183,20 +204,25 @@ fn the_stashes_are_read_once_where_they_show() {
     window.answer_list(later, Some(stashes()[1..].to_vec()));
     assert_eq!(window.listed(), Some(2));
 
-    // Another folder has none of them. One that shows a stash's changes reads its own.
+    // Another folder has none of them, and nothing there shows them.
     let (_, here) = window.stash(StashChange::Opened).list.unwrap();
-    window.select("c");
+    assert!(window.select("c").list.is_none());
     assert_eq!(window.listed(), None);
-    let (folder, _) = window.show(false, true).list.unwrap();
-    assert_eq!(folder, OTHER);
     window.answer_list(here, Some(stashes()));
     assert_eq!(window.listed(), None);
+    // A thread that shows the changes of one has its own read as it is back.
+    window.show_changes();
+    let (folder, _) = window.select("a").list.unwrap();
+    assert_eq!(folder, SCRATCH);
+    let (folder, _) = window.select("c").list.unwrap();
+    assert_eq!(folder, OTHER);
 }
 
 #[test]
 fn only_a_server_on_this_computer_has_stashes() {
     let mut window = window(AWAY);
-    assert!(window.show(true, true).list.is_none());
+    window.open_tool(ToolTab::SourceControl);
+    assert!(window.rows_come(AWAY).list.is_none());
     assert!(window.stash(StashChange::Opened).nothing());
     assert!(window.run(push()).is_none());
 }
@@ -204,12 +230,13 @@ fn only_a_server_on_this_computer_has_stashes() {
 #[test]
 fn a_computer_without_git_is_asked_again_only_as_the_window_looks() {
     let mut window = window(HOME);
-    let (_, ticket) = window.show(true, false).list.unwrap();
+    window.open_tool(ToolTab::SourceControl);
+    let (_, ticket) = window.rows_come(HOME).list.unwrap();
     assert!(window.answer_list(ticket, None).nothing());
     assert_eq!(window.listed(), None);
     assert!(!window.state.reads_stashes());
     assert!(window.ask_git(Input::WentElsewhere).nothing());
-    assert!(window.show(true, false).list.is_some());
+    assert!(window.rows_come(HOME).list.is_some());
 }
 
 #[test]
@@ -309,4 +336,50 @@ fn the_changes_of_the_last_stash_picked_are_read() {
         panic!("{effects:?}");
     };
     assert_eq!((oid.as_str(), changes), ("two", &Ok("patch".into())));
+}
+
+#[test]
+fn the_changes_of_a_stash_go_once_the_thread_works_in_another_folder() {
+    let mut window = window(HOME);
+    let slot = window.state.panel().slot();
+    let leaves = |window: &mut Window, input: Input| {
+        let effects = window.take(input).effects;
+        let left = effects.iter().filter_map(|effect| {
+            let Effect::Git(GitEffect::LeaveStash(slot)) = effect else {
+                return None;
+            };
+            Some(*slot)
+        });
+        left.collect::<Vec<_>>()
+    };
+    let moved = |worktree: &str| {
+        let mut rows = three_threads();
+        rows["snapshot"]["threads"][0]["worktreePath"] = json!(worktree);
+        serde_json::from_value(rows).unwrap()
+    };
+    let server = window.server(HOME).id();
+    let rows = |item| Input::Shell {
+        server,
+        item,
+        time: Timestamp::UNIX_EPOCH,
+    };
+    window.show_changes();
+    // Another thread leaves it, also one of another folder.
+    assert!(leaves(&mut window, Input::Select(Some(id("c")))).is_empty());
+    assert!(leaves(&mut window, Input::Select(Some(id("a")))).is_empty());
+    assert_eq!(leaves(&mut window, rows(moved("/moved"))), [slot]);
+    assert!(leaves(&mut window, rows(moved("/again"))).is_empty());
+
+    // One that the user left by themselves, or whose tab they closed, is gone already.
+    let left = StashChange::ChangesLeft(slot);
+    let closed = TabChange::Close(PanelTab::Tool(ToolTab::Changes));
+    let ends = [
+        Input::Git(GitChange::Stashes(left)),
+        Input::Panel(PanelChange::In(slot, closed)),
+    ];
+    for (end, worktree) in ends.into_iter().zip(["/one", "/two"]) {
+        window.show_changes();
+        window.take(end);
+        assert!(leaves(&mut window, rows(moved(worktree))).is_empty());
+    }
 }

@@ -155,8 +155,8 @@ fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
             "{:?}",
             (
                 this.state.selected(),
-                this.panel().tabs.tabs(),
-                this.panel().tabs.is_shown(),
+                this.panel().tabs().tabs(),
+                this.panel().tabs().is_shown(),
                 this.drawer_is_open(),
                 this.state.thread_panel_open(),
                 (
@@ -393,7 +393,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     let tabs = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
             assert!(!this.drawer_is_open());
-            let tabs = this.panel().tabs.tabs().iter();
+            let tabs = this.panel().tabs().tabs().iter();
             tabs.filter(|tab| matches!(tab, PanelTab::Terminal(_)))
                 .count()
         })
@@ -416,7 +416,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(tabs(cx), 1);
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                let Some(PanelTab::Terminal(id)) = this.panel().tabs.active().cloned() else {
+                let Some(PanelTab::Terminal(id)) = this.panel().tabs().active().cloned() else {
                     panic!("the terminal shows");
                 };
                 this.show_panel_terminal(&id, window, cx);
@@ -428,14 +428,14 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         assert_eq!(tabs(cx), 1);
         workspace.read_with(cx, |this, _| {
-            assert!(!this.panel().tabs.is_active(&changes))
+            assert!(!this.panel().tabs().is_active(&changes))
         });
 
         cx.simulate_keystrokes(new);
         draw(cx);
         assert_eq!(tabs(cx), 2);
         let at = |cx: &mut VisualTestContext| {
-            workspace.read_with(cx, |this, _| this.panel().tabs.active().cloned())
+            workspace.read_with(cx, |this, _| this.panel().tabs().active().cloned())
         };
         let last = at(cx);
         cx.simulate_keystrokes("ctrl-tab");

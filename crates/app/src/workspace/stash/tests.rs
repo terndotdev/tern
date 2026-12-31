@@ -207,7 +207,7 @@ impl Desk<'_> {
     }
 
     fn shows_tab(&mut self) -> bool {
-        self.read(|this| this.panel().tabs.contains(&SOURCE_CONTROL))
+        self.read(|this| this.panel().tabs().contains(&SOURCE_CONTROL))
     }
 
     /// The messages of the stashes the window has read, if it has.

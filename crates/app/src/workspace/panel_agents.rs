@@ -12,7 +12,7 @@ use tern_connections::servers::ServerThread;
 use tern_conversation::side_chat::{self, Blocked};
 use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
-use tern_core::panel::owners::{Keep as _, Owner};
+use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::paths;
 use tern_devices::DeviceKey;
@@ -26,7 +26,7 @@ use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
 use super::*;
-use crate::state::{Slot, TerminalAct, TerminalChange};
+use crate::state::{DeviceChange, Slot, TabChange, TerminalAct, TerminalChange};
 
 #[cfg(test)]
 mod tests;
@@ -175,7 +175,7 @@ impl Workspace {
     fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
         let key = ServerThread::new(self.servers().active_key()?.clone(), thread.clone());
         let card = self.floating.players.get(&key).map(|card| &card.source);
-        let panel = self.panels.of(&Owner::Thread(thread.clone()));
+        let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
         let (tab, source) = match surface {
             Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
             Surface::Tool(ToolTab::Device) => {
@@ -185,8 +185,7 @@ impl Workspace {
                     _ if self.is_on_screen(thread) => self.floating.window_device()?,
                     _ => return None,
                 };
-                let none = own_panel::Panel::new();
-                let own = self.agents_device(&key, panel.unwrap_or(&none));
+                let own = self.agents_device(&key, panel);
                 if own.is_some_and(|own| own != *device) {
                     return None;
                 }
@@ -198,7 +197,7 @@ impl Workspace {
         };
         if card == Some(&source) {
             // The card hides while the panel shows the same screen.
-            let in_panel = panel.is_some_and(|panel| panel.tabs.is_active(&tab));
+            let in_panel = panel.is_some_and(|panel| panel.tabs().is_active(&tab));
             (!in_panel).then_some(Apart::Card)
         } else {
             self.in_window(&source).then_some(Apart::Window)
@@ -216,17 +215,15 @@ impl Workspace {
         change: impl FnOnce(&mut Self, Slot, &mut Context<Self>),
     ) {
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
-            let kept = this.panel_at(slot).and_then(|panel| {
-                let tab = panel.device_tabs.kept().map(DeviceKey::tab)?;
-                (!panel.tabs.is_active(&tab)).then_some(tab)
+            let kept = this.state.panel_at(slot).and_then(|panel| {
+                let tab = panel.device_tabs().kept().map(DeviceKey::tab)?;
+                (!panel.tabs().is_active(&tab)).then_some(tab)
             });
             if let Some(tab) = kept {
                 let floats = this.floats_on(thread, &tab);
-                if let Some(panel) = this.panel_at_mut(slot) {
-                    panel.device_tabs.stop_keeping();
-                    if floats {
-                        panel.tabs.close(&tab);
-                    }
+                this.change_devices(slot, DeviceChange::StopKeeping, cx);
+                if floats {
+                    this.change_tabs(slot, TabChange::Close(tab), cx);
                 }
             }
             change(this, slot, cx);
@@ -245,7 +242,7 @@ impl Workspace {
     }
 
     fn is_on_screen(&self, thread: &ThreadId) -> bool {
-        matches!(self.panels.on_screen(), Owner::Thread(shown) if shown == thread)
+        matches!(self.state.panel_owner(), Owner::Thread(shown) if shown == thread)
     }
 
     /// What is said of a tab opened in `thread`'s panel.
@@ -309,13 +306,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         // The one that shows in the panel stays when none is named.
-        let panel = self.panels.of(&Owner::Thread(thread.clone()));
-        let shows = match panel.and_then(|panel| panel.tabs.active()) {
+        let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
+        let shows = match panel.and_then(|panel| panel.tabs().active()) {
             Some(PanelTab::Terminal(id)) if !fresh => Some(id.clone()),
             _ => None,
         };
         let wanted = asked.map(str::to_owned).or(shows);
-        let on_screen = self.is_on_screen(thread);
         let tabs = self.terminals().ok_or(OTHER_SERVER)?.tabs(thread);
         if let Some(wanted) = &wanted
             && !tabs.iter().any(|tab| tab.id == *wanted)
@@ -339,9 +335,6 @@ impl Workspace {
             },
         };
         self.take(Input::Terminals(act), cx);
-        if on_screen {
-            self.sync_panel_terminals();
-        }
         // The last one there, when none is named.
         let last = || self.terminals()?.panel(thread).last().cloned();
         let id = wanted.or_else(last).ok_or(OTHER_SERVER)?;

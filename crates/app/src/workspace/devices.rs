@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use tern_core::panel::owners::Owner;
-use tern_devices::device_tabs::{self, LIST, Opening};
+use tern_devices::device_tabs::{self, Known, LIST};
 use tern_devices::mini_player::Source;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent};
 use tern_devices::{self as devices, DeviceKey};
@@ -16,7 +16,7 @@ use tern_protocol::device::{DeviceCloseInput, DeviceServiceState, DeviceSession}
 use tern_connections::servers::ServerThread;
 
 use super::*;
-use crate::state::Slot;
+use crate::state::{DeviceChange, PanelChange, Slot, TabChange};
 use tern_devices_view::device_list::{DeviceList, DeviceListEvent, SetUpDevices};
 use tern_devices_view::device_panel::{CloseDevicePanel, PanelDevice, PowerOffDevice, ShowDevices};
 use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
@@ -109,7 +109,7 @@ impl Workspace {
     /// Shows the thread's device, or closes its tab, or the list's, when that
     /// shows. A server whose devices are not set up opens the setup first.
     pub(super) fn toggle_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.panel().tabs.active().cloned();
+        let shown = self.panel().tabs().active().cloned();
         match shown.filter(|tab| *tab == LIST || DeviceKey::of_tab(tab).is_some()) {
             Some(tab) => self.close_panel_tab(&tab, cx),
             None if self.needs_device_setup() => self.open_device_setup(window, cx),
@@ -161,18 +161,22 @@ impl Workspace {
         let card = players.get(&thread).filter(|card| card.source == source);
         let restarting = card.filter(|card| card.is_waiting()).cloned();
         players.unfloat(device, |floated| *floated == thread);
-        let tabs = &mut self.panels.shown_mut().device_tabs;
-        match &restarting {
-            Some(card) => tabs.wait_for(device, card),
-            None => {
-                let state = active_devices(&self.runs, &self.state);
-                tabs.ask_for(device, false, &thread.id, state)
-            }
-        }
+        let (known, for_list) = match &restarting {
+            Some(card) => (Known::restarting(device, card), true),
+            None => (Known::of(device, &thread.id, self.device_state()), false),
+        };
+        let slot = self.panel().slot();
+        let want = DeviceChange::Want {
+            device: known,
+            for_list,
+        };
+        self.change_devices(slot, want, cx);
         self.follow_devices(cx);
-        if !self.panel_mut().tabs.activate(&device.tab()) {
+        if self.has_tab(slot, &device.tab()) {
+            self.change_tabs(slot, TabChange::Activate(device.tab()), cx);
+        } else {
             if restarting.is_none() {
-                self.panel_mut().device_tabs.forget(device);
+                self.change_devices(slot, DeviceChange::Forget(device.clone()), cx);
             }
             self.show_device_list(cx);
         }
@@ -181,7 +185,7 @@ impl Workspace {
     /// Shows the tab of the list in the panel on screen, and has the server
     /// list its devices again.
     pub(super) fn show_device_list(&mut self, cx: &mut Context<Self>) {
-        let slot = self.panel().slot;
+        let slot = self.panel().slot();
         self.open_tab(slot, LIST, cx);
         self.match_device_list(slot, cx);
         self.sync_devices(cx);
@@ -200,8 +204,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.follow_device_tabs(slot, thread, cx);
-        let panel = self.panel_at(slot);
-        if let Some(device) = panel.and_then(|panel| self.agents_device(thread, panel)) {
+        if let Some(device) = self.agents_device(thread, self.state.panel_at(slot)) {
             self.open_tab(slot, device.tab(), cx);
         } else if self.thread_key().as_ref() == Some(thread) {
             self.show_device_list(cx);
@@ -212,15 +215,15 @@ impl Workspace {
         }
     }
 
-    /// The device an agent of `thread` gets to see in its `panel`: the one
-    /// whose tab showed last, else the last the panel gets a tab for.
+    /// The device an agent of `thread` gets to see in its `panel`, if that has one yet:
+    /// the one whose tab showed last, else the last the panel gets a tab for.
     pub(super) fn agents_device(
         &self,
         thread: &ServerThread,
-        panel: &own_panel::Panel,
+        panel: Option<&state::Panel>,
     ) -> Option<DeviceKey> {
         let mut devices = self.tab_devices_of(thread, panel);
-        let last = panel.device_tabs.last(&panel.tabs);
+        let last = panel.and_then(|panel| panel.device_tabs().last(panel.tabs()));
         last.filter(|last| devices.contains(last))
             .or_else(|| devices.pop())
     }
@@ -272,16 +275,17 @@ impl Workspace {
             players.unfloat(device, |floated| *floated == thread);
         }
         // It may open after the user left the thread.
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, _, _| {
-            let state = active_devices(&this.runs, &this.state);
-            let owner = Owner::Thread(thread.clone());
-            if let Some(panel) = this.panels.of_mut(&owner) {
-                panel.device_tabs.ask_for(device, true, thread, state);
-            }
+        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
+            let want = DeviceChange::Want {
+                device: Known::of(device, thread, this.device_state()),
+                for_list: true,
+            };
+            this.change_devices(slot, want, cx);
         });
         self.follow_devices(cx);
         if self.state.selected() == Some(thread) {
-            self.panel_mut().tabs.activate(&device.tab());
+            let front = TabChange::Activate(device.tab());
+            self.change_tabs(self.panel().slot(), front, cx);
         }
     }
 
@@ -327,27 +331,37 @@ impl Workspace {
     /// the panel shows.
     pub(super) fn last_device(&self) -> Option<DeviceKey> {
         let panel = self.panel();
-        panel.device_tabs.last(&panel.tabs)
+        panel.device_tabs().last(panel.tabs())
     }
 
     /// The devices `panel`, of the active server's `thread`, has tabs for:
     /// those that are open and neither closed by the user nor on the thread's
     /// card. One on the card keeps the tab it had as the panel was put away,
     /// and one in the window its tab while it may restart.
-    fn tab_devices_of(&self, thread: &ServerThread, panel: &own_panel::Panel) -> Vec<DeviceKey> {
+    fn tab_devices_of(
+        &self,
+        thread: &ServerThread,
+        panel: Option<&state::Panel>,
+    ) -> Vec<DeviceKey> {
         let players = &self.floating.players;
         let open: Vec<DeviceKey> = devices::open_on(self.device_state(), &thread.id)
             .map(DeviceKey::of_session)
             .collect();
-        let waiting = device_tabs::in_tabs(&panel.tabs)
-            .filter(|device| !open.contains(device) && self.floating.is_waiting(thread, device));
-        let (waiting, tabs) = (waiting.collect::<Vec<_>>(), &panel.tabs);
+        let in_tabs = panel.into_iter();
+        let in_tabs = in_tabs.flat_map(|panel| device_tabs::in_tabs(panel.tabs()));
+        let waiting: Vec<_> = in_tabs
+            .filter(|device| !open.contains(device) && self.floating.is_waiting(thread, device))
+            .collect();
+        let keeps = |device: &DeviceKey| {
+            panel.is_some_and(|panel| {
+                panel.device_tabs().kept() == Some(device) && panel.tabs().contains(&device.tab())
+            })
+        };
         open.into_iter()
             .chain(waiting)
             .filter(|device| !players.is_put_away(thread, device))
             .filter(|device| {
-                !players.floats(thread, &Source::Device(device.clone()))
-                    || (panel.device_tabs.kept() == Some(device) && tabs.contains(&device.tab()))
+                !players.floats(thread, &Source::Device(device.clone())) || keeps(device)
             })
             .collect()
     }
@@ -357,24 +371,21 @@ impl Workspace {
     /// thread is on its card or in the window, a panel that is put away stays
     /// so, with the tabs in it.
     fn follow_device_tabs(&mut self, slot: Slot, thread: &ServerThread, cx: &mut Context<Self>) {
-        let Some(panel) = self.panel_at(slot) else {
+        let Some(panel) = self.state.panel_at(slot) else {
             return;
         };
-        let devices = self.tab_devices_of(thread, panel);
+        let devices = self.tab_devices_of(thread, Some(panel));
         // The window has what the thread on screen shows.
         let in_window =
             self.thread_key().as_ref() == Some(thread) && self.floating.window_is_taken();
-        let opening = Opening {
-            layout: &prefs::get(cx).panel_tools,
+        let mut from_list: Vec<_> = device_tabs::in_tabs(panel.tabs()).collect();
+        from_list.retain(|device| self.user_devices.opened(&thread.id, device));
+        let follow = DeviceChange::Follow {
+            open: devices,
+            from_list,
             may_show_panel: !in_window && !self.floating.players.is_taken(thread),
         };
-        let opened = |device: &DeviceKey| self.user_devices.opened(&thread.id, device);
-        for (_, panel) in self.panels.iter_mut() {
-            if panel.slot == slot {
-                let (tabs, device_tabs) = (&mut panel.tabs, &mut panel.device_tabs);
-                device_tabs.follow(tabs, &devices, opening, opened);
-            }
-        }
+        self.change_devices(slot, follow, cx);
         self.match_device_list(slot, cx);
     }
 
@@ -399,8 +410,11 @@ impl Workspace {
     /// while it is drawn with their tab in front, on the card, or in the
     /// window. `panel` and `conversation` say which of those two are drawn.
     pub(super) fn rest_devices(&mut self, panel: bool, conversation: bool, cx: &mut Context<Self>) {
-        let shown = self.panel_mut();
-        shown.device_tabs.note_shown(&shown.tabs);
+        if self.state.drawn_device_lags() {
+            let drawn = TabChange::Device(DeviceChange::Drawn);
+            let drawn = PanelChange::In(self.panel().slot(), drawn);
+            self.take_quietly(Input::Panel(drawn), cx);
+        }
         let in_panel = self.panel_source().filter(|_| panel);
         for shown in &self.device {
             let source = Source::Device(shown.device.clone());
@@ -421,8 +435,8 @@ impl Workspace {
         let thread = self.thread_key();
         let mut shown = Vec::new();
         if let Some(thread) = &thread {
-            self.follow_device_tabs(self.panel().slot, thread, cx);
-            shown.extend(device_tabs::in_tabs(&self.panel().tabs));
+            self.follow_device_tabs(self.panel().slot(), thread, cx);
+            shown.extend(device_tabs::in_tabs(self.panel().tabs()));
             let card = match self.floating.players.get(thread).map(|card| &card.source) {
                 Some(Source::Device(device)) => Some(device),
                 Some(Source::MacApp) | None => None,
@@ -563,9 +577,7 @@ impl Workspace {
             return;
         }
         self.on_panel_of(Owner::Thread(thread.id.clone()), cx, |this, slot, cx| {
-            if let Some(panel) = this.panel_at_mut(slot) {
-                panel.device_tabs.close(device, &mut panel.tabs);
-            }
+            this.change_devices(slot, DeviceChange::Close(device.clone()), cx);
             this.match_device_list(slot, cx);
         });
         self.follow_devices(cx);
@@ -597,8 +609,8 @@ impl Workspace {
             // The session's end arrives with the next state.
             drop(device_server::call(backend, DeviceCall::Close(input)));
         }
-        let panel = self.panel_mut();
-        panel.device_tabs.close(device, &mut panel.tabs);
+        let closed = DeviceChange::Close(device.clone());
+        self.change_devices(self.panel().slot(), closed, cx);
         self.floating.put_away(thread, device.clone(), closing);
         if users {
             self.close_window_of(device, cx);

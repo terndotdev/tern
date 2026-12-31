@@ -18,6 +18,7 @@ serde_json.workspace = true
 tern-composer.workspace = true
 tern-connections.workspace = true
 tern-core.workspace = true
+tern-devices.workspace = true
 tern-git.workspace = true
 tern-l10n.workspace = true
 tern-notifications.workspace = true

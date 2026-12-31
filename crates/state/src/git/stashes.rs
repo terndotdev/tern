@@ -3,11 +3,12 @@
 //! server that runs here.
 
 use tern_connections::folders::{self, Picker};
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::{Answer, Asked, Ticket};
 use tern_git::stash::{self, Context, Done, Failure, Op, Stash};
 use tern_protocol::ids::ThreadId;
 
-use super::super::{Effect, Out, Request, State};
+use super::super::{Effect, Out, Request, Slot, State};
 use super::GitEffect;
 
 /// How a command on the stashes ended.
@@ -15,10 +16,6 @@ type Ended = Result<Done, Failure>;
 
 /// What becomes of them.
 pub enum StashChange {
-    /// Whether the thread on screen has its Source Control tab open, or its Changes tab
-    /// on a stash. The window says so where another thread or folder may show now, until
-    /// the panels are in the state.
-    Show { tab: bool, changes: bool },
     /// The user opens Source Control, for which they are read again.
     Opened,
     /// The user has all of it read again.
@@ -30,8 +27,10 @@ pub enum StashChange {
     Run { at: StashPlace, op: Op },
     /// `git` answered [`StashRequest::Run`].
     Ran(Answer<Ended>),
-    /// The changes of this one show in the Changes tab.
+    /// The changes of this one show in the Changes tab on screen.
     ChangesShow { oid: String },
+    /// The Changes tab of this panel went back to what the thread changed.
+    ChangesLeft(Slot),
     /// `git` answered [`StashRequest::ReadChanges`].
     ChangesRead(Answer<String>),
 }
@@ -67,8 +66,10 @@ pub enum StashRequest {
 /// share it.
 pub(in super::super) struct Stashes {
     shown: stash::Stashes,
-    /// Whether their folder is another one since the window last said what shows.
+    /// Whether their folder is another one since the state last looked whether they show.
     is_other_folder: bool,
+    /// Whether other rows, or another place, may have them show now.
+    may_show: bool,
     list: Option<Asked<Option<Vec<Stash>>>>,
     /// The command under way, one at a time.
     run: Option<Run>,
@@ -87,6 +88,7 @@ impl Stashes {
         Self {
             shown: stash::Stashes::default(),
             is_other_folder: false,
+            may_show: false,
             list: None,
             run: None,
             changes: None,
@@ -98,16 +100,6 @@ impl State {
     pub(super) fn change_stashes(&mut self, change: StashChange) -> Out {
         let mut out = Out::nothing();
         match change {
-            StashChange::Show { tab, changes } => {
-                let stashes = self.on_screen.stashes_mut();
-                let is_other_folder = std::mem::take(&mut stashes.is_other_folder);
-                // An agent may have opened the tab of a thread in the same folder while
-                // another showed, with nothing read yet.
-                let is_unread = stashes.shown.list().is_none() && stashes.list.is_none();
-                if (is_other_folder && (tab || changes)) || (is_unread && tab) {
-                    self.read_stashes(&mut out);
-                }
-            }
             StashChange::Opened => self.read_stashes(&mut out),
             StashChange::Refreshed => {
                 self.on_screen.stashes_mut().shown.clear_report();
@@ -132,6 +124,8 @@ impl State {
             StashChange::Ran(answer) => self.stash_ran(answer, &mut out),
             StashChange::ChangesShow { oid } => {
                 if let Some(folder) = self.selected_folder().map(str::to_owned) {
+                    let panel = self.on_screen.panels_mut().shown_mut();
+                    panel.show_stash_of(Some(folder.clone()));
                     let (asked, ticket) = Asked::new();
                     self.on_screen.stashes_mut().changes = Some((asked, oid.clone()));
                     let request = StashRequest::ReadChanges {
@@ -140,6 +134,12 @@ impl State {
                         ticket,
                     };
                     out.requests.push(Request::Stash(request));
+                }
+            }
+            StashChange::ChangesLeft(slot) => {
+                // One that is gone shows none.
+                if let Some(panel) = self.panel_mut(slot) {
+                    panel.show_stash_of(None);
                 }
             }
             StashChange::ChangesRead(answer) => {
@@ -168,6 +168,37 @@ impl State {
         stashes.shown.follow(folder);
         stashes.is_other_folder = true;
         stashes.list = None;
+    }
+
+    /// Notes that other rows or another place may have the stashes show.
+    pub(in super::super) fn note_stashes_may_show(&mut self) {
+        self.on_screen.stashes_mut().may_show = true;
+    }
+
+    /// Reads the stashes where they show now and are of another folder, or were not read
+    /// yet. A thread that shows the changes of one keeps them until its folder is another.
+    pub(in super::super) fn look_at_stashes(&mut self, out: &mut Out) {
+        if !std::mem::take(&mut self.on_screen.stashes_mut().may_show) {
+            return;
+        }
+        let folder = self.selected_folder().map(str::to_owned);
+        let panel = self.on_screen.panels_mut().shown_mut();
+        if panel.stash_folder().is_some() && panel.stash_folder() != folder.as_deref() {
+            panel.show_stash_of(None);
+            let leave = GitEffect::LeaveStash(panel.slot());
+            out.effects.push(Effect::Git(leave));
+        }
+        let tab = PanelTab::Tool(ToolTab::SourceControl);
+        let has_tab = panel.tabs().contains(&tab);
+        let shows_changes = panel.stash_folder().is_some();
+        let stashes = self.on_screen.stashes_mut();
+        let is_other_folder = std::mem::take(&mut stashes.is_other_folder);
+        // An agent may have opened the tab of a thread in the same folder while another
+        // showed, with nothing read yet.
+        let is_unread = stashes.shown.list().is_none() && stashes.list.is_none();
+        if (is_other_folder && (has_tab || shows_changes)) || (is_unread && has_tab) {
+            self.read_stashes(out);
+        }
     }
 
     fn read_stashes(&mut self, out: &mut Out) {

@@ -59,6 +59,8 @@ fn opens(out: Out) -> Vec<String> {
         Effect::NoProjectRefused(Refusal::TooOld) => "too old".into(),
         Effect::NoProjectRefused(Refusal::Failed(reason)) => reason,
         other @ (Effect::Moved
+        | Effect::PanelCame(_)
+        | Effect::PanelTaken { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue
@@ -260,6 +262,7 @@ fn a_gone_thread_is_left_and_one_that_opens_goes_before_that() {
     window.take(Input::SelectUnlisted {
         thread: id("child"),
         title: "Child".into(),
+        parent: None,
     });
     assert!(window.list(server, listing(&["b"], false)).is_empty());
     window.take(new_thread("mine"));

@@ -58,6 +58,7 @@ fn the_controls_show_what_is_on_screen_runs_on() {
     window.take(Input::SelectUnlisted {
         thread: ThreadId("child".into()),
         title: "Child".into(),
+        parent: None,
     });
     let model = window.controls().model;
     assert_eq!((model.selection, model.runtime), (None, None));

@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use tern_connections::servers::ServerProject;
 use tern_core::Shell;
+use tern_core::panel::owners::Panels;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
 use tern_sidebar::awaited::Origin;
@@ -11,6 +12,7 @@ use super::actions::Actions;
 use super::git::{NewThread, Running, Stashes};
 use super::on_link::OnLink;
 use super::openings::Openings;
+use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
 
 /// What lasts until the window works on another server.
@@ -27,6 +29,7 @@ pub(super) struct OnScreen {
     git: Running,
     stashes: Stashes,
     new_thread: NewThread,
+    panels: Panels<Panel>,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -43,6 +46,7 @@ impl OnScreen {
             git: Running::none(),
             stashes: Stashes::none(),
             new_thread: NewThread::new(),
+            panels: Panels::new(),
             on_link: None,
         }
     }
@@ -142,6 +146,14 @@ impl OnScreen {
 
     pub(super) fn new_thread_mut(&mut self) -> &mut NewThread {
         &mut self.new_thread
+    }
+
+    pub(super) fn panels(&self) -> &Panels<Panel> {
+        &self.panels
+    }
+
+    pub(super) fn panels_mut(&mut self) -> &mut Panels<Panel> {
+        &mut self.panels
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

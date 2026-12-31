@@ -116,8 +116,10 @@ impl Workspace {
             setup_terminals,
             watches,
             awake,
+            panels,
         } = self.state.open();
         self.runs.keep(&connected, &watches, awake);
+        self.stage.panels.keep(&panels);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {
@@ -331,6 +333,8 @@ impl Workspace {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
             Effect::Moved => self.follow_selection(cx),
+            Effect::PanelCame(came) => self.panel_came(came, cx),
+            Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
@@ -345,6 +349,7 @@ impl Workspace {
                     self.fail(tern_git_view::text::t(cx).git_checkout_changed, cx);
                 }
                 GitEffect::Failed(failed) => self.git_action_failed(failed, cx),
+                GitEffect::LeaveStash(slot) => self.leave_stash(slot, cx),
                 GitEffect::StashesListed => self.leave_gone_stash(cx),
                 GitEffect::StashChanges { oid, changes } => {
                     self.stash_changes_read(&oid, &changes, cx);
@@ -373,7 +378,7 @@ impl Workspace {
         if around != self.state.panel_around() {
             self.take_quietly(Input::PanelAround(around), cx);
         }
-        if self.state.watches_lag() {
+        if self.state.watches_lag() || self.state.panel_terminal_lags() {
             self.take_quietly(Input::UpdateEnded, cx);
         }
         self.tell_going_back(cx);
