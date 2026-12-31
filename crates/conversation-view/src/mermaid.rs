@@ -5,20 +5,26 @@
 //!
 //! The file panel's preview draws each diagram as it is ([`render`]). The
 //! conversation draws one under a code block's header, whose button
-//! switches it to its code and back ([`render_in_chat`]).
+//! switches it to its code and back ([`render_in_chat`]). In both a click on
+//! the diagram opens it in the image viewer ([`crate::viewer`]), which draws it
+//! anew, large and on a background of its own ([`image`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::*;
+use tern_conversation::image_viewer::DRAG_SLOP;
 use tern_conversation::mermaid::{self, Palette};
 use tern_ui::code_block::{self, Extras};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::pictures::{Key, Picture};
 
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
+use crate::images::{OpenViewer, ViewerItem};
 use crate::text::t;
 
 /// The name diagrams parse under.
@@ -61,10 +67,12 @@ pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Opt
     )
 }
 
-/// The diagram `node` of the Markdown `document`.
+/// The diagram `node` of the Markdown `document`, which a click opens with
+/// `open`.
 pub fn render(
     document: &SharedString,
     node: &MarkdownNode,
+    open: Option<&OpenViewer>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -80,14 +88,15 @@ pub fn render(
         };
         return code_block::render(document, &diagram.code, extras, window, cx);
     }
-    match drawn(&picture) {
+    let id = SharedString::from(format!("{document}-diagram-{start}"));
+    match drawn(&id, &diagram.source, &picture, open, cx) {
         Some(drawn) => surface(cx)
             .flex()
             .justify_center()
             .child(drawn)
             .into_any_element(),
         None => surface(cx)
-            .id(SharedString::from(format!("{document}-diagram-{start}")))
+            .id(id)
             .role(Role::ProgressIndicator)
             .aria_label(t(cx).drawing_diagram)
             .child(
@@ -151,12 +160,14 @@ fn shown(chosen: Option<View>, by_default: bool, complete: bool, found: bool) ->
 /// The Mermaid fence `node` of the message `message`, as the conversation
 /// shows it: its diagram or its code, under a code block's header whose
 /// button switches between them. A diagram that cannot be drawn shows its
-/// code, with a note saying so. `find` marks the matches of find in it.
+/// code, with a note saying so. `find` marks the matches of find in it. A
+/// click on the diagram itself opens it with `open`.
 pub fn render_in_chat(
     message: &SharedString,
     node: &MarkdownNode,
     diagrams: ChatDiagrams,
     find: Option<&CodeFind>,
+    open: &OpenViewer,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -209,7 +220,7 @@ pub fn render_in_chat(
     if picture.failed {
         return code(Some(t(cx).diagram_not_drawn.into()), window, cx);
     }
-    let body = match drawn(&picture) {
+    let body = match drawn(&id, &diagram.source, &picture, Some(open), cx) {
         Some(drawn) => div()
             .w_full()
             .flex()
@@ -238,6 +249,7 @@ pub fn render_in_chat(
         cx,
     );
     code_block::frame(cx)
+        .debug_selector(|| "diagram-block".into())
         .child(header)
         .child(body)
         .into_any_element()
@@ -245,23 +257,56 @@ pub fn render_in_chat(
 
 /// A diagram at its own size, shrunk to fit the column and never grown, for
 /// what holds it to center. One whose pixels went while it was out of sight
-/// keeps its place until they are back. `None` until it was drawn once.
-fn drawn(picture: &Picture) -> Option<AnyElement> {
+/// keeps its place until they are back. `None` until it was drawn once. `id`
+/// names the block it is in, and a click opens it with `open`.
+fn drawn(
+    id: &SharedString,
+    source: &SharedString,
+    picture: &Picture,
+    open: Option<&OpenViewer>,
+    cx: &App,
+) -> Option<AnyElement> {
     let natural = picture.natural?;
-    Some(match &picture.pixels {
-        Some(pixels) => placed(img(ImageSource::Render(pixels.clone())), natural)
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        None => placed(div(), natural).into_any_element(),
-    })
-}
-
-fn placed<E: Styled>(element: E, natural: Size<f32>) -> E {
-    element
+    let shape = natural.width / natural.height;
+    let place = div()
+        .relative()
         .w(px(natural.width))
         .h(px(natural.height))
         .max_w_full()
-        .aspect_ratio(natural.width / natural.height)
+        .aspect_ratio(shape);
+    let Some(pixels) = &picture.pixels else {
+        return Some(place.into_any_element());
+    };
+    let place = place
+        .id(SharedString::from(format!("{id}-picture")))
+        .debug_selector(|| "diagram".into())
+        .child(
+            img(ImageSource::Render(pixels.clone()))
+                .size_full()
+                // Its own shape, a whole number of pixels, would set its
+                // height a fraction of a point off, and blur it.
+                .aspect_ratio(shape)
+                .object_fit(ObjectFit::Contain),
+        );
+    let Some(open) = open.cloned() else {
+        return Some(place.into_any_element());
+    };
+    let source = source.clone();
+    let place = place
+        .cursor_pointer()
+        .live_tooltip(t(cx).enlarge_diagram)
+        .on_click(move |event, window, cx| {
+            // A drag across it selects text, and opens nothing.
+            if let ClickEvent::Mouse(click) = event {
+                let moved = click.up.position - click.down.position;
+                if moved.magnitude() > f64::from(DRAG_SLOP) {
+                    return;
+                }
+            }
+            cx.stop_propagation();
+            open(ViewerItem::diagram(source.clone(), cx), window, cx);
+        });
+    Some(place.into_any_element())
 }
 
 /// The surface a diagram shows on: a code block's.
@@ -278,7 +323,7 @@ fn surface(cx: &App) -> Div {
 
 /// The theme's colors, as a diagram is drawn in them: on the code block's
 /// surface, its shapes in the panel's own background.
-fn palette(cx: &App) -> Palette {
+pub(crate) fn palette(cx: &App) -> Palette {
     let theme = cx.theme();
     let surface = look::code_surface(cx);
     // Colors with some transparency are laid over the surface, as they show.
@@ -298,11 +343,30 @@ fn palette(cx: &App) -> Palette {
     }
 }
 
+/// What the drawing of the diagram `source` in the colors of `palette` is held
+/// by: a hash of both, so there is one drawing of each.
+pub(crate) fn key(source: &SharedString, palette: &Palette) -> Key {
+    Key::new("mermaid", (source, palette))
+}
+
+/// The diagram `source` in the theme's colors, on its own background, for the
+/// image viewer and an image's menu. It is laid out off the UI thread.
+pub(crate) fn image(source: &SharedString, cx: &App) -> Task<Option<Arc<Image>>> {
+    let (source, palette) = (source.clone(), palette(cx));
+    cx.background_spawn(async move {
+        let svg = mermaid::render_on_background(&source, &palette)?;
+        Some(Arc::new(Image::from_bytes(
+            ImageFormat::Svg,
+            svg.into_bytes(),
+        )))
+    })
+}
+
 /// The drawing of the diagram `source` in the theme's colors, for the element
-/// being drawn. It is held by a hash of both, so there is one drawing of each.
+/// being drawn.
 fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture {
     let palette = palette(cx);
-    let key = Key::new("mermaid", (source, &palette));
+    let key = key(source, &palette);
     let source = source.clone();
     drawing(key, window, cx, move || {
         mermaid::render(&source, &palette).map(String::into_bytes)

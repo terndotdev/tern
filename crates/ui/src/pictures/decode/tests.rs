@@ -7,7 +7,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, ExtendedColorType, Frame, ImageEncoder as _, Rgba, RgbaImage};
 
-use super::{Fit, decoded, fitted, head, pixels, thinned, whole};
+use super::{Fit, decoded, fitted, head, pixels, png as as_png, thinned, whole};
 
 fn png(picture: &RgbaImage) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -134,6 +134,19 @@ fn an_image_keeps_its_own_size_however_many_pixels_it_is_decoded_with() {
             assert_eq!(decoded(&image, fit, &renderer()).unwrap().natural, own);
         }
     }
+}
+
+#[test]
+fn a_vector_goes_to_other_apps_as_a_png_in_its_colors() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#102030"/></svg>"##;
+    let svg = Image::from_bytes(ImageFormat::Svg, svg.to_vec());
+    let copy = as_png(&svg, &renderer()).unwrap();
+    assert_eq!(copy.format, ImageFormat::Png);
+    let copy = image::load_from_memory(&copy.bytes).unwrap().into_rgba8();
+    assert_eq!(copy.dimensions(), (2560, 1280));
+    assert_eq!(*copy.get_pixel(1280, 640), Rgba([0x10, 0x20, 0x30, 255]));
+    let broken = Image::from_bytes(ImageFormat::Svg, b"<svg".to_vec());
+    assert!(as_png(&broken, &renderer()).is_none());
 }
 
 fn frames(count: u32) -> impl Iterator<Item = image::ImageResult<Frame>> {

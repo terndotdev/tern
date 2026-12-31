@@ -22,6 +22,8 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod viewer_tests;
 
 /// `why` the server did not read a file, in words the user reads, or its own
 /// `message` for a reason tern does not know.

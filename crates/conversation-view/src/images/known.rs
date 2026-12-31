@@ -91,7 +91,7 @@ impl Place {
         match &item.source {
             Source::File(path) => ("file", path).hash(&mut hasher),
             Source::Web(url) => ("web", url).hash(&mut hasher),
-            Source::Image(_) | Source::Sent(_) => return None,
+            Source::Image(_) | Source::Sent(_) | Source::Diagram(_) => return None,
         }
         Some(Self(hasher.finish()))
     }

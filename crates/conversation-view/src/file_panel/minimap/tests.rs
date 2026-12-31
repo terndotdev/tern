@@ -327,6 +327,7 @@ fn a_file_shows_with_it_from_its_first_frame(cx: &mut TestAppContext) {
         file: FilePanel::new("log.txt".into(), None, lines(1, 2_000), false),
         focus: cx.focus_handle(),
         minimap: true,
+        opened: Default::default(),
     });
     assert!(place(cx).is_some());
 }

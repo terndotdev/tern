@@ -61,8 +61,13 @@ pub struct Text {
     pub show_diagram: &'static str,
     /// The tooltip of a chat diagram's button while the diagram shows.
     pub show_diagram_code: &'static str,
-    /// Beside a chat diagram's code, when the diagram cannot be drawn.
+    /// Beside a chat diagram's code, and in the image viewer, when the diagram
+    /// cannot be drawn.
     pub diagram_not_drawn: &'static str,
+    /// The tooltip of a diagram, which opens the image viewer on a click.
+    pub enlarge_diagram: &'static str,
+    /// What a diagram is called in the image viewer, and as a file.
+    pub diagram: &'static str,
     pub show_markdown_source: &'static str,
     pub show_rendered_markdown: &'static str,
     /// The tooltip of an HTML file's button that opens it in a browser tab.
@@ -386,6 +391,8 @@ pub static EN: Text = Text {
     show_diagram: "Show diagram",
     show_diagram_code: "Show code",
     diagram_not_drawn: "Couldn't draw this diagram",
+    enlarge_diagram: "View larger",
+    diagram: "Mermaid diagram",
     show_markdown_source: "Show markdown source",
     show_rendered_markdown: "Show rendered markdown",
     open_in_browser_tab: "Open in browser tab",
@@ -660,6 +667,8 @@ pub static KO: Text = Text {
     show_diagram: "다이어그램 보기",
     show_diagram_code: "코드 보기",
     diagram_not_drawn: "다이어그램을 그릴 수 없어요",
+    enlarge_diagram: "크게 보기",
+    diagram: "Mermaid 다이어그램",
     show_markdown_source: "마크다운 코드 보기",
     show_rendered_markdown: "마크다운 미리 보기",
     open_in_browser_tab: "브라우저 탭에서 열기",

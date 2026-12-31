@@ -1,9 +1,11 @@
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::input::{self, EditorState, Position, RopeExt as _};
 use gpui_kit::{
-    Context, Entity, EntityInputHandler as _, FocusHandle, IntoElement, Render, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
+    Context, Entity, EntityInputHandler as _, FocusHandle, IntoElement, Modifiers, Render,
+    ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext, Window, point, px,
+    size,
 };
 use tern_conversation::file_save::SaveTarget;
 
@@ -17,12 +19,18 @@ pub(super) struct Shown {
     pub focus: FocusHandle,
     /// Whether the user has the minimap on.
     pub minimap: bool,
+    /// The images opened in the viewer, by name.
+    pub opened: Arc<Mutex<Vec<SharedString>>>,
 }
 
 impl Render for Shown {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let opened = self.opened.clone();
         let menu = FileMenu {
             minimap: self.minimap,
+            open_viewer: Some(Arc::new(move |item, _, _| {
+                opened.lock().unwrap().push(item.name)
+            })),
             ..FileMenu::default()
         };
         self.file.render(menu, &self.focus, window, cx)
@@ -47,6 +55,7 @@ pub(super) fn window<'a>(
         file,
         focus: cx.focus_handle(),
         minimap: true,
+        opened: Arc::default(),
     });
     cx.simulate_resize(size(px(600.), px(400.)));
     draw(cx);
@@ -191,6 +200,29 @@ fn rendered_markdown_read_again_stays_scrolled(cx: &mut TestAppContext) {
     assert_eq!(scrolled, before - px(500.));
     show(&shown, &text(1001), false, cx);
     assert_eq!(top(cx), scrolled);
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_diagram_of_rendered_markdown_opens_it(cx: &mut TestAppContext) {
+    let text = "```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nno diagram\n```\n";
+    let (shown, cx) = window("a.md", text, cx);
+    shown.update(cx, |shown, cx| {
+        shown.file.toggle_preview();
+        cx.notify();
+    });
+    draw(cx);
+    let opened = shown.read_with(cx, |shown, _| shown.opened.clone());
+    // The other is not one that can be drawn, and shows as its code.
+    let (text, diagram) = (
+        cx.debug_bounds("file-markdown-text").unwrap(),
+        cx.debug_bounds("diagram").unwrap(),
+    );
+    let under = point(text.left() + px(60.), diagram.bottom() + px(80.));
+    assert!(text.contains(&under));
+    cx.simulate_click(under, Modifiers::none());
+    assert!(opened.lock().unwrap().is_empty());
+    cx.simulate_click(diagram.center(), Modifiers::none());
+    assert_eq!(*opened.lock().unwrap(), ["Mermaid diagram"]);
 }
 
 #[gpui_kit::test]

@@ -93,6 +93,7 @@ pub fn markdown<V: Host>(
     let code_find = marks.and_then(|marks| marks.code.clone());
     let diagram_message = id.clone();
     let diagram_find = code_find.clone();
+    let open_diagram = images::opener(view.clone());
     let diagrams = mermaid::ChatDiagrams {
         by_default: V::chat_diagrams(cx),
         streaming,
@@ -118,6 +119,7 @@ pub fn markdown<V: Host>(
             node,
             diagrams,
             diagram_find.as_ref(),
+            &open_diagram,
             window,
             cx,
         )

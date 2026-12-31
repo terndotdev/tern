@@ -15,6 +15,7 @@ use tern_conversation::image_viewer::Extent;
 use super::{Close, ImageViewer, Load};
 use crate::images::{self, ImageHost, Items, SentImages, ViewerItem};
 
+mod diagrams;
 mod zoom;
 
 type Under = Box<dyn Fn(&App) -> AnyElement>;

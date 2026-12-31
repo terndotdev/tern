@@ -150,6 +150,21 @@ pub fn pixels(image: &Image, fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderIm
     decoded(image, fit, svg).map(|decoded| decoded.pixels)
 }
 
+/// `image` with all its pixels, as a PNG file.
+pub fn png(image: &Image, svg: &SvgRenderer) -> Option<Image> {
+    let whole = pixels(image, Fit::Whole, svg)?;
+    let own = whole.size(0);
+    let mut bytes = whole.as_bytes(0)?.to_vec();
+    // GPUI draws them blue first.
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let picture = RgbaImage::from_raw(own.width.0 as u32, own.height.0 as u32, bytes)?;
+    let mut png = Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+}
+
 /// `image` with as many pixels as `fit` says, and how large it is itself. Of
 /// an animation, only the first frame: only a Markdown preview plays one
 /// ([`whole`]), and its frames together take many times the memory.
