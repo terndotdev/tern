@@ -1,6 +1,8 @@
 //! The auth routes own mode serves: the token exchange and renewal (`POST /oauth/token`) and
 //! WebSocket tickets (`POST /api/auth/websocket-ticket` and `/api/auth/websocket-ticket/:use`),
-//! as upstream's `auth/http.ts` answers them, with its tagged error bodies.
+//! as upstream's `auth/http.ts` answers them, with its tagged error bodies. Signing out
+//! (`POST /api/auth/session/revoke`) is tern's own, since upstream has no such route. The routes
+//! that administer devices are in [`super::admin`].
 //!
 //! [`answer`] takes the request as data and the time, so the tests replay recorded requests
 //! at the time upstream saw them.
@@ -13,16 +15,19 @@ use serde_json::{Map, Value, json};
 use super::client::{Client, Presented};
 use super::pairing::{self, Refused};
 use super::{
-    Access, Error, GRANT_SCOPES, Issue, RENEWABLE_TOKEN_TTL_MS, RENEWAL_WINDOW_MS, SESSION_TTL_MS,
-    iso,
+    APP_SUBJECT, Access, Error, GRANT_SCOPES, Issue, RENEWABLE_TOKEN_TTL_MS, RENEWAL_WINDOW_MS,
+    SESSION_TTL_MS, admin, iso,
 };
 use crate::dpop::{self, Proof};
 use crate::remote::{self, Reach, limits::Limited};
-use crate::{Cause, Refusal, Upgrade};
+use crate::{Cause, Refusal, Upgrade, Verified};
 use tern_server_files::wire::js_trim;
 
 pub const TOKEN_ROUTE: &str = "/oauth/token";
 pub const TICKET_ROUTE: &str = "/api/auth/websocket-ticket";
+
+/// Where a client ends its own session.
+pub const SIGN_OUT_ROUTE: &str = "/api/auth/session/revoke";
 
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
@@ -60,13 +65,18 @@ pub enum Body {
     Empty,
 }
 
-/// Whether own mode answers `path` here.
+/// Whether own mode answers `path` here, to clients on this computer and on others.
 pub fn handles(path: &str) -> bool {
-    path == TOKEN_ROUTE || path == TICKET_ROUTE || path.starts_with("/api/auth/websocket-ticket/")
+    path == TOKEN_ROUTE || path == SIGN_OUT_ROUTE || issues_tickets(path)
+}
+
+/// Whether `path` answers with a WebSocket ticket.
+pub fn issues_tickets(path: &str) -> bool {
+    path == TICKET_ROUTE || path.starts_with("/api/auth/websocket-ticket/")
 }
 
 impl Answer {
-    fn json(status: u16, body: Value) -> Self {
+    pub(super) fn json(status: u16, body: Value) -> Self {
         Self {
             status,
             headers: Vec::new(),
@@ -84,10 +94,36 @@ impl Answer {
 
     /// `cache-control: no-store` and `pragma: no-cache`, which answers that carry or ask for a
     /// credential send (`appendCredentialResponseHeaders`).
-    fn no_store(mut self) -> Self {
+    pub(super) fn no_store(mut self) -> Self {
         self.headers.push(("cache-control", "no-store".into()));
         self.headers.push(("pragma", "no-cache".into()));
         self
+    }
+
+    /// `EnvironmentScopeRequiredError`: the session lacks a scope the route asks for.
+    pub fn scope_required(scope: &str) -> Self {
+        Self::json(
+            403,
+            json!({
+                "_tag": "EnvironmentScopeRequiredError",
+                "code": "insufficient_scope",
+                "requiredScope": scope,
+                "traceId": trace_id(),
+            }),
+        )
+    }
+
+    /// `EnvironmentOperationForbiddenError`: nobody may do this to that session.
+    pub(super) fn forbidden(reason: &str) -> Self {
+        Self::json(
+            403,
+            json!({
+                "_tag": "EnvironmentOperationForbiddenError",
+                "code": "operation_forbidden",
+                "reason": reason,
+                "traceId": trace_id(),
+            }),
+        )
     }
 
     /// `www-authenticate: DPoP`.
@@ -116,7 +152,7 @@ pub fn auth_invalid(refusal: &Refusal) -> Answer {
     Answer::json(401, Value::Object(body))
 }
 
-fn invalid_request(reason: &str) -> Answer {
+pub(super) fn invalid_request(reason: &str) -> Answer {
     Answer::json(
         400,
         json!({
@@ -157,7 +193,7 @@ pub fn internal(reason: &str) -> Answer {
     )
 }
 
-fn not_found() -> Answer {
+pub(super) fn not_found() -> Answer {
     Answer::json(
         404,
         json!({
@@ -179,11 +215,17 @@ pub fn answer(access: &Access, request: &Request<'_>, now_ms: i64) -> Answer {
         .path_and_query
         .split_once('?')
         .map_or(request.path_and_query, |(path, _)| path);
+    if admin::handles(path) {
+        return admin::answer(access, request, path, now_ms);
+    }
     if request.method != "POST" {
         return not_found();
     }
     if path == TOKEN_ROUTE {
         return token(access, request, now_ms);
+    }
+    if path == SIGN_OUT_ROUTE {
+        return sign_out(access, request, now_ms);
     }
     let use_ = match path.strip_prefix(TICKET_ROUTE) {
         Some("") => None,
@@ -195,9 +237,13 @@ pub fn answer(access: &Access, request: &Request<'_>, now_ms: i64) -> Answer {
     ticket(access, request, use_, now_ms)
 }
 
-/// `POST /api/auth/websocket-ticket[/:use]` (`issueWebSocketTicket`): only a ticket for `rpc`
-/// carries the session's proof key.
-fn ticket(access: &Access, request: &Request<'_>, use_: Option<&str>, now_ms: i64) -> Answer {
+/// The session whose token a request carries, as it may be used on the listener it came to, with
+/// its proof key, or the answer that refuses the request.
+pub(super) fn authenticate(
+    access: &Access,
+    request: &Request<'_>,
+    now_ms: i64,
+) -> Result<(Verified, Option<String>), Answer> {
     let upgrade = Upgrade::read(request.headers, request.path_and_query);
     let dpop_scheme = request
         .headers
@@ -213,17 +259,50 @@ fn ticket(access: &Access, request: &Request<'_>, use_: Option<&str>, now_ms: i6
             let verified = request.reach.admit(verified).map_err(Error::Refused)?;
             Ok((verified, key))
         });
-    let (verified, key) = match authenticated {
-        Ok(verified) => verified,
-        Err(Error::Refused(refusal)) => {
-            let answer = auth_invalid(&refusal);
-            return if dpop_scheme {
-                answer.challenge()
-            } else {
-                answer
-            };
+    authenticated.map_err(|error| match error {
+        Error::Refused(refusal) if dpop_scheme => auth_invalid(&refusal).challenge(),
+        Error::Refused(refusal) => auth_invalid(&refusal),
+        Error::Store(_) => internal("internal_error"),
+    })
+}
+
+/// `POST /api/auth/session/revoke`: a client signs out, which ends the session of the token it
+/// sent and closes that session's connections. It names no session, so it can end no other.
+fn sign_out(access: &Access, request: &Request<'_>, now_ms: i64) -> Answer {
+    let verified = match authenticate(access, request, now_ms) {
+        Ok((verified, _)) => verified,
+        Err(refused) => return refused,
+    };
+    if verified.subject == APP_SUBJECT {
+        return Answer::forbidden("app_session_revoke_not_allowed");
+    }
+    if !request.body.is_empty() {
+        return invalid_request("unexpected_payload");
+    }
+    match access.revoke(&verified.session_id, now_ms) {
+        // When it was revoked in the meantime, it has ended just the same.
+        Ok(_) => Answer {
+            status: 204,
+            headers: Vec::new(),
+            body: Body::Empty,
         }
-        Err(Error::Store(_)) => return internal("internal_error"),
+        .no_store(),
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                "could not end the session of a client that signed out"
+            );
+            internal("client_session_revoke_failed")
+        }
+    }
+}
+
+/// `POST /api/auth/websocket-ticket[/:use]` (`issueWebSocketTicket`): only a ticket for `rpc`
+/// carries the session's proof key.
+fn ticket(access: &Access, request: &Request<'_>, use_: Option<&str>, now_ms: i64) -> Answer {
+    let (verified, key) = match authenticate(access, request, now_ms) {
+        Ok(authenticated) => authenticated,
+        Err(refused) => return refused,
     };
     let proof_key = key.filter(|_| use_ == Some("rpc"));
     match access.issue_ticket(&verified.session_id, use_, proof_key.as_deref(), now_ms) {

@@ -67,6 +67,17 @@ impl DeviceAccess {
         Self::ALL.into_iter().find(|access| access.name() == name)
     }
 
+    /// The one that grants exactly `scopes`, whatever their order.
+    pub fn of(scopes: &[String]) -> Option<Self> {
+        Self::ALL.into_iter().find(|access| {
+            let granted = access.scopes();
+            granted.len() == scopes.len()
+                && granted
+                    .iter()
+                    .all(|scope| scopes.iter().any(|held| held == scope))
+        })
+    }
+
     pub fn scopes(self) -> &'static [&'static str] {
         match self {
             Self::Read => &["orchestration:read"],
@@ -218,6 +229,13 @@ mod tests {
                     .iter()
                     .all(|scope| GRANT_SCOPES.contains(scope))
             );
+        }
+        for access in DeviceAccess::ALL {
+            let mut scopes = owned(access.scopes());
+            scopes.reverse();
+            assert_eq!(DeviceAccess::of(&scopes), Some(access));
+            scopes.push("access:read".to_owned());
+            assert_eq!(DeviceAccess::of(&scopes), None);
         }
         assert_eq!(DeviceAccess::parse("admin"), None);
         assert_eq!(DeviceAccess::default().scopes(), ["orchestration:read"]);
