@@ -14,6 +14,7 @@ use serde_json::json;
 use tern_core::RpcError;
 use tern_protocol::project::{ENSURE_SCRATCH, EnsureScratchResult};
 use tern_protocol::shell::ProjectShell;
+use tern_sidebar::no_project::Refusal;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -29,29 +30,6 @@ pub(super) struct Opening {
     /// shell lists it.
     project: Option<ProjectId>,
     _answer: Task<()>,
-}
-
-/// Why the server did not give its No project.
-#[derive(Debug, PartialEq, Eq)]
-enum Refusal {
-    /// It is from before it could.
-    TooOld,
-    Failed(String),
-}
-
-impl From<RpcError> for Refusal {
-    fn from(error: RpcError) -> Self {
-        let said = match &error {
-            // An unknown method ends the request this way.
-            RpcError::Defect(defect) if defect.to_string().contains(ENSURE_SCRATCH) => {
-                return Self::TooOld;
-            }
-            // The server words it for the user, with what to do about it.
-            RpcError::Failed(error) => error["message"].as_str(),
-            _ => None,
-        };
-        Self::Failed(said.map_or_else(|| error.to_string(), str::to_owned))
-    }
 }
 
 /// Asks the server for its No project, which it makes unless it is there.

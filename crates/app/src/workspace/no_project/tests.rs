@@ -3,12 +3,12 @@ use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_backend::{Backend, Event, Recorded};
 use tern_connections::servers::ServerKey;
-use tern_core::{RpcError, Shell};
+use tern_core::Shell;
 use tern_protocol::command::WorkspaceStrategy;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ShellStreamItem;
+use tern_sidebar::no_project::Refusal;
 
-use super::Refusal;
 use crate::prefs::{self, Language};
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Workspace, t};
@@ -192,20 +192,6 @@ fn empty_server_in_scratch(cx: &mut TestAppContext) {
 
 #[test]
 fn a_refusal_says_what_to_do() {
-    let defect = |said: &str| Refusal::from(RpcError::Defect(json!(said)));
-    assert_eq!(
-        defect("Unknown request tag: projects.ensureScratch"),
-        Refusal::TooOld
-    );
-    assert!(matches!(defect("out of memory"), Refusal::Failed(_)));
-    let refused = RpcError::Failed(json!({
-        "_tag": "OrchestrationDispatchCommandError",
-        "message": "Threads without a project are off because …",
-    }));
-    assert_eq!(
-        Refusal::from(refused),
-        Refusal::Failed("Threads without a project are off because …".into())
-    );
     run("refused_in_scratch");
 }
 
