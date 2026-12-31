@@ -312,6 +312,18 @@ pub enum RecordedConversation {
     LoadAttachment(String),
 }
 
+/// What a backend made with [`Backend::record_files`] was asked.
+#[cfg(feature = "testing")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecordedFiles {
+    /// To read this file.
+    Read(String),
+    /// To search the files for this text, and the number that its answer has.
+    Search(u64, String),
+    /// To stop the search that is out.
+    CancelSearch,
+}
+
 /// A call to a backend made with [`Backend::record_calls`], which its test
 /// answers as the server would.
 #[cfg(feature = "testing")]
@@ -690,6 +702,29 @@ impl Backend {
                     Request::Open(thread) => Some(RecordedConversation::Open(thread)),
                     Request::OpenSide(thread) => Some(RecordedConversation::OpenSide(thread)),
                     Request::LoadAttachment(id) => Some(RecordedConversation::LoadAttachment(id)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// A backend that records which files it is asked to read and what to search them for,
+    /// without opening a connection.
+    #[cfg(feature = "testing")]
+    pub fn record_files() -> (Self, impl FnMut() -> Vec<RecordedFiles>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let backend = Self {
+            requests,
+            ..Self::unconnected()
+        };
+        (backend, move || {
+            std::iter::from_fn(|| received.try_recv().ok())
+                .filter_map(|request| match request {
+                    Request::ReadFile { path, .. } => Some(RecordedFiles::Read(path)),
+                    Request::SearchContents(number, input) => {
+                        Some(RecordedFiles::Search(number, input.query))
+                    }
+                    Request::CancelContentSearch => Some(RecordedFiles::CancelSearch),
                     _ => None,
                 })
                 .collect()

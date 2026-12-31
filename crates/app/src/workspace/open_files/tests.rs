@@ -1,17 +1,29 @@
 //! Where an HTML file opens when no browser tab shows it as a page.
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use tern_backend::Backend;
+use std::time::Duration;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
+use tern_backend::{Backend, Event};
 use tern_conversation::file_links::FileLink;
+use tern_conversation_view::notice::SHOWN_FOR;
 use tern_core::Shell;
+use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::project::{ReadFileError, ReadFileResult};
 
-use crate::workspace::test_support::{self, FOLDER, open_window, thread};
+use crate::state::TabChange;
+use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, thread};
 use crate::workspace::{ServerKey, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 fn id(id: &str) -> ThreadId {
@@ -95,4 +107,118 @@ fn no_tab_opens_in_scratch(cx: &mut TestAppContext) {
         });
     });
     source_asked(&workspace, &folder, &path, cx);
+}
+
+/// The file that the notice is about, if one shows.
+fn notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |this, _| {
+        let (notice, _) = this.file_notice.as_ref()?;
+        Some(notice.path.to_string())
+    })
+}
+
+#[test]
+fn a_file_that_cannot_open_is_said_for_a_while() {
+    run("notice_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn notice_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let refuse = |path: &str, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            this.read_for_panel(FOLDER.into(), path.into(), None);
+            let read = Event::FileRead {
+                cwd: FOLDER.into(),
+                path: path.into(),
+                line: None,
+                result: Err(ReadFileError {
+                    failure: None,
+                    message: "It failed.".into(),
+                }),
+            };
+            this.receive(&ServerKey(SERVER.into()), read, cx);
+        });
+        draw(cx);
+    };
+    let pass = |time: Duration, cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(time);
+        draw(cx);
+    };
+    refuse("one", cx);
+    assert_eq!(notice(&workspace, cx).as_deref(), Some("one"));
+    pass(SHOWN_FOR / 2, cx);
+    assert_eq!(notice(&workspace, cx).as_deref(), Some("one"));
+    // Another takes its place, for as long.
+    refuse("two", cx);
+    pass(SHOWN_FOR / 2, cx);
+    assert_eq!(notice(&workspace, cx).as_deref(), Some("two"));
+    // It stays while the user goes elsewhere.
+    workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
+    pass(SHOWN_FOR / 4, cx);
+    assert_eq!(notice(&workspace, cx).as_deref(), Some("two"));
+    pass(SHOWN_FOR / 4, cx);
+    assert_eq!(notice(&workspace, cx), None);
+
+    refuse("three", cx);
+    let button = cx.update(|window, _| window.find("file-notice-dismiss").bounds());
+    cx.simulate_click(button.center(), Default::default());
+    draw(cx);
+    assert_eq!(notice(&workspace, cx), None);
+}
+
+#[test]
+fn a_file_opens_for_who_asked_and_for_nobody_once_they_are_gone() {
+    run("readers_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn readers_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let path = format!("{FOLDER}/one.rs");
+    let ask = |thread: &str, this: &mut Workspace, cx: &mut Context<Workspace>| {
+        this.select(Some(id(thread)), cx);
+        this.read_for_panel(FOLDER.into(), path.clone(), None);
+    };
+    let answer = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        let read = Event::FileRead {
+            cwd: FOLDER.into(),
+            path: path.clone(),
+            line: None,
+            result: Ok(ReadFileResult {
+                relative_path: "one.rs".into(),
+                contents: "text".into(),
+                truncated: false,
+                read_only: false,
+            }),
+        };
+        this.receive(&ServerKey(SERVER.into()), read, cx);
+    };
+    let tabs = |thread: &str, this: &Workspace| {
+        let panel = this.state.panel_of(&Owner::Thread(id(thread)));
+        panel.map_or(0, |panel| panel.tabs().tabs().len())
+    };
+    workspace.update(cx, |this, cx| {
+        // Both want the same file, and each gets it.
+        ask("a", this, cx);
+        ask("b", this, cx);
+        answer(this, cx);
+        assert_eq!((tabs("a", this), tabs("b", this)), (1, 0));
+        answer(this, cx);
+        assert_eq!((tabs("a", this), tabs("b", this)), (1, 1));
+    });
+    workspace.update(cx, |this, cx| {
+        this.change_tabs_here(TabChange::Close(PanelTab::File(path.clone())), cx);
+        ask("a", this, cx);
+        this.select(Some(id("b")), cx);
+        this.change_shell(
+            |shell| shell.threads.retain(|row| row.id.as_str() == "b"),
+            cx,
+        );
+        answer(this, cx);
+        assert_eq!(tabs("b", this), 0);
+        assert!(this.file_notice.is_none());
+    });
 }
