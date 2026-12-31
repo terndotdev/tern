@@ -28,14 +28,15 @@ mod openings;
 mod place;
 mod server;
 mod settings;
+mod setup_terminals;
 mod terminals;
 mod watches;
 
 use std::time::Instant;
 
 pub use accounts::{
-    AccountAsk, AccountChange, AccountEffect, AccountRequest, AccountStep, AddingStep, Reading,
-    Save, StepEnd, Stepped,
+    AccountAsk, AccountChange, AccountEffect, AccountRequest, AccountStep, Reading, Save, StepEnd,
+    Stepped,
 };
 pub use clock::Counts;
 pub use conversation::Conversation;
@@ -55,6 +56,7 @@ use place::{Draft, OnThread, Place, Where};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, Server, ServerId, is_of_projects,
 };
+pub use setup_terminals::SetupTerminalId;
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -69,7 +71,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
-use tern_providers::claude_shown::ShownAccounts;
+use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
@@ -371,6 +373,8 @@ pub struct Open {
     /// The terminals that have a view, which keeps their screen while another
     /// thread or server shows. A shell is followed once its view is drawn.
     pub terminals: Vec<TerminalId>,
+    /// Those in which an agent is set up, which have a view until that is over.
+    pub setup_terminals: Vec<SetupTerminalId>,
     /// The streams that something still shows.
     pub watches: Vec<WatchId>,
 }
@@ -501,6 +505,8 @@ pub struct Shown {
     /// What the controls of its composer show, and the place that is of.
     pub controls: Option<(PlaceId, Controls)>,
     pub accounts: ShownAccounts,
+    /// How far adding a Claude account is.
+    pub adding: Option<ShownAdding>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -517,6 +523,8 @@ pub struct Wakes {
     git_report: Option<Instant>,
     /// As a server reads the limits of its providers again.
     limits: Option<Instant>,
+    /// As something of the Claude accounts is due.
+    accounts: Option<Instant>,
 }
 
 impl Wakes {
@@ -528,8 +536,9 @@ impl Wakes {
             undo,
             git_report,
             limits,
+            accounts,
         } = self;
-        let others = [news, visit, undo, git_report, limits];
+        let others = [news, visit, undo, git_report, limits, accounts];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
 }
@@ -735,7 +744,7 @@ impl State {
                 }
             }
             Input::Limits(change) => return self.change_limits(change, now),
-            Input::Accounts { change, time } => return self.change_accounts(change, time),
+            Input::Accounts { change, time } => return self.change_accounts(change, now, time),
             Input::RunsWait { server, waiting } => {
                 return self.tell(server, |server| server.news_of_runs(waiting));
             }
@@ -860,6 +869,7 @@ impl State {
                     }
                     self.wake_limits(server, now, &mut out);
                 }
+                self.wake_accounts(now, &mut out);
                 let on = self.on_screen.place_mut().thread_mut();
                 if on.is_some_and(|on| on.end_wait(now)) {
                     out.effects.push(Effect::VisitDue);
@@ -1135,6 +1145,7 @@ impl State {
             terminals: servers()
                 .flat_map(|server| server.shown_terminals().ids())
                 .collect(),
+            setup_terminals: self.open_setup_terminals(),
             watches: self
                 .on_screen
                 .on_link()
@@ -1152,6 +1163,7 @@ impl State {
             conversation: self.conversation(),
             controls: self.controls().map(|controls| (self.place(), controls)),
             accounts: self.shown_accounts(),
+            adding: self.shown_adding(),
         }
     }
 
@@ -1174,6 +1186,7 @@ impl State {
                 .iter()
                 .filter_map(|(_, server)| server.limits_wake())
                 .min(),
+            accounts: self.window.claude().wakes(),
         }
     }
 

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_connections::local_server;
@@ -13,15 +14,19 @@ use tern_core::{Answer, Asked, Ticket};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{Account, AccountError, Accounts, Identity, ShownName};
+use tern_providers::claude_add::Choice;
 use tern_providers::claude_auto_switch::{Run, Why};
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
-use tern_providers::claude_shown::ShownAccounts;
+use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_usage::{CheckFailure, Checks};
 
+use super::setup_terminals::{SetupTerminal, SetupTerminalId};
 use super::{Effect, Out, Request, Server, ServerId, State};
 
+mod adding;
 mod steps;
 
+use adding::{Adding, Later};
 pub use steps::{AccountStep, StepEnd, Stepped};
 use steps::{UnderWay, Waiting};
 
@@ -59,6 +64,10 @@ pub enum AccountChange {
         account: String,
         answer: Answer<Checked>,
     },
+    /// The folder of the account that is added names this one.
+    AddedSignedIn(Answer<String>),
+    /// The shell of a terminal ended.
+    TerminalEnded(SetupTerminalId),
 }
 
 /// What the user asks of them.
@@ -72,9 +81,11 @@ pub enum AccountAsk {
         resume: Vec<Run>,
         why: Why,
     },
-    /// To do this for the account that is added. The old code asks for it until adding one
-    /// is in the state too, in the next part of #1579.
-    ForAdding(AddingStep),
+    Add,
+    /// To sign in to one that is signed out, which keeps its place.
+    SignInAgain(String),
+    CancelAdding,
+    FinishAdding(Choice),
     /// To move one to this gap in the order.
     Move {
         account: String,
@@ -92,19 +103,6 @@ pub enum AccountAsk {
     },
 }
 
-/// A step for the account that is added.
-pub enum AddingStep {
-    MakeFolder,
-    /// To keep the account that this folder is signed in to, once no other step is under
-    /// way.
-    Keep(String),
-    /// To see to the folder of a sign-in that was stopped, also then.
-    Settle {
-        folder: String,
-        binary: String,
-    },
-}
-
 /// The limits of an account not in use, or why they were not read.
 pub type Checked = Result<UsageLimits, CheckFailure>;
 
@@ -117,6 +115,13 @@ pub enum AccountRequest {
         ticket: Ticket<StepEnd>,
     },
     Save(Save),
+    /// To remove the folder of an account that is not added after all.
+    RemoveFolder(String),
+    /// To say which account this config file names, once it names one.
+    AwaitSignIn {
+        config: std::path::PathBuf,
+        ticket: Ticket<String>,
+    },
     /// To read the limits of `account` with Claude Code in its folder.
     Check {
         server: ServerId,
@@ -165,13 +170,6 @@ pub enum AccountEffect {
     Log(String),
     /// The user hears why their accounts need signing in to again.
     TellSignInAgain,
-    /// The folder for the account that is added was made, or could not be. This and the next
-    /// one are for the old code, as [`AccountAsk::ForAdding`] is.
-    FolderMade(Option<String>),
-    /// The account that was added is kept now, or could not be.
-    Added {
-        kept: bool,
-    },
     /// Claude runs with `to` now, no longer with `left`. This and the next three are for
     /// the switching between accounts, which has not moved yet.
     Switched {
@@ -209,6 +207,9 @@ pub(super) struct ClaudeAccounts {
     /// What waits for it, in the order it came.
     waiting: VecDeque<Waiting>,
     error: Option<AccountError>,
+    adding: Option<Adding>,
+    /// The folders of sign-ins that ended, until Claude Code has written there.
+    later: Vec<Later>,
     /// Which accounts are being checked, and how that went.
     checks: Checks,
     asked: HashMap<String, Asked<Checked>>,
@@ -226,6 +227,8 @@ impl ClaudeAccounts {
             step: None,
             waiting: VecDeque::new(),
             error: None,
+            adding: None,
+            later: Vec::new(),
             checks: Checks::default(),
             asked: HashMap::new(),
         }
@@ -240,10 +243,24 @@ impl ClaudeAccounts {
         }
     }
 
+    /// The user's home folder, if it is known and can be written in a command.
+    pub(super) fn user_home(&self) -> Option<&str> {
+        self.homes.home.to_str().filter(|home| !home.is_empty())
+    }
+
     /// The account `id` as the switch log names it.
     fn name(&self, id: &str) -> String {
         let list = self.list.as_ref();
         list.map_or_else(|| id.to_owned(), |list| list.name_of(id))
+    }
+
+    pub(super) fn adding_terminal(&self) -> Option<&SetupTerminal> {
+        self.adding.as_ref()?.terminal()
+    }
+
+    /// When something of them is due.
+    pub(super) fn wakes(&self) -> Option<Instant> {
+        self.later.iter().map(Later::at).min()
     }
 
     fn save_reading(&self, what: Reading, out: &mut Out) {
@@ -271,7 +288,12 @@ fn log(line: String, out: &mut Out) {
 }
 
 impl State {
-    pub(super) fn change_accounts(&mut self, change: AccountChange, time: Timestamp) -> Out {
+    pub(super) fn change_accounts(
+        &mut self,
+        change: AccountChange,
+        now: Instant,
+        time: Timestamp,
+    ) -> Out {
         let mut out = Out::nothing();
         match change {
             AccountChange::Loaded(list) => {
@@ -304,7 +326,7 @@ impl State {
                 fresh,
                 comparison,
             } => self.record_limits(server, &fresh, comparison.as_ref(), &mut out),
-            AccountChange::Asked(ask) => self.ask_of_accounts(ask, &mut out),
+            AccountChange::Asked(ask) => self.ask_of_accounts(ask, now, &mut out),
             AccountChange::StepEnded(answer) => self.step_ended(answer, time, &mut out),
             AccountChange::Saved { signed_in, failed } => {
                 let claude = self.window.claude_mut();
@@ -321,15 +343,22 @@ impl State {
             AccountChange::Checked { account, answer } => {
                 self.account_checked(&account, answer, &mut out);
             }
+            AccountChange::AddedSignedIn(answer) => self.added_signed_in(answer, now, &mut out),
+            AccountChange::TerminalEnded(terminal) => {
+                self.adding_terminal_ended(terminal, now, &mut out);
+            }
         }
         out
     }
 
-    fn ask_of_accounts(&mut self, ask: AccountAsk, out: &mut Out) {
+    fn ask_of_accounts(&mut self, ask: AccountAsk, now: Instant, out: &mut Out) {
         match ask {
             AccountAsk::Check => self.check_accounts(out),
             AccountAsk::Switch { to, resume, why } => self.switch_account(to, resume, why, out),
-            AccountAsk::ForAdding(step) => self.step_for_adding(step, out),
+            AccountAsk::Add => self.add_account(None, out),
+            AccountAsk::SignInAgain(account) => self.add_account(Some(&account), out),
+            AccountAsk::CancelAdding => self.cancel_adding(now, out),
+            AccountAsk::FinishAdding(choice) => self.finish_adding(choice, out),
             AccountAsk::Move { account, slot } => self.move_account(account, slot, out),
             AccountAsk::Rename { account, label } => self.rename_account(account, label, out),
             AccountAsk::Remove { account, in_use } => self.remove_account(account, in_use, out),
@@ -354,7 +383,7 @@ impl State {
 
     /// The Claude Code binary of the default instance on that server: the one the user
     /// set, else the one the server found, else `claude` on their `PATH`.
-    pub fn claude_binary(&self) -> String {
+    fn claude_binary(&self) -> String {
         let binary = self.local_config().and_then(claude_homes::binary);
         binary.unwrap_or_else(|| "claude".to_owned())
     }
@@ -561,5 +590,13 @@ impl State {
             checks: claude.checks.clone(),
             ..ShownAccounts::default()
         }
+    }
+
+    /// How far adding an account is, while one is added.
+    pub fn shown_adding(&self) -> Option<ShownAdding> {
+        let claude = self.window.claude();
+        let name = |id: &str| Some(claude.list.as_ref()?.get(id)?.shown_name());
+        let adding = claude.adding.as_ref()?;
+        Some(adding.shown(claude.signed_in.as_deref(), name))
     }
 }
