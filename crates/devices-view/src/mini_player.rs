@@ -26,7 +26,7 @@ use tern_devices::seat::Seat;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide};
-use tern_ui::resize::NoDragImage;
+use tern_ui::resize::DragUntilRelease as _;
 
 use crate::corners;
 use crate::device_panel::DevicePanel;
@@ -41,6 +41,7 @@ mod linux;
 mod windows;
 
 /// What a drag on the player carries. Where it began is in [`Floating`].
+#[derive(Clone)]
 pub struct PlayerDrag;
 
 /// The group the player's parts show on hover in.
@@ -869,7 +870,7 @@ fn render_pill<H: Host>(
                 });
             }),
         )
-        .on_drag(PlayerDrag, |_, _, _, cx| cx.new(|_| NoDragImage))
+        .drag_until_release(PlayerDrag)
         .child(
             div()
                 .px_1()
@@ -993,7 +994,7 @@ fn render_handle<H: Host>(
                 });
             }),
         )
-        .on_drag(PlayerDrag, |_, _, _, cx| cx.new(|_| NoDragImage))
+        .drag_until_release(PlayerDrag)
         .into_any_element()
 }
 

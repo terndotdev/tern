@@ -13,6 +13,7 @@ use tern_panel_view::docks::{self, DockResize, Docks, Host, Shown};
 use tern_panel_view::placement::sizes::SizedBy;
 use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
 use tern_ui::look;
+use tern_ui::resize::on_release;
 use tern_ui::text;
 
 /// The window's content, with the layout the app keeps in its settings.
@@ -111,15 +112,15 @@ impl Render for Example {
             .text_color(cx.theme().foreground)
             // The room the window's top bar takes in tern.
             .pt(px(look::TOP_BAR_HEIGHT))
+            .child(on_release(cx.listener(
+                |this, drag: &DockResize, window, cx| docks::end_drag(this, drag, window, cx),
+            )))
             .child(div().flex_1().min_h_0().child(main))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
                     docks::drag_edge(this, event, cx)
                 }),
             )
-            .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
-                docks::end_drag(this, drag, window, cx)
-            }))
     }
 }
 

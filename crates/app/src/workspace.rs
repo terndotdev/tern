@@ -90,6 +90,7 @@ use tern_terminal_view::{
 };
 use tern_thread_panel_view::hover::{self, Hover};
 use tern_ui::look::{self, Lucide};
+use tern_ui::resize::on_release;
 use tern_ui::text;
 
 mod accounts;
@@ -2019,9 +2020,9 @@ impl Render for Workspace {
                 cx.listener(|this, _: &FindInThread, window, cx| this.find_in_thread(window, cx)),
             )
             // A drag on the floating player ends wherever it is let go.
-            .on_drop(
-                cx.listener(|this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx)),
-            )
+            .child(on_release(cx.listener(
+                |this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx),
+            )))
             .size_full()
             .bg(cx.theme().background)
             .child(title_bar)
@@ -2032,6 +2033,23 @@ impl Render for Workspace {
                         .relative()
                         .flex_1()
                         .min_h_0()
+                        // Drags end wherever the pointer is let go, also over
+                        // a card or outside the window.
+                        .child(on_release(cx.listener(
+                            |this, drag: &DockResize, window, cx| {
+                                panel_docks::end_drag(this, drag, window, cx)
+                            },
+                        )))
+                        .child(on_release(cx.listener(
+                            |this, _: &files::FilesPaneResize, _, cx| {
+                                this.files_pane_dragged = false;
+                                this.keep_files_tab(None, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .child(on_release(cx.listener(
+                            |this, _: &SidebarResize, window, cx| this.end_sidebar_drag(window, cx),
+                        )))
                         .children(sidebar)
                         .map(|this| match &self.archive {
                             Some(archive) => this.child(archive.clone()),
@@ -2045,27 +2063,16 @@ impl Render for Workspace {
                                 panel_docks::drag_edge(this, event, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
-                            panel_docks::end_drag(this, drag, window, cx)
-                        }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {
                                 this.drag_files_pane(event.event.position.x, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, _: &files::FilesPaneResize, _, cx| {
-                            this.files_pane_dragged = false;
-                            this.keep_files_tab(None, cx);
-                            cx.notify();
-                        }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<SidebarResize>, window, cx| {
                                 this.drag_sidebar_edge(event.event.position.x, window, cx)
                             },
                         ))
-                        .on_drop(cx.listener(|this, _: &SidebarResize, window, cx| {
-                            this.end_sidebar_drag(window, cx)
-                        }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<mini_player::PlayerDrag>, _, cx| {
                                 this.drag_player(event.event.position, cx)

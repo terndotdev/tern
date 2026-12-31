@@ -14,6 +14,7 @@ use tern_devices::mini_player::Source;
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
 use tern_protocol::device::{DeviceKeyboard, HostKind};
+use tern_ui::resize::on_release;
 use tern_ui::text;
 
 /// The fake thread the iPhone floats on.
@@ -128,7 +129,9 @@ impl Render for Example {
             .size_full()
             .flex()
             .bg(cx.theme().background)
-            .on_drop(cx.listener(|this, _: &PlayerDrag, _, cx| this.end_player_drag(cx)))
+            .child(on_release(cx.listener(|this, _: &PlayerDrag, _, cx| {
+                this.end_player_drag(cx)
+            })))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<PlayerDrag>, _, cx| {
                     this.drag_player(event.event.position, cx)

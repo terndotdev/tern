@@ -2,7 +2,7 @@
 //! `tern_sidebar::width`; the workspace follows the drag and keeps the width.
 
 use gpui_kit::*;
-use tern_ui::resize::{NoDragImage, column_edge};
+use tern_ui::resize::{DragUntilRelease as _, column_edge};
 
 /// Dragged to resize the sidebar.
 #[derive(Clone)]
@@ -19,7 +19,7 @@ pub fn edge<H: 'static>(
 ) -> Stateful<Div> {
     column_edge("sidebar-edge", dragging, cx)
         .left(px(width - 3.))
-        .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragImage))
+        .drag_until_release(SidebarResize)
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.click_count() == 2 {
                 reset(this, cx);

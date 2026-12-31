@@ -12,11 +12,15 @@ use gpui_kit::{
     Window, div, point, px,
 };
 
-use super::{NoDragImage, column_edge, row_edge};
+use super::{DragUntilRelease as _, column_edge, on_release, row_edge};
 
+#[derive(Clone)]
 struct SidebarResize;
+#[derive(Clone)]
 struct PanelResize;
+#[derive(Clone)]
 struct TerminalResize;
+#[derive(Clone)]
 struct FilesPaneResize;
 
 struct ResizeHarness {
@@ -94,7 +98,7 @@ impl Render for ResizeHarness {
                     .child(div().size_full())
                     .child(
                         row_edge("terminal-edge", self.terminal_dragging, cx)
-                            .on_drag(TerminalResize, |_, _, _, cx| cx.new(|_| NoDragImage)),
+                            .drag_until_release(TerminalResize),
                     ),
             );
         let tree_pane = div()
@@ -106,7 +110,7 @@ impl Render for ResizeHarness {
             .child(
                 column_edge("files-pane-edge", self.tree_dragging, cx)
                     .left(px(-3.))
-                    .on_drag(FilesPaneResize, |_, _, _, cx| cx.new(|_| NoDragImage))
+                    .drag_until_release(FilesPaneResize)
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
                             this.tree_width = px(140.);
@@ -137,7 +141,7 @@ impl Render for ResizeHarness {
             .child(
                 column_edge("panel-edge", self.panel_dragging, cx)
                     .left(px(-3.))
-                    .on_drag(PanelResize, |_, _, _, cx| cx.new(|_| NoDragImage))
+                    .drag_until_release(PanelResize)
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
                             this.panel_width = px(400.);
@@ -148,7 +152,7 @@ impl Render for ResizeHarness {
             );
         let sidebar_edge = column_edge("sidebar-edge", self.sidebar_dragging, cx)
             .left(self.sidebar_width - px(3.))
-            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| NoDragImage))
+            .drag_until_release(SidebarResize)
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     this.sidebar_width = px(160.);
@@ -159,6 +163,30 @@ impl Render for ResizeHarness {
         h_flex()
             .relative()
             .size_full()
+            .child(on_release(cx.listener(|this, _: &SidebarResize, _, cx| {
+                this.sidebar_dragging = false;
+                this.sidebar_drops += 1;
+                cx.notify();
+            })))
+            .child(on_release(cx.listener(
+                |this, _: &TerminalResize, _, cx| {
+                    this.terminal_dragging = false;
+                    this.terminal_drops += 1;
+                    cx.notify();
+                },
+            )))
+            .child(on_release(cx.listener(|this, _: &PanelResize, _, cx| {
+                this.panel_dragging = false;
+                this.panel_drops += 1;
+                cx.notify();
+            })))
+            .child(on_release(cx.listener(
+                |this, _: &FilesPaneResize, _, cx| {
+                    this.tree_dragging = false;
+                    this.tree_drops += 1;
+                    cx.notify();
+                },
+            )))
             .child(sidebar_pane)
             .child(main_pane)
             .child(panel)
@@ -170,11 +198,6 @@ impl Render for ResizeHarness {
                     cx.notify();
                 }),
             )
-            .on_drop(cx.listener(|this, _: &SidebarResize, _, cx| {
-                this.sidebar_dragging = false;
-                this.sidebar_drops += 1;
-                cx.notify();
-            }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<TerminalResize>, window, cx| {
                     this.terminal_dragging = true;
@@ -184,11 +207,6 @@ impl Render for ResizeHarness {
                     cx.notify();
                 }),
             )
-            .on_drop(cx.listener(|this, _: &TerminalResize, _, cx| {
-                this.terminal_dragging = false;
-                this.terminal_drops += 1;
-                cx.notify();
-            }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<PanelResize>, window, cx| {
                     this.panel_dragging = true;
@@ -197,11 +215,6 @@ impl Render for ResizeHarness {
                     cx.notify();
                 }),
             )
-            .on_drop(cx.listener(|this, _: &PanelResize, _, cx| {
-                this.panel_dragging = false;
-                this.panel_drops += 1;
-                cx.notify();
-            }))
             .on_drag_move(cx.listener(
                 |this, event: &DragMoveEvent<FilesPaneResize>, window, cx| {
                     this.tree_dragging = true;
@@ -210,11 +223,6 @@ impl Render for ResizeHarness {
                     cx.notify();
                 },
             ))
-            .on_drop(cx.listener(|this, _: &FilesPaneResize, _, cx| {
-                this.tree_dragging = false;
-                this.tree_drops += 1;
-                cx.notify();
-            }))
     }
 }
 
@@ -478,4 +486,33 @@ fn dragging_resize_edges_does_not_select_text_in_focused_editor(cx: &mut TestApp
         !selected.is_empty(),
         "normal click-drag inside the editor must still select text"
     );
+}
+
+#[gpui_kit::test]
+fn a_canceled_drag_does_not_end_as_the_next_one_is_let_go(cx: &mut TestAppContext) {
+    let (harness, _, cx) = setup(cx);
+    let left = Some(MouseButton::Left);
+    let drag = |cx: &mut VisualTestContext, from: Pixels, to: Pixels| {
+        let y = px(12.);
+        cx.simulate_mouse_down(point(from, y), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point((from + to) / 2., y), left, Modifiers::default());
+        cx.simulate_mouse_move(point(to, y), left, Modifiers::default());
+    };
+    let let_go = |cx: &mut VisualTestContext, x: Pixels| {
+        cx.simulate_mouse_up(point(x, px(12.)), MouseButton::Left, Modifiers::default());
+    };
+    let drops = |cx: &mut VisualTestContext| {
+        harness.read_with(cx, |view, _| (view.sidebar_drops, view.panel_drops))
+    };
+
+    drag(cx, px(160.), px(200.));
+    assert!(cx.update(|window, cx| cx.stop_active_drag(window)));
+    let_go(cx, px(200.));
+    assert_eq!(drops(cx), (0, 0));
+
+    let edge = cx.update(|window, _| window.bounds().size.width) - px(400.);
+    drag(cx, edge, edge + px(40.));
+    // Outside the window, where nothing is under the pointer.
+    let_go(cx, px(-40.));
+    assert_eq!(drops(cx), (0, 1));
 }

@@ -27,6 +27,8 @@ use crate::workspace::test_support::{
 };
 use crate::workspace::{Links, Workspace, install_listings};
 
+mod release;
+
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
 }
@@ -165,6 +167,10 @@ fn widen(workspace: &Entity<Workspace>, by: Pixels, cx: &mut VisualTestContext) 
 
 fn double_click_edge(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     let position = edge(workspace, cx);
+    double_click(cx, position);
+}
+
+fn double_click(cx: &mut VisualTestContext, position: Point<Pixels>) {
     for click_count in [1, 2] {
         cx.simulate_event(MouseDownEvent {
             button: MouseButton::Left,

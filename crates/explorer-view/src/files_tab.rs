@@ -9,11 +9,12 @@
 
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
-use tern_ui::resize::{NoDragImage, column_edge};
+use tern_ui::resize::{DragUntilRelease as _, column_edge};
 
 use crate::panel::FilesPanel;
 
 /// What a drag on the edge of the tree beside a file carries.
+#[derive(Clone)]
 pub struct FilesPaneResize;
 
 /// The file a Files tab shows beside its tree, drawn in its pieces by the
@@ -98,7 +99,7 @@ pub fn render<H: Host>(
                 // The tree's left edge, dragged to resize it.
                 column_edge("files-pane-edge", dragging, cx)
                     .left(px(-3.))
-                    .on_drag(FilesPaneResize, |_, _, _, cx| cx.new(|_| NoDragImage))
+                    .drag_until_release(FilesPaneResize)
                     .on_click(cx.listener(move |this: &mut H, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2
                             && let Some((panel, _)) = this.files_tree(id)
