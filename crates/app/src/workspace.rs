@@ -133,6 +133,7 @@ mod node_lock;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
+mod pages;
 mod palette;
 mod panel_agents;
 mod perf;
