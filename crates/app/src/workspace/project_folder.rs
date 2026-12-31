@@ -24,7 +24,9 @@ impl Workspace {
     ) {
         // What says that the folder is missing stays until it is there.
         self.error.take_if(|error| error.without_folder.is_none());
-        let Some(server) = self.servers.get(&project.server) else {
+        let (Some(server), Some(run)) =
+            (self.servers.get(&project.server), self.run(&project.server))
+        else {
             return;
         };
         let shown = server.shell.projects.iter();
@@ -33,7 +35,7 @@ impl Workspace {
             return;
         };
         let asked = Project {
-            backend: server.backend.clone(),
+            backend: run.backend.clone(),
             picker: folders::picker(project.server.origin()),
             supported: server
                 .config
@@ -126,8 +128,10 @@ impl Workspace {
                 (*new != old).then(|| (id, old, new.clone()))
             })
             .collect();
-        for (_, old, new) in &moved {
-            server.terminals.follow_folder(old, new, cx);
+        if let Some(run) = self.run(from) {
+            for (_, old, new) in &moved {
+                run.old.terminals.follow_folder(old, new, cx);
+            }
         }
         for (id, old, new) in moved {
             self.error.take_if(|error| {

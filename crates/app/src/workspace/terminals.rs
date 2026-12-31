@@ -516,8 +516,8 @@ impl Workspace {
     ) {
         let key = (thread, terminal);
         if let Some(project) = self.project_in(from, folder)
-            && let Some(server) = self.servers.get(from)
-            && let Some((view, _)) = server.terminals.views.get(&key)
+            && let Some(run) = self.run(from)
+            && let Some((view, _)) = run.old.terminals.views.get(&key)
         {
             let change = cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.change_project_folder(project.clone(), window, cx);
