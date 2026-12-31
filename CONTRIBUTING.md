@@ -79,7 +79,7 @@ It waits for a free slot, naming the worktree and command that hold each one, an
 - `TERN_CARGO_SLOTS` sets how many builds run at once: 2 by default, 0 for no limit. Set it to the same number everywhere.
 - A build in a slot uses about 60% of the performance cores, unless `CARGO_BUILD_JOBS` is already set.
 - `cargo run` would keep the slot until the app quits. Build through a slot, then run the app without one.
-- The locks are in `~/Library/Caches/tern/cargo-slots` (`~/.cache/tern/cargo-slots` on Linux), also when `HOME` is a scratch folder. Nothing there needs cleaning up.
+- The locks are in `~/Library/Caches/tern/cargo-slots` (`~/.cache/tern/cargo-slots` on Linux and Windows), where `~` is the account's own folder also when `HOME` or `USERPROFILE` is a scratch folder. Nothing there needs cleaning up.
 
 ### Seed target folder
 
