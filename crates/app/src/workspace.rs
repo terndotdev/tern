@@ -12,6 +12,7 @@ use tern_connections::node::NoNode;
 use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
 use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
+use tern_connections_view::folder_change;
 use tern_connections_view::local::add_local_on_launch;
 use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
@@ -2261,11 +2262,17 @@ struct Failure {
     reason: SharedString,
     /// The server that refused it, unless it is the one on screen.
     server: Option<SharedString>,
+    /// The project whose folder it did not find, which is what it then says,
+    /// with a button that changes the folder.
+    folder: Option<project_folder::Missing>,
 }
 
 impl Failure {
     fn says(&self, cx: &App) -> String {
-        let failed = tern_composer_view::text::t(cx).failed(self.attempt, &self.reason);
+        let failed = match &self.folder {
+            Some(missing) => folder_change::missing(&missing.folder, cx),
+            None => tern_composer_view::text::t(cx).failed(self.attempt, &self.reason),
+        };
         match &self.server {
             Some(server) => format!("{server}: {failed}"),
             None => failed,
@@ -2280,6 +2287,7 @@ impl From<SharedString> for Failure {
             attempt: Attempt::Action,
             reason,
             server: None,
+            folder: None,
         }
     }
 }

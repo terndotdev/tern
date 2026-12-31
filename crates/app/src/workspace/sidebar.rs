@@ -292,7 +292,10 @@ impl Workspace {
             notice: self.notice.as_ref().map(|notice| {
                 tern_providers_view::email::text_with(notice, self.notice_email.as_deref())
             }),
-            error: self.error.as_ref().map(|error| error.says(cx)),
+            error: self.error.as_ref().map(|error| footer::Failure {
+                says: error.says(cx),
+                folder_missing: error.folder.is_some(),
+            }),
             update: update(cx),
         }
     }
@@ -344,6 +347,13 @@ impl footer::Host for Workspace {
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
+    }
+
+    fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let missing = self.error.as_ref().and_then(|error| error.folder.clone());
+        if let Some(missing) = missing {
+            self.change_project_folder(missing.project, window, cx);
+        }
     }
 }
 

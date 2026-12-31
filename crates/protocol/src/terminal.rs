@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::ThreadId;
 
+/// The tag of the error a terminal is refused with when its folder, the `cwd`
+/// of the error, is not there.
+pub const TERMINAL_FOLDER_MISSING: &str = "TerminalCwdNotFoundError";
+
 /// Opens a terminal, or follows one already open, as a stream of
 /// [`AttachEvent`]s that starts with a snapshot. Takes an [`AttachInput`].
 pub const TERMINAL_ATTACH: &str = "terminal.attach";

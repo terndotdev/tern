@@ -30,6 +30,12 @@ pub struct Project {
     pub folder: SharedString,
 }
 
+/// Says that a project's folder is not at `folder`, for what did not find it, beside a button that
+/// changes the folder.
+pub fn missing(folder: &str, cx: &App) -> String {
+    (t(cx).missing)(folder)
+}
+
 /// Asks where the project's folder is now and changes it.
 pub fn open(project: Project, window: &mut Window, cx: &mut App) {
     if !project.supported {

@@ -270,7 +270,13 @@ impl Workspace {
                     None => providers_text(cx).providers.claude_sdk_send_waits.into(),
                 };
                 for wait in waits {
-                    self.send_refused(server, &wait.message, &wait.thread, reason.clone(), cx);
+                    self.send_refused(
+                        server,
+                        &wait.message,
+                        &wait.thread,
+                        reason.clone().into(),
+                        cx,
+                    );
                 }
             }
         }
@@ -285,7 +291,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for wait in self.claude_sdk_waits.take_server(server) {
-            self.send_refused(server, &wait.message, &wait.thread, reason.clone(), cx);
+            self.send_refused(
+                server,
+                &wait.message,
+                &wait.thread,
+                reason.clone().into(),
+                cx,
+            );
         }
     }
 
@@ -293,7 +305,7 @@ impl Workspace {
     fn send_after_claude_sdk(&mut self, key: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
         let Some(run) = self.run(key) else {
             let reason = t(cx).not_connected.to_owned();
-            self.send_refused(key, &wait.message, &wait.thread, reason, cx);
+            self.send_refused(key, &wait.message, &wait.thread, reason.into(), cx);
             return;
         };
         match wait.send {

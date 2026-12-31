@@ -15,7 +15,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::dispatch::{DispatchMode, FollowUp};
-use tern_core::command::Attempt;
 use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide};
 
@@ -206,7 +205,14 @@ pub struct Composer<'a> {
     pub notice: Option<AnyElement>,
     pub queue_notice: Option<SharedString>,
     pub attach_error: Option<SharedString>,
-    pub command_error: Option<(Attempt, SharedString)>,
+    pub command_error: Option<Failure>,
+}
+
+/// Something that failed, above the card.
+pub struct Failure {
+    pub says: String,
+    /// What the user can do about it, after the text.
+    pub action: Option<AnyElement>,
 }
 
 /// The button that stops the run under way.
@@ -508,7 +514,7 @@ pub fn composer<V: Host>(
                     .child(div().flex_1().min_w_0().child(reason)),
             )
         })
-        .when_some(composer.command_error, |this, (attempt, reason)| {
+        .when_some(composer.command_error, |this, failure| {
             this.child(
                 h_flex()
                     .gap_1p5()
@@ -517,12 +523,8 @@ pub fn composer<V: Host>(
                     .text_color(cx.theme().danger)
                     .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
                     // A long reason wraps.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(composer_t.failed(attempt, &reason)),
-                    ),
+                    .child(div().flex_1().min_w_0().child(failure.says))
+                    .children(failure.action),
             )
         })
         .child(card)

@@ -26,6 +26,9 @@ pub struct Text {
     pub clear_terminal: &'static str,
     pub terminal_n: fn(u32) -> String,
     pub terminal_failed: &'static str,
+    /// The project's folder is not there, by its path.
+    pub folder_missing: fn(&str) -> String,
+    pub change_folder: &'static str,
     pub find_in_terminal: &'static str,
     pub move_to_panel: &'static str,
     pub move_to_drawer: &'static str,
@@ -45,6 +48,10 @@ static EN: Text = Text {
     clear_terminal: "Clear Terminal",
     terminal_n: |n| format!("Terminal {n}"),
     terminal_failed: "The terminal could not start",
+    folder_missing: |folder| {
+        format!("The project's folder is not at {folder}. If you moved it, change its folder.")
+    },
+    change_folder: "Change Folder…",
     find_in_terminal: "Find in terminal",
     move_to_panel: "Move to Right Panel",
     move_to_drawer: "Move to Bottom",
@@ -64,6 +71,10 @@ static KO: Text = Text {
     clear_terminal: "터미널 지우기",
     terminal_n: |n| format!("터미널 {n}"),
     terminal_failed: "터미널을 시작하지 못했어요",
+    folder_missing: |folder| {
+        format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
+    },
+    change_folder: "폴더 변경…",
     find_in_terminal: "터미널에서 찾기",
     move_to_panel: "오른쪽 패널로 옮기기",
     move_to_drawer: "아래로 옮기기",

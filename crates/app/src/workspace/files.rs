@@ -335,7 +335,9 @@ impl Workspace {
                     );
                     let result = answer.map_err(|error| error.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        let is_missing = is_missing && this.is_project_folder(&folder);
+                        let server = this.servers.active_key().cloned();
+                        let project = server.and_then(|server| this.project_in(&server, &folder));
+                        let is_missing = is_missing && project.is_some();
                         if let Some(panel) = this.files_panel(id) {
                             panel.update(cx, |panel, cx| {
                                 panel.set_folder_missing(is_missing);

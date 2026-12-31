@@ -7,6 +7,7 @@
 //! One done from the sidebar is the footer's, on screen or not, since that also
 //! says what was done. One done at the conversation goes by the rule above.
 
+use tern_core::command::NotSent;
 use tern_core::panel::PanelTab;
 
 use super::*;
@@ -78,7 +79,10 @@ impl Workspace {
         from: &ServerKey,
         message: &MessageId,
         thread: &ThreadId,
-        reason: String,
+        NotSent {
+            reason,
+            folder_missing,
+        }: NotSent,
         cx: &mut Context<Self>,
     ) {
         self.subagent_refused(message);
@@ -91,6 +95,12 @@ impl Workspace {
                 let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
                 Some((shows.then(|| view.clone()), attempt))
             });
+        if let Some(project) = folder_missing {
+            let view = sender.as_ref().and_then(|(view, _)| view.clone());
+            if self.say_missing_folder(view, ServerProject::new(from.clone(), project), cx) {
+                return;
+            }
+        }
         match sender {
             Some((view, attempt)) => self.say_in(view, from, attempt, reason, cx),
             // One that no composer sent, such as a Resume or a move's.
@@ -142,6 +152,7 @@ impl Workspace {
             attempt,
             reason,
             server: server.map(Into::into),
+            folder: None,
         });
         cx.notify();
     }
@@ -150,7 +161,7 @@ impl Workspace {
     /// on screen. With the sidebar put away it also is while something hides
     /// it, since the footer would not be there to read when the user comes
     /// back.
-    fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
+    pub(super) fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
         let (open, on_screen) = if *view == self.side_view {
             let tab = self.beside_shown(cx).filter(
                 |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),

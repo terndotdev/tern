@@ -1011,7 +1011,8 @@ fn change_folder_action<V: Host>(
         return None;
     };
     let folder = view.upgrade()?.read(cx).folder()?;
-    if !error.contains(folder.as_ref()) {
+    // Only the message names the folder, with a sentence after it.
+    if !error.contains(&format!(": {folder}. ")) {
         return None;
     }
     let view = view.clone();

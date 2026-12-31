@@ -348,11 +348,9 @@ impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         menu::sync(self, window, cx);
         self.sync_placeholder(window, cx);
-        let command_error = (self.scene == Scene::Question).then(|| {
-            (
-                Attempt::Message,
-                SharedString::from("The server did not answer."),
-            )
+        let command_error = (self.scene == Scene::Question).then(|| card::Failure {
+            says: t(cx).failed(Attempt::Message, "The server did not answer."),
+            action: None,
         });
         let queue_notice = (self.scene == Scene::Running)
             .then(|| SharedString::from("The message you were editing was already sent."));

@@ -66,6 +66,12 @@ impl Workspace {
                     // The screen has the output now; the backend may read on.
                     drop(read);
                 }
+                TerminalEvent::FolderMissing {
+                    thread,
+                    terminal,
+                    folder,
+                    message,
+                } => self.terminal_folder_missing(from, thread, terminal, &folder, message, cx),
                 TerminalEvent::Metadata(event) => self.receive_terminal_metadata(from, event, cx),
             },
             Incoming::Device(event) => {

@@ -3,9 +3,11 @@
 use gpui_kit::{App, Context, TestAppContext};
 use serde_json::json;
 use tern_backend::Event;
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
 use tern_conversation_view::file_panel::FilePanel;
+use tern_core::command::NotSent;
 use tern_core::panel::PanelTab;
+use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
 use tern_protocol::shell::ShellStreamItem;
 use tern_sidebar::groups::group_key;
 use tern_sidebar::settings::Grouping;
@@ -70,6 +72,62 @@ fn moved_in_scratch(cx: &mut TestAppContext) {
             let prefs = prefs::get(cx);
             assert_eq!(prefs.sidebar.grouping_overrides.len(), 1);
             assert_eq!(prefs.collapsed_groups.len(), 1);
+        });
+    });
+}
+
+/// The folder that the composer says is not there, and the footer.
+fn said(this: &Workspace, cx: &App) -> (Option<String>, Option<String>) {
+    let view = this.thread_view.read(cx);
+    let footer = this.error.as_ref().and_then(|error| error.folder.clone());
+    (
+        view.missing_folder().map(ToString::to_string),
+        footer.map(|missing| missing.folder),
+    )
+}
+
+/// Has the server refuse to start a thread in `moved`, whose folder is gone.
+fn refuse_start(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    let refused = NotSent {
+        reason: "no folder".into(),
+        folder_missing: Some(ProjectId("moved".into())),
+    };
+    let event = Event::SendFailed(MessageId("m".into()), ThreadId("new".into()), refused);
+    this.receive(&ServerKey(SERVER.into()), event, cx);
+}
+
+#[test]
+fn a_missing_folder_is_said_where_the_user_is_until_the_project_has_another() {
+    test_support::run_in_scratch(concat!(module_path!(), "::missing_in_scratch"));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn missing_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let old = Some("/old/place".to_owned());
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            update(this, 1, "/old/place", cx);
+
+            // The user left the new thread, so the sidebar says it, and still does when they put
+            // the dialog away.
+            refuse_start(this, cx);
+            assert_eq!(said(this, cx), (None, old.clone()));
+            let project = ServerProject::new(ServerKey(SERVER.into()), ProjectId("moved".into()));
+            this.change_project_folder(project, window, cx);
+            assert_eq!(said(this, cx), (None, old.clone()));
+            update(this, 2, "/new/place", cx);
+            assert_eq!(said(this, cx), (None, None));
+
+            // Still on the new thread, they read it above the composer.
+            update(this, 3, "/old/place", cx);
+            this.thread_view.update(cx, |view, cx| {
+                view.say_missing_folder("/old/place".into(), cx)
+            });
+            assert_eq!(said(this, cx), (old.clone(), None));
+            update(this, 4, "/new/place", cx);
+            assert_eq!(said(this, cx), (None, None));
         });
     });
 }
