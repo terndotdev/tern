@@ -20,6 +20,7 @@ mod conversation;
 mod failure;
 mod for_window;
 mod git;
+mod notice;
 mod on_link;
 mod on_screen;
 mod openings;
@@ -41,6 +42,7 @@ pub use git::{
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
 };
 use jiff::Timestamp;
+pub use notice::Notice;
 use on_screen::OnScreen;
 pub use openings::Made;
 pub use place::PlaceId;
@@ -283,6 +285,8 @@ pub enum Input {
     Failed(Failure),
     /// The user put what failed away, or goes on with something else.
     FailureGone,
+    /// The footer has this to say from now on, or nothing.
+    Notice(Option<Notice>),
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// What a server streams said this.
@@ -448,8 +452,6 @@ pub enum Effect {
     NoProjectRefused(Refusal),
     /// A visit that was held back is due, if the user still sees the thread.
     VisitDue,
-    /// The server is asked for a title, so the notice about an earlier one goes.
-    TitleAsked,
     /// The server kept a title it was asked to change: it fits already.
     TitleKept,
     /// The server made no title, with the reason if it said one.
@@ -805,6 +807,7 @@ impl State {
             Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
+            Input::Notice(notice) => self.window.say(notice),
             Input::Activated(active) => {
                 self.window.activate(active);
                 if active {
@@ -966,7 +969,8 @@ impl State {
                 self.on_screen.fail(None);
                 let (server, command) = (server.id(), Box::new(command));
                 out.requests.push(Request::Dispatch { server, command });
-                out.effects.push(Effect::TitleAsked);
+                // What it says may be of an earlier title.
+                self.window.say(None);
             }
         }
         out
@@ -1212,6 +1216,11 @@ impl State {
     /// What failed last, until the user goes on or to another server.
     pub fn failure(&self) -> Option<&Failure> {
         self.on_screen.failure()
+    }
+
+    /// What the footer says besides.
+    pub fn notice(&self) -> Option<&Notice> {
+        self.window.notice()
     }
 
     /// Whether this live tab supplies the profile for its thread's new agent tabs.

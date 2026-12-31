@@ -61,7 +61,7 @@ fn offers(this: &Workspace, cx: &App) -> bool {
 
 /// Whether the window says anything, in the footer or as a notice.
 fn says(this: &Workspace) -> bool {
-    this.state.failure().is_some() || this.notice.is_some()
+    this.state.failure().is_some() || this.state.notice().is_some()
 }
 
 /// Asks for a new title for the thread `a`, and gives the command that went.

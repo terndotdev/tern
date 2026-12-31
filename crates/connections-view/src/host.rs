@@ -20,9 +20,9 @@ pub trait Host: Sized + 'static {
     /// Whether tern follows the server at `key`.
     fn follows(&self, key: &ServerKey) -> bool;
     /// Shows `notice` above the window's content.
-    fn show_notice(&mut self, notice: SharedString);
+    fn show_notice(&mut self, notice: SharedString, cx: &mut Context<Self>);
     /// Takes `notice` away, if it is the one that shows.
-    fn withdraw_notice(&mut self, notice: &SharedString);
+    fn withdraw_notice(&mut self, notice: &SharedString, cx: &mut Context<Self>);
     /// Has the window follow whether tern holds itself to its start screen
     /// ([`crate::front::node_lock`]), and says whether it does.
     fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool;

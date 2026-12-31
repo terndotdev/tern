@@ -166,7 +166,7 @@ impl Workspace {
             cx,
         );
         if !prepared.is_on_pull_request_head {
-            self.notice = Some(t(cx).not_on_pull_request_head.into());
+            self.say(t(cx).not_on_pull_request_head, cx);
         }
     }
 }

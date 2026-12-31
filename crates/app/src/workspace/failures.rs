@@ -11,6 +11,7 @@ use tern_core::command::NotSent;
 use tern_core::panel::PanelTab;
 
 use super::*;
+use crate::state::Notice;
 
 #[cfg(test)]
 mod tests;
@@ -151,6 +152,22 @@ impl Workspace {
     /// Has the footer say what failed.
     pub(super) fn fail(&mut self, failure: impl Into<Failure>, cx: &mut Context<Self>) {
         self.take(Input::Failed(failure.into()), cx);
+    }
+
+    /// Has the footer say `notice` in place of what it said.
+    pub(super) fn say(&mut self, notice: impl Into<Notice>, cx: &mut Context<Self>) {
+        self.take(Input::Notice(Some(notice.into())), cx);
+    }
+
+    /// Has the footer no longer say `said`, if it still does.
+    pub(super) fn unsay(&mut self, said: &str, cx: &mut Context<Self>) {
+        if self
+            .state
+            .notice()
+            .is_some_and(|notice| notice.says == said)
+        {
+            self.take(Input::Notice(None), cx);
+        }
     }
 
     /// Puts away what failed, as the user goes on.

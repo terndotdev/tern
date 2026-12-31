@@ -127,7 +127,7 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
             }
             Err(reason) => {
                 set_route(&key, Route::Down, cx);
-                this.show_notice((t(cx).own_not_started)(&reason).into());
+                this.show_notice((t(cx).own_not_started)(&reason).into(), cx);
                 cx.notify();
                 false
             }
@@ -151,7 +151,7 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
                     let log = decide::log_path()
                         .map(|log| dirs::shown(&log))
                         .unwrap_or_default();
-                    this.show_notice((t(cx).own_stopped)(&status, &log).into());
+                    this.show_notice((t(cx).own_stopped)(&status, &log).into(), cx);
                     cx.notify();
                 }
             }
@@ -186,10 +186,10 @@ fn looked<H: Host>(
     }
     let locked = this.sync_node_lock(cx);
     if no_node.is_none() {
-        this.withdraw_notice(&no_node_notice(cx));
+        this.withdraw_notice(&no_node_notice(cx), cx);
     } else if !locked && before != no_node {
         // Said once, not each time tern looks again in vain.
-        this.show_notice(no_node_notice(cx));
+        this.show_notice(no_node_notice(cx), cx);
     }
     cx.notify();
     node

@@ -159,7 +159,7 @@ impl Workspace {
                     let rejected = Step::Say(Some(t.session_rejected.into()));
                     self.take(Input::ConnectForm(rejected), cx);
                 } else {
-                    self.notice = Some((t.server_session_rejected)(&name).into());
+                    self.say((t.server_session_rejected)(&name), cx);
                 }
                 if let Some(token) = token {
                     let from = from.clone();
@@ -574,7 +574,7 @@ impl Workspace {
         } else {
             // Keep any error a newer pairing put on the connect form.
             let rejected = (t.server_session_rejected)(name);
-            self.notice = Some(format!("{rejected} {failure}").into());
+            self.say(format!("{rejected} {failure}"), cx);
         }
         cx.notify();
     }

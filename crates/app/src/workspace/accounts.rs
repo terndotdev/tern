@@ -28,6 +28,7 @@ use tern_providers::usage_comparison::{self, Source};
 use super::claude_install::home_or_root;
 use super::*;
 use crate::claude_accounts::{self as store, AccountError};
+use crate::state::Notice;
 use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
 use tern_terminal_view::{TerminalEvent, TerminalView};
 
@@ -385,14 +386,15 @@ impl Workspace {
         }
         // The default account is known now, so those left need signing in to.
         let told = list.tell_sign_in_again;
-        if list.take_sign_in_again() {
-            let at = &tern_providers_view::text::t(cx).accounts;
-            self.notice = Some(at.sign_in_again_notice.into());
-            self.notice_email = None;
-            cx.notify();
+        let tells = list.take_sign_in_again();
+        let changed = (changed || told).then(|| list.clone());
+        if tells {
+            let says = tern_providers_view::text::t(cx)
+                .accounts
+                .sign_in_again_notice;
+            self.say(says, cx);
         }
-        if changed || told {
-            let list = list.clone();
+        if let Some(list) = changed {
             cx.background_spawn(async move {
                 if let Err(error) = store::save(&list) {
                     switch_log::write(&format!("saving the accounts failed: {error:?}"));
@@ -881,9 +883,7 @@ impl Workspace {
                     }
                 };
                 if let Some(notice) = notice {
-                    this.notice = Some(notice.into());
-                    // Masked in the notice until the cursor is over it.
-                    this.notice_email = name.email().map(|email| email.to_owned().into());
+                    this.say(notice_of(notice, &name), cx);
                 }
                 this.claude_sign_in_changed(cx);
                 this.resume_after_switch(resume, manual, cx);
@@ -1377,15 +1377,13 @@ impl Workspace {
             }
             Step::Resume(resume) => {
                 let at = &tern_providers_view::text::t(cx).accounts;
-                self.notice = Some((at.limit_reset)(!resume.is_empty()).into());
+                self.say((at.limit_reset)(!resume.is_empty()), cx);
                 self.resume_claude_runs(resume, false);
-                cx.notify();
             }
             Step::TellAllLimited(wake) => {
                 let when = wake.map(|at| tern_core::timestamps::ahead_now(at, text::locale(cx)));
                 let at = &tern_providers_view::text::t(cx).accounts;
-                self.notice = Some((at.all_limited)(when.as_deref()).into());
-                cx.notify();
+                self.say((at.all_limited)(when.as_deref()), cx);
             }
         }
         self.tell_going_back(cx);
@@ -1401,12 +1399,8 @@ impl Workspace {
     /// wait ends, unless another notice took its place.
     fn tell_going_back(&mut self, cx: &mut Context<Self>) {
         let Some(Held { to, until }) = self.claude.switching.held().cloned() else {
-            if let Some(told) = self.claude.going_back_notice.take()
-                && self.notice.as_ref() == Some(&told)
-            {
-                self.notice = None;
-                self.notice_email = None;
-                cx.notify();
+            if let Some(told) = self.claude.going_back_notice.take() {
+                self.unsay(&told, cx);
             }
             return;
         };
@@ -1417,11 +1411,8 @@ impl Workspace {
         if self.claude.going_back_notice.as_ref() == Some(&notice) {
             return;
         }
-        self.notice = Some(notice.clone());
-        // Masked in the notice until the cursor is over it.
-        self.notice_email = name.email().map(|email| email.to_owned().into());
+        self.say(notice_of(notice.to_string(), &name), cx);
         self.claude.going_back_notice = Some(notice);
-        cx.notify();
     }
 
     /// With every account at its limit, looks again when the soonest one
@@ -1461,6 +1452,12 @@ impl Workspace {
             page.update(cx, |page, cx| page.show_claude_accounts(window, cx));
         }
     }
+}
+
+/// A notice that names the account `name`.
+fn notice_of(says: String, name: &ShownName) -> Notice {
+    let email = name.email().map(str::to_owned);
+    Notice { says, email }
 }
 
 /// `run` of `thread` on `server`, as `tern_providers` names it.

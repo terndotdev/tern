@@ -84,7 +84,7 @@ pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
                 Ok((endpoint, saved)) => {
                     if let Err(error) = saved {
                         let error = (t(cx).connected_but_unsaved)(&error.to_string());
-                        this.show_notice(error.into());
+                        this.show_notice(error.into(), cx);
                     }
                     // A pairing started in the dialog ends it.
                     leave_dialog(this, window, cx);
@@ -219,7 +219,7 @@ pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>
                     this.drop_server(&key, cx);
                 }
                 Err(error) => {
-                    this.show_notice((t(cx).session_remove_failed)(&error.to_string()).into())
+                    this.show_notice((t(cx).session_remove_failed)(&error.to_string()).into(), cx)
                 }
             }
             cx.notify();

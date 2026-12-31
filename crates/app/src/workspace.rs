@@ -309,11 +309,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// News of a change that went through, such as a title kept.
-    notice: Option<SharedString>,
-    /// An account's email in [`Self::notice`], which shows masked until the
-    /// cursor is over it.
-    notice_email: Option<SharedString>,
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
     /// What the controls of the conversation beside the thread change: the
@@ -648,8 +643,6 @@ impl Workspace {
             node_lock: None,
             runs: Runs::default(),
             picked: Selection::default(),
-            notice: None,
-            notice_email: None,
             file_notice: None,
             beside_target: None,
             subagent_overrides: std::collections::HashMap::new(),
@@ -731,7 +724,7 @@ impl Workspace {
             && let Some(error) = this.state.connect_form().error().map(str::to_owned)
         {
             this.take(Input::ConnectForm(Step::Say(None)), cx);
-            this.notice = Some(error.into());
+            this.say(error, cx);
         }
         let active = saved
             .active
@@ -1000,7 +993,7 @@ impl Workspace {
         let on_form = self.servers().is_empty();
         let previous = match on_form {
             true => self.state.connect_form().error(),
-            false => self.notice.as_deref(),
+            false => self.state.notice().map(|notice| notice.says.as_str()),
         };
         let error = match previous {
             Some(previous) if previous != error => format!("{previous} {error}"),
@@ -1009,7 +1002,7 @@ impl Workspace {
         if on_form {
             self.take(Input::ConnectForm(Step::Say(Some(error))), cx);
         } else {
-            self.notice = Some(error.into());
+            self.say(error, cx);
         }
     }
 

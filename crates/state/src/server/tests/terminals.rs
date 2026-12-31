@@ -366,7 +366,6 @@ impl Window {
                 | Effect::VisitDue
                 | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)
-                | Effect::TitleAsked
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
                 | Effect::Git(_)) => panic!("{other:?}"),

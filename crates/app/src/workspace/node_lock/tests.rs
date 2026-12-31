@@ -251,7 +251,7 @@ fn returns_in_scratch(cx: &mut TestAppContext) {
         assert!(works(action, cx), "{action:?}");
     }
     workspace.read_with(cx, |this, _| {
-        assert!(this.notice.is_some());
+        assert!(this.state.notice().is_some());
         assert_eq!(this.state.selected(), Some(&ThreadId("a".into())));
         let file = PanelTab::File(format!("{FOLDER}/one.rs"));
         assert!(this.panel.tabs.contains(&file));
