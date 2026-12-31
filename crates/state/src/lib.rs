@@ -136,12 +136,12 @@ pub enum Input {
     /// The language tern shows is another one now.
     Language(Locale),
     /// The person opened a tab in a specific profile. Only that thread's
-    /// previous choice is superseded. Tab numbers are unique in the window.
+    /// previous choice is superseded.
     ProfilePicked {
-        tab: u64,
-        siblings: Vec<u64>,
+        tab: Unique,
+        siblings: Vec<Unique>,
     },
-    BrowserClosed(u64),
+    BrowserClosed(Unique),
     /// The window goes to this thread of the server on screen, or to none.
     Select(Option<ThreadId>),
     /// It goes to a thread that the lists may leave out, under this title.
@@ -712,7 +712,7 @@ pub struct State {
     /// one is the one it works on.
     servers: Servers<Server>,
     on_screen: OnScreen,
-    selected_profiles: std::collections::HashSet<u64>,
+    selected_profiles: std::collections::HashSet<Unique>,
 }
 
 impl State {
@@ -1550,7 +1550,7 @@ impl State {
     }
 
     /// Whether this live tab supplies the profile for its thread's new agent tabs.
-    pub fn picked_profile(&self, tab: u64) -> bool {
+    pub fn picked_profile(&self, tab: Unique) -> bool {
         self.selected_profiles.contains(&tab)
     }
 
@@ -1603,16 +1603,17 @@ mod tests {
     #[test]
     fn selecting_a_profile_only_affects_its_thread_until_the_tab_closes() {
         let (mut state, now) = state();
-        for (tab, siblings) in [(1, vec![]), (2, vec![]), (3, vec![1])] {
+        let [one, two, three] = std::array::from_fn(|_| Unique::fresh());
+        for (tab, siblings) in [(one, vec![]), (two, vec![]), (three, vec![one])] {
             state.apply(Input::ProfilePicked { tab, siblings }, now);
         }
-        assert!(!state.picked_profile(1));
-        assert!(state.picked_profile(2));
-        assert!(state.picked_profile(3));
-        state.apply(Input::BrowserClosed(3), now);
-        assert!(!state.picked_profile(1));
-        assert!(!state.picked_profile(3));
-        assert!(state.picked_profile(2));
+        assert!(!state.picked_profile(one));
+        assert!(state.picked_profile(two));
+        assert!(state.picked_profile(three));
+        state.apply(Input::BrowserClosed(three), now);
+        assert!(!state.picked_profile(one));
+        assert!(!state.picked_profile(three));
+        assert!(state.picked_profile(two));
     }
 
     #[test]

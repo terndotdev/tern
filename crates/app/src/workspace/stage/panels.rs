@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use gpui_kit::{Entity, FocusHandle, Subscription};
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation_view::file_panel::FilePanel;
+use tern_core::Unique;
 use tern_devices_view::device_list::DeviceList;
 use tern_git_view::changes_panel::ChangesPanel;
 use tern_git_view::pull_request_panel::PullRequestPanel;
@@ -144,7 +145,7 @@ pub(in crate::workspace) struct PanelViews {
     /// The thread's pull request, while its tab is open.
     pub(in crate::workspace) pull_request: Option<(Entity<PullRequestPanel>, Subscription)>,
     /// The browser tabs, by the number each took as it opened.
-    pub(in crate::workspace) previews: Vec<(u64, Entity<PreviewPanel>, Subscription)>,
+    pub(in crate::workspace) previews: Vec<(Unique, Entity<PreviewPanel>, Subscription)>,
     /// The browser tab, or the window of its page, that the thread's agent worked in
     /// last.
     pub(in crate::workspace) agent_preview: Option<AgentsPage>,

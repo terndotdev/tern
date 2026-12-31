@@ -8,6 +8,7 @@
 //! instead ([`tern_preview_view::host::COMPOSITED`] off) would cover them,
 //! so there a tab also counts as hidden while one is open.
 
+use tern_core::Unique;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::{AddressError, Target};
 use tern_preview::discovery::PreviewEvent;
@@ -61,7 +62,7 @@ impl Workspace {
         slot: Slot,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
+    ) -> Unique {
         self.add_in_profile(slot, chosen(cx), window, cx)
     }
 
@@ -71,9 +72,8 @@ impl Workspace {
         profile: Profile,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        self.next_preview += 1;
-        let id = self.next_preview;
+    ) -> Unique {
+        let id = Unique::fresh();
         let panel = cx.new(|cx| PreviewPanel::in_profile(profile, window, cx));
         let events = cx.subscribe_in(&panel, window, Self::preview_event);
         let previews = &mut self.stage.panels.views_mut(slot).previews;
@@ -297,7 +297,7 @@ impl Workspace {
 
     /// Closes a browser tab of the panel at `slot`, which takes its page off the window
     /// and frees it.
-    pub(super) fn drop_preview(&mut self, slot: Slot, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn drop_preview(&mut self, slot: Slot, id: Unique, cx: &mut Context<Self>) {
         self.take(Input::BrowserClosed(id), cx);
         let views = self.stage.panels.views_mut(slot);
         views.previews.retain(|(open, _, _)| *open != id);

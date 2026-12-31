@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tern_core::Unique;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::automation::{self, Ask};
 use tern_preview::page::Theme;
@@ -52,13 +53,13 @@ pub(super) type Doing = Task<Result<Done, String>>;
 /// opened, such as a sign-in's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AgentsPage {
-    tab: u64,
+    tab: Unique,
     /// The window's number in the tab.
     popup: Option<u64>,
 }
 
 impl AgentsPage {
-    fn of_tab(tab: u64) -> Self {
+    fn of_tab(tab: Unique) -> Self {
         Self { tab, popup: None }
     }
 }
@@ -162,12 +163,10 @@ impl Workspace {
         self.stage.panels.views(panel.slot())
     }
 
-    /// What agents call the browser tab or window `page`: its number, and which
-    /// window of tern's it is in, since two windows' tabs may have the same
-    /// number.
+    /// What agents call the browser tab or window `page`: its number, and which run of
+    /// tern gave it that.
     fn preview_tab_id(&self, page: AgentsPage) -> String {
-        let run = self.door.window().window_id().as_u64() ^ *RUN;
-        let tab = format!("preview-{run:x}-{}", page.tab);
+        let tab = format!("preview-{:x}-{}", *RUN, page.tab);
         match page.popup {
             Some(popup) => format!("{tab}-window-{popup}"),
             None => tab,
@@ -387,11 +386,11 @@ impl Workspace {
     fn open_agents_preview(
         &mut self,
         thread: &ThreadId,
-        kept: Option<u64>,
+        kept: Option<Unique>,
         show: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<u64, String> {
+    ) -> Result<Unique, String> {
         let mut opened = None;
         self.on_agents_panel(thread, cx, |this, slot, cx| {
             let previews = this.stage.panels.views(slot);
