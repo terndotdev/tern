@@ -7,9 +7,11 @@ use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
 use tern_notifications::{Ask, Notifier};
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::{ProjectId, RunId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::claude_accounts::LimitedRuns;
+use tern_providers::claude_homes;
 use tern_providers::model_picker;
 use tern_providers::models::Models;
 use tern_providers::setup::{self, Progress, SetupState};
@@ -103,6 +105,8 @@ pub struct Server {
     /// The terminals of its threads, which run on while the connection is down.
     terminals: Terminals,
     limits: Limits,
+    /// Its Claude runs that a usage limit stopped, as its threads last said.
+    limited_runs: LimitedRuns,
     /// What was last asked of it for as long as it is followed. The backend asks
     /// again by itself on the next connection.
     followed: Followed,
@@ -141,6 +145,7 @@ impl Server {
             checked: HashMap::new(),
             terminals: Terminals::new(),
             limits: Limits::new(),
+            limited_runs: LimitedRuns::default(),
             followed: Followed {
                 setup: Vec::new(),
                 conversation: None,
@@ -260,6 +265,18 @@ impl Server {
             moved,
             ..Out::nothing()
         }
+    }
+
+    pub(super) fn limited_runs(&self) -> &LimitedRuns {
+        &self.limited_runs
+    }
+
+    /// Notes the Claude runs that a usage limit holds now, and gives those it stopped since
+    /// the last time.
+    pub(super) fn see_limited_runs(&mut self) -> Vec<(ThreadId, RunId)> {
+        let config = self.config.get().as_ref();
+        let is_claude = |thread: &_| claude_homes::is_claude(thread, config);
+        self.limited_runs.observe(&self.shell.threads, is_claude)
     }
 
     /// The folder of each project.

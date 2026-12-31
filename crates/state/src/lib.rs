@@ -35,8 +35,8 @@ mod watches;
 use std::time::Instant;
 
 pub use accounts::{
-    AccountAsk, AccountChange, AccountEffect, AccountRequest, AccountStep, Reading, Save, StepEnd,
-    Stepped,
+    AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
+    AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
 pub use clock::Counts;
 pub use conversation::Conversation;
@@ -223,10 +223,14 @@ pub enum Input {
     Config {
         server: ServerId,
         config: Box<ServerConfig>,
+        /// The computer's time as it came, by which a usage window has reset or not.
+        time: Timestamp,
     },
     Providers {
         server: ServerId,
         providers: Vec<ServerProvider>,
+        /// As in [`Self::Config`].
+        time: Timestamp,
     },
     Settings {
         server: ServerId,
@@ -377,6 +381,9 @@ pub struct Open {
     pub setup_terminals: Vec<SetupTerminalId>,
     /// The streams that something still shows.
     pub watches: Vec<WatchId>,
+    /// Whether tern is kept awake, so that it also sees in the background when a Claude
+    /// account resets that it waits for.
+    pub awake: bool,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -483,9 +490,6 @@ pub enum Effect {
     /// The user, or an agent, closed the terminal drawer on screen, or its last
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
-    /// A usage window of the server reset. What is left of the old code looks at the
-    /// Claude accounts, then says by [`LimitsChange::Came`] that they may be shown so.
-    LimitsReset(ServerId),
     Accounts(AccountEffect),
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
@@ -711,9 +715,13 @@ impl State {
                 let server = self.server_mut(server);
                 return Out::of(server.is_some_and(|server| server.set_link(link)));
             }
-            Input::Shell { server, item, time } => {
+            Input::Shell {
+                server: id,
+                item,
+                time,
+            } => {
                 let locale = self.window.locale();
-                let Some((key, server)) = self.keyed_mut(server) else {
+                let Some((key, server)) = self.keyed_mut(id) else {
                     return Out::nothing();
                 };
                 let mut out = server.take_shell(item, locale);
@@ -725,18 +733,33 @@ impl State {
                 if self.servers.is_active(&key) {
                     out.effects = self.follow_rows();
                 }
+                self.claude_runs_changed(id, now, time, &mut out);
                 return out;
             }
-            Input::Config { server, config } => {
+            Input::Config {
+                server: id,
+                config,
+                time,
+            } => {
+                let mut out = Out::nothing();
                 let locale = self.window.locale();
-                if let Some(server) = self.server_mut(server) {
+                if let Some(server) = self.server_mut(id) {
                     server.take_config(*config, locale);
                 }
+                self.limits_came(id, now, time, &mut out);
+                return out;
             }
-            Input::Providers { server, providers } => {
-                if let Some(server) = self.server_mut(server) {
+            Input::Providers {
+                server: id,
+                providers,
+                time,
+            } => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.server_mut(id) {
                     server.take_providers(providers);
                 }
+                self.limits_came(id, now, time, &mut out);
+                return out;
             }
             Input::Settings { server, settings } => {
                 if let Some(server) = self.server_mut(server) {
@@ -867,9 +890,9 @@ impl State {
                     {
                         out.tell(&key, news);
                     }
-                    self.wake_limits(server, now, &mut out);
+                    self.wake_limits(server, now, time, &mut out);
                 }
-                self.wake_accounts(now, &mut out);
+                self.wake_accounts(now, time, &mut out);
                 let on = self.on_screen.place_mut().thread_mut();
                 if on.is_some_and(|on| on.end_wait(now)) {
                     out.effects.push(Effect::VisitDue);
@@ -1152,6 +1175,7 @@ impl State {
                 .iter()
                 .flat_map(|link| link.watches().ids())
                 .collect(),
+            awake: self.window.claude().awaits_reset(),
         }
     }
 

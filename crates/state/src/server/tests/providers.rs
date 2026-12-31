@@ -174,7 +174,11 @@ fn the_setup_of_providers_is_followed_on_screen_and_asked_for_once() {
         let mut config = config();
         config["providers"][0]["setup"] = json!({ "canAuthenticate": true, "canInstall": false });
         let config = Box::new(serde_json::from_value(config).unwrap());
-        Input::Config { server, config }
+        Input::Config {
+            server,
+            config,
+            time: BEGAN.parse().unwrap(),
+        }
     };
     let codex = || vec!["codex".to_owned()];
     assert_eq!(window.follows(config(home)), [(home, codex())]);
@@ -192,6 +196,7 @@ fn the_setup_of_providers_is_followed_on_screen_and_asked_for_once() {
     let gone = Input::Providers {
         server: home,
         providers: Vec::new(),
+        time: BEGAN.parse().unwrap(),
     };
     assert_eq!(window.follows(gone), [(home, Vec::new())]);
 }

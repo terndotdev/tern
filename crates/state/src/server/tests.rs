@@ -9,7 +9,9 @@ use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 
-use super::super::{Effect, Failure, Input, Launch, LimitsChange, Out, Request, State};
+use super::super::{
+    AccountPrefs, Effect, Failure, Input, Launch, LimitsChange, Out, Request, State,
+};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod accounts;
@@ -27,11 +29,14 @@ mod providers;
 mod selection;
 mod settings;
 mod stashes;
+mod switching;
 mod terminals;
 mod watches;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";
+/// The computer's time as a window opens.
+const BEGAN: &str = "2026-12-01T12:00:00Z";
 /// Where the servers start threads without a project.
 const SCRATCH: &str = "/scratch";
 
@@ -48,9 +53,13 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
+        Self::launched(Launch::plain())
+    }
+
+    fn launched(launch: Launch) -> Self {
         let now = Instant::now();
         Self {
-            state: State::new(Launch::plain(), now),
+            state: State::new(launch, now),
             began: now,
             now,
         }
@@ -58,6 +67,11 @@ impl Window {
 
     fn take(&mut self, input: Input) -> Out {
         self.state.apply(input, self.now)
+    }
+
+    /// The computer's time now.
+    fn time(&self) -> Timestamp {
+        BEGAN.parse::<Timestamp>().unwrap() + (self.now - self.began)
     }
 
     fn follow(&mut self, origin: &str, token: &str) -> ServerId {
@@ -80,13 +94,22 @@ impl Window {
 
     fn shell_out(&mut self, server: ServerId, item: Value) -> Out {
         let item = serde_json::from_value(item).unwrap();
-        let time = Timestamp::UNIX_EPOCH;
+        let time = self.time();
         self.take(Input::Shell { server, item, time })
     }
 
     fn config(&mut self, server: ServerId, config: Value) {
+        self.config_out(server, config);
+    }
+
+    fn config_out(&mut self, server: ServerId, config: Value) -> Out {
         let config = Box::new(serde_json::from_value(config).unwrap());
-        self.take(Input::Config { server, config });
+        let time = self.time();
+        self.take(Input::Config {
+            server,
+            config,
+            time,
+        })
     }
 
     fn server(&self, origin: &str) -> &Server {
@@ -223,9 +246,11 @@ fn settings_that_come_again_make_an_open_question_void_also_when_they_are_equal(
         before = window.server(HOME).settings_revision();
     }
     // News of the providers and the rows say nothing of them.
+    let time = window.time();
     window.take(Input::Providers {
         server: home,
         providers: Vec::new(),
+        time,
     });
     window.shell(home, rows("idle"));
     assert_eq!(before, window.server(HOME).settings_revision());
@@ -312,18 +337,15 @@ fn a_star_shows_at_once_and_gives_way_to_the_servers_settings() {
 fn a_usage_window_shows_as_reset_only_once_its_time_has_passed() {
     let mut window = Window::new();
     let home = window.follow(HOME, "token");
-    window.config(home, config());
     let used = |window: &Window| {
         let config = window.server(HOME).config().unwrap();
         config.providers[0].usage_limits.as_ref().unwrap().windows[0].used_percent
     };
-    for (by, left) in [
-        ("2026-12-01T12:59:59Z", 90.0),
-        ("2026-12-01T13:00:00Z", 0.0),
-    ] {
-        let time = by.parse().unwrap();
-        window.take(Input::Limits(LimitsChange::Came { server: home, time }));
-        assert_eq!(used(&window), left, "{by}");
+    // It is to reset an hour after the window opened.
+    for (seconds, left) in [(3599, 90.0), (3600, 0.0)] {
+        window.now = window.began + Duration::from_secs(seconds);
+        window.config(home, config());
+        assert_eq!(used(&window), left, "{seconds}");
     }
 }
 

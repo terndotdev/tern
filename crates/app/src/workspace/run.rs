@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use tern_backend::{Backend, Session};
 
 use super::*;
+use crate::app_nap::Awake;
 use crate::claude_accounts::ListWrites;
 use crate::state::{self, AccessId, ServerId, WatchId};
 
@@ -40,6 +41,8 @@ pub(super) struct Runs {
     servers: HashMap<ServerId, Run>,
     /// Those of the Claude accounts, which are one list for all of them.
     pub(super) account_writes: ListWrites,
+    /// Out of App Nap while every Claude account is at its limit.
+    awake: Option<Awake>,
 }
 
 impl Runs {
@@ -81,11 +84,18 @@ impl Runs {
         (*asked == question && current.same_connection(session)).then_some(current)
     }
 
-    /// Drops the connections and the streams nothing needs any more.
-    pub(super) fn keep(&mut self, connected: &[ServerId], watches: &[WatchId]) {
+    /// Drops the connections and the streams nothing needs any more, and keeps tern `awake`
+    /// or lets it nap.
+    pub(super) fn keep(&mut self, connected: &[ServerId], watches: &[WatchId], awake: bool) {
         self.servers.retain(|id, _| connected.contains(id));
         for run in self.servers.values_mut() {
             run.watches.retain(|id, _| watches.contains(id));
+        }
+        if !awake {
+            self.awake = None;
+        } else if self.awake.is_none() {
+            let awake = Awake::begin("Waiting for a Claude usage limit to reset");
+            self.awake = Some(awake);
         }
     }
 }

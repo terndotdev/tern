@@ -370,7 +370,6 @@ impl Window {
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
-                | Effect::LimitsReset(_)
                 | Effect::Accounts(_)
                 | Effect::Git(_)) => panic!("{other:?}"),
             })

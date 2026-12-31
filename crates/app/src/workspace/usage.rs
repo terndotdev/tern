@@ -91,7 +91,7 @@ impl Workspace {
         });
         let config = self.servers().active().and_then(|server| server.config());
         let reports = self.servers().active().map(state::Server::usage_reports);
-        self.usage_comparison(cx)
+        self.usage_comparison()
             .into_iter()
             .filter_map(|source| {
                 let instance = source.instance_id.as_deref();
@@ -235,9 +235,8 @@ fn provider_of(service: Service) -> &'static str {
 /// instance that Settings showed, without the agents the page hides.
 fn render_limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
     let shown = |service: Service| !hidden.contains(provider_of(service));
-    let mut sources = workspace(cx).map_or_else(Vec::new, |workspace| {
-        workspace.read(cx).usage_comparison(cx)
-    });
+    let mut sources =
+        workspace(cx).map_or_else(Vec::new, |workspace| workspace.read(cx).usage_comparison());
     sources.retain(|source| shown(source.service));
     tern_providers_view::usage_comparison::render(&sources, cx)
 }

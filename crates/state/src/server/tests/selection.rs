@@ -178,7 +178,6 @@ impl Window {
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
-                    | Effect::LimitsReset(_)
                     | Effect::Accounts(_)
                     | Effect::Refocus(_)
                     | Effect::Git(_)) => {

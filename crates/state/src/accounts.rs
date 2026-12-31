@@ -1,7 +1,7 @@
 //! The Claude accounts that tern keeps on this computer, one list for all of its servers:
-//! which one Claude runs with, the step that changes them, what is read of their limits
-//! and the one that is added. What to do with them is decided in `tern_providers`, and the
-//! window does what needs the disk (docs/accounts.md).
+//! which one Claude runs with, the step that changes them, the switch that is owed, what is
+//! read of their limits and the one that is added. What to do with them is decided in
+//! `tern_providers`, and the window does what needs the disk (docs/accounts.md).
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -15,20 +15,24 @@ use tern_protocol::server::ServerConfig;
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{Account, AccountError, Accounts, Identity, ShownName};
 use tern_providers::claude_add::Choice;
-use tern_providers::claude_auto_switch::{Run, Why};
+use tern_providers::claude_auto_switch::Why;
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_usage::{CheckFailure, Checks};
 
+use super::notice::Notice;
 use super::setup_terminals::{SetupTerminal, SetupTerminalId};
 use super::{Effect, Out, Request, Server, ServerId, State};
 
 mod adding;
 mod steps;
+mod switching;
 
 use adding::{Adding, Later};
 pub use steps::{AccountStep, StepEnd, Stepped};
 use steps::{UnderWay, Waiting};
+pub use switching::AccountPrefs;
+use switching::Switching;
 
 /// What becomes of the accounts.
 pub enum AccountChange {
@@ -36,20 +40,10 @@ pub enum AccountChange {
     Loaded(Accounts),
     /// The window is about to look at the files of [`State::sign_in_files`].
     LookBegins,
-    /// This account is signed in to the default home, or none.
-    DefaultSeen(Option<Identity>),
-    /// This one is to the folder Claude runs in. What is left of the old code has seen
-    /// that no switch came since the look.
-    SignedIn(Option<String>),
-    /// Claude signed in or out there since the look before.
-    SignInChanged,
-    /// The server sent these limits of the account in use since the last switch. What is
-    /// left of the old code picks them.
-    LimitsCame {
-        server: ServerId,
-        fresh: Vec<UsageLimits>,
-        comparison: Option<UsageLimits>,
-    },
+    /// It looked, and found this.
+    Looked(Looked),
+    /// The preferences have this now. It alone switches nothing.
+    Set(AccountPrefs),
     Asked(AccountAsk),
     /// The window did [`AccountRequest::Step`].
     StepEnded(Answer<StepEnd>),
@@ -68,19 +62,29 @@ pub enum AccountChange {
     AddedSignedIn(Answer<String>),
     /// The shell of a terminal ended.
     TerminalEnded(SetupTerminalId),
+    /// The window words this of the switch that waits for the turns running, or nothing
+    /// any more ([`State::going_back`]).
+    GoingBackWorded(Option<Notice>),
+}
+
+/// What a look at the files of the sign-in found.
+pub struct Looked {
+    /// When it began.
+    pub checked_at: Timestamp,
+    /// The account that the folder Claude runs in is signed in to.
+    pub signed_in: Option<String>,
+    /// The one that the default home is, once that read.
+    pub default: Option<Option<Identity>>,
+    /// Whether Claude signed in or out there since the look before.
+    pub changed: bool,
 }
 
 /// What the user asks of them.
 pub enum AccountAsk {
     /// To read the limits of those not in use.
     Check,
-    /// To have Claude run with this one. For now the old code asks for it too, with why
-    /// and what goes on then.
-    Switch {
-        to: String,
-        resume: Vec<Run>,
-        why: Why,
-    },
+    /// To have Claude run with this one.
+    Switch(String),
     Add,
     /// To sign in to one that is signed out, which keeps its place.
     SignInAgain(String),
@@ -95,12 +99,8 @@ pub enum AccountAsk {
         account: String,
         label: String,
     },
-    /// To forget one. A turn from before a switch may still run on it, as the old code
-    /// says for now.
-    Remove {
-        account: String,
-        in_use: bool,
-    },
+    /// To forget one.
+    Remove(String),
 }
 
 /// The limits of an account not in use, or why they were not read.
@@ -164,25 +164,31 @@ pub enum Reading {
 }
 
 /// What of the accounts the window does once.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum AccountEffect {
     /// The switch log gets this line.
     Log(String),
-    /// The user hears why their accounts need signing in to again.
-    TellSignInAgain,
-    /// Claude runs with `to` now, no longer with `left`. This and the next three are for
-    /// the switching between accounts, which has not moved yet.
-    Switched {
-        to: String,
-        left: Option<String>,
-        resume: Vec<Run>,
-        why: Why,
-    },
-    Reordered,
-    /// The accounts are others, so the limits that show may be news for them.
-    LimitsMayCount,
-    /// The last of the checks ended.
-    AllChecked,
+    /// The footer says this.
+    Tell(AccountNews),
+}
+
+/// What the user hears of the accounts. The window has the words.
+#[derive(Debug, PartialEq)]
+pub enum AccountNews {
+    /// Why their accounts need signing in to again.
+    SignInAgain,
+    /// Claude runs with this one now, and what a limit stopped goes on there.
+    SwitchedResuming(ShownName),
+    /// It does as the one before reached its limit.
+    Switched(ShownName),
+    /// It does as this one, higher in the order, has room again.
+    WentBack(ShownName),
+    /// It does for the next turns, as the user said. Those running go on where they are.
+    SwitchedWhileRunning(ShownName),
+    /// The account in use has room again.
+    LimitReset { resumes: bool },
+    /// Every account is at its limit, until this time if one says when it resets.
+    AllLimited(Option<Timestamp>),
 }
 
 /// What is known of them until the window closes.
@@ -213,10 +219,11 @@ pub(super) struct ClaudeAccounts {
     /// Which accounts are being checked, and how that went.
     checks: Checks,
     asked: HashMap<String, Asked<Checked>>,
+    switching: Switching,
 }
 
 impl ClaudeAccounts {
-    pub(super) fn new(homes: Homes) -> Self {
+    pub(super) fn new(homes: Homes, prefs: AccountPrefs) -> Self {
         Self {
             homes,
             list: None,
@@ -231,6 +238,7 @@ impl ClaudeAccounts {
             later: Vec::new(),
             checks: Checks::default(),
             asked: HashMap::new(),
+            switching: Switching::new(prefs),
         }
     }
 
@@ -260,7 +268,13 @@ impl ClaudeAccounts {
 
     /// When something of them is due.
     pub(super) fn wakes(&self) -> Option<Instant> {
-        self.later.iter().map(Later::at).min()
+        let later = self.later.iter().map(Later::at);
+        later.chain(self.switching.wakes()).min()
+    }
+
+    /// Whether every account is at its limit, and tern waits for one to reset.
+    pub(super) fn awaits_reset(&self) -> bool {
+        self.switching.all_limited().is_some()
     }
 
     fn save_reading(&self, what: Reading, out: &mut Out) {
@@ -297,8 +311,13 @@ impl State {
         let mut out = Out::nothing();
         match change {
             AccountChange::Loaded(list) => {
-                self.window.claude_mut().list = Some(list);
+                let claude = self.window.claude_mut();
+                // Before limits come in over the saved ones.
+                claude.switching.loaded(&list);
+                claude.list = Some(list);
                 self.next_step(&mut out);
+                self.restore_wait();
+                self.reread_limits(now, time, &mut out);
             }
             AccountChange::LookBegins => {
                 let server = self.claude_server_home();
@@ -310,24 +329,10 @@ impl State {
                     claude.files = Some(claude.homes().watched(home.as_deref()));
                 }
             }
-            AccountChange::DefaultSeen(default) => self.default_seen(default.as_ref(), &mut out),
-            AccountChange::SignedIn(account) => {
-                let claude = self.window.claude_mut();
-                claude.watched = true;
-                // A save that failed was of what the account before had read.
-                claude
-                    .error
-                    .take_if(|error| *error == AccountError::SaveInterrupted);
-                claude.signed_in = account;
-            }
-            AccountChange::SignInChanged => self.recheck_sign_ins(&mut out),
-            AccountChange::LimitsCame {
-                server,
-                fresh,
-                comparison,
-            } => self.record_limits(server, &fresh, comparison.as_ref(), &mut out),
+            AccountChange::Looked(looked) => self.looked(looked, now, time, &mut out),
+            AccountChange::Set(prefs) => self.window.claude_mut().switching.set(prefs),
             AccountChange::Asked(ask) => self.ask_of_accounts(ask, now, &mut out),
-            AccountChange::StepEnded(answer) => self.step_ended(answer, time, &mut out),
+            AccountChange::StepEnded(answer) => self.step_ended(answer, now, time, &mut out),
             AccountChange::Saved { signed_in, failed } => {
                 let claude = self.window.claude_mut();
                 // An error of a save that took long is not the next account's.
@@ -341,12 +346,13 @@ impl State {
                 }
             }
             AccountChange::Checked { account, answer } => {
-                self.account_checked(&account, answer, &mut out);
+                self.account_checked(&account, answer, (now, time), &mut out);
             }
             AccountChange::AddedSignedIn(answer) => self.added_signed_in(answer, now, &mut out),
             AccountChange::TerminalEnded(terminal) => {
                 self.adding_terminal_ended(terminal, now, &mut out);
             }
+            AccountChange::GoingBackWorded(notice) => self.say_going_back(notice),
         }
         out
     }
@@ -354,14 +360,14 @@ impl State {
     fn ask_of_accounts(&mut self, ask: AccountAsk, now: Instant, out: &mut Out) {
         match ask {
             AccountAsk::Check => self.check_accounts(out),
-            AccountAsk::Switch { to, resume, why } => self.switch_account(to, resume, why, out),
+            AccountAsk::Switch(to) => self.switch_account(to, Vec::new(), Why::Hand, out),
             AccountAsk::Add => self.add_account(None, out),
             AccountAsk::SignInAgain(account) => self.add_account(Some(&account), out),
             AccountAsk::CancelAdding => self.cancel_adding(now, out),
             AccountAsk::FinishAdding(choice) => self.finish_adding(choice, out),
             AccountAsk::Move { account, slot } => self.move_account(account, slot, out),
             AccountAsk::Rename { account, label } => self.rename_account(account, label, out),
-            AccountAsk::Remove { account, in_use } => self.remove_account(account, in_use, out),
+            AccountAsk::Remove(account) => self.remove_account(account, out),
         }
     }
 
@@ -388,6 +394,58 @@ impl State {
         binary.unwrap_or_else(|| "claude".to_owned())
     }
 
+    fn looked(&mut self, looked: Looked, now: Instant, time: Timestamp, out: &mut Out) {
+        let Looked {
+            checked_at,
+            signed_in,
+            default,
+            changed,
+        } = looked;
+        if let Some(default) = default {
+            self.default_seen(default.as_ref(), out);
+        }
+        // One that began before the last switch may come after it.
+        if !self.window.claude().switching.is_stale(checked_at) {
+            self.see_signed_in(signed_in, now, time, out);
+            // It looks every other second, which also catches the first account's reset.
+            self.run_auto_switch(now, time, out);
+        }
+        if changed {
+            self.recheck_sign_ins(out);
+        }
+    }
+
+    /// Takes in the account that the folder in use is signed in to. After the first look,
+    /// another one counts as a switch made outside tern, as tern's own note the account
+    /// before the window looks: limits read before it are not taken as the new account's.
+    fn see_signed_in(
+        &mut self,
+        account: Option<String>,
+        now: Instant,
+        time: Timestamp,
+        out: &mut Out,
+    ) {
+        let claude = self.window.claude_mut();
+        if claude.watched {
+            if claude.signed_in == account {
+                return;
+            }
+            let line = match &account {
+                Some(id) => format!("Claude signed in to {} outside tern", claude.name(id)),
+                None => "Claude signed out outside tern".to_owned(),
+            };
+            log(line, out);
+            claude.switching.switched_outside(time);
+        }
+        claude.watched = true;
+        // A save that failed was of what the account before had read.
+        claude
+            .error
+            .take_if(|error| *error == AccountError::SaveInterrupted);
+        claude.signed_in = account;
+        self.reread_limits(now, time, out);
+    }
+
     /// Takes in the account the default home is signed in to, which is the default
     /// account, and the home the user set for the instance, which tern goes back to for it.
     fn default_seen(&mut self, default: Option<&Identity>, out: &mut Out) {
@@ -407,7 +465,7 @@ impl State {
         // The default account is known now, so those left need signing in to.
         let told = list.tell_sign_in_again;
         if list.take_sign_in_again() {
-            tell(AccountEffect::TellSignInAgain, out);
+            tell(AccountEffect::Tell(AccountNews::SignInAgain), out);
         }
         if changed || told {
             ask(Save::List(Box::new(list.clone())).into(), out);
@@ -501,7 +559,13 @@ impl State {
 
     /// Takes in one account's check: records its limits, or notes why it failed, which
     /// leaves its last reading showing as old.
-    fn account_checked(&mut self, id: &str, answer: Answer<Checked>, out: &mut Out) {
+    fn account_checked(
+        &mut self,
+        id: &str,
+        answer: Answer<Checked>,
+        (now, time): (Instant, Timestamp),
+        out: &mut Out,
+    ) {
         let claude = self.window.claude_mut();
         let asked = claude.asked.get(id);
         let Some(result) = asked.and_then(|asked| asked.open(answer)) else {
@@ -524,18 +588,19 @@ impl State {
         // Another account's room may settle a switch owed. Every account's is compared,
         // so the last check decides it.
         if !claude.checks.running() {
-            tell(AccountEffect::AllChecked, out);
+            self.run_auto_switch(now, time, out);
         }
+    }
+
+    /// Does what is due by `now`, as the window wakes.
+    pub(super) fn wake_accounts(&mut self, now: Instant, time: Timestamp, out: &mut Out) {
+        self.wake_adding(now, out);
+        self.wake_switching(now, time, out);
     }
 
     /// The files by which the window sees who Claude is signed in as, once it knows them.
     pub fn sign_in_files(&self) -> Option<&Watched> {
         self.window.claude().files.as_ref()
-    }
-
-    /// Whether the sign-in watch looked yet.
-    pub fn saw_sign_in(&self) -> bool {
-        self.window.claude().watched
     }
 
     /// The account Claude runs with.
@@ -548,17 +613,8 @@ impl State {
         self.window.claude().list.as_ref()
     }
 
-    /// Whether a step changes them now.
-    pub fn accounts_busy(&self) -> bool {
-        self.window.claude().step.is_some()
-    }
-
-    pub fn claude_homes(&self) -> Homes {
-        self.window.claude().homes()
-    }
-
     /// The account `id` as a notice names it.
-    pub fn shown_account(&self, id: &str) -> ShownName {
+    fn shown_account(&self, id: &str) -> ShownName {
         let account = self.claude_accounts().and_then(|list| list.get(id));
         account.map_or_else(
             || ShownName {
@@ -569,13 +625,15 @@ impl State {
         )
     }
 
-    /// The accounts as the settings, the thread panel and the thread show them, but for
-    /// what the switching says of them, which has not moved yet.
+    /// The accounts as the settings, the thread panel and the thread show them.
     pub fn shown_accounts(&self) -> ShownAccounts {
         // With no server yet, the accounts are still this computer's.
         let on_screen = self.servers.active_key();
         let local = on_screen.is_none_or(|key| local_server::is_loopback(key.origin()));
         let claude = self.window.claude();
+        let name = |id: &str| Some(claude.list.as_ref()?.get(id)?.shown_name());
+        let held = claude.switching.held();
+        let limited = self.servers.active().map(Server::limited_runs);
         ShownAccounts {
             loading: local && claude.list.is_none(),
             accounts: claude
@@ -587,8 +645,14 @@ impl State {
             local,
             busy: claude.step.is_some(),
             error: claude.error.clone(),
+            limited_runs: limited
+                .into_iter()
+                .flat_map(|runs| runs.runs().cloned())
+                .collect(),
+            waiting: held.and_then(|(to, until)| Some((name(to)?, until))),
+            all_limited: claude.switching.all_limited(),
+            running_notice: claude.switching.running().cloned(),
             checks: claude.checks.clone(),
-            ..ShownAccounts::default()
         }
     }
 
