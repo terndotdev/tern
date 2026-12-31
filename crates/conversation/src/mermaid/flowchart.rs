@@ -50,6 +50,13 @@ pub(super) fn render(db: &FlowchartDb, config: &RenderConfig, wide: bool) -> Opt
     let mut graph = layout(graph).ok()?;
     let clusters: HashSet<&str> = db.subgraphs().iter().map(|s| s.id.as_str()).collect();
     let routes = route(&mut graph, &clusters, wide);
+    // The renderer draws an edge as the first one with its id or between the
+    // same nodes, which gave every edge between two nodes the label, arrows
+    // and stroke of the first. Without nodes, it goes by the id.
+    for edge in &mut graph.edges {
+        edge.sources.clear();
+        edge.targets.clear();
+    }
     let svg = SvgRenderer::new(config.clone())
         .render_flowchart(db, &graph)
         .ok()?;
@@ -1344,6 +1351,35 @@ mod tests {
             "V",
         );
         assert!(counts.contains(&2), "{counts:?}");
+    }
+
+    // The renderer drew every edge between two nodes as the first of them: two
+    // edges had the label "first", and none had "second".
+    #[test]
+    fn each_edge_between_the_same_nodes_is_drawn_as_itself() {
+        let source = "flowchart LR
+            A -->|first| B
+            A -.->|second| B
+            A ---|third| B
+            B ==>|back| A";
+        let Ok(db) = selkie::diagrams::flowchart::parse(source) else {
+            panic!("it parses");
+        };
+        let Some(svg) = render(&db, &RenderConfig::default(), false) else {
+            panic!("it draws");
+        };
+        for label in ["first", "second", "third", "back"] {
+            let drawn = svg.matches(&format!(">{label}</text>")).count();
+            assert_eq!(drawn, 1, "{label}: {svg}");
+        }
+        let path = |id: &str| {
+            let (_, group) = svg.split_once(&format!("id=\"edge-{id}\""))?;
+            Some(group.split_once("/>")?.0)
+        };
+        let dashed = |id| path(id).is_some_and(|path| path.contains("stroke-dasharray"));
+        let pointed = |id| path(id).is_some_and(|path| path.contains(style::END_ARROW_INSET));
+        assert!(!dashed("L-A-B-0") && dashed("L-A-B-1") && !dashed("L-A-B-2"));
+        assert!(pointed("L-A-B-0") && pointed("L-A-B-1") && !pointed("L-A-B-2"));
     }
 
     #[test]
