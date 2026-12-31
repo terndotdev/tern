@@ -69,7 +69,7 @@ A pull request that changes what the UI shows is checked from screenshots of it 
   | Grouped | <img src="<address>" width="360" alt="light, grouped"> | <img src="<address>" width="360" alt="dark, grouped"> |
   | Crop | <img src="<address>" width="360" alt="light, crop"> | <img src="<address>" width="360" alt="dark, crop"> |
   ```
-- Once the user answers in the chat with their review, go on to the next step, such as marking the pull request ready or merging it, without asking again. A change they ask for is made, captured and shown again first.
+- Once the user answers in the chat with their review, go on to the next step, such as marking the pull request ready or merging it, without asking again. A change they ask for is made, captured and shown again first, before the whole `scripts/verify` runs or anything is pushed ([Names and body](../CONTRIBUTING.md#names-and-body)).
 - A change you can only judge by using it, such as scrolling or an animation, is tried in the app before the pull request is marked ready.
 - A patch made only to take screenshots, such as one that renders a window to an image, stays out of the pull request.
 
