@@ -40,6 +40,8 @@ const UPLOAD_URL_TTL_MS: i64 = 10 * 60_000;
 const ASSET_URL_TTL_MS: i64 = 60 * 60 * 1000;
 /// `HTML_ATTACHMENT_TOKEN_BUCKET_MS`.
 const HTML_BUCKET_MS: i64 = 30 * 60 * 1000;
+/// tern's own claim: the session a URL was made for, as session tokens name theirs.
+const SESSION_CLAIM: &str = "sid";
 /// `PENDING_ATTACHMENT_SWEEP_INTERVAL_MS`.
 const SWEEP_INTERVAL_MS: f64 = 15.0 * 60_000.0;
 /// `PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES`.
@@ -135,11 +137,22 @@ fn decode_uri_component(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// A signed token's payload: JSON as unpadded base64url.
-fn encode_claims(claims: &Map<String, Value>) -> String {
-    tern_server_wire::encoding::base64url_encode(
-        Value::Object(claims.clone()).to_string().as_bytes(),
-    )
+/// A signed token's payload: JSON as unpadded base64url. It names the `session` the URL is for,
+/// if the URL ends with one ([`Assets::create_url`]).
+fn encode_claims(claims: &Map<String, Value>, session: Option<&str>) -> String {
+    let mut claims = claims.clone();
+    if let Some(session) = session {
+        claims.insert(SESSION_CLAIM.into(), json!(session));
+    }
+    tern_server_wire::encoding::base64url_encode(Value::Object(claims).to_string().as_bytes())
+}
+
+/// Whether the session a URL was made for has ended, as `live` tells. A URL that names none
+/// lasts until it expires.
+fn session_ended(claims: &Map<String, Value>, live: impl FnOnce(&str) -> bool) -> bool {
+    claims
+        .get(SESSION_CLAIM)
+        .is_some_and(|session| !session.as_str().is_some_and(live))
 }
 
 fn decode_claims(payload: &str) -> Option<Map<String, Value>> {
@@ -238,7 +251,11 @@ impl Assets {
     }
 
     /// `attachments.createUploadUrl`: `{ attachmentId, relativeUrl, expiresAt }`.
-    pub fn create_upload_url(&self, input: Option<&Value>) -> Result<Value, Failure> {
+    pub fn create_upload_url(
+        &self,
+        input: Option<&Value>,
+        session: Option<&str>,
+    ) -> Result<Value, Failure> {
         let refused = || {
             Failure::Defect("attachments.createUploadUrl payload does not match its schema".into())
         };
@@ -285,7 +302,7 @@ impl Assets {
         claims.insert("mimeType".into(), json!(mime_type));
         claims.insert("sizeBytes".into(), json!(size_bytes));
         claims.insert("expiresAt".into(), json!(expires_at));
-        let payload = encode_claims(&claims);
+        let payload = encode_claims(&claims, session);
         let signature = self.signer.sign(&payload).map_err(|error| {
             Failure::Error(json!({
                 "_tag": "AttachmentUploadSigningKeyError",
@@ -300,8 +317,12 @@ impl Assets {
     }
 
     /// `validateAttachmentUploadToken`: the claims of a token this server signed that has not
-    /// expired.
-    pub fn upload_claims(&self, token: &str) -> Option<UploadClaims> {
+    /// expired, for a session that is still `live`.
+    pub fn upload_claims(
+        &self,
+        token: &str,
+        live: impl FnOnce(&str) -> bool,
+    ) -> Option<UploadClaims> {
         let mut parts = token.split('.');
         let (Some(payload), Some(signature), None) = (parts.next(), parts.next(), parts.next())
         else {
@@ -328,6 +349,7 @@ impl Assets {
         if claims.get("version") != Some(&json!(1))
             || claims.get("kind") != Some(&json!("attachment-upload"))
             || number("expiresAt")? <= now_ms() as f64
+            || session_ended(&claims, live)
         {
             return None;
         }
@@ -389,9 +411,13 @@ impl Assets {
 
     /// `assets.createUrl` for the resources own mode serves. `workspace` answers the folder a
     /// thread works in.
+    ///
+    /// The URL is all a client shows to open the file, so one made for a `session` ends with it:
+    /// [`Self::resolve`] refuses it once the session is revoked or expired.
     pub fn create_url(
         &self,
         input: Option<&Value>,
+        session: Option<&str>,
         workspace: impl FnOnce(&str) -> Option<String>,
     ) -> Result<Value, Failure> {
         let refused =
@@ -404,15 +430,15 @@ impl Assets {
         match resource.get("_tag").and_then(Value::as_str) {
             Some("attachment") => {
                 let attachment = Attachment::decode(resource).ok_or_else(refused)?;
-                self.attachment_url(&attachment)
+                self.attachment_url(&attachment, session)
             }
             Some("media-file") => {
                 let media = MediaFile::decode(resource).ok_or_else(refused)?;
-                self.media_url(&media)
+                self.media_url(&media, session)
             }
             Some("workspace-file") => {
                 let file = WorkspaceFile::decode(resource).ok_or_else(refused)?;
-                self.workspace_url(&file, workspace(&file.thread_id))
+                self.workspace_url(&file, workspace(&file.thread_id), session)
             }
             Some(
                 tag @ ("draft-workspace-file"
@@ -434,10 +460,11 @@ impl Assets {
     fn sign_url(
         &self,
         claims: &Map<String, Value>,
+        session: Option<&str>,
         path: &str,
         resource: &Value,
     ) -> Result<String, Failure> {
-        let payload = encode_claims(claims);
+        let payload = encode_claims(claims, session);
         let signature = self.signer.sign(&payload).map_err(|error| {
             Failure::Error(json!({
                 "_tag": "AssetSigningKeyLoadError",
@@ -448,7 +475,11 @@ impl Assets {
         Ok(format!("{ASSET_ROUTE}{payload}.{signature}/{path}"))
     }
 
-    fn attachment_url(&self, attachment: &Attachment) -> Result<Value, Failure> {
+    fn attachment_url(
+        &self,
+        attachment: &Attachment,
+        session: Option<&str>,
+    ) -> Result<Value, Failure> {
         let resource = attachment.encode();
         if attachment.render_intent.is_some() {
             return Err(not_served(
@@ -517,7 +548,12 @@ impl Assets {
             .file_name
             .clone()
             .unwrap_or_else(|| node::basename(&path));
-        let url = self.sign_url(&claims, &encode_uri_component(&file_name), &resource)?;
+        let url = self.sign_url(
+            &claims,
+            session,
+            &encode_uri_component(&file_name),
+            &resource,
+        )?;
         let mut answer = Map::new();
         answer.insert("relativeUrl".into(), json!(url));
         answer.insert("expiresAt".into(), json!(expires_at));
@@ -530,7 +566,7 @@ impl Assets {
         Ok(Value::Object(answer))
     }
 
-    fn media_url(&self, media: &MediaFile) -> Result<Value, Failure> {
+    fn media_url(&self, media: &MediaFile, session: Option<&str>) -> Result<Value, Failure> {
         let resource = media.encode();
         // `toHostDrivePath` changes nothing on macOS.
         let requested = node::expand_home(&media.path, &self.home);
@@ -589,6 +625,7 @@ impl Assets {
         claims.insert("expiresAt".into(), json!(expires_at));
         let url = self.sign_url(
             &claims,
+            session,
             &encode_uri_component(&node::basename(&canonical)),
             &resource,
         )?;
@@ -611,6 +648,7 @@ impl Assets {
         &self,
         file: &WorkspaceFile,
         folder: Option<String>,
+        session: Option<&str>,
     ) -> Result<Value, Failure> {
         let resource = file.encode();
         let folder = folder.unwrap_or_default();
@@ -632,13 +670,19 @@ impl Assets {
         claims.insert("relativePath".into(), json!(path));
         claims.insert("expiresAt".into(), json!(expires_at));
         let encoded: Vec<String> = path.split('/').map(encode_uri_component).collect();
-        let url = self.sign_url(&claims, &encoded.join("/"), &resource)?;
+        let url = self.sign_url(&claims, session, &encoded.join("/"), &resource)?;
         Ok(json!({ "relativeUrl": url, "expiresAt": expires_at }))
     }
 
     /// `resolveAsset`: what a signed asset URL serves, or `None` for a URL that is not this
-    /// server's, has expired, or names a file that changed. A page's says that it expired.
-    pub fn resolve(&self, token: &str, relative: &str) -> Option<Resolved> {
+    /// server's, has expired, was made for a session that is not `live` any more, or names a file
+    /// that changed. A page's says that it expired.
+    pub fn resolve(
+        &self,
+        token: &str,
+        relative: &str,
+        live: impl FnOnce(&str) -> bool,
+    ) -> Option<Resolved> {
         let mut parts = token.split('.');
         let (Some(payload), Some(signature)) = (parts.next(), parts.next()) else {
             return None;
@@ -661,6 +705,9 @@ impl Assets {
         if claims.get("expiresAt").and_then(Value::as_f64)? <= now_ms() as f64 {
             return (claims.get("kind") == Some(&json!("workspace-file")))
                 .then_some(Resolved::ExpiredPage);
+        }
+        if session_ended(&claims, live) {
+            return None;
         }
         let text = |key: &str| claims.get(key).and_then(Value::as_str).map(str::to_owned);
         let download = claims.get("download") == Some(&Value::Bool(true));
@@ -869,6 +916,11 @@ mod tests {
         None
     }
 
+    /// These URLs were made for no session, so nobody is asked whether one is live.
+    fn no_session(session: &str) -> bool {
+        panic!("the URL names the session {session}")
+    }
+
     fn token(url: &Value) -> String {
         url["relativeUrl"]
             .as_str()
@@ -882,10 +934,10 @@ mod tests {
     fn an_upload_url_carries_what_the_upload_must_match() {
         let (_base, assets) = assets();
         let url = assets
-            .create_upload_url(Some(&json!({ "type": "file", "name": " draw ", "mimeType": "image/svg+xml", "sizeBytes": 5 })))
+            .create_upload_url(Some(&json!({ "type": "file", "name": " draw ", "mimeType": "image/svg+xml", "sizeBytes": 5 })), None)
             .ok()
             .unwrap();
-        let claims = assets.upload_claims(&token(&url)).unwrap();
+        let claims = assets.upload_claims(&token(&url), no_session).unwrap();
         assert_eq!(claims.name, "draw.svg");
         assert_eq!(claims.kind, "file");
         assert_eq!(claims.size_bytes, 5);
@@ -894,15 +946,17 @@ mod tests {
         assert_eq!(url["attachmentId"], json!(claims.attachment_id));
         // An image needs a type a provider takes.
         assert!(matches!(
-            assets.create_upload_url(Some(
-                &json!({ "name": "a.bmp", "mimeType": "image/bmp", "sizeBytes": 5 })
-            )),
+            assets.create_upload_url(
+                Some(&json!({ "name": "a.bmp", "mimeType": "image/bmp", "sizeBytes": 5 })),
+                None
+            ),
             Err(Failure::Defect(_))
         ));
         assert!(matches!(
-            assets.create_upload_url(Some(
-                &json!({ "type": "file", "name": "a", "mimeType": "x", "sizeBytes": 0 })
-            )),
+            assets.create_upload_url(
+                Some(&json!({ "type": "file", "name": "a", "mimeType": "x", "sizeBytes": 0 })),
+                None
+            ),
             Err(Failure::Defect(_))
         ));
     }
@@ -911,18 +965,27 @@ mod tests {
     fn only_this_servers_unexpired_whole_tokens_are_taken() {
         let (_base, assets) = assets();
         let url = assets
-            .create_upload_url(Some(
-                &json!({ "name": "a.png", "mimeType": "image/png", "sizeBytes": 5 }),
-            ))
+            .create_upload_url(
+                Some(&json!({ "name": "a.png", "mimeType": "image/png", "sizeBytes": 5 })),
+                None,
+            )
             .ok()
             .unwrap();
         let token = token(&url);
-        assert!(assets.upload_claims(&token).is_some());
-        assert!(assets.upload_claims(&format!("{token}.x")).is_none());
+        assert!(assets.upload_claims(&token, no_session).is_some());
+        assert!(
+            assets
+                .upload_claims(&format!("{token}.x"), no_session)
+                .is_none()
+        );
         let (payload, _) = token.split_once('.').unwrap();
-        assert!(assets.upload_claims(&format!("{payload}.AAAA")).is_none());
+        assert!(
+            assets
+                .upload_claims(&format!("{payload}.AAAA"), no_session)
+                .is_none()
+        );
         let (_other_base, other) = super::tests::assets();
-        assert!(other.upload_claims(&token).is_none());
+        assert!(other.upload_claims(&token, no_session).is_none());
     }
 
     #[test]
@@ -932,7 +995,7 @@ mod tests {
         let id = "t-11111111-1111-4111-8111-111111111111-txt";
         std::fs::write(format!("{dir}/{id}.txt"), "hello").unwrap();
         let url = assets
-            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": id, "disposition": "inline", "mimeType": "text/plain" } })), no_folder)
+            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": id, "disposition": "inline", "mimeType": "text/plain" } })), None, no_folder)
             .ok()
             .unwrap();
         let path = url["relativeUrl"]
@@ -946,7 +1009,7 @@ mod tests {
             download,
             mime_type,
             ..
-        }) = assets.resolve(token, name)
+        }) = assets.resolve(token, name, no_session)
         else {
             panic!("the URL serves the attachment");
         };
@@ -955,7 +1018,7 @@ mod tests {
         let pdf = "t-11111111-1111-4111-8111-111111111112-pdf";
         std::fs::write(format!("{dir}/{pdf}.pdf"), "%PDF").unwrap();
         let url = assets
-            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": pdf, "disposition": "inline" } })), no_folder)
+            .create_url(Some(&json!({ "resource": { "_tag": "attachment", "attachmentId": pdf, "disposition": "inline" } })), None, no_folder)
             .ok()
             .unwrap();
         let (token, name) = url["relativeUrl"].as_str().unwrap()[ASSET_ROUTE.len()..]
@@ -965,7 +1028,7 @@ mod tests {
             download,
             mime_type,
             ..
-        }) = assets.resolve(token, name)
+        }) = assets.resolve(token, name, no_session)
         else {
             panic!("the URL serves the attachment");
         };
@@ -984,6 +1047,7 @@ mod tests {
                 Some(
                     &json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": path } }),
                 ),
+                None,
                 no_folder,
             )
             .ok()
@@ -992,17 +1056,17 @@ mod tests {
             .split_once('/')
             .unwrap();
         let (token, name) = (token.to_owned(), name.to_owned());
-        assert!(assets.resolve(&token, &name).is_some());
-        assert!(assets.resolve(&token, "other.png").is_none());
+        assert!(assets.resolve(&token, &name, no_session).is_some());
+        assert!(assets.resolve(&token, "other.png", no_session).is_none());
         // A file put in its place is another file. The old one is kept so a disk that reuses
         // inodes at once (Linux) cannot give the new file the same identity.
         std::fs::rename(&file, base.path().join("old.png")).unwrap();
         std::fs::write(&file, b"png2").unwrap();
-        assert!(assets.resolve(&token, &name).is_none());
+        assert!(assets.resolve(&token, &name, no_session).is_none());
         // The server's own database is never served.
         let database = base.path().join("userdata/statev2.sqlite");
         std::fs::write(&database, b"db").unwrap();
-        let refused = assets.create_url(Some(&json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": database, "disposition": "attachment" } })), no_folder);
+        let refused = assets.create_url(Some(&json!({ "resource": { "_tag": "media-file", "threadId": "t", "path": database, "disposition": "attachment" } })), None, no_folder);
         assert!(
             matches!(refused, Err(Failure::Error(error)) if error["_tag"] == "AssetWorkspaceAssetNotFoundError")
         );
@@ -1016,5 +1080,33 @@ mod tests {
             Some("a b(1)é.png")
         );
         assert_eq!(decode_uri_component("%E0%A4%A"), None);
+    }
+
+    #[test]
+    fn a_url_made_for_a_session_works_while_that_session_is_live() {
+        let (_base, assets) = assets();
+        let id = "t-11111111-1111-4111-8111-111111111111-txt";
+        std::fs::write(format!("{}/{id}.txt", assets.attachments_dir()), "hello").unwrap();
+        let input = json!({ "resource": { "_tag": "attachment", "attachmentId": id } });
+        let url = assets
+            .create_url(Some(&input), Some("phone"), no_folder)
+            .ok()
+            .unwrap();
+        let (file, name) = url["relativeUrl"].as_str().unwrap()[ASSET_ROUTE.len()..]
+            .split_once('/')
+            .unwrap();
+        let upload = assets
+            .create_upload_url(
+                Some(&json!({ "name": "a.png", "mimeType": "image/png", "sizeBytes": 5 })),
+                Some("phone"),
+            )
+            .ok()
+            .unwrap();
+        let live = |session: &str| session == "phone";
+        assert!(assets.resolve(file, name, live).is_some());
+        assert!(assets.upload_claims(&token(&upload), live).is_some());
+        let revoked = |session: &str| session != "phone";
+        assert!(assets.resolve(file, name, revoked).is_none());
+        assert!(assets.upload_claims(&token(&upload), revoked).is_none());
     }
 }

@@ -144,6 +144,14 @@ pub fn respond(answer: access::http::Answer) -> Response<Body> {
     response
 }
 
+/// The asset and upload routes. A URL's signature opens it, for as long as the session it was made
+/// for may use the server.
+pub async fn asset(request: Request<Incoming>, own: &Own) -> Response<Body> {
+    let access = own.access.clone();
+    let live = Arc::new(move |session: &str| access.is_live(session, now_ms()));
+    super::assets::http::answer(request, own.assets.clone(), live).await
+}
+
 /// The largest body an auth route reads, and how long it waits for one.
 const AUTH_BODY_LIMIT: usize = 64 * 1024;
 const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(10);

@@ -107,7 +107,7 @@ async fn answer(
         .insert("x-forwarded-proto", HeaderValue::from_static("https"));
     // An asset's address is its credential, and a page served from one has no origin.
     if assets::http::handles(request.uri().path()) {
-        return assets::http::answer(request, own.assets.clone()).await;
+        return http::asset(request, &own).await;
     }
     if !same_origin(request.headers()) {
         return plain(

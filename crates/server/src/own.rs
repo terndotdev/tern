@@ -885,8 +885,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                         );
                     }
                     if assets::http::handles(path) {
-                        let assets = own.assets.clone();
-                        return Ok::<_, Infallible>(assets::http::answer(request, assets).await);
+                        return Ok::<_, Infallible>(http::asset(request, &own).await);
                     }
                     if access::http::handles(path) {
                         return Ok::<_, Infallible>(

@@ -29,7 +29,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Outcome, Own, config, editors, providers, reads, scopes, shell, spawn_boxed, terminals,
+    Outcome, Own, access, config, editors, providers, reads, scopes, shell, spawn_boxed, terminals,
     threads, turns,
 };
 use crate::auth::Verified;
@@ -61,6 +61,8 @@ struct Call {
 
 struct Socket {
     own: Arc<Own>,
+    /// Whose session opened the socket, such as [`access::APP_SUBJECT`].
+    subject: String,
     /// The scopes of the session that opened the socket, as upstream captures them at the
     /// upgrade.
     scopes: Vec<String>,
@@ -116,8 +118,8 @@ where
 {
     let Verified {
         session_id: session,
+        subject,
         scopes,
-        ..
     } = verified;
     let access = own.access.clone();
     {
@@ -146,6 +148,7 @@ where
     };
     let socket = Arc::new(Socket {
         own,
+        subject,
         scopes,
         reach,
         caller,
@@ -342,11 +345,18 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             start_unary(socket, id, |socket, id| async move {
                 let assets = socket.own.assets.clone();
                 let shell = socket.own.shell.clone();
+                // A device's URLs end with its session. The app's own session ends at its next
+                // start, and the tabs it opened stay.
+                let session = (socket.subject != access::APP_SUBJECT)
+                    .then(|| socket.caller.auth_session_id.clone());
                 let answer = tokio::task::spawn_blocking(move || {
+                    let session = session.as_deref();
                     if method == "assets.createUrl" {
-                        assets.create_url(input.as_ref(), |thread| shell.workspace_root(thread))
+                        assets.create_url(input.as_ref(), session, |thread| {
+                            shell.workspace_root(thread)
+                        })
                     } else {
-                        assets.create_upload_url(input.as_ref())
+                        assets.create_upload_url(input.as_ref(), session)
                     }
                 })
                 .await;
@@ -1635,6 +1645,7 @@ mod tests {
         let own = Own::open(base.path(), base.path())?;
         let (out, mut replies) = mpsc::channel(1);
         let socket = Arc::new(Socket {
+            subject: "client".to_owned(),
             own,
             scopes: vec!["orchestration:read".into()],
             reach: Reach::Local,

@@ -592,6 +592,18 @@ impl Access {
         })
     }
 
+    /// Whether a session may still be used, and with it what it was handed, such as an asset's
+    /// address. One that cannot be read may not.
+    pub fn is_live(&self, session_id: &str, now_ms: i64) -> bool {
+        match self.row(session_id) {
+            Ok(row) => row.is_some_and(|row| !row.revoked && row.expires_at_ms > now_ms),
+            Err(why) => {
+                tracing::warn!(?why, "could not read whether a session is live");
+                false
+            }
+        }
+    }
+
     /// `SessionStore.revoke`: marks the session revoked and closes its sockets. False when it
     /// was revoked already or is unknown.
     pub fn revoke(&self, session_id: &str, now_ms: i64) -> Result<bool, Error> {
