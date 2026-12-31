@@ -64,7 +64,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.allow_access_dialog(
-            ServerKey(server),
+            &ServerKey(server),
             Subject {
                 source: usage_access::Source::Page,
                 instance: request.instance_id,
@@ -90,7 +90,7 @@ impl Workspace {
                 .map(|(_, name)| name)
         });
         let config = self.servers().active().and_then(|server| server.config());
-        let reports = self.active_run().map(|run| &run.old.usage_reports);
+        let reports = self.servers().active().map(state::Server::usage_reports);
         self.usage_comparison(cx)
             .into_iter()
             .filter_map(|source| {
@@ -293,7 +293,7 @@ pub fn install_usage(cx: &mut App) {
             workspace(cx)
                 .and_then(|workspace| {
                     let workspace = workspace.read(cx);
-                    Some(workspace.active_run()?.old.limits_refresh.is_shown())
+                    Some(workspace.servers().active()?.reads_limits())
                 })
                 .unwrap_or(false)
         },

@@ -10,9 +10,9 @@ use tern_notifications::{Ask, Notifier};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::model_picker;
 use tern_providers::models::Models;
 use tern_providers::setup::{self, Progress, SetupState};
-use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
 use tern_terminal::Sessions;
 
@@ -20,8 +20,13 @@ use super::connected::Connected;
 use super::terminals::{TerminalId, TerminalKey, Terminals};
 use super::{Out, Request};
 
+mod limits;
 #[cfg(test)]
 mod tests;
+
+pub(super) use limits::Access;
+use limits::Limits;
+pub use limits::{AccessId, LimitsChange, LimitsRequest};
 
 /// One following of a server, from when the window starts it until it lets go. A
 /// server paired again gets another, so what the one before still sends reaches
@@ -97,6 +102,7 @@ pub struct Server {
     checked: HashMap<String, Asked<()>>,
     /// The terminals of its threads, which run on while the connection is down.
     terminals: Terminals,
+    limits: Limits,
     /// What was last asked of it for as long as it is followed. The backend asks
     /// again by itself on the next connection.
     followed: Followed,
@@ -134,6 +140,7 @@ impl Server {
             provider_setup: HashMap::new(),
             checked: HashMap::new(),
             terminals: Terminals::new(),
+            limits: Limits::new(),
             followed: Followed {
                 setup: Vec::new(),
                 conversation: None,
@@ -317,6 +324,7 @@ impl Server {
             connected.configure();
         }
         self.settings_revision = Unique::fresh();
+        self.note_limits();
         // The folder that tells the project may be new.
         self.name_no_project(locale);
     }
@@ -326,6 +334,7 @@ impl Server {
         if let Some(config) = self.config.change() {
             config.providers = providers;
         }
+        self.note_limits();
     }
 
     pub fn provider_setup(&self) -> &HashMap<String, SetupState> {
@@ -425,14 +434,7 @@ impl Server {
         if let Some(config) = self.config.change() {
             config.settings = settings;
         }
-    }
-
-    /// Shows the usage windows whose reset time has come by `now` as reset, since
-    /// the numbers they carry are no longer true.
-    pub(super) fn pass_resets(&mut self, now: Timestamp) {
-        if let Some(config) = self.config.change() {
-            usage_limits::clear_passed_resets(&mut config.providers, now);
-        }
+        self.check_access();
     }
 
     /// Stars or unstars a model, until the server's settings come and say.

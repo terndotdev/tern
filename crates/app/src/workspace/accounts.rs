@@ -156,10 +156,8 @@ impl Workspace {
         let id = self.claude.signed_in.as_deref()?;
         let list = self.claude.list.as_ref()?;
         let provider = homes_here(Some(list)).signed_in_provider(list, id, server.config()?)?;
-        self.runs
-            .of(server)?
-            .old
-            .usage_reports
+        server
+            .usage_reports()
             .get(&provider.instance_id)
             .is_none_or(|limits| self.claude.switching.fresh(&limits.checked_at))
             .then_some(provider)
@@ -188,8 +186,7 @@ impl Workspace {
         usage_comparison::sources(
             config.map_or(&[], |config| &config.providers),
             config.map_or(&empty_saved, |config| &config.settings.provider_instances),
-            self.active_run()
-                .map_or(&empty_reports, |run| &run.old.usage_reports),
+            active.map_or(&empty_reports, state::Server::usage_reports),
             self.is_connected(),
             usage_comparison::Claude {
                 accounts,
@@ -1263,7 +1260,7 @@ impl Workspace {
         let now = Timestamp::now();
         let comparison = self.servers().get(from).and_then(|server| {
             let provider = self.shared_claude_for_comparison(from, server, cx)?;
-            let reports = &self.runs.of(server)?.old.usage_reports;
+            let reports = server.usage_reports();
             reports.get(&provider.instance_id).cloned()
         });
         let fresh: Vec<UsageLimits> = claude_homes::with_limits(config)

@@ -29,6 +29,7 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::Limits { .. }
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }

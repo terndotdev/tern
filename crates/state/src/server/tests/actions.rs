@@ -50,6 +50,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Limits { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
@@ -73,6 +74,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Moved
         | Effect::VisitDue
         | Effect::DrawerClosed
+        | Effect::LimitsReset(_)
         | Effect::Refocus(_)
         | Effect::Git(_) => panic!("nothing else goes on"),
     });

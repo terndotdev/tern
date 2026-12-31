@@ -369,7 +369,7 @@ fn access_in_scratch(cx: &mut TestAppContext) {
                 instance: "work".into(),
                 driver: "codex".into(),
             };
-            this.allow_access_dialog(server(), subject, "Codex", window, cx);
+            this.allow_access_dialog(&server(), subject, "Codex", window, cx);
             assert!(window.has_active_dialog(cx));
         });
         meanwhile(&mut desk, &live);

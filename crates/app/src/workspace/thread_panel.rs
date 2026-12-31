@@ -105,9 +105,6 @@ impl Workspace {
 
     fn set_thread_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.stay_with_thread_card(cx);
-        if open && !self.state.thread_panel_open() {
-            self.limits_shown(cx);
-        }
         self.take(Input::ThreadPanel { open }, cx);
     }
 

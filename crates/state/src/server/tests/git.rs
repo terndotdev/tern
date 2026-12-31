@@ -80,6 +80,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Limits { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
@@ -344,6 +345,7 @@ fn led(out: Out) -> Led {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::Limits { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
