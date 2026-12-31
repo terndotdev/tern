@@ -579,11 +579,11 @@ mod tests {
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
         {
-            let made = Command::new("cmd")
+            let mut command = Command::new("cmd");
+            command
                 .args(["/d", "/c", "mklink", "/J"])
-                .args([link, target])
-                .output()
-                .unwrap();
+                .args([link, target]);
+            let made = run(command, CHECK_TIMEOUT).unwrap();
             assert!(made.status.success(), "{made:?}");
         }
     }
