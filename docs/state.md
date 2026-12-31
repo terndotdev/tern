@@ -26,7 +26,7 @@ flowchart TD
 
 `State::apply(input, now) -> Out` runs four steps in order.
 
-1. **End what is over.** Expire a notice, a question or the one-second clock. This part only changes what shows. It has no access to `Out`, so it cannot issue a request.
+1. **End what is over.** Expire a notice, a question or the one-second clock, as the state wakes for it (`Woke`). This part only changes what shows. It has no access to `Out`, so it cannot issue a request.
 2. **Apply the input.** Change the state for this event, action, answer or wake.
 3. **Act on what follows.** Open a thread that just started, then leave one that disappeared. Handle timeouts that call for work here, such as a side chat that failed to start or a run to resume. An answer that arrives just in time takes effect first.
 4. **Compare what to ask.** Derive `Followed` from the new state and compare it with the requests already made. For example, changing the selection changes which Git status the window needs. The action that changes the selection has no refresh call to remember.
@@ -57,7 +57,7 @@ Each part comes in with its first user, so some are not there yet:
 - **`Open`** names the connections there have to be. `Workspace::runs` holds one for each, and drops those it no longer names after each input. What of a server has not moved is in `Run::old`, so it ends with the connection, as the whole server did.
 - **`Out::news`** is what servers have to tell the user. The state decides what is news. Whether it shows goes by the thread, the page and the run on screen, which are not in the state yet, so the window tells it at once, before what else follows from the input: the user saw a thread end that was on screen until this event opened the next. That decision moves with the selection and the pages.
 - **`Shown`** counts the half minutes, which the Workflows page draws its times ago by.
-- **`Wakes`** names when the clock goes on: each second while a thread works or something on screen counts them, else each half minute. It also names when the end of a thread is due that was held back while its work went on. That time is in `Connected`, so it goes as the connection drops. And it names when the visit of `Seen` is due and when the latest actions can no longer be undone.
+- **`Wakes`** names when the clock goes on: each second while a thread works or something on screen counts them, else each half minute. It also names when the end of a thread is due that was held back while its work went on. That time is in `Connected`, so it goes as the connection drops. And it names when the visit of `Seen` is due and when the latest actions can no longer be undone. Only `Woke` ends what is over, and its time stays in `Wakes` until then. The window draws nothing for some inputs (`Workspace::take_quietly`): one that ended a second or the time to undo would put the wake off, and the window would go on to show what is over.
 - **`Counts`** is what else counts the seconds. The parts it is read from are not in the state, so `Workspace::show` reads all of it in one place and tells the state when it changed. Each step that moves one of those parts takes its field out.
 - **No leftovers.** Nothing an input leads to puts another at the end of a queue yet, so `take` works off one input at a time.
 

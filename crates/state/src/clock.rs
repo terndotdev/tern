@@ -18,9 +18,10 @@ pub struct Counts {
 /// When the times on screen are drawn again: each second while something counts
 /// them, else each half minute, for the times ago.
 ///
-/// Both ends are kept as they are set and move on only once they have passed.
-/// Worked out from now, they would move on with every input, and with one each
-/// half second no second would ever end.
+/// Both ends are kept as they are set and move on only as the window wakes for one
+/// that has passed. Worked out from now, they would move on with every input, and
+/// with one each half second no second would ever end. While nothing counts the
+/// seconds, their end is left behind, so what begins to is drawn at once.
 pub(super) struct Clock {
     counts: Counts,
     second_ends: Instant,
@@ -41,7 +42,7 @@ impl Clock {
         }
     }
 
-    /// Ends the second and the half minute that are over.
+    /// Ends the second and the half minute that are over, as the window wakes.
     pub(super) fn pass(&mut self, now: Instant) {
         self.second_ends = end_after(self.second_ends, SECOND, now);
         let half_minute_ends = end_after(self.half_minute_ends, HALF_MINUTE, now);

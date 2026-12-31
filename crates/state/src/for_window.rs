@@ -27,7 +27,7 @@ impl ForWindow {
         }
     }
 
-    /// Ends what is over by `now`.
+    /// Ends what is over by `now`, as the window wakes.
     pub(super) fn pass(&mut self, now: Instant) {
         self.clock.pass(now);
     }
