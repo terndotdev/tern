@@ -9,6 +9,9 @@ use tern_providers_interface::provider_status;
 use tern_providers_view::modes::{self as modes_view, Runtime, Shortcut};
 use tern_providers_view::provider_notice::{self, Refresh};
 
+#[cfg(test)]
+mod tests;
+
 impl Workspace {
     /// The model and modes of what `target` names: a thread, the new thread
     /// in a project, or the new subagent of a thread, which starts as a new
