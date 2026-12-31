@@ -24,6 +24,7 @@ use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
 
+use crate::fonts::step;
 use crate::images::OpenViewer;
 
 mod minimap;
@@ -1164,7 +1165,10 @@ where
 {
     pictures::draw(key, pictures::ALL, window, cx, |cx| {
         let (renderer, svg) = (cx.svg_renderer(), svg(cx));
-        cx.background_spawn(async move { draw(&renderer, &svg.await?) })
+        cx.background_spawn(async move {
+            let svg = svg.await?;
+            step("drawing it", || draw(&renderer, &svg))
+        })
     })
 }
 

@@ -25,7 +25,7 @@ use tern_ui::theme::chart_colors;
 
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
-use crate::fonts::Fonts;
+use crate::fonts::{Fonts, step};
 use crate::images::{OpenViewer, ViewerItem};
 use crate::text::t;
 
@@ -386,7 +386,7 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 /// The SVG of the diagram `source`, once `fonts` are read to draw it. One that
 /// cannot be drawn does not wait for them, and shows its code at once.
 async fn svg(source: &str, palette: &Palette, fonts: impl Future<Output = ()>) -> Option<Vec<u8>> {
-    let svg = mermaid::render(source, palette)?;
+    let svg = step("laying it out", || mermaid::render(source, palette))?;
     fonts.await;
     Some(svg.into_bytes())
 }

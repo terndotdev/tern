@@ -10,6 +10,7 @@
 //! others wait for it without a thread.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{App, Global, Image, ImageFormat, SvgRenderer, SvgTextFont};
 use tokio::sync::OnceCell;
@@ -59,6 +60,11 @@ async fn once(done: &OnceCell<()>, read: impl FnOnce()) {
 
 /// Has `renderer` read the fonts, as it does for the first text it draws.
 fn read_with(renderer: &SvgRenderer) {
+    // The renderer does this too, but not apart from the rest.
+    #[cfg(feature = "testing")]
+    step("looking through the installed fonts", || {
+        usvg::fontdb::Database::new().load_system_fonts()
+    });
     let font = SvgTextFont {
         family: "sans-serif",
         size: 16.,
@@ -67,7 +73,22 @@ fn read_with(renderer: &SvgRenderer) {
     };
     // Only that it was measured matters. Where that fails, or without a font,
     // each drawing does what it did before.
-    let _ = renderer.measure_text_width("a", &font);
+    let _ = step("reading the fonts", || {
+        renderer.measure_text_width("a", &font)
+    });
+}
+
+/// Does `work`, a step of drawing a diagram. In a test's output it says when
+/// the step starts and how long it took, so one that waits says for what.
+pub(crate) fn step<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    if !cfg!(feature = "testing") {
+        return work();
+    }
+    eprintln!("diagram: {name}");
+    let start = Instant::now();
+    let done = work();
+    eprintln!("diagram: {name} took {:?}", start.elapsed());
+    done
 }
 
 #[cfg(test)]
