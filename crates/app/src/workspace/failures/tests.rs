@@ -22,7 +22,7 @@ use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
-use crate::workspace::{Links, Workspace, install_listings};
+use crate::workspace::{Links, Workspace, failure_text, install_listings};
 
 mod beside;
 
@@ -92,7 +92,10 @@ fn said(this: &Workspace, cx: &App) -> Said {
     Said {
         conversation: says(&this.thread_view),
         tab: says(&this.side_view),
-        footer: this.error.as_ref().map(|error| error.says(cx)),
+        footer: this
+            .state
+            .failure()
+            .map(|failure| failure_text(failure, cx)),
     }
 }
 
@@ -254,7 +257,7 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
 
             // What the footer says of something else stays there.
-            this.error = Some("a git step failed".into());
+            this.fail("a git step failed", cx);
             refuse(this, Some("a"), Attempt::Change, cx);
             assert_eq!(
                 said(this, cx).conversation,
@@ -262,6 +265,31 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             );
             assert!(said(this, cx).footer.unwrap().contains("a git step failed"));
         });
+    });
+}
+
+// Installing Claude Code, a file save or a backup can fail with no server.
+#[test]
+fn the_footer_says_what_failed_with_no_server_until_another_one_is_shown() {
+    run("no_server_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn no_server_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    workspace.update(cx, |this, cx| {
+        this.fail(REFUSED, cx);
+        this.drop_server(&server(SERVER), cx);
+        assert_eq!(said(this, cx), Said::NOWHERE, "the server's went with it");
+        assert!(this.servers().is_empty());
+        this.fail(REFUSED, cx);
+        assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
+        let (backend, _) = Backend::record_requests();
+        this.add_server(&server(OTHER), backend, Shell::default(), cx);
+        assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
+        this.switch_to(&server(OTHER), cx);
+        assert_eq!(said(this, cx), Said::NOWHERE);
     });
 }
 

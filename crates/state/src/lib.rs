@@ -15,6 +15,7 @@
 
 mod clock;
 mod connected;
+mod failure;
 mod for_window;
 mod on_screen;
 mod server;
@@ -22,11 +23,12 @@ mod server;
 use std::time::Instant;
 
 pub use clock::Counts;
+pub use failure::Failure;
 use for_window::ForWindow;
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
-use tern_connections::servers::{ServerKey, Servers};
+use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_l10n::Locale;
 use tern_notifications::Ask;
 use tern_notifications::workflows::{News, Waiting};
@@ -119,6 +121,11 @@ pub enum Input {
     },
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
+    /// Something failed that no conversation says, whichever server is on screen
+    /// or none.
+    Failed(Failure),
+    /// The user put what failed away, or goes on with something else.
+    FailureGone,
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// Something else on screen counts the seconds now.
@@ -280,6 +287,10 @@ impl State {
                 };
                 let mut out = server.take_shell(item, locale);
                 out.tell(&key, server.news_of_threads(now, time));
+                for moved in &out.moved {
+                    let project = ServerProject::new(key.clone(), moved.project.clone());
+                    self.on_screen.folder_changed(&project);
+                }
                 return out;
             }
             Input::Config { server, config } => {
@@ -317,6 +328,8 @@ impl State {
                     server.star(&change);
                 }
             }
+            Input::Failed(failure) => self.on_screen.fail(Some(failure)),
+            Input::FailureGone => self.on_screen.fail(None),
             Input::Activated(active) => self.window.activate(active),
             Input::Counts(counts) => self.window.count(counts),
             // The second or the half minute has ended above, as it would have with
@@ -396,6 +409,11 @@ impl State {
     /// The actions on threads that wait for the server on screen to answer.
     pub fn awaited(&self) -> &Awaited {
         self.on_screen.awaited()
+    }
+
+    /// What failed last, until the user goes on or to another server.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.on_screen.failure()
     }
 
     /// Whether this live tab supplies the profile for its thread's new agent tabs.
@@ -612,6 +630,22 @@ mod tests {
             let out = answer(&mut state, &open, taken, now);
             assert!(out.effects.is_empty());
             assert_eq!(out.refused, None);
+        }
+    }
+
+    #[test]
+    fn a_failure_stays_until_the_user_goes_on_or_to_another_server() {
+        let failure = |reason: &str| Input::Failed(reason.into());
+        for ends in [Input::FailureGone, Input::ServerLeft] {
+            // There is no server yet.
+            let (mut state, now) = state();
+            state.apply(failure("one"), now);
+            state.apply(failure("two"), now);
+            state.apply(Input::WentElsewhere, now);
+            state.apply(Input::Activated(false), now);
+            assert_eq!(state.failure(), Some(&"two".into()));
+            state.apply(ends, now);
+            assert_eq!(state.failure(), None);
         }
     }
 

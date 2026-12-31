@@ -58,7 +58,7 @@ use tern_sidebar_view::list::SidebarList;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
-use crate::state::{self, Input, Link, ProjectMoved, ServerId, State};
+use crate::state::{self, Failure, Input, Link, ProjectMoved, ServerId, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -345,8 +345,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// What last failed, and why.
-    error: Option<Failure>,
     /// News of a change that went through, such as a title kept.
     notice: Option<SharedString>,
     /// An account's email in [`Self::notice`], which shows masked until the
@@ -711,7 +709,6 @@ impl Workspace {
             draft: None,
             launched: None,
             no_project: None,
-            error: None,
             notice: None,
             notice_email: None,
             file_notice: None,
@@ -1216,7 +1213,6 @@ impl Workspace {
         // not remember which was open on each.
         self.leave_workflows();
         self.take_workflows_list();
-        self.error = None;
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
@@ -1617,7 +1613,7 @@ impl Workspace {
             if let Some(link) = thread_links::parse(href) {
                 self.open_thread_link(link, window, cx);
             } else {
-                self.error = Some(conversation_text(cx).thread_link_not_found.into());
+                self.fail(conversation_text(cx).thread_link_not_found, cx);
                 cx.notify();
             }
             return;
@@ -1688,7 +1684,7 @@ impl Workspace {
                 .cloned(),
         };
         let Some(server) = server else {
-            self.error = Some(conversation_text(cx).thread_link_not_found.into());
+            self.fail(conversation_text(cx).thread_link_not_found, cx);
             cx.notify();
             return;
         };
@@ -2216,52 +2212,18 @@ pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App)
     });
 }
 
-/// Something that failed, as the sidebar says it.
-#[derive(Debug, Clone)]
-struct Failure {
-    attempt: Attempt,
-    reason: SharedString,
-    /// The server that refused it, unless it is the one on screen.
-    server: Option<SharedString>,
-    /// The project whose folder it did not find, which is what it then says,
-    /// with a button that changes the folder.
-    without_folder: Option<ServerProject>,
-}
-
-impl Failure {
-    fn says(&self, cx: &App) -> String {
-        let failed = match &self.without_folder {
-            Some(_) => folder_change::missing(cx).to_owned(),
-            None => tern_composer_view::text::t(cx).failed(self.attempt, &self.reason),
-        };
-        match &self.server {
-            Some(server) => format!("{server}: {failed}"),
-            None => failed,
+/// What the sidebar says of `failure`.
+fn failure_text(failure: &Failure, cx: &App) -> String {
+    let failed = match &failure.without_folder {
+        Some(_) => folder_change::missing(cx).to_owned(),
+        None => {
+            let reason = SharedString::from(&failure.reason);
+            tern_composer_view::text::t(cx).failed(failure.attempt, &reason)
         }
-    }
-}
-
-impl From<SharedString> for Failure {
-    /// A failure of something that was neither a message nor a change.
-    fn from(reason: SharedString) -> Self {
-        Self {
-            attempt: Attempt::Action,
-            reason,
-            server: None,
-            without_folder: None,
-        }
-    }
-}
-
-impl From<String> for Failure {
-    fn from(reason: String) -> Self {
-        SharedString::from(reason).into()
-    }
-}
-
-impl From<&'static str> for Failure {
-    fn from(reason: &'static str) -> Self {
-        SharedString::from(reason).into()
+    };
+    match &failure.server {
+        Some(server) => format!("{server}: {failed}"),
+        None => failed,
     }
 }
 

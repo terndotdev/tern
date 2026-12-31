@@ -156,7 +156,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| {
         assert_eq!(this.selected, Some(ThreadId("b".into())));
         assert_eq!(titled(this), (None, None));
-        assert!(this.error.is_none());
+        assert!(this.state.failure().is_none());
     });
     // The thread lists leave these out. They go with the nearest thread above
     // them that is there.
@@ -164,7 +164,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| {
         assert_eq!(this.selected, Some(ThreadId("part".into())));
         assert_eq!(titled(this), (Some("part"), Some("a")));
-        assert!(this.error.is_none());
+        assert!(this.state.failure().is_none());
     });
     // One that nobody has says so.
     cx.update(|window, cx| {
@@ -174,7 +174,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
         };
         host.open_thread(thread, window, cx);
     });
-    workspace.read_with(cx, |this, _| assert!(this.error.is_some()));
+    workspace.read_with(cx, |this, _| assert!(this.state.failure().is_some()));
 }
 
 #[test]

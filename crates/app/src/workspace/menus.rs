@@ -164,7 +164,7 @@ impl sidebar_menus::Host for Workspace {
     fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
         let bulk = thread_menus::bulk(self.picked_rows());
         self.clear_picked(cx);
-        self.error = None;
+        self.forget_failure(cx);
         match action {
             PickedAction::MarkRead => {
                 let commands: Vec<Command> = bulk

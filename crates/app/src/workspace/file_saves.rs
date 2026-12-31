@@ -662,7 +662,7 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| {
                     let message =
                         (conversation_text(cx).could_not_save_file)(&name, &error.to_string());
-                    this.error = Some(message.into());
+                    this.fail(message, cx);
                     cx.notify();
                 });
             }

@@ -76,7 +76,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let label = file_panel::editor_label(editor, cx);
                 let message = file_panel::open_in_refusal(&error, label, &name, cx);
-                this.error = Some(message.into());
+                this.fail(message, cx);
                 cx.notify();
             });
         })

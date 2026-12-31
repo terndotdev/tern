@@ -35,7 +35,6 @@ Workspace.panel_focus
 Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
-Workspace.error
 Workspace.notice
 Workspace.notice_email
 Workspace.file_notice

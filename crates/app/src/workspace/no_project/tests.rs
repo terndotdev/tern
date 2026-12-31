@@ -219,8 +219,8 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
         this.new_thread_without_project(false, cx);
         this.no_project_answered(Err(Refusal::TooOld), cx);
         assert!(this.no_project.is_none());
-        let said = this.error.as_ref().unwrap().reason.clone();
-        assert_eq!(said.as_ref(), t(cx).server_needs_projects);
+        let said = this.state.failure().unwrap().reason.clone();
+        assert_eq!(said, t(cx).server_needs_projects);
     });
 }
 

@@ -69,7 +69,7 @@ impl Workspace {
         if self.workflows.is_some() {
             return;
         }
-        self.error = None;
+        self.forget_failure(cx);
         let behind = self.take_workflows_list();
         self.focus_before_workflows = self.replace_page(window, cx);
         // The last page can have gone with it open.

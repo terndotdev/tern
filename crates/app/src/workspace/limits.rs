@@ -93,7 +93,7 @@ impl view::Host for LimitsHost {
             {
                 if let Err(error) = prefs::move_usage_provider(&config.providers, from, to, cx) {
                     let message = tern_providers_view::text::t(cx).limits.order_save_failed;
-                    this.error = Some(format!("{message} {error}").into());
+                    this.fail(format!("{message} {error}"), cx);
                 }
                 cx.notify();
             }
@@ -346,7 +346,7 @@ impl Workspace {
             && asked
             && active
         {
-            self.error = Some(error.into());
+            self.fail(error, cx);
         }
         if asked && active {
             cx.notify();
@@ -369,7 +369,7 @@ impl Workspace {
             }
             Err(error) => {
                 self.answer_page_reset(&error);
-                self.error = Some(error.into());
+                self.fail(error, cx);
             }
         }
         cx.notify();

@@ -512,7 +512,7 @@ impl Workspace {
             self.open_no_project(cx);
             self.sync_started_subagents(cx);
             self.sync_side_chats(cx);
-            self.settle_regenerations();
+            self.settle_regenerations(cx);
             self.track_visit(cx);
             self.sync_pull_request(cx);
             self.sync_docker(cx);
