@@ -172,7 +172,8 @@ impl Window {
                     | Effect::Moved
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
-                    | Effect::DrawerClosed) => {
+                    | Effect::DrawerClosed
+                    | Effect::Refocus(_)) => {
                         panic!("{other:?}")
                     }
                 }

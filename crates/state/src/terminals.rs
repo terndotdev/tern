@@ -9,7 +9,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::MetadataEvent;
 use tern_terminal::Sessions;
 
-use super::{Effect, Out, ProjectMoved, Request, ServerId, State};
+use super::{Effect, Out, ProjectMoved, Request, Server, ServerId, State};
 
 /// What becomes of the terminals of a server's threads.
 pub enum TerminalChange {
@@ -54,6 +54,26 @@ pub enum TerminalAct {
     },
     /// Moves this one from the panel to the drawer.
     ToDrawer(String),
+}
+
+/// What the user asks of the terminals of the thread on screen.
+pub enum TerminalAsk {
+    Act(TerminalAct),
+    /// To end this one.
+    Close(String),
+}
+
+/// Where the keys go as a terminal opens, moves or ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refocus {
+    /// To the terminal that shows in the drawer, or to the conversation once the
+    /// drawer is closed.
+    Drawer,
+    /// To the terminal that shows in the panel, or to the conversation if the panel
+    /// shows something else.
+    Panel,
+    /// To this terminal of the panel, whose tab comes forward.
+    Tab(String),
 }
 
 /// A terminal that showed in the window, from then until it ends. One that ended
@@ -227,6 +247,80 @@ impl State {
             }
         }
         out
+    }
+
+    /// Does what the user asks of the terminals of the thread on screen, and says
+    /// where the keys go then.
+    pub(super) fn ask_of_terminals(&mut self, ask: TerminalAsk) -> Out {
+        let (Some(thread), Some(server)) = (self.selected().cloned(), self.servers.active()) else {
+            return Out::nothing();
+        };
+        let terminals = server.terminals();
+        if !self.can_do(&ask, &thread, terminals) {
+            return Out::nothing();
+        }
+        let (change, keys) = match ask {
+            TerminalAsk::Close(terminal) => {
+                let keys = match terminals.in_panel(&thread, &terminal) {
+                    true => Refocus::Panel,
+                    false => Refocus::Drawer,
+                };
+                let (server, thread) = (server.id(), thread.clone());
+                let ended = TerminalChange::Ended {
+                    server,
+                    thread,
+                    terminal,
+                };
+                (ended, Some(keys))
+            }
+            TerminalAsk::Act(act) => {
+                let keys = match &act {
+                    TerminalAct::ToPanel { terminal, .. } => terminal.clone().map(Refocus::Tab),
+                    TerminalAct::Toggle
+                    | TerminalAct::New
+                    | TerminalAct::ForCommand
+                    | TerminalAct::Select(_)
+                    | TerminalAct::Step(_)
+                    | TerminalAct::ToDrawer(_) => Some(Refocus::Drawer),
+                };
+                let thread = thread.clone();
+                (TerminalChange::Act { thread, act }, keys)
+            }
+        };
+        let mut out = self.change_terminals(change);
+        let terminals = self.servers.active().map(Server::terminals);
+        // One that started in the panel is the last there.
+        let started = || terminals?.panel(&thread).last().cloned().map(Refocus::Tab);
+        out.effects
+            .extend(keys.or_else(started).map(Effect::Refocus));
+        out
+    }
+
+    /// Whether there is what `ask` names, as it may have ended or moved since its
+    /// control was drawn, and for one that starts, a folder for its shell.
+    fn can_do(&self, ask: &TerminalAsk, thread: &ThreadId, terminals: &Sessions) -> bool {
+        let is_there = |terminal: &str| terminals.tab(thread, terminal).is_some();
+        let in_panel = |terminal: &str| terminals.in_panel(thread, terminal);
+        let has_folder = || {
+            let row = self.selected_thread().zip(self.servers.active());
+            row.is_some_and(|(row, server)| thread_folder(row, &server.shell().projects).is_some())
+        };
+        match ask {
+            TerminalAsk::Close(terminal) => is_there(terminal),
+            TerminalAsk::Act(act) => match act {
+                TerminalAct::Toggle
+                | TerminalAct::New
+                | TerminalAct::ForCommand
+                | TerminalAct::ToPanel { terminal: None, .. } => has_folder(),
+                TerminalAct::Select(terminal)
+                | TerminalAct::ToPanel {
+                    terminal: Some(terminal),
+                    ..
+                } => is_there(terminal) && !in_panel(terminal),
+                TerminalAct::ToDrawer(terminal) => in_panel(terminal),
+                TerminalAct::Step(_) => true,
+            },
+        }
     }
 
     /// Does `change` to the terminals of `thread`, which may open its drawer or put

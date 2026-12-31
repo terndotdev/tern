@@ -11,13 +11,14 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::terminal::{AttachEvent, MetadataEvent, SessionStatus, TerminalSummary};
 use tern_terminal::server::TerminalEvent;
 use tern_terminal_view::TerminalView;
+use tern_terminal_view::surfaces::Host as _;
 use tern_terminal_view::terminal_view::{TerminalCopy, TerminalSelectAll};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::prefs;
+use crate::state::Refocus;
 use crate::workspace::events::Incoming;
-use crate::workspace::stage::Refocus;
 use crate::workspace::test_support::{self, SERVER, follow_channel, open_window, open_window_with};
 use crate::workspace::{Window, Workspace};
 

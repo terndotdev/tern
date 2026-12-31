@@ -65,7 +65,8 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::VisitDue
         | Effect::ThreadDeleted(_)
         | Effect::OpenAfter(_)
-        | Effect::DrawerClosed) => panic!("{other:?}"),
+        | Effect::DrawerClosed
+        | Effect::Refocus(_)) => panic!("{other:?}"),
     });
     effects.collect()
 }
