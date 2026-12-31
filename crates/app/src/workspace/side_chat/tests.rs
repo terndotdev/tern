@@ -52,23 +52,27 @@ struct Desk<'a> {
 /// What an agent was answered, each time.
 type Answers = Rc<RefCell<Vec<Result<Value, String>>>>;
 
-/// Opens `a` on a server that forks side chats and lists `a` and `b`.
+/// Has the server on screen fork side chats, and opens `a`. Gives what it is sent from now on.
+fn serve(this: &mut Workspace, cx: &mut Context<Workspace>) -> Box<dyn FnMut() -> Vec<Command>> {
+    let (backend, sent) = Backend::record_dispatches();
+    this.answer_by(backend);
+    let config = json!({ "providers": [], "environment": {
+        "environmentId": "home", "capabilities": { "sideChats": true },
+    } });
+    let config = Event::Config(serde_json::from_value(config).unwrap());
+    this.receive(&server(SERVER), config, cx);
+    this.select(Some(id("a")), cx);
+    Box::new(sent)
+}
+
+/// Opens `a` on a server that lists `a` and `b`.
 fn desk(cx: &mut TestAppContext) -> Desk<'_> {
     let (workspace, cx) = open_window(cx);
-    let (backend, sent) = Backend::record_dispatches();
-    workspace.update(cx, |this, cx| {
-        this.answer_by(backend);
-        let config = json!({ "providers": [], "environment": {
-            "environmentId": "home", "capabilities": { "sideChats": true },
-        } });
-        let config = Event::Config(serde_json::from_value(config).unwrap());
-        this.receive(&server(SERVER), config, cx);
-        this.select(Some(id("a")), cx);
-    });
+    let sent = workspace.update(cx, serve);
     cx.run_until_parked();
     Desk {
         workspace,
-        sent: Box::new(sent),
+        sent,
         cx,
     }
 }
@@ -168,7 +172,7 @@ impl Desk<'_> {
         .collect()
     }
 
-    /// Has the composer of the thread on screen hold `text` alone.
+    /// Types `text` in the composer of the thread on screen.
     fn fill(&mut self, text: &str) {
         let main = self.update(|this, _| this.stage.conversations.main.clone());
         self.cx.update(|window, cx| {
@@ -176,6 +180,10 @@ impl Desk<'_> {
             window.draw(cx).clear(cx);
         });
         self.cx.run_until_parked();
+    }
+
+    fn typed(&mut self) -> String {
+        self.update(|this, cx| this.stage.conversations.main.read(cx).typed(cx))
     }
 
     fn wait_too_long(&mut self) {
@@ -470,4 +478,53 @@ fn nobody_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.said(), []);
     desk.update(|this, cx| list(this, &side, cx));
     assert_eq!(heard(&answers), opened(&side, true));
+}
+
+#[test]
+fn a_question_comes_back_to_its_composer_as_the_window_leaves_the_server() {
+    run("left_question_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn left_question_in_scratch(cx: &mut TestAppContext) {
+    type Leave = fn(&mut Workspace, &mut Context<Workspace>);
+    let leaves: [(&str, Leave); 2] = [
+        ("for another server", |this, cx| {
+            this.switch_to(&server(OTHER), cx);
+            this.switch_to(&server(SERVER), cx);
+        }),
+        ("as it is paired again", |this, cx| {
+            let shell = this.shell().clone();
+            let started = (
+                Backend::unconnected(),
+                tokio::sync::mpsc::unbounded_channel(),
+            );
+            this.finish_start(server(SERVER), "again".into(), Ok(started), cx);
+            this.change_shell(|now| *now = shell, cx);
+        }),
+    ];
+    let mut desk = desk(cx);
+    desk.update(|this, cx| {
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    for typed in ["", "Something else"] {
+        // Each in a thread of its own, whose composer holds nothing of the other.
+        for (thread, (name, leave)) in ["a", "b"].into_iter().zip(leaves) {
+            desk.sent = desk.update(serve);
+            desk.update(|this, cx| this.select(Some(id(thread)), cx));
+            desk.ask_aside("Is it so?");
+            desk.fill(typed);
+            desk.update(leave);
+            desk.update(|this, cx| this.select(Some(id(thread)), cx));
+            // What was typed there since stays, as it does over a message that failed.
+            let expected = if typed.is_empty() {
+                "/side Is it so?"
+            } else {
+                typed
+            };
+            assert_eq!(desk.typed(), expected, "{name}");
+            assert_eq!(desk.said(), [], "{name}");
+        }
+    }
 }

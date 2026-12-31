@@ -77,8 +77,15 @@ impl Workspace {
         };
         let reason = match end {
             SideChatEnd::Listed => return self.side_chat_listed(side, asker, cx),
-            // An agent hears that as nobody can answer it any more.
-            SideChatEnd::Left => return,
+            SideChatEnd::Left => {
+                // An agent hears that as nobody can answer it any more. No conversation is on
+                // screen to say it to the user, who finds the question where they typed it.
+                if let Asker::User(draft) = asker {
+                    let main = &self.stage.conversations.main;
+                    main.update(cx, |view, cx| view.take_side_chat_back(*draft, cx));
+                }
+                return;
+            }
             // Said to the user with all else that the server refuses.
             SideChatEnd::Refused(reason) => {
                 self.side_chat_not_started(asker, reason, cx);
