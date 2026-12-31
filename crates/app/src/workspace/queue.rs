@@ -358,6 +358,7 @@ impl Workspace {
                 half_minutes,
                 toolbar,
                 conversation,
+                controls,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -371,8 +372,13 @@ impl Workspace {
                     .main
                     .update(cx, |view, cx| view.show(conversation, cx));
             }
+            if *controls != self.shown.controls {
+                self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
+            }
             self.shown = shown;
         }
+        self.show_beside_controls(cx);
+        self.show_step_agent(cx);
         self.wake_at(self.state.wakes().earliest(), cx);
     }
 

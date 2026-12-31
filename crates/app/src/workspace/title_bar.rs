@@ -74,10 +74,7 @@ impl Workspace {
                 let project = project(draft, cx);
                 Place {
                     title: Some(t(cx).new_thread.into()),
-                    controls: project.is_some().then(|| {
-                        self.render_settings(Target::Draft(draft.clone()), cx)
-                            .into_any_element()
-                    }),
+                    controls: project.is_some().then(|| self.render_settings(cx)),
                     project,
                     mark: None,
                 }
@@ -86,10 +83,7 @@ impl Workspace {
                 project: project(&thread.project_id, cx),
                 title: Some(workflows::shown_title(thread, cx)),
                 mark: self.render_pull_request_mark(cx),
-                controls: Some(
-                    self.render_settings(Target::Thread(thread.id.clone()), cx)
-                        .into_any_element(),
-                ),
+                controls: Some(self.render_settings(cx)),
             },
             (None, None) => Place {
                 title: self

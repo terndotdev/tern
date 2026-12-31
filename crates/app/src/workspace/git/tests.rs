@@ -438,7 +438,10 @@ fn workspace_picker_in_scratch(cx: &mut TestAppContext) {
     for pick in [false, true] {
         desk.update(|this, window, cx| this.toggle_picker(Picker::Workspace, window, cx));
         assert!(!desk.composer_has_keys());
-        assert_eq!(desk.read(|this| this.open_picker), Some(Picker::Workspace));
+        assert_eq!(
+            desk.read(|this| this.state.open_picker()),
+            Some(Picker::Workspace)
+        );
         if pick {
             // The second place is a new worktree.
             desk.press("down");
@@ -447,7 +450,7 @@ fn workspace_picker_in_scratch(cx: &mut TestAppContext) {
         } else {
             desk.press("escape");
         }
-        assert_eq!(desk.read(|this| this.open_picker), None);
+        assert_eq!(desk.read(|this| this.state.open_picker()), None);
         assert!(desk.composer_has_keys());
     }
     assert_eq!(desk.choice().workspace, Place::NewWorktree);

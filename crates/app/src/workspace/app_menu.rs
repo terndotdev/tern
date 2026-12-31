@@ -109,7 +109,7 @@ impl Workspace {
             self.close_app_menu(window, cx);
             return;
         }
-        if self.open_picker.is_some()
+        if self.state.open_picker().is_some()
             || self.usage.is_some()
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)

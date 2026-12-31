@@ -5,9 +5,13 @@
 
 use super::*;
 use tern_composer::command::{Setting, Settings};
-use tern_providers_interface::provider_status;
-use tern_providers_view::modes::{self as modes_view, Runtime, Shortcut};
-use tern_providers_view::provider_notice::{self, Refresh};
+use tern_providers::controls::Controls;
+use tern_providers_view::modes::{self as modes_view, Shortcut};
+use tern_providers_view::provider_notice;
+use tern_ui::Sends;
+
+#[cfg(test)]
+mod tests;
 
 impl Workspace {
     /// The model and modes of what `target` names: a thread, the new thread
@@ -72,91 +76,72 @@ impl Workspace {
         }
     }
 
-    /// The plan toggle of the thread or new thread on screen, for the top
-    /// bar. A change to a thread goes to the server and shows once the shell
-    /// reports it.
-    pub(super) fn render_settings(
-        &self,
-        target: Target,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let settings = self.current_settings(&target);
-        let current = settings
-            .as_ref()
-            .and_then(|(model, _, _)| self.state.models().iter().find(|choice| choice.is(model)));
-        let plan = settings
-            .as_ref()
-            .is_some_and(|(_, _, interaction)| interaction == modes::PLAN_INTERACTION_MODE);
-        let plan_mode = current.is_some_and(|choice| choice.plan_mode);
-        let plan_toggle = plan_mode.then(|| {
-            let workspace = cx.weak_entity();
-            let pick = move |mode: &'static str, cx: &mut App| {
-                let target = target.clone();
-                let _ = workspace.update(cx, |this, cx| {
-                    let mode = Setting::InteractionMode(mode.into());
-                    this.pick_setting(target, mode, cx)
-                });
-            };
-            modes_view::plan_toggle(plan, pick, cx).size(px(tern_panel_view::top_bar::BAR_BUTTON))
-        });
-        h_flex().flex_none().gap_1().children(plan_toggle)
-    }
-
-    /// The runtime mode of what `target` names, and the modes its provider
-    /// supports.
-    fn runtime_settings(&self, target: &Target) -> Option<Runtime> {
-        let (model, current, _) = self.current_settings(target)?;
-        let choice = self.state.models().iter().find(|choice| choice.is(&model));
-        let offered =
-            modes::runtime_modes(choice.and_then(|choice| choice.runtime_modes.as_deref()));
-        Some(Runtime { current, offered })
-    }
-
-    /// Moves `target` to the runtime mode picked in a menu.
-    fn pick_runtime(
-        workspace: WeakEntity<Self>,
-        target: Target,
-    ) -> impl Fn(&'static str, &mut App) + 'static {
-        move |mode, cx| {
-            let target = target.clone();
-            let _ = workspace.update(cx, |this, cx| {
-                this.pick_setting(target, Setting::RuntimeMode(mode.into()), cx)
-            });
+    /// What the controls of `pane`'s composer were last given, and what they change.
+    fn controls_in(&self, pane: Pane) -> Option<(Target, &Controls)> {
+        match pane {
+            Pane::Main => {
+                let (_, controls) = self.shown.controls.as_ref()?;
+                Some((self.settings_target()?, controls))
+            }
+            Pane::Beside => {
+                let (_, target, controls) = self.stage.pickers.beside.as_ref()?;
+                Some((target.clone(), controls))
+            }
         }
     }
 
-    /// The permission mode control in the composer.
-    pub(super) fn render_mode_control(
+    /// Lets a control have `target` go on with what `setting` makes of a pick.
+    pub(super) fn picks_setting<T: 'static>(
         &self,
-        pane: Pane,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let target = self.settings_target_in(pane)?;
-        let workspace = cx.weak_entity();
-        // The shortcut opens the main view's.
-        let shortcut = (pane == Pane::Main).then(|| Shortcut {
-            focus: self.mode_picker_focus.clone(),
-            open_changed: Box::new(picker_opened(&workspace, Picker::Mode)),
-        });
-        Some(modes_view::composer_control(
-            self.runtime_settings(&target),
-            shortcut,
-            Self::pick_runtime(workspace, target),
+        target: Target,
+        setting: fn(T) -> Setting,
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        let sends = self.on_click(
+            |this, (target, setting), _, cx| this.pick_setting(target, setting, cx),
             cx,
-        ))
+        );
+        sends.with(move |picked| (target.clone(), setting(picked)))
     }
 
-    /// The permission mode in the model picker's bar.
-    pub(super) fn render_mode_menu_button(
-        &self,
-        pane: Pane,
-        workspace: &WeakEntity<Self>,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        let target = self.settings_target_in(pane)?;
-        let runtime = self.runtime_settings(&target)?;
-        let pick = Self::pick_runtime(workspace.clone(), target);
-        Some(modes_view::picker_control(runtime, pick, cx))
+    /// The plan toggle of the thread or new thread on screen, for the top
+    /// bar. A change to a thread goes to the server and shows once the shell
+    /// reports it.
+    pub(super) fn render_settings(&self, cx: &Context<Self>) -> AnyElement {
+        let controls = self.controls_in(Pane::Main);
+        let plans = controls.and_then(|(target, controls)| Some((target, controls.plans?)));
+        let plan_toggle = plans.map(|(target, plans)| {
+            let modes = self.picks_setting(
+                target,
+                |mode: &'static str| Setting::InteractionMode(mode.into()),
+                cx,
+            );
+            modes_view::plan_toggle(plans, move |mode, cx| modes.send(mode, cx), cx)
+                .size(px(tern_panel_view::top_bar::BAR_BUTTON))
+        });
+        let settings = h_flex().flex_none().gap_1().children(plan_toggle);
+        settings.into_any_element()
+    }
+
+    /// The permission mode control in the composer.
+    pub(super) fn render_mode_control(&self, pane: Pane, cx: &Context<Self>) -> Option<AnyElement> {
+        let (target, controls) = self.controls_in(pane)?;
+        // The shortcut opens the main view's.
+        let shortcut = (pane == Pane::Main).then(|| Shortcut {
+            focus: self.stage.pickers.mode_focus.clone(),
+            open_changed: Box::new(picker_opened(&cx.weak_entity(), Picker::Mode)),
+        });
+        let modes = self.picks_setting(
+            target,
+            |mode: &'static str| Setting::RuntimeMode(mode.into()),
+            cx,
+        );
+        Some(modes_view::composer_control(
+            controls.model.runtime.clone(),
+            shortcut,
+            move |mode, cx| modes.send(mode, cx),
+            cx,
+        ))
     }
 
     /// The commands and skills of the provider the composer sends to, for
@@ -196,35 +181,19 @@ impl Workspace {
     pub(super) fn render_provider_notice(
         &self,
         pane: Pane,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let target = self.settings_target_in(pane)?;
-        let selection = self
-            .current_settings(&target)
-            .map(|(selection, _, _)| selection);
-        let notice = provider_status::notice(
-            self.providers(),
-            selection.as_ref(),
-            matches!(target, Target::Draft(_) | Target::NewSubagent(_)),
-        )?;
-        let state = if self.state.checks_providers() {
-            Refresh::Checking
-        } else if self.backend().is_none() {
-            Refresh::Disconnected
-        } else {
-            Refresh::Ready
-        };
-        let (workspace, instance) = (cx.weak_entity(), notice.instance_id.clone());
-        let refresh = move |cx: &mut App| {
-            let instance = instance.clone();
-            let _ = workspace.update(cx, |this, cx| this.refresh_providers(instance, cx));
-        };
-        Some(provider_notice::render(notice, state, refresh, cx))
-    }
-
-    /// Asks the active server to check `instance` again, or every provider.
-    fn refresh_providers(&mut self, instance: Option<String>, cx: &mut Context<Self>) {
-        self.take(Input::CheckProviders(instance), cx);
+        let (_, controls) = self.controls_in(pane)?;
+        let (notice, refresh) = controls.notice.clone()?;
+        let instance = notice.instance_id.clone();
+        // It checks that provider, or all of them where none can run.
+        let check = self.sending(
+            move |()| Input::CheckProviders(instance.clone()),
+            |this, input, _, cx| this.take(input, cx),
+            cx,
+        );
+        let check = move |cx: &mut App| check.send((), cx);
+        Some(provider_notice::render(notice, refresh, check, cx))
     }
 }
 
@@ -239,20 +208,18 @@ pub(super) fn picker_opened(
         // The workspace outlives its pickers.
         let _ = workspace.update(cx, |this, cx| {
             if *open {
-                this.open_picker = Some(picker);
+                this.take_quietly(Input::PickerOpened(picker), cx);
                 return;
             }
-            if this.open_picker == Some(picker) {
-                this.open_picker = None;
-            }
+            this.take_quietly(Input::PickerClosed(picker), cx);
             // A shortcut left focus on the trigger; give it back.
             let trigger = match picker {
                 // The popover gives focus back itself.
                 Picker::Model => return,
-                Picker::Mode => &this.mode_picker_focus,
+                Picker::Mode => &this.stage.pickers.mode_focus,
                 Picker::Workspace => this.stage.pickers.branches.read(cx).workspace_focus(),
             };
-            if let Some(before) = this.focus_before_picker.take()
+            if let Some(before) = this.stage.pickers.focus_before.take()
                 && trigger.is_focused(window)
             {
                 before.focus(window, cx);

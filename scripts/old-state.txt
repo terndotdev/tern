@@ -25,15 +25,9 @@ Workspace._search_changes
 Workspace.notice
 Workspace.notice_email
 Workspace.file_notice
-Workspace.model_picker
-Workspace.side_model_picker
-Workspace.step_agent_picker
 Workspace.beside_target
 Workspace.subagent_overrides
 Workspace.starting_subagents
-Workspace.mode_picker_focus
-Workspace.open_picker
-Workspace.focus_before_picker
 Workspace.sidebar_hidden
 Workspace.thread_panel_open
 Workspace.thread_panel_hover

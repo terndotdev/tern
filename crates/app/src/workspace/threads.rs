@@ -75,7 +75,7 @@ impl Workspace {
         // While the model picker is open, the same keys pick its models, as
         // upstream binds them only while it is closed. A shortcut with no
         // context outranks the picker's own in GPUI, so it hands them over.
-        if self.model_picker.read(cx).is_open() {
+        if self.stage.pickers.model.read(cx).is_open() {
             self.picker_jump(index + 1, cx);
             return;
         }
@@ -252,36 +252,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if picker == Picker::Model {
-            let open = !self.model_picker.read(cx).is_open();
+            let open = !self.stage.pickers.model.read(cx).is_open();
             self.set_model_picker_open(open, window, cx);
             return;
         }
-        if self.open_picker == Some(picker) {
+        if self.state.open_picker() == Some(picker) {
             // Focus is in its menu, which Escape closes.
             window.dispatch_action(Box::new(Cancel), cx);
             return;
         }
-        let target = match (self.state.draft().cloned(), self.state.selected().cloned()) {
-            (Some(project), _) => Target::Draft(project),
-            (None, Some(thread)) => Target::Thread(thread),
-            (None, None) => return,
-        };
-        let enabled = match picker {
-            Picker::Model => !self.state.models().is_empty(),
-            Picker::Mode => self.current_settings(&target).is_some(),
-            Picker::Workspace => self.draft_offers_git(cx),
-        };
-        if !enabled {
-            return;
-        }
         let trigger = match picker {
             Picker::Model => return,
-            Picker::Mode => &self.mode_picker_focus,
+            Picker::Mode => {
+                let controls = self.state.controls();
+                if controls.is_none_or(|controls| controls.model.runtime.is_none()) {
+                    return;
+                }
+                &self.stage.pickers.mode_focus
+            }
+            Picker::Workspace if !self.draft_offers_git(cx) => return,
             Picker::Workspace => self.stage.pickers.branches.read(cx).workspace_focus(),
         };
         // The picker's popover opens on Confirm from its trigger, as on Enter.
-        self.focus_before_picker = window.focused(cx);
         let trigger = trigger.clone();
+        self.stage.pickers.focus_before = window.focused(cx);
         trigger.focus(window, cx);
         window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
     }

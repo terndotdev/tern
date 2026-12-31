@@ -8,12 +8,51 @@
 //! `upstream/packages/client-runtime/src` and `searchRanking.ts` in
 //! `upstream/packages/shared/src`.
 
-use tern_protocol::server::{ModelFavorite, OptionChoice, OptionDescriptor, OptionKind};
+use std::sync::Arc;
 
+use tern_protocol::server::{
+    ModelFavorite, OptionChoice, OptionDescriptor, OptionKind, ServerProvider,
+};
+use tern_protocol::shell::ModelSelection;
+
+use crate::controls::Runtime;
 use crate::models::ModelChoice;
 
 /// How many models Cmd-1 to Cmd-9 reach.
 pub const JUMP_COUNT: usize = 9;
+
+/// What the model control and its picker show.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelPickerState {
+    /// The models the user can pick.
+    pub models: Arc<[ModelChoice]>,
+    /// All providers of the server, including ones that cannot run, so a thread on a
+    /// disabled or missing model still displays its name and icon.
+    pub providers: Arc<[ServerProvider]>,
+    /// The starred models.
+    pub favorites: Arc<[ModelFavorite]>,
+    /// What is picked, if that is known.
+    pub selection: Option<ModelSelection>,
+    /// What the control says while nothing is, in place of the request to choose a model.
+    pub unselected: Option<String>,
+    /// The runtime mode, which can be picked here too where it goes with the model.
+    pub runtime: Option<Runtime>,
+}
+
+impl ModelPickerState {
+    /// The current selection and its index in `models`, if found.
+    pub fn picked(&self) -> Option<(&ModelSelection, Option<usize>)> {
+        let selection = self.selection.as_ref()?;
+        let index = self.models.iter().position(|choice| choice.is(selection));
+        Some((selection, index))
+    }
+
+    /// The current selection and its `ModelChoice`, if it is in `models`.
+    pub fn picked_choice(&self) -> Option<(&ModelSelection, &ModelChoice)> {
+        let (selection, index) = self.picked()?;
+        Some((selection, self.models.get(index?)?))
+    }
+}
 
 /// A tab of the picker's rail.
 #[derive(Debug, Clone, PartialEq, Eq)]

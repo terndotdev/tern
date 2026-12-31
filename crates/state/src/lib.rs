@@ -34,7 +34,7 @@ pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
 use for_window::ForWindow;
-pub use for_window::OpeningFile;
+pub use for_window::{OpeningFile, Picker};
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
@@ -59,6 +59,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
@@ -119,6 +120,8 @@ pub enum Input {
     /// The options that the user last chose for each model, as the preferences have them
     /// now.
     ModelOptions(RememberedOptions),
+    PickerOpened(Picker),
+    PickerClosed(Picker),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -445,6 +448,8 @@ pub struct Shown {
     pub toolbar: Option<(PlaceId, Toolbar)>,
     /// What the main conversation is given besides the items of its thread.
     pub conversation: Conversation,
+    /// What the controls of its composer show, and the place that is of.
+    pub controls: Option<(PlaceId, Controls)>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -567,6 +572,8 @@ impl State {
             }
             Input::Set { thread, setting } => return self.set_of(thread, setting),
             Input::ModelOptions(options) => self.window.remember_options(options),
+            Input::PickerOpened(picker) => self.window.picker_opened(picker),
+            Input::PickerClosed(picker) => self.window.picker_closed(picker),
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
@@ -1022,6 +1029,11 @@ impl State {
             .map(|(key, _)| key)
     }
 
+    /// Which picker of the main composer is open, if one is.
+    pub fn open_picker(&self) -> Option<Picker> {
+        self.window.open_picker()
+    }
+
     /// The options the user last chose for each model.
     pub fn model_options(&self) -> &RememberedOptions {
         self.window.model_options()
@@ -1048,6 +1060,7 @@ impl State {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
+            controls: self.controls().map(|controls| (self.place(), controls)),
         }
     }
 

@@ -8,20 +8,11 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_providers::controls::Refresh;
 use tern_providers_interface::provider_status::{Notice, NoticeKind};
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
-
-/// Whether the server can be asked to check its providers again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refresh {
-    Ready,
-    /// A check is under way.
-    Checking,
-    /// No server to ask.
-    Disconnected,
-}
 
 /// What `notice` says, with a button that calls `refresh` to check again.
 pub fn render(

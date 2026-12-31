@@ -113,6 +113,8 @@ impl Workspace {
         if opened && let Some(backend) = self.backend() {
             backend.open_side_thread(thread);
         }
+        // The window can be in the middle of a frame that shows it.
+        self.show_beside_controls(cx);
     }
 
     /// Follows the tab that shows as it changes, which the panel's strip

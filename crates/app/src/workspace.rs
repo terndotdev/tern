@@ -43,7 +43,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread_links::{self, ThreadLink};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
-use tern_providers_interface::modes;
+use tern_providers_view::model_picker::ModelPicker;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
 use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
@@ -58,7 +58,7 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Link, OpeningFile, PlaceId, ProjectMoved, ServerId, State,
+    self, Ask, Failure, Input, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId, State,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -315,12 +315,6 @@ pub struct Workspace {
     notice_email: Option<SharedString>,
     /// A file that could not open, with the timer that puts the notice away.
     file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
-    /// The composer's model picker.
-    model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
-    /// The model picker of the conversation beside the thread.
-    side_model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
-    /// The model picker of the step picked on the Workflows page.
-    step_agent_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// What the controls of the conversation beside the thread change: the
     /// subagent it shows, or the new one it starts.
     beside_target: Option<Target>,
@@ -329,13 +323,6 @@ pub struct Workspace {
     subagent_overrides: std::collections::HashMap<ThreadId, new_thread::Overrides>,
     /// The subagents the user started that the shell does not list yet.
     starting_subagents: Vec<new_subagent::Starting>,
-    /// The composer's permissions picker, which a shortcut opens.
-    mode_picker_focus: FocusHandle,
-    /// The picker open now, if any.
-    open_picker: Option<Picker>,
-    /// Where focus was before a shortcut opened a picker, to go back to
-    /// once it closes.
-    focus_before_picker: Option<FocusHandle>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
     /// Whether the thread panel is open, pinned beside the conversation or
@@ -480,9 +467,14 @@ impl Workspace {
                     .unwrap_or_default()
             }));
         });
-        let model_picker = model_picker::new(Pane::Main, window, cx);
-        let side_model_picker = model_picker::new(Pane::Beside, window, cx);
-        let step_agent_picker = workflows::agent_picker::new(window, cx);
+        let mut model_picker =
+            |anchor, cx: &mut Context<Self>| cx.new(|cx| ModelPicker::new(anchor, window, cx));
+        let (model, beside_model) = (
+            model_picker(Anchor::BottomRight, cx),
+            model_picker(Anchor::BottomRight, cx),
+        );
+        // Below its button in the panel, so what is said above it of the step stays in view.
+        let step_agent = model_picker(Anchor::TopLeft, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
@@ -644,7 +636,16 @@ impl Workspace {
                     _main_events: thread_view_events,
                     _main_changes: thread_view_changes,
                 },
-                pickers: Pickers { branches },
+                pickers: Pickers {
+                    branches,
+                    model,
+                    beside_model,
+                    beside: None,
+                    step_agent,
+                    step: None,
+                    mode_focus: cx.focus_handle(),
+                    focus_before: None,
+                },
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
             },
@@ -655,15 +656,9 @@ impl Workspace {
             notice: None,
             notice_email: None,
             file_notice: None,
-            model_picker,
-            side_model_picker,
-            step_agent_picker,
             beside_target: None,
             subagent_overrides: std::collections::HashMap::new(),
             starting_subagents: Vec::new(),
-            mode_picker_focus: cx.focus_handle(),
-            open_picker: None,
-            focus_before_picker: None,
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
             file_focus: cx.focus_handle(),
@@ -972,9 +967,9 @@ impl Workspace {
             .branches
             .update(cx, |branches, cx| branches.relocalize(window, cx));
         for picker in [
-            &self.model_picker,
-            &self.side_model_picker,
-            &self.step_agent_picker,
+            &self.stage.pickers.model,
+            &self.stage.pickers.beside_model,
+            &self.stage.pickers.step_agent,
         ] {
             picker.update(cx, |picker, cx| picker.relocalize(locale, window, cx));
         }
@@ -2032,16 +2027,6 @@ fn failure_text(failure: &Failure, cx: &App) -> String {
 fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
     // The workspace outlives its sidebar and dialogs.
     let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));
-}
-
-/// A picker in the top bar that a shortcut opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Picker {
-    Model,
-    /// The runtime mode, which upstream calls permissions.
-    Mode,
-    /// Where a new thread works.
-    Workspace,
 }
 
 /// Which conversation a composer's controls are for: the main view's, or
