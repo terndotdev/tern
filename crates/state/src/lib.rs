@@ -706,7 +706,11 @@ pub enum Effect {
     /// A single choice showed for long enough, so the user goes on from it with what the
     /// composer holds.
     AnswerOn(Pane),
-    /// The answer from this composer was refused. It gets back what it does not have
+    /// This question waits still as its thread came again, so what the composer holds is its
+    /// answer ([`AnswerAsk::Holds`]).
+    AnswerCarried(Pane, QuestionKey),
+    /// The answer from this composer was refused, or nobody heard how it went and its question
+    /// waits still. It gets back what it does not have
     /// something else for by now ([`AnswerAsk::BringBack`]).
     AnswerRefused(Pane),
 }

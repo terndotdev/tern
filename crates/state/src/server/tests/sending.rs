@@ -3,7 +3,6 @@
 
 use tern_composer::dispatch::DispatchMode;
 use tern_composer::drafts::Draft;
-use tern_conversation::facts::Facts;
 use tern_conversation::side_chat::Blocked;
 use tern_core::command::delete_thread;
 use tern_protocol::command::{Command, started_subagent_message};
@@ -18,6 +17,7 @@ use super::super::super::{
 use super::answers::{file, questions};
 use super::beside::{id, listing, select, window};
 use super::drafts::{queue, text, with_file};
+use super::talk::came;
 use super::*;
 
 /// What went to a server.
@@ -631,14 +631,6 @@ fn a_message_that_waits_for_the_sdk_shows_and_goes_or_comes_back_once() {
 
 fn message_to_a(text: &str) -> Went {
     message("a", text)
-}
-
-/// A thread whose first snapshot came, with nothing in it.
-fn came() -> Facts {
-    Facts {
-        loaded: true,
-        ..Facts::none()
-    }
 }
 
 #[test]

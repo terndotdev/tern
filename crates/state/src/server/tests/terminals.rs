@@ -395,6 +395,7 @@ impl Window {
                 | Effect::DraftBack(_)
                 | Effect::EditOvertaken(_)
                 | Effect::AnswerOn(_)
+                | Effect::AnswerCarried(..)
                 | Effect::AnswerRefused(_)) => panic!("{other:?}"),
             })
     }

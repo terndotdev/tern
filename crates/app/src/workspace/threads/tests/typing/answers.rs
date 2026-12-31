@@ -344,3 +344,53 @@ fn pictures_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(held(&mut desk), 0);
 }
+
+#[test]
+fn a_connection_that_comes_back_keeps_the_answer_to_a_question_that_waits_still() {
+    run("answers::reconnect_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn reconnect_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let both = asks(&["first", "second"]);
+    desk.hears("a", [snapshot("a", &both)]);
+    desk.type_in(&view, "Because");
+    desk.attach(&view, "notes.md");
+    desk.press(&view, false);
+    desk.type_in(&view, "And");
+    desk.reconnect();
+    // What is typed until the question shows again is of its answer too.
+    desk.type_in(&view, "And so");
+    desk.hears("a", [snapshot("a", &both)]);
+    go_back(&mut desk, &view);
+    assert_eq!(desk.shows(&view), ("Because".into(), files(&["notes.md"])));
+    desk.press(&view, false);
+    assert_eq!(desk.shows(&view).0, "And so");
+    desk.press(&view, false);
+    let given = json!({ "first": "Because", "second": "And so" });
+    let attached = ("first".to_owned(), vec!["notes.md".to_owned()]);
+    let went = [(given, vec![attached])];
+    assert_eq!(answers(&mut desk), went);
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+
+    // Nobody hears how that went, and the question waits, so it can go again.
+    desk.reconnect();
+    desk.hears("a", [snapshot("a", &both)]);
+    assert_eq!(desk.shows(&view).0, "And so");
+    desk.press(&view, false);
+    assert_eq!(answers(&mut desk), went);
+
+    // Another question has nothing of it.
+    desk.reconnect();
+    let other = Told {
+        questions: vec![("other", vec![question("first")])],
+        ..Told::default()
+    };
+    desk.hears("a", [snapshot("a", &other)]);
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    desk.press(&view, false);
+    assert_eq!(answers(&mut desk), []);
+}
