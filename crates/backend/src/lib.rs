@@ -300,6 +300,29 @@ pub enum RecordedGit {
     Call(RecordedCall),
 }
 
+/// What the user said, as a recording backend was asked to send it
+/// ([`Backend::record_said`]). Files are named by their names.
+#[cfg(feature = "testing")]
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecordedSaid {
+    /// A command, after those that go `before` it.
+    Dispatch {
+        command: Command,
+        before: Vec<Command>,
+        files: Vec<String>,
+    },
+    /// The first message of a new thread.
+    Launch {
+        launch: Box<LaunchThread>,
+        files: Vec<String>,
+    },
+    /// Answers to questions, with the files of each by question id.
+    Answer {
+        command: Command,
+        files: Vec<(String, Vec<String>)>,
+    },
+}
+
 /// What a backend made with [`Backend::record_conversations`] was asked.
 #[cfg(feature = "testing")]
 #[derive(Debug, PartialEq, Eq)]
@@ -702,6 +725,47 @@ impl Backend {
                     Request::Open(thread) => Some(RecordedConversation::Open(thread)),
                     Request::OpenSide(thread) => Some(RecordedConversation::OpenSide(thread)),
                     Request::LoadAttachment(id) => Some(RecordedConversation::LoadAttachment(id)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// A backend that records what the user says, and in which order that goes, without
+    /// opening a connection.
+    #[cfg(feature = "testing")]
+    pub fn record_said() -> (Self, impl FnMut() -> Vec<RecordedSaid>) {
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let backend = Self {
+            requests,
+            ..Self::unconnected()
+        };
+        let names = |files: Vec<Outgoing>| {
+            let files = files.into_iter();
+            files
+                .map(|file| file.attachment.name().to_owned())
+                .collect()
+        };
+        (backend, move || {
+            std::iter::from_fn(|| received.try_recv().ok())
+                .filter_map(|request| match request {
+                    Request::Dispatch(command, files, before) => Some(RecordedSaid::Dispatch {
+                        command,
+                        before,
+                        files: names(files),
+                    }),
+                    Request::Launch(launch, files) => Some(RecordedSaid::Launch {
+                        launch,
+                        files: names(files),
+                    }),
+                    Request::Answer(command, files) => {
+                        let files = files.into_iter();
+                        let files = files.map(|(question, files)| (question, names(files)));
+                        Some(RecordedSaid::Answer {
+                            command,
+                            files: files.collect(),
+                        })
+                    }
                     _ => None,
                 })
                 .collect()
