@@ -1,29 +1,106 @@
 //! The colors the renderer gives a diagram whatever the theme: a class is
-//! lavender, and text is black in the dark theme too.
+//! lavender, text is black in the dark theme too, and a chart is as colorful
+//! as it can be.
 //!
-//! Boxes, lines and the text on them get the palette, as a flowchart's. Where
-//! a color tells parts from each other, as a pie's slices or a board's
-//! columns, or is what the source of the diagram asks for, it stays, and the
-//! text on it gets the one of the palette's text and background that reads
-//! better there.
+//! Boxes, lines and text get the palette, as a flowchart's. Where a color tells
+//! parts from each other, as a pie's slices or a timeline's sections, each part
+//! has a wash of one of the palette's colors for that, with an edge of more of
+//! it. A fill that the source of the diagram asks for stays, and the text on it
+//! gets the one of the palette's text and background that reads better there.
 
 use std::collections::HashMap;
 
 use selkie::diagrams::DiagramType;
+use selkie::render::Theme;
 use selkie::render::svg::Color;
 
 use super::Palette;
-use super::style::{attribute, class, map_tags, number, sheet, with_css};
+use super::style::{attribute, class, map_tags, number, sheet, with_css, with_number};
 
-/// How much of its color a pie's slice shows: as much as the renderer has it
-/// show, but all of it on a dark background, which would turn it gray and
-/// unlike the color in the legend.
-pub(super) fn slice_opacity(dark: bool) -> f64 {
-    if dark { 1. } else { 0.7 }
-}
+/// How much of its color a part of a chart shows, and its edge.
+const WASH: f64 = 0.18;
+const EDGE: f64 = 0.6;
+
+/// How much a pie's slice shows, which has no edge, and how much one past the
+/// sixth, where the colors start again.
+const SLICE: f64 = 0.45;
+const NEXT_SLICE: f64 = 0.22;
 
 /// The least contrast of text that is easy to read, from WCAG 2.
 const READABLE: f64 = 4.5;
+
+/// The outlines the renderer gives C4's external elements, which is all that
+/// tells them from the others.
+const EXTERNAL: [&str; 3] = ["#4e5b63", "#8a8a8a", "#a6a6a6"];
+
+/// Gives `theme` the colors of charts that the renderer has a setting for.
+pub(super) fn charts(theme: &mut Theme, palette: &Palette) {
+    let ink = Ink::of(palette);
+    let Palette {
+        text,
+        line,
+        background,
+        fill,
+        border,
+        parts,
+        info,
+        ..
+    } = palette;
+    let slices = |share: f64| parts.iter().map(move |part| (part, share));
+    theme.pie_colors = slices(SLICE)
+        .chain(slices(NEXT_SLICE))
+        .map(|(part, share)| ink.wash(part, share))
+        .collect();
+    theme.pie_opacity = "1".to_owned();
+    theme.sankey_node_colors = parts.to_vec();
+    theme.sankey_link_opacity = "0.3".to_owned();
+    theme.journey_actor_colors = parts.to_vec();
+    theme.journey_face_color.clone_from(fill);
+    theme.journey_text_color.clone_from(text);
+    theme.xychart_plot_color_palette = parts.to_vec();
+    theme.xychart_background_color.clone_from(background);
+    theme.quadrant_point_fill.clone_from(info);
+    for color in [&mut theme.quadrant1_fill, &mut theme.quadrant3_fill] {
+        color.clone_from(fill);
+    }
+    for color in [&mut theme.quadrant2_fill, &mut theme.quadrant4_fill] {
+        color.clone_from(background);
+    }
+    for color in [
+        &mut theme.quadrant_internal_border_stroke,
+        &mut theme.quadrant_external_border_stroke,
+    ] {
+        color.clone_from(border);
+    }
+    for color in [
+        &mut theme.xychart_x_axis_line_color,
+        &mut theme.xychart_x_axis_tick_color,
+        &mut theme.xychart_y_axis_line_color,
+        &mut theme.xychart_y_axis_tick_color,
+    ] {
+        color.clone_from(line);
+    }
+    for color in [
+        &mut theme.xychart_title_color,
+        &mut theme.xychart_x_axis_title_color,
+        &mut theme.xychart_x_axis_label_color,
+        &mut theme.xychart_y_axis_title_color,
+        &mut theme.xychart_y_axis_label_color,
+        &mut theme.quadrant_title_fill,
+        &mut theme.quadrant_text_fill,
+        &mut theme.quadrant1_text_fill,
+        &mut theme.quadrant2_text_fill,
+        &mut theme.quadrant3_text_fill,
+        &mut theme.quadrant4_text_fill,
+        &mut theme.quadrant_point_text_fill,
+        &mut theme.quadrant_x_axis_text_fill,
+        &mut theme.quadrant_y_axis_text_fill,
+        &mut theme.task_text_light_color,
+        &mut theme.task_text_dark_color,
+    ] {
+        color.clone_from(text);
+    }
+}
 
 /// `svg`, a diagram of `kind`, in `palette`'s colors.
 pub(super) fn finish(kind: DiagramType, svg: String, palette: &Palette) -> String {
@@ -35,25 +112,31 @@ pub(super) fn finish(kind: DiagramType, svg: String, palette: &Palette) -> Strin
         fill,
         border,
         group,
+        parts,
+        info,
+        danger,
+        warning,
         ..
     } = palette;
+    // The part that a section, a branch or a curve with the number `at` is.
+    let part = |at: usize| &parts[at % parts.len()];
+    let look = |color: &str| {
+        let (wash, edge) = (ink.wash(color, WASH), ink.edge(color));
+        format!("fill: {wash}; stroke: {edge};")
+    };
     let svg = match kind {
         DiagramType::Sequence => stretches(&svg, &ink),
-        DiagramType::Pie => slices(&svg, slice_opacity(palette.dark), &ink),
-        DiagramType::Journey => tasks(&svg, &ink),
-        DiagramType::Treemap => parts(&svg, &ink),
-        DiagramType::C4 => elements(&svg, &ink),
+        DiagramType::Treemap => cells(&svg, &ink, parts),
         // These win over the rules added here, which have their order.
         DiagramType::Gantt => match sheet(&svg) {
             Some(sheet) => svg.replacen(sheet, &sheet.replace(" !important", ""), 1),
             None => svg,
         },
-        DiagramType::Sankey if palette.dark => bands(&svg),
+        DiagramType::Sankey => bands(&svg, palette.dark),
+        DiagramType::Architecture => icons(&svg, &ink, palette),
         DiagramType::Flowchart | DiagramType::Block => nodes(&svg, &ink),
         _ => svg,
     };
-    let fills = fills(&svg);
-    let on = |cell: &str, words: &str| ink.on_numbered(&fills, cell, words);
     let css = match kind {
         DiagramType::Sequence => format!(
             ".labelText, .sequence-number {{ fill: {text}; }} \
@@ -102,45 +185,137 @@ pub(super) fn finish(kind: DiagramType, svg: String, palette: &Palette) -> Strin
              .architecture-groups .node-bkg {{ stroke: {border}; }}"
         ),
         DiagramType::Sankey => format!(".node-labels text {{ fill: {text}; }}"),
-        DiagramType::Pie => format!(".pieTitleText, .legend text {{ fill: {text}; }}"),
-        DiagramType::Journey => {
-            format!(".activity-line {{ stroke: {line}; }} #arrowhead path {{ fill: {line}; }}")
+        DiagramType::Pie => {
+            format!(".pieTitleText, .legend text, .slice {{ fill: {text}; }}")
         }
-        DiagramType::C4 => format!(
-            ".c4-title, .c4-boundary-label, .c4-boundary-type, .c4-rel-label, \
-             .c4-rel-technology {{ fill: {text}; }} \
-             .c4-relationship, .c4-boundary {{ stroke: {line}; }} \
-             #c4-arrow path, #c4-arrow-reverse path {{ fill: {line}; }}"
+        DiagramType::Journey => {
+            let mut css = format!(
+                ".label {{ fill: {text}; }} \
+                 .activity-line, .task-line, .mouth {{ stroke: {line}; }} \
+                 #arrowhead path {{ fill: {line}; }} \
+                 .face-group circle {{ fill: {line}; stroke: {line}; }} \
+                 .face-group .face {{ fill: {fill}; }} "
+            );
+            for at in 0..8 {
+                css += &format!(
+                    ".section-type-{at}, .task-type-{at} {{ {} }} \
+                     .actor-{at} {{ stroke: {background}; }} ",
+                    look(part(at))
+                );
+            }
+            css
+        }
+        // The first section has the number -1.
+        DiagramType::Timeline => (0..13)
+            .map(|at| {
+                let section = at as i32 - 1;
+                format!(
+                    ".node-section-{section} {{ {} }} \
+                     .node-line-{section} {{ stroke: {}; }} \
+                     .section-{section} text {{ fill: {text}; }} ",
+                    look(part(at)),
+                    ink.edge(part(at))
+                )
+            })
+            .collect(),
+        DiagramType::Mindmap => {
+            let mut css = String::new();
+            for at in 0..11 {
+                let edge = ink.edge(part(at));
+                css += &format!(
+                    ".section-{at} .node-bkg {{ {} }} \
+                     .section-edge-{at}, .node-line-{at} {{ stroke: {edge}; }} \
+                     .section-{at} text {{ fill: {text}; }} ",
+                    look(part(at))
+                );
+            }
+            css + &format!(
+                ".section-root .node-bkg {{ fill: {fill}; stroke: {border}; }} \
+                 .section-root text {{ fill: {text}; }} .edge {{ stroke-width: 2px; }}"
+            )
+        }
+        // The names have an outline from the group they are in.
+        DiagramType::Kanban => format!(
+            ".sections rect {{ fill: {group}; stroke: {border}; }} \
+             .items rect {{ fill: {fill}; stroke: {border}; }} \
+             .section-label, .kanban-label, .kanban-ticket, .kanban-assigned \
+             {{ fill: {text}; stroke: none; }} \
+             .priority-indicator {{ stroke: {border}; }} \
+             .priority-indicator[stroke=\"red\"] {{ stroke: {danger}; }} \
+             .priority-indicator[stroke=\"orange\"] {{ stroke: {warning}; }} \
+             .priority-indicator[stroke=\"blue\"] {{ stroke: {info}; }}"
         ),
-        DiagramType::Gantt => [
-            on("task", ".taskText#"),
-            on("active", ".activeText#"),
-            on("done", ".doneText#"),
-            on("crit", ".critText#"),
-            on("activeCrit", ".activeCritText#"),
-            on("doneCrit", ".doneCritText#"),
-            format!(".vertText {{ fill: {text}; }} "),
-            // Beside its bar, where that is too short for it.
-            (0..4)
-                .map(|section| format!(".taskTextOutside{section} {{ fill: {text}; }} "))
-                .collect(),
-        ]
-        .concat(),
-        DiagramType::Timeline | DiagramType::Mindmap => on("section-", ".section-# text"),
-        DiagramType::Kanban => {
-            let card = fills
-                .iter()
-                .find(|(selector, _)| selector == ".kanban-item")
-                .map_or(text.as_str(), |(_, card)| ink.on(card));
-            on("section-", ".section-# .section-label")
-                + &format!(".kanban-label {{ fill: {card}; }}")
+        DiagramType::Gantt => {
+            let mut css = format!(
+                ".section {{ fill: none; }} .section0, .section2 {{ fill: {line}; opacity: 0.06; }} \
+                 .grid .tick line {{ stroke: {border}; }} \
+                 .today {{ stroke: {danger}; }} .vert {{ stroke: {line}; }} \
+                 .vertText, .taskTextOutsideRight, .taskTextOutsideLeft {{ fill: {text}; }} "
+            );
+            let done = ink.wash(line, 0.16);
+            let (active, crit) = (look(info), look(danger));
+            let critical = ink.edge(danger);
+            for at in 0..4 {
+                css += &format!(
+                    ".task{at} {{ fill: {fill}; stroke: {border}; }} \
+                     .done{at} {{ fill: {done}; stroke: {done}; }} \
+                     .active{at} {{ {active} }} .crit{at} {{ {crit} }} \
+                     .activeCrit{at} {{ {active} stroke: {critical}; }} \
+                     .doneCrit{at} {{ fill: {done}; stroke: {critical}; }} \
+                     .task{at}, .done{at}, .active{at}, .crit{at}, .activeCrit{at}, \
+                     .doneCrit{at} {{ stroke-width: 1px; }} "
+                );
+            }
+            css
+        }
+        DiagramType::C4 => {
+            let shapes = [".c4-element", ".c4-db", ".c4-queue"];
+            let outlines = [".c4-db-top", ".c4-queue-right"];
+            let edge = ink.edge(info);
+            let external = |classes: &[&str]| -> String {
+                let selector =
+                    |class: &&str| EXTERNAL.map(|stroke| format!("{class}[stroke=\"{stroke}\"]"));
+                let selectors: Vec<String> = classes.iter().flat_map(selector).collect();
+                selectors.join(", ")
+            };
+            format!(
+                "{} {{ {} }} {} {{ stroke: {edge}; }} \
+                 {} {{ fill: {group}; stroke: {border}; }} {} {{ stroke: {border}; }} \
+                 .c4-element-group text, .c4-title, .c4-boundary-label, .c4-boundary-type, \
+                 .c4-rel-label, .c4-rel-technology {{ fill: {text}; }} \
+                 .c4-relationship, .c4-boundary {{ stroke: {line}; }} \
+                 #c4-arrow path, #c4-arrow-reverse path {{ fill: {line}; }}",
+                shapes.join(", "),
+                look(info),
+                outlines.join(", "),
+                external(&shapes),
+                external(&outlines),
+            )
+        }
+        // The rings lie over each other.
+        DiagramType::Radar => {
+            let mut css = format!(
+                ".radarGraticule {{ fill: {line}; fill-opacity: 0.03; stroke: {border}; }} \
+                 .radarAxisLine {{ stroke: {border}; stroke-width: 1px; }} "
+            );
+            for at in 0..8 {
+                let color = part(at);
+                css += &format!(
+                    ".radarCurve-{at}, .radarLegendBox-{at} \
+                     {{ fill: {color}; stroke: {color}; fill-opacity: {WASH}; }} "
+                );
+            }
+            css
+        }
+        DiagramType::XyChart => {
+            format!(".xychart-bar {{ fill-opacity: {WASH}; stroke-width: 1px; }}")
         }
         _ => return svg,
     };
     with_css(svg, &css)
 }
 
-/// The palette's colors for text.
+/// The palette's colors for text, and what text is on.
 struct Ink<'a> {
     colors: [(&'a str, Color); 2],
 }
@@ -167,25 +342,33 @@ impl<'a> Ink<'a> {
         &self.colors[1].1
     }
 
-    /// The rules for the text on each of the classes `cell` with a number,
-    /// whose colors are in `fills`. `words` selects the text, with `#` for the
-    /// number.
-    fn on_numbered(&self, fills: &[(String, Color)], cell: &str, words: &str) -> String {
-        fills
-            .iter()
-            .filter_map(|(selector, color)| {
-                let number = selector.strip_prefix('.')?.strip_prefix(cell)?;
-                // The shapes in it may be named with it, as in a mind map.
-                let number = number.strip_suffix(" rect").unwrap_or(number);
-                let digits = number.strip_prefix('-').unwrap_or(number);
-                let counts = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-                (counts || number == "root").then(|| {
-                    let words = words.replace('#', number);
-                    format!("{words} {{ fill: {}; }} ", self.on(color))
-                })
-            })
-            .collect()
+    /// `share` of `color` on the background, or as much of it as the text can
+    /// still be read on.
+    fn wash(&self, color: &str, mut share: f64) -> String {
+        let text = &self.colors[0].1;
+        loop {
+            let washed = self.mix(color, share);
+            if share <= 0. || contrast(text, &washed) >= READABLE {
+                return hex(&washed);
+            }
+            share -= 0.01;
+        }
     }
+
+    /// The edge of what is washed with `color`.
+    fn edge(&self, color: &str) -> String {
+        hex(&self.mix(color, EDGE))
+    }
+
+    fn mix(&self, color: &str, share: f64) -> Color {
+        let background = self.background();
+        let color = Color::parse(color).unwrap_or_else(|| background.clone());
+        blend(background, &color, share.max(0.))
+    }
+}
+
+fn hex(color: &Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
 }
 
 /// The contrast of `a` and `b`, as WCAG 2 counts it: from 1 to 21.
@@ -319,44 +502,18 @@ fn fills(svg: &str) -> Vec<(String, Color)> {
 fn fill_texts<'a>(svg: &str, mut fill: impl FnMut(&str) -> Option<&'a str>) -> String {
     map_tags(svg, |tag| {
         let color = fill(tag).filter(|_| tag.starts_with("text "))?;
-        let Some(style) = attribute(tag, "style") else {
-            return Some(format!("{tag} style=\"fill: {color}\""));
-        };
-        // The last fill in it wins.
-        let own = format!(" style=\"{style}\"");
-        Some(tag.replacen(&own, &format!(" style=\"{style}; fill: {color}\""), 1))
+        filled(tag, color)
     })
 }
 
-/// `svg`, a pie, with the share on each slice in a color that reads there. The
-/// slices come first, the largest first, and then the shares, with none for
-/// the smallest slices.
-fn slices(svg: &str, opacity: f64, ink: &Ink) -> String {
-    let mut slices = Vec::new();
-    let mut shares = 0;
-    fill_texts(svg, |tag| {
-        if class(tag, "pieCircle").is_some() {
-            slices.push(attribute(tag, "fill").and_then(color));
-        }
-        class(tag, "slice")?;
-        shares += 1;
-        let slice = slices.get(shares - 1)?.as_ref()?;
-        Some(ink.on(&blend(ink.background(), slice, opacity)))
-    })
-}
-
-/// `svg`, a journey, with the name on each section and task in a color that
-/// reads there.
-fn tasks(svg: &str, ink: &Ink) -> String {
-    let fills: HashMap<String, Color> = fills(svg).into_iter().collect();
-    let mut cell = None;
-    fill_texts(svg, |tag| {
-        if let Some(name) = class(tag, "section-type-").or_else(|| class(tag, "task-type-")) {
-            cell = fills.get(&format!(".{name}"));
-        }
-        class(tag, "label")?;
-        cell.map(|cell| ink.on(cell))
-    })
+/// `tag` filled with `color`.
+fn filled(tag: &str, color: &str) -> Option<String> {
+    let Some(style) = attribute(tag, "style") else {
+        return Some(format!("{tag} style=\"fill: {color}\""));
+    };
+    // The last fill in it wins.
+    let own = format!(" style=\"{style}\"");
+    Some(tag.replacen(&own, &format!(" style=\"{style}; fill: {color}\""), 1))
 }
 
 /// What was drawn so far and shows a color: the left, top, right and bottom of
@@ -390,21 +547,35 @@ impl Drawn {
     }
 }
 
-/// `svg`, a treemap, with the text of each part in a color that reads there.
-/// The parts are see-through, and lie over the one they are in. A color that
-/// the source gives the text stays.
-fn parts(svg: &str, ink: &Ink) -> String {
+/// `svg`, a treemap, with each part in a wash of the color of its section, one
+/// of `parts`, and with an edge, and its text in a color that reads there. What
+/// the source gives a part or its text stays.
+fn cells(svg: &str, ink: &Ink, parts: &[String]) -> String {
     let mut drawn = Drawn::default();
-    fill_texts(svg, |tag| {
-        class(tag, "section-")?;
-        if tag.starts_with("rect ") {
-            drawn.add(tag, ink.background());
+    map_tags(svg, |tag| {
+        let section = class(tag, "section-")?;
+        if !tag.starts_with("rect ") {
+            let chosen = attribute(tag, "style").and_then(declared).is_some();
+            let color = ink.on(drawn.under(tag).filter(|_| !chosen)?);
+            return filled(tag, color);
         }
-        let chosen = attribute(tag, "style").and_then(declared).is_some();
-        drawn
-            .under(tag)
-            .filter(|_| !chosen)
-            .map(|part| ink.on(part))
+        let own = attribute(tag, "style").unwrap_or_default();
+        let at: usize = section.trim_start_matches("section-").parse().ok()?;
+        let color = &parts[at % parts.len()];
+        // A leaf lies on the section it is in.
+        let leaf = class(tag, "treemapLeaf").is_some();
+        let wash = ink.wash(color, if leaf { WASH } else { WASH / 2. });
+        let edge = ink.edge(color);
+        let look = format!("fill: {wash}; stroke: {edge}; stroke-width: 1px; {own}");
+        let mut cell = tag.replacen(&format!(" style=\"{own}\""), "", 1);
+        if declared(own).is_none() {
+            cell = with_number(&cell, "fill-opacity", 1.);
+            cell = with_number(&cell, "stroke-opacity", 1.);
+        }
+        let end = if cell.ends_with('/') { "/" } else { "" };
+        let cell = format!("{} style=\"{look}\"{end}", cell.trim_end_matches('/'));
+        drawn.add(&cell, ink.background());
+        Some(cell)
     })
 }
 
@@ -423,13 +594,36 @@ fn stretches(svg: &str, ink: &Ink) -> String {
     })
 }
 
-/// `svg`, a Sankey diagram, with bands that show on a dark background. The
-/// renderer multiplies them with what they are on, which leaves dark dark.
+/// `svg`, a Sankey diagram, with each bar in its color, which the renderer's
+/// style sheet has it lose, and with bands that show on a `dark` background.
+/// The renderer multiplies them with what they are on, which leaves dark dark.
 /// Screened, they are light there, and the labels under them stay lighter.
-fn bands(svg: &str) -> String {
+fn bands(svg: &str, dark: bool) -> String {
+    let mut bar = false;
     map_tags(svg, |tag| {
-        class(tag, "link")?;
-        Some(tag.replace("mix-blend-mode: multiply", "mix-blend-mode: screen"))
+        if tag.starts_with("g ") {
+            bar = class(tag, "node").is_some();
+        }
+        if dark && class(tag, "link").is_some() {
+            return Some(tag.replace("mix-blend-mode: multiply", "mix-blend-mode: screen"));
+        }
+        let color = attribute(tag, "fill").filter(|_| bar && tag.starts_with("rect "))?;
+        let style = format!("rect style=\"fill: {color}; stroke: none\" ");
+        Some(tag.replacen("rect ", &style, 1))
+    })
+}
+
+/// `svg`, an architecture diagram, with its icons as the other boxes, drawn in
+/// the color of text. Their colors are in the icons themselves.
+fn icons(svg: &str, ink: &Ink, palette: &Palette) -> String {
+    let (wash, edge) = (ink.wash(&palette.info, WASH), ink.edge(&palette.info));
+    let behind = format!("fill: {wash}; stroke: {edge}; stroke-width: 2px;");
+    map_tags(svg, |tag| {
+        let style = attribute(tag, "style").filter(|style| !style.is_empty())?;
+        let own = style
+            .replace("fill: #087ebf; stroke-width: 0px;", &behind)
+            .replace("#fff", &palette.text);
+        Some(tag.replacen(style, &own, 1))
     })
 }
 
@@ -459,47 +653,15 @@ fn nodes(svg: &str, ink: &Ink) -> String {
     })
 }
 
-/// `svg`, a C4 diagram, with the text of each person and system in a color
-/// that reads on it, where the renderer's white does not.
-fn elements(svg: &str, ink: &Ink) -> String {
-    let mut element = None;
-    fill_texts(svg, |tag| {
-        let name = class(tag, "c4-")?;
-        if !tag.starts_with("text ") {
-            // Its outline, drawn over it, has no fill.
-            element = attribute(tag, "fill").and_then(color).or(element.take());
-        }
-        matches!(
-            name,
-            "c4-type" | "c4-label" | "c4-technology" | "c4-description"
-        )
-        .then_some(())?;
-        let element = element.as_ref()?;
-        let own = attribute(tag, "fill").and_then(color)?;
-        (contrast(&own, element) < READABLE).then(|| ink.on(element))
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::render;
+    use std::collections::HashSet;
+
+    use super::super::{render, tests::palette};
     use super::*;
 
-    fn palette() -> Palette {
-        let color = |value: &str| value.to_owned();
-        Palette {
-            dark: true,
-            text: color("#f0f0f1"),
-            line: color("#a0a0a1"),
-            background: color("#080809"),
-            fill: color("#101011"),
-            border: color("#202021"),
-            group: color("#040405"),
-        }
-    }
-
     fn drawn(source: &str) -> String {
-        render(source, &palette()).unwrap_or_else(|| panic!("{source} draws"))
+        render(source, &palette(true)).unwrap_or_else(|| panic!("{source} draws"))
     }
 
     // Every class was lavender with gray lines, whatever the theme.
@@ -520,21 +682,56 @@ mod tests {
         }
     }
 
+    // The renderer has a slice show less of its color than its square does.
     #[test]
-    fn a_chart_keeps_its_colors_and_its_text_reads_on_them() {
-        let source = "pie\n  \"a\" : 50\n  \"b\" : 49\n  \"c\" : 1";
-        let svg = drawn(source);
-        let slices: Vec<&str> = svg
+    fn the_legend_of_a_pie_has_the_colors_of_its_slices() {
+        let parts: String = (0..8)
+            .map(|at| format!("  \"p{at}\" : {}\n", 20 - at))
+            .collect();
+        let svg = drawn(&format!("pie\n{parts}"));
+        let (pie, legend) = svg.split_once("class=\"legend\"").expect("a legend");
+        let slices: Vec<String> = pie
             .split('<')
             .filter(|tag| class(tag, "pieCircle").is_some())
-            .filter_map(|tag| attribute(tag, "fill"))
+            .filter_map(|tag| own_fill(tag).as_ref().map(hex))
             .collect();
-        assert_eq!(slices.len(), 3);
-        // As in the light theme, where the dark one has them black.
-        assert_eq!(slices[..2], ["#ececff", "#ffffde"]);
-        // The smallest slice says nothing.
-        assert_eq!(svg.matches("class=\"slice\"").count(), 2);
-        assert_eq!(svg.matches("; fill: #080809\"").count(), 2);
+        assert_eq!(slices.len(), 8);
+        assert_eq!(slices.iter().collect::<HashSet<_>>().len(), 8);
+        for slice in &slices {
+            let square = square(slice);
+            assert!(legend.contains(&square), "{square} is in {legend}");
+        }
+        assert!(svg.contains("opacity: 1;"));
+    }
+
+    /// The fill of a legend's square in `color`, `#rrggbb`, as the renderer
+    /// writes it.
+    fn square(color: &str) -> String {
+        let color = Color::parse(color).expect("a color");
+        format!("fill: rgb({}, {}, {})", color.r, color.g, color.b)
+    }
+
+    #[test]
+    fn a_wash_stops_where_text_can_no_longer_be_read() {
+        let palette = palette(true);
+        let ink = Ink::of(&palette);
+        assert_eq!(ink.wash("#ffffff", 0.), palette.background);
+        let little = ink.wash("#ffffff", 0.1);
+        assert_eq!(little, "#212122");
+        let text = Color::parse(&palette.text).expect("a color");
+        let most = Color::parse(&ink.wash("#ffffff", 1.)).expect("a color");
+        let read = contrast(&text, &most);
+        assert!((READABLE..READABLE + 0.3).contains(&read), "{read}");
+    }
+
+    #[test]
+    fn a_c4_element_outside_is_not_washed() {
+        let svg = drawn("C4Context\n  Person(a, \"A\")\n  System_Ext(b, \"B\")");
+        // What the renderer tells them by.
+        for stroke in ["#073b6f", EXTERNAL[1]] {
+            assert!(svg.contains(&format!("stroke=\"{stroke}\"")), "{stroke}");
+        }
+        assert!(svg.contains(&format!(".c4-element[stroke=\"{}\"]", EXTERNAL[1])));
     }
 
     // `!important` was taken out of the names of the tasks too.
@@ -624,15 +821,13 @@ mod tests {
         assert!(dark.contains("style=\"mix-blend-mode: screen\""));
         assert!(!dark.contains("style=\"mix-blend-mode: multiply\""));
         assert!(dark.contains(">mix-blend-mode: multiply\n"));
-        let mut light = palette();
-        light.dark = false;
-        let light = render(source, &light).expect("it draws");
+        let light = render(source, &palette(false)).expect("it draws");
         assert!(light.contains("style=\"mix-blend-mode: multiply\""));
     }
 
     #[test]
     fn text_gets_the_color_further_from_what_it_is_on() {
-        let palette = palette();
+        let palette = palette(true);
         let ink = Ink::of(&palette);
         let on = |value: &str| color(value).map(|cell| ink.on(&cell));
         assert_eq!(on("hsl(60, 100%, 73%)"), Some("#080809"));

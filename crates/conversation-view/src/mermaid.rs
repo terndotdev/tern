@@ -21,6 +21,7 @@ use tern_ui::code_block::{self, Extras};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::pictures::{Key, Picture};
+use tern_ui::theme::chart_colors;
 
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
@@ -343,6 +344,10 @@ pub(crate) fn palette(cx: &App) -> Palette {
         fill: css(fill),
         border: css(fill.blend(theme.border)),
         group: css(theme.background.blend(theme.muted)),
+        parts: chart_colors(theme.is_dark(), theme.info).map(|part| css(surface.blend(part))),
+        info: css(surface.blend(theme.info)),
+        danger: css(surface.blend(theme.danger)),
+        warning: css(surface.blend(theme.warning)),
     }
 }
 
@@ -411,6 +416,10 @@ mod tests {
             fill: color(),
             border: color(),
             group: color(),
+            parts: [(); 6].map(|_| color()),
+            info: color(),
+            danger: color(),
+            warning: color(),
         };
         let labels = [
             "있음",

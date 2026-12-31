@@ -1,20 +1,17 @@
-//! Whether every text in every kind of diagram can be read: its color against
-//! what is drawn right behind it, in tern's light and dark themes.
+//! Whether every text in every kind of diagram can be read, its color against
+//! what is drawn right behind it, and whether the parts of a chart can be told
+//! from each other, in tern's light and dark themes and in one of a user's.
 
 use std::collections::HashMap;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{DevicePixels, SvgRenderer, SvgSize, TestAppContext, size};
 use tern_conversation::mermaid::{Palette, render};
+use usvg::fontdb::{Database, Family, Query};
 use usvg::{Group, Node, Paint};
 
 /// The least contrast of text that is not large, from WCAG 2.
 const LEAST: f32 = 4.5;
-
-/// The text that gets no further than 4.4: a critical task of a Gantt chart,
-/// in the light theme. Its bar stays red, which no color of the theme is
-/// further from than its text. In white, it had 4.
-const ON_RED: &str = "light gantt \"Write it\"";
 
 /// The share of what is behind a text that may have less contrast with it, as
 /// a line that passes.
@@ -461,25 +458,59 @@ fn read(
         .collect()
 }
 
-fn assert_readable(mode: ThemeMode, cx: &mut TestAppContext) {
-    let (palette, renderer) = cx.update(|cx| {
+/// The palette of the theme `mode`, or of a user's own on top of it, whose
+/// colors let through some of what is under them.
+fn colors(mode: ThemeMode, own: bool, cx: &mut TestAppContext) -> (Palette, SvgRenderer) {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         tern_ui::theme::install(cx);
         Theme::change(mode, None, cx);
+        if own {
+            let theme = Theme::global_mut(cx);
+            theme.input = theme.input.opacity(0.);
+            theme.popover = theme.foreground.opacity(0.08);
+            theme.muted = theme.foreground.opacity(0.05);
+            theme.border = theme.foreground.opacity(0.3);
+            theme.info = theme.success.opacity(0.7);
+            theme.danger = theme.danger.opacity(0.7);
+        }
         (super::palette(cx), cx.svg_renderer())
-    });
+    })
+}
+
+/// The fonts of the computer the test runs on. Where none has a name that
+/// stands for sans serif or serif, as on CI's Linux, any other does: without
+/// one, no text would be drawn at all.
+fn load_fonts(fonts: &mut Database) {
+    fonts.load_system_fonts();
+    let query = Query {
+        families: &[Family::SansSerif, Family::Serif],
+        ..Query::default()
+    };
+    if fonts.query(&query).is_some() {
+        return;
+    }
+    let any = fonts
+        .faces()
+        .find_map(|face| face.families.first().cloned());
+    let Some((any, _)) = any else {
+        panic!("the computer has a font");
+    };
+    fonts.set_sans_serif_family(any.as_str());
+    fonts.set_serif_family(any);
+}
+
+fn assert_readable(mode: ThemeMode, own: bool, cx: &mut TestAppContext) {
+    let (palette, renderer) = colors(mode, own, cx);
     let mut options = usvg::Options::default();
-    options.fontdb_mut().load_system_fonts();
-    let theme = if palette.dark { "dark" } else { "light" };
+    load_fonts(options.fontdb_mut());
     let mut faint = Vec::new();
     for (kind, source) in KINDS {
         let texts = read(source, &palette, &renderer, &options);
         assert!(!texts.is_empty(), "{kind} has text");
         for (says, contrast, colors) in texts {
-            let text = format!("{theme} {kind} {says:?}");
-            let least = if text == ON_RED { 4.4 } else { LEAST };
-            if contrast < least {
-                faint.push(format!("{text}: {contrast:.1}, {colors}"));
+            if contrast < LEAST {
+                faint.push(format!("{kind} {says:?}: {contrast:.1}, {colors}"));
             }
         }
     }
@@ -489,11 +520,148 @@ fn assert_readable(mode: ThemeMode, cx: &mut TestAppContext) {
 // White on lavender in a timeline, and on the page as a sequence's numbers.
 #[gpui_kit::test]
 fn every_text_can_be_read_in_the_light_theme(cx: &mut TestAppContext) {
-    assert_readable(ThemeMode::Light, cx);
+    assert_readable(ThemeMode::Light, false, cx);
 }
 
 // Black or dark gray on black in most kinds with colors of the renderer's own.
 #[gpui_kit::test]
 fn every_text_can_be_read_in_the_dark_theme(cx: &mut TestAppContext) {
-    assert_readable(ThemeMode::Dark, cx);
+    assert_readable(ThemeMode::Dark, false, cx);
+}
+
+#[gpui_kit::test]
+fn every_text_can_be_read_in_a_theme_of_the_users(cx: &mut TestAppContext) {
+    assert_readable(ThemeMode::Light, true, cx);
+    assert_readable(ThemeMode::Dark, true, cx);
+}
+
+/// Charts, with how many looks their parts have between them. Not a board: its
+/// cards are in its columns as a flowchart's boxes are in a group.
+const PARTS: [(&str, usize, &str); 8] = [
+    (
+        "pie",
+        8,
+        "pie\n \"a\": 20\n \"b\": 19\n \"c\": 18\n \"d\": 17\n \"e\": 16\n \"f\": 15\n \"g\": 14\n \"h\": 13",
+    ),
+    (
+        "timeline",
+        6,
+        "timeline\n section a\n 1: x\n section b\n 2: x\n section c\n 3: x\n section d\n 4: x\n section e\n 5: x\n section f\n 6: x",
+    ),
+    (
+        "journey",
+        6,
+        "journey\n section a\n x: 1: m\n section b\n x: 2: m\n section c\n x: 3: m\n section d\n x: 4: m\n section e\n x: 5: m\n section f\n x: 5: m",
+    ),
+    (
+        "mindmap",
+        7,
+        "mindmap\n  root((r))\n    a\n    b\n    c\n    d\n    e\n    f",
+    ),
+    (
+        "treemap",
+        6,
+        "treemap-beta\n\"a\"\n  \"x\": 9\n\"b\"\n  \"y\": 9\n\"c\"\n  \"z\": 9",
+    ),
+    (
+        "gantt",
+        4,
+        "gantt\n dateFormat YYYY-MM-DD\n section s\n a :done, a1, 2020-01-01, 9d\n b :active, a2, after a1, 9d\n c :crit, a3, after a2, 9d\n d :a4, after a3, 9d",
+    ),
+    (
+        "c4",
+        2,
+        "C4Context\n  System(a, \"A\")\n  System_Ext(b, \"B\")",
+    ),
+    ("sankey", 3, "sankey-beta\na,b,10\na,c,5"),
+];
+
+/// How far two colors have to be from each other to be told apart side by
+/// side, as the distance of their red, green and blue.
+const APART: f32 = 12.;
+
+fn distance(a: Color, b: Color) -> f32 {
+    let square = |i: usize| (a[i] - b[i]).powi(2);
+    (square(0) + square(1) + square(2)).sqrt()
+}
+
+/// What a part looks like: its fill and its edge.
+type Look = (Color, Color);
+
+/// The looks of the parts in `group`, on `behind`.
+fn looks(group: &Group, behind: Color, found: &mut Vec<Look>) {
+    for node in group.children() {
+        let path = match node {
+            Node::Group(group) => {
+                looks(group, behind, found);
+                continue;
+            }
+            Node::Path(path) => path,
+            Node::Text(_) | Node::Image(_) => continue,
+        };
+        let shown = |paint: &Paint, opacity: f32| {
+            let Paint::Color(color) = paint else {
+                return None;
+            };
+            let color = [color.red, color.green, color.blue].map(f32::from);
+            Some([0, 1, 2].map(|i| color[i] * opacity + behind[i] * (1. - opacity)))
+        };
+        let area = path.abs_bounding_box();
+        let Some(fill) = path.fill() else { continue };
+        // Faces, dots and arrowheads tell nothing apart.
+        if area.width() * area.height() < 1000. || !path.is_visible() {
+            continue;
+        }
+        let Some(fill) = shown(fill.paint(), fill.opacity().get()) else {
+            continue;
+        };
+        let edge = path
+            .stroke()
+            .and_then(|stroke| shown(stroke.paint(), stroke.opacity().get()));
+        let look = (fill, edge.unwrap_or(fill));
+        if look != (behind, behind) && !found.contains(&look) {
+            found.push(look);
+        }
+    }
+}
+
+fn assert_apart(mode: ThemeMode, own: bool, cx: &mut TestAppContext) {
+    let (palette, _) = colors(mode, own, cx);
+    let hex = palette.background.trim_start_matches('#');
+    let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_or(0., f32::from);
+    let behind = [channel(0), channel(2), channel(4)];
+    let mut alike = Vec::new();
+    for (kind, count, source) in PARTS {
+        let Some(svg) = render(source, &palette) else {
+            panic!("{kind} draws");
+        };
+        let tree = match usvg::Tree::from_str(&svg, &usvg::Options::default()) {
+            Ok(tree) => tree,
+            Err(error) => panic!("{kind}: {error}"),
+        };
+        let mut found = Vec::new();
+        looks(tree.root(), behind, &mut found);
+        assert!(found.len() >= count, "{kind} has {count}: {found:.0?}");
+        for (at, (fill, edge)) in found.iter().enumerate() {
+            let others = found[..at].iter().copied().chain([(behind, behind)]);
+            for (other, other_edge) in others {
+                let apart = distance(*fill, other).max(distance(*edge, other_edge));
+                if apart < APART {
+                    alike.push(format!(
+                        "{kind}: {fill:.0?} in {edge:.0?} and {other:.0?} in {other_edge:.0?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(alike.is_empty(), "{}", alike.join("\n"));
+}
+
+// In the dark theme, the slices of a pie were near black on black.
+#[gpui_kit::test]
+fn the_parts_of_a_chart_can_be_told_apart(cx: &mut TestAppContext) {
+    for own in [false, true] {
+        assert_apart(ThemeMode::Light, own, cx);
+        assert_apart(ThemeMode::Dark, own, cx);
+    }
 }

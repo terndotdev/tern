@@ -35,7 +35,7 @@ pub(super) fn clear(kind: DiagramType, svg: String, palette: &Palette) -> String
             with_css(svg, &css)
         }
         DiagramType::C4 => with_css(
-            names(&svg),
+            names(&svg, &palette.text),
             &format!(".c4-rel-label, .c4-rel-technology {around}"),
         ),
         _ => svg,
@@ -88,15 +88,27 @@ fn headings(svg: &str) -> String {
     })
 }
 
-/// `svg`, a C4 diagram, with a person's name, and what is under it, clear of
-/// the picture of a person.
-fn names(svg: &str) -> String {
+/// `svg`, a C4 diagram, with the picture of a person in the color of text, and
+/// with their name, and what is under it, clear of it. The renderer's own is a
+/// white one on blue, in pixels.
+fn names(svg: &str, text: &str) -> String {
     let mut below = false;
     map_tags(svg, |tag| {
         if tag.starts_with("g ") {
             below = false;
         } else if tag.starts_with("image ") {
             below = true;
+            // It is 48 wide and high.
+            let (x, y) = (number(tag, "x")?, number(tag, "y")?);
+            return Some(format!(
+                "circle class=\"c4-person\" cx=\"{}\" cy=\"{}\" r=\"9\" fill=\"{text}\"/>\
+                 <path d=\"M{},{} v-3 a12,12 0 0 1 12,-12 h8 a12,12 0 0 1 12,12 v3 Z\" \
+                 fill=\"{text}\"/",
+                x + 24.,
+                y + 15.,
+                x + 8.,
+                y + 43.,
+            ));
         }
         let name = class(tag, "c4-").filter(|_| below)?;
         matches!(name, "c4-label" | "c4-technology" | "c4-description").then_some(())?;
@@ -106,21 +118,11 @@ fn names(svg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::render;
+    use super::super::{render, tests::palette};
     use super::*;
 
     fn drawn(source: &str) -> String {
-        let color = |value: &str| value.to_owned();
-        let palette = Palette {
-            dark: true,
-            text: color("#f0f0f1"),
-            line: color("#a0a0a1"),
-            background: color("#080809"),
-            fill: color("#101011"),
-            border: color("#202021"),
-            group: color("#040405"),
-        };
-        render(source, &palette).unwrap_or_else(|| panic!("{source} draws"))
+        render(source, &palette(true)).unwrap_or_else(|| panic!("{source} draws"))
     }
 
     /// The tags with the class `name`, in their order.
@@ -189,14 +191,13 @@ mod tests {
         let svg =
             drawn("C4Context\n  Person(u, \"User\", \"orders\")\n  System(s, \"Shop\", \"sells\")");
         let y = |tag: &str| number(tag, "y").unwrap_or_else(|| panic!("{tag} is somewhere"));
-        let picture = svg
-            .split('<')
-            .find(|tag| tag.starts_with("image "))
-            .unwrap_or_else(|| panic!("a person has a picture"));
+        let pictures = tags(&svg, "c4-person");
+        assert_eq!(pictures.len(), 1);
+        let head = number(pictures[0], "cy").unwrap_or_else(|| panic!("a head is somewhere"));
         let names = tags(&svg, "c4-label");
         let kinds = tags(&svg, "c4-type");
         // Letters of 14 are about 11 above the line they stand on.
-        assert!(y(names[0]) - 11. > y(picture) + 48.);
+        assert!(y(names[0]) - 11. > head + 28.);
         // Without a picture, the name stays under the kind.
         assert_eq!(y(names[1]) - y(kinds[1]), 16.);
     }

@@ -37,7 +37,7 @@ pub fn is_mermaid(lang: Option<&str>) -> bool {
 /// `#rrggbbaa`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Palette {
-    /// Whether the theme is dark, which picks the colors of charts.
+    /// Whether the theme is dark.
     pub dark: bool,
     /// Text.
     pub text: String,
@@ -51,6 +51,14 @@ pub struct Palette {
     pub border: String,
     /// Behind a group, and behind a note.
     pub group: String,
+    /// What tells the parts of a chart from each other.
+    pub parts: [String; 6],
+    /// What stands out, as a task being worked on.
+    pub info: String,
+    /// What is critical.
+    pub danger: String,
+    /// What needs attention.
+    pub warning: String,
 }
 
 /// The SVG `source` draws in `palette`'s colors, on its background, or `None`
@@ -106,19 +114,14 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
     .ok()?
 }
 
-/// The renderer's theme for `palette`: Mermaid's own light or dark one for
-/// most charts, with the app's colors for everything else.
+/// The renderer's theme for `palette`: Mermaid's own light or dark one, with
+/// the app's colors in it.
 fn theme(palette: &Palette) -> Theme {
     let mut theme = if palette.dark {
         Theme::dark()
     } else {
         Theme::default()
     };
-    // In the dark one, these are black and grays that nobody can tell apart.
-    let light = Theme::default();
-    theme.pie_colors = light.pie_colors;
-    theme.pie_opacity = colors::slice_opacity(palette.dark).to_string();
-    theme.journey_fill_types = light.journey_fill_types;
     let Palette {
         text,
         line,
@@ -175,6 +178,7 @@ fn theme(palette: &Palette) -> Theme {
     ] {
         color.clone_from(group);
     }
+    colors::charts(&mut theme, palette);
     theme
 }
 
@@ -183,16 +187,24 @@ mod tests {
     use super::*;
     use markdown::{ParseOptions, to_mdast};
 
-    fn palette(dark: bool) -> Palette {
-        let color = |value: &str| value.to_owned();
+    /// A light theme's colors, or a dark one's, none of them the renderer's.
+    pub(super) fn palette(dark: bool) -> Palette {
+        let color = |light: &str, in_dark: &str| if dark { in_dark } else { light }.to_owned();
+        let parts = [
+            "#3080ff", "#0d9489", "#d97707", "#9333eb", "#e11d49", "#65a30e",
+        ];
         Palette {
             dark,
-            text: color("#101010"),
-            line: color("#606060"),
-            background: color("#fafafa"),
-            fill: color("#f0f0f0"),
-            border: color("#d0d0d0"),
-            group: color("#e8e8e8"),
+            text: color("#101010", "#f0f0f1"),
+            line: color("#606060", "#a0a0a1"),
+            background: color("#fafafa", "#080809"),
+            fill: color("#f0f0f0", "#101011"),
+            border: color("#d0d0d0", "#202021"),
+            group: color("#e8e8e8", "#040405"),
+            parts: parts.map(str::to_owned),
+            info: parts[0].to_owned(),
+            danger: "#ef4445".to_owned(),
+            warning: "#f59e0c".to_owned(),
         }
     }
 
