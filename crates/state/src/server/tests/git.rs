@@ -74,6 +74,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
+        | Request::Stash(_)
         | Request::CloseTerminal { .. } => None,
     });
     reads.collect()
@@ -320,6 +321,7 @@ fn led(out: Out) -> Led {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
+            | Request::Stash(_)
             | Request::CloseTerminal { .. } => {}
         }
     }

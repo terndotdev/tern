@@ -8,7 +8,6 @@ Workspace.models
 Workspace.draft_overrides
 Workspace.model_options
 Workspace.git
-Workspace.stashes
 Workspace.archive
 Workspace.focus_before_archive
 Workspace.listing

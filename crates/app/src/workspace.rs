@@ -275,8 +275,6 @@ pub struct Workspace {
     model_options: tern_providers::model_options::RememberedOptions,
     /// The new thread's workspace and branch, and the branches to pick from.
     git: git::DraftGit,
-    /// The stashes of the thread's folder.
-    stashes: stash::ThreadStashes,
     /// The archive page while it shows in place of the conversation.
     archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
     /// Where focus was before the archive opened, to go back to.
@@ -655,6 +653,7 @@ impl Workspace {
                     _focus_lost: focus_lost,
                 },
                 terminals: stage::Terminals::new(),
+                git_cli: Default::default(),
             },
             door: Door::new(window, cx),
             node_lock: None,
@@ -695,7 +694,6 @@ impl Workspace {
             draft_overrides: new_thread::Overrides::default(),
             model_options: prefs::get(cx).model_options,
             git,
-            stashes: stash::ThreadStashes::default(),
             thread_view,
             sidebar_hidden: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
@@ -1143,7 +1141,6 @@ impl Workspace {
         self.select(None, cx);
         self.picked.clear();
         self.git.reset();
-        self.stashes = stash::ThreadStashes::default();
         self.take(Input::ServerLeft, cx);
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1656,7 +1653,7 @@ impl Render for Workspace {
             .then(|| self.render_tool_panel(window, cx))
             .flatten();
         let drawer = (show_workspace && self.selected_thread().is_some())
-            .then(|| self.render_terminal_drawer(window, cx))
+            .then(|| self.render_terminal_drawer(cx))
             .flatten();
         self.sync_previews(tools.is_some(), window, cx);
         self.report_previews(window, cx);

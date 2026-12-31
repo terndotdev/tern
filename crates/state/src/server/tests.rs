@@ -17,6 +17,7 @@ mod news;
 mod openings;
 mod providers;
 mod selection;
+mod stashes;
 mod terminals;
 
 const HOME: &str = "ws://127.0.0.1:3773";

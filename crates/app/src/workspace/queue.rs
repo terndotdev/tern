@@ -4,8 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use tern_core::RpcError;
+use tern_core::{Job, RpcError};
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
+use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
@@ -96,6 +97,41 @@ impl Workspace {
         }
     }
 
+    /// Lets a view send what the user asks by it: `wrap` says for whom as they do, and
+    /// `take` gets it once the update that sends is over.
+    pub(super) fn sending<T: 'static, I: 'static>(
+        &self,
+        wrap: impl Fn(T) -> I + 'static,
+        take: fn(&mut Self, I, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it is used once the update that sends is over"
+        )]
+        let workspace = cx.weak_entity();
+        Sends::new(workspace, self.door.window(), wrap, take)
+    }
+
+    /// The same for a click on something that is not in the state yet. Like one that is,
+    /// it does nothing once the window is elsewhere than it was drawn for.
+    pub(super) fn on_click<T: 'static>(
+        &self,
+        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        let place = self.state.place();
+        self.sending(
+            move |asked| (place, run, asked),
+            |this, (place, run, asked), window, cx| {
+                if place == this.state.place() {
+                    run(this, asked, window, cx);
+                }
+            },
+            cx,
+        )
+    }
+
     fn ask(&self, request: Request, cx: &mut Context<Self>) {
         match request {
             Request::Dispatch { server, command } => {
@@ -109,14 +145,7 @@ impl Workspace {
                 };
                 let made = no_project::ask(backend);
                 let job = ticket.read(async move { Ok(made.await) }, Input::NoProjectMade);
-                let door = self.door.clone();
-                cx.spawn(async move |this, cx| {
-                    let Some(input) = job.0.await else {
-                        return;
-                    };
-                    door.enter(&this, cx, |this, cx| this.take(input, cx)).await;
-                })
-                .detach();
+                self.run_job(job, cx);
             }
             Request::CheckProvider {
                 server,
@@ -199,14 +228,7 @@ impl Workspace {
                     let job = ticket.read(answer, |answer| {
                         Input::Git(GitChange::BranchChecked(answer))
                     });
-                    let door = self.door.clone();
-                    cx.spawn(async move |this, cx| {
-                        let Some(input) = job.0.await else {
-                            return;
-                        };
-                        door.enter(&this, cx, |this, cx| this.take(input, cx)).await;
-                    })
-                    .detach();
+                    self.run_job(job, cx);
                 }
                 GitRequest::Run(input) => {
                     if let Some(backend) = self.runs.backend(server) {
@@ -214,7 +236,20 @@ impl Workspace {
                     }
                 }
             },
+            Request::Stash(request) => self.ask_git_cli(request, cx),
         }
+    }
+
+    /// Runs `job` and takes its answer in, if it has one.
+    pub(super) fn run_job(&self, job: Job<Input>, cx: &mut Context<Self>) {
+        let door = self.door.clone();
+        cx.spawn(async move |this, cx| {
+            let Some(input) = job.0.await else {
+                return;
+            };
+            door.enter(&this, cx, |this, cx| this.take(input, cx)).await;
+        })
+        .detach();
     }
 
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
@@ -248,6 +283,11 @@ impl Workspace {
                     self.fail(tern_git_view::text::t(cx).git_checkout_changed, cx);
                 }
                 GitEffect::Failed(failed) => self.git_action_failed(failed, cx),
+                GitEffect::StashesListed => self.leave_gone_stash(cx),
+                GitEffect::StashChanges { oid, changes } => {
+                    self.stash_changes_read(&oid, &changes, cx);
+                }
+                GitEffect::StashEnded(ended) => self.stash_ended(*ended, cx),
             },
         }
     }

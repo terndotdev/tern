@@ -13,9 +13,11 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_git::stash::{self, Action, Done, Failure, Op, Stash};
 use tern_git_view::stash as git_stash;
-use tern_git_view::stash_list::{self, Host, Tab};
+use tern_git_view::stash_list::{
+    self, Act, Asks, ChooseGit, Refresh, ShowChanges, StashChanges, Tab,
+};
 use tern_protocol::vcs::VcsStatus;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// The folder the fake stashes are of.
 const FOLDER: &str = "/Users/me/projects/greeter";
@@ -29,10 +31,28 @@ struct Example {
     report: Option<(String, Op, Result<Done, Failure>)>,
     /// The stash picked to show, as the Changes tab would.
     shown: Option<String>,
+    asks: Asks,
+}
+
+/// What a control asks for, which `act` does to the example once its click is over.
+fn asks<T: 'static>(
+    act: fn(&mut Example, T, &mut Window, &mut Context<Example>),
+    window: &Window,
+    cx: &Context<Example>,
+) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |ask| (act, ask),
+        |this, (act, ask), window, cx| {
+            act(this, ask, window, cx);
+            cx.notify();
+        },
+    )
 }
 
 impl Example {
-    fn new() -> Self {
+    fn new(window: &Window, cx: &Context<Self>) -> Self {
         Self {
             status: VcsStatus {
                 is_repo: true,
@@ -42,6 +62,21 @@ impl Example {
             list: Ok(tern_git::testing::stashes(Timestamp::now())),
             report: None,
             shown: None,
+            asks: Asks::new(
+                asks(
+                    |_, StashChanges, window, cx| git_stash::ask(Self::runner(cx), window, cx),
+                    window,
+                    cx,
+                ),
+                asks(|this, Refresh, _, _| this.report = None, window, cx),
+                asks(
+                    |this, ShowChanges(picked), _, _| this.shown = Some(picked.oid),
+                    window,
+                    cx,
+                ),
+                asks(Self::act, window, cx),
+                asks(|_, ChooseGit, _, _| {}, window, cx),
+            ),
         }
     }
 
@@ -102,11 +137,18 @@ impl Example {
             let _ = example.update(cx, |this, cx| this.run(op, cx));
         })
     }
+
+    fn act(&mut self, Act { action, stash }: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::Drop => git_stash::confirm_drop(&stash, Self::runner(cx), window, cx),
+            Action::Apply | Action::Pop => self.run(Op::Entry(action, stash.oid), cx),
+        }
+    }
 }
 
-impl Host for Example {
-    fn stash_tab(&self, _: &App) -> Tab<'_> {
-        Tab {
+impl Render for Example {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = Tab {
             context: stash::Context {
                 local: true,
                 git_found: true,
@@ -119,46 +161,9 @@ impl Host for Example {
             reading: false,
             running: None,
             report: self.report.as_ref(),
-        }
-    }
-
-    fn shown_stash(&self, _: &App) -> Option<String> {
-        self.shown.clone()
-    }
-
-    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        git_stash::ask(Self::runner(cx), window, cx);
-    }
-
-    fn reload_stashes(&mut self, cx: &mut Context<Self>) {
-        self.report = None;
-        cx.notify();
-    }
-
-    fn open_stash(&mut self, picked: &Stash, cx: &mut Context<Self>) {
-        self.shown = Some(picked.oid.clone());
-        cx.notify();
-    }
-
-    fn act_on_stash(
-        &mut self,
-        action: Action,
-        picked: &Stash,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            Action::Drop => git_stash::confirm_drop(picked, Self::runner(cx), window, cx),
-            _ => self.run(Op::Entry(action, picked.oid.clone()), cx),
-        }
-    }
-
-    fn choose_git_cli(_: &mut App) {}
-}
-
-impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = stash_list::render(self, cx);
+            shown: self.shown.clone(),
+        };
+        let tab = stash_list::render(&tab, &self.asks, cx);
         div()
             .size_full()
             .bg(cx.theme().background)
@@ -185,7 +190,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                cx.new(|_| Example::new())
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(
