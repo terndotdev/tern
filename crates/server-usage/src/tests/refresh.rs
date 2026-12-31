@@ -258,6 +258,7 @@ async fn saved_codex_rollouts_keep_copy_order_and_use_current_prices() {
     assert!((bucket(&saved, DAY, "example").cost_usd - 0.025).abs() < 1e-12);
 }
 
+// Not on Windows: the server knows a file there by its size and time alone.
 #[cfg(unix)]
 mod replacement {
     use std::fs;

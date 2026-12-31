@@ -189,6 +189,8 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
+    use tern_server_paths::testing::{Right, keep_from_user, link};
+
     use super::testing::Disk;
     use super::*;
 
@@ -266,46 +268,62 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn what_cannot_leave_its_disk_is_not_left_on_both() {
-        use std::os::unix::fs::PermissionsExt;
-
         let (_scratch, [here, there], _disk) = disks();
         let folder = here.join("locked");
         write(&folder.join("a/b"), "mine");
-        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o500);
+        let kept = keep_from_user(&folder, Right::Add).unwrap();
         // Root may change any folder.
         let is_root = fs::create_dir(folder.join("made")).is_ok();
         let moved = relocate(&folder.join("a"), &there.join("a"));
-        mode(0o700);
+        drop(kept);
         assert_eq!(moved.is_ok(), is_root);
         assert_eq!(exists(&folder.join("a/b")), !is_root);
         assert_eq!(exists(&there.join("a/b")), is_root);
         assert!(!exists(&there.join(MOVING)));
     }
 
+    #[test]
+    fn a_link_goes_along_to_another_disk_without_what_it_leads_to() {
+        let (_scratch, [here, there], _disk) = disks();
+        let (from, to) = (here.join("a"), there.join("a"));
+        write(&from.join("notes.md"), "notes");
+        write(&here.join("outside/b"), "mine");
+        link(&here.join("outside"), &from.join("link")).unwrap();
+        relocate(&from, &to).unwrap();
+        assert!(links::leads_to(&to.join("link"), &here.join("outside")).unwrap());
+        assert_eq!(fs::read_to_string(here.join("outside/b")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_link_to_a_file_goes_along_as_a_link() {
+        let (_scratch, [here, there], _disk) = disks();
+        let (from, to) = (here.join("a"), there.join("a"));
+        write(&from.join("notes.md"), "notes");
+        write(&here.join("outside"), "mine");
+        link(&here.join("outside"), &from.join("link")).unwrap();
+        relocate(&from, &to).unwrap();
+        assert_eq!(
+            fs::read_link(to.join("link")).unwrap(),
+            here.join("outside")
+        );
+        assert_eq!(fs::read_to_string(here.join("outside")).unwrap(), "mine");
+    }
+
+    // Not on Windows: a file has no mode there.
     #[cfg(unix)]
     #[test]
-    fn permissions_and_links_go_along_to_another_disk() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+    fn modes_go_along_to_another_disk() {
+        use std::os::unix::fs::PermissionsExt;
 
         let (_scratch, [here, there], _disk) = disks();
         let (from, to) = (here.join("a"), there.join("a"));
         write(&from.join("run.sh"), "#!/bin/sh\n");
-        write(&here.join("outside"), "mine");
-        symlink(here.join("outside"), from.join("link")).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         fs::set_permissions(from.join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
         fs::set_permissions(&from, fs::Permissions::from_mode(0o710)).unwrap();
         relocate(&from, &to).unwrap();
         assert_eq!((mode(&to), mode(&to.join("run.sh"))), (0o710, 0o750));
-        assert_eq!(
-            fs::read_link(to.join("link")).unwrap(),
-            here.join("outside")
-        );
-        // What a link leads to is not part of the folder.
-        assert_eq!(fs::read_to_string(here.join("outside")).unwrap(), "mine");
     }
 }

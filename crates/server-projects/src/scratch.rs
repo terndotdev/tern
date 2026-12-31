@@ -253,41 +253,13 @@ impl Projects {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::collections::BTreeMap;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     use serde_json::json;
+    use tern_server_paths::testing::{snapshot, under};
 
     use super::*;
 
-    #[cfg(unix)]
-    /// Every entry under `root`: its kind, its bytes or link, its mode and when it changed.
-    fn snapshot(root: &Path) -> BTreeMap<PathBuf, String> {
-        let mut entries = BTreeMap::new();
-        let mut stack = vec![root.to_owned()];
-        while let Some(path) = stack.pop() {
-            let metadata = std::fs::symlink_metadata(&path).unwrap();
-            let what = if metadata.is_symlink() {
-                format!("link {:?}", std::fs::read_link(&path).unwrap())
-            } else if metadata.is_dir() {
-                for entry in std::fs::read_dir(&path).unwrap() {
-                    stack.push(entry.unwrap().path());
-                }
-                "folder".to_owned()
-            } else {
-                format!("file {:?}", std::fs::read(&path).unwrap())
-            };
-            let changed = metadata.modified().unwrap();
-            let mode = metadata.permissions().mode();
-            entries.insert(path, format!("{what} {mode:o} {changed:?}"));
-        }
-        entries
-    }
-
-    #[cfg(unix)]
     fn thread_payload(id: &str, project: &str, folder: &Path, deleted: bool) -> String {
         let deleted_at = deleted.then_some("2026-12-01T00:00:00.000Z");
         json!({
@@ -305,7 +277,6 @@ mod tests {
         .to_string()
     }
 
-    #[cfg(unix)]
     fn insert_thread(projects: &Projects, id: &str, project: &str, folder: &Path, deleted: bool) {
         let payload = thread_payload(id, project, folder, deleted);
         let deleted_at = deleted.then_some("2026-12-01T00:00:00.000Z");
@@ -347,7 +318,6 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(unix)]
     fn thread(projects: &Projects, id: &str) -> Value {
         let payload: String = projects
             .db
@@ -363,8 +333,6 @@ mod tests {
         serde_json::from_str(&payload).unwrap()
     }
 
-    // The copy keeps a link and an execute bit, which Windows makes only with Developer Mode or lacks.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_copied_no_project_moves_into_this_base_and_leaves_the_other_untouched() {
         let (dir, projects) = crate::tests::projects();
@@ -375,15 +343,11 @@ mod tests {
         let notes = old.join("2026-11-29-notes-abcd1234");
         std::fs::create_dir_all(notes.join("src")).unwrap();
         std::fs::write(notes.join("src/main.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(notes.join("run.sh"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(notes.join("run.sh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::os::unix::fs::symlink("src/main.rs", notes.join("main")).unwrap();
         let promoted = old.join("2026-11-29-app-ef567890");
         std::fs::create_dir_all(&promoted).unwrap();
         std::fs::write(promoted.join("README.md"), "# App\n").unwrap();
         // A folder named scratch that is somebody's own project.
-        let own_scratch = other.join("code/scratch");
+        let own_scratch = under(&other, "code/scratch");
         std::fs::create_dir_all(&own_scratch).unwrap();
 
         create(&projects, "np", "No project", &old).await;
@@ -406,12 +370,12 @@ mod tests {
             &old.join("2026-11-30-deleted-2"),
             true,
         );
-        let before = snapshot(&other);
+        let before = snapshot(&other).unwrap();
 
         let moved = projects.repair_scratch(&base);
 
         assert_eq!(
-            snapshot(&other),
+            snapshot(&other).unwrap(),
             before,
             "the other base's files are only read"
         );
@@ -435,21 +399,12 @@ mod tests {
             thread(&projects, "t-deleted")["worktreePath"],
             json!(old.join("2026-11-30-deleted-2"))
         );
-        // The files came along, links as links and modes as they were.
+        // The files came along.
         let copy = scratch.join("2026-11-29-notes-abcd1234");
         assert_eq!(
             std::fs::read_to_string(copy.join("src/main.rs")).unwrap(),
             "fn main() {}\n"
         );
-        assert_eq!(
-            std::fs::read_link(copy.join("main")).unwrap(),
-            Path::new("src/main.rs")
-        );
-        let mode = std::fs::metadata(copy.join("run.sh"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o755);
         assert_eq!(
             std::fs::read_to_string(scratch.join("2026-11-29-app-ef567890/README.md")).unwrap(),
             "# App\n"

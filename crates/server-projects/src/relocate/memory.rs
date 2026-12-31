@@ -273,14 +273,13 @@ mod tests {
         assert!(projects.join("-w-old/memory/notes/a.md").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_copy_that_fails_halfway_leaves_nothing_behind() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use tern_server_paths::testing::{Right, keep_from_user};
 
         let (_home, home, projects) = config();
         let unreadable = projects.join("-w-old/memory/notes/a.md");
-        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _kept = keep_from_user(&unreadable, Right::Read).unwrap();
         if std::fs::read(&unreadable).is_ok() {
             // Root reads every file.
             return;

@@ -27,10 +27,11 @@ fn answer(reads: &std::sync::Arc<Reads>, payload: &Value) -> std::io::Result<Out
 #[test]
 fn ref_listings_answer_as_upstream() {
     let dir = tempfile::tempdir().unwrap();
-    let seed = std::fs::canonicalize(dir.path()).unwrap();
+    let seed = tern_server_files::canonicalize(dir.path()).unwrap();
     support::seed_refs(&seed).unwrap();
-    let seed = seed.to_str().unwrap();
-    let escaped = serde_json::to_string(seed).unwrap();
+    // The recording names each folder right below it, such as `/SEED/app`.
+    let seed = format!("{}{}", seed.display(), std::path::MAIN_SEPARATOR);
+    let escaped = serde_json::to_string(&seed).unwrap();
     let escaped = &escaped[1..escaped.len() - 1];
 
     let path: PathBuf = [
@@ -44,7 +45,7 @@ fn ref_listings_answer_as_upstream() {
         .lines()
         .map(|line| {
             let line: Value = serde_json::from_str(line).unwrap();
-            let frame = line["frame"].as_str().unwrap().replace("/SEED", escaped);
+            let frame = line["frame"].as_str().unwrap().replace("/SEED/", escaped);
             serde_json::from_str(&frame).unwrap()
         })
         .collect();

@@ -1,4 +1,5 @@
 use tern_server_paths::links;
+use tern_server_paths::testing::{Right, keep_from_user};
 
 use super::*;
 
@@ -351,15 +352,12 @@ fn a_file_marked_read_only_is_read_and_not_changed() {
 }
 
 /// Root may write anywhere, so there the folder's mode says nothing.
-#[cfg(unix)]
 #[test]
 fn a_folder_the_system_keeps_from_the_server_is_read_only() {
-    use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
     fixture.create("review").unwrap();
     let root = &fixture.folders[0];
-    let mode = |mode| fs::set_permissions(root, fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o555);
+    let kept = keep_from_user(root, Right::Add).unwrap();
     if access::may_change(root) {
         return;
     }
@@ -372,6 +370,6 @@ fn a_folder_the_system_keeps_from_the_server_is_read_only() {
         reason(delete(&fixture.folders, &fixture.folder(), "review")),
         Problem::ReadOnly
     );
-    mode(0o755);
+    drop(kept);
     assert!(root.join("review").join(FILE).is_file());
 }

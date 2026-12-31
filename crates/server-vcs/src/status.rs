@@ -896,7 +896,7 @@ fn base_for_no_upstream(cwd: &str, branch: &str) -> Result<Option<Base>> {
 mod tests {
     use super::*;
 
-    /// Windows has no file name with a newline.
+    // Not on Windows: no name there holds a newline.
     #[cfg(unix)]
     #[test]
     fn ambiguous_repository_paths_stop_status_before_readers_start() {

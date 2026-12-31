@@ -1,3 +1,5 @@
+use tern_server_paths::testing::{Right, keep_from_user};
+
 use super::*;
 
 #[tokio::test]
@@ -63,10 +65,8 @@ async fn poisoned_commit_stops_writes_and_reloads_before_any_side_effect() {
     assert_eq!(Settings::open(path).current(), saved);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn failed_file_write_restores_secrets_and_releases_the_writer() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let settings = Settings::open(&path);
@@ -80,11 +80,11 @@ async fn failed_file_write_restores_secrets_and_releases_the_writer() {
     let before = std::fs::read(&path).unwrap();
     let mut changes = settings.subscribe();
     // The secret subfolder stays writable. Creating the settings temp file fails.
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let kept = keep_from_user(dir.path(), Right::Add).unwrap();
     let result = settings
         .replace_github_session(Some("fake-old"), Some("fake-new"))
         .await;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    drop(kept);
     assert_eq!(result.unwrap_err()["operation"], "write-file");
     assert!(matches!(
         changes.try_recv(),
