@@ -1,9 +1,6 @@
 //! The client policy against upstream's `clientPolicy.test.ts` cases.
 
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
@@ -12,12 +9,9 @@ use super::*;
 
 use AcpPermissionDisposition::{Allow, Ask, Deny};
 
-/// A folder removed when dropped, for the tests with links, which only Unix
-/// lets any user make: Windows needs Developer Mode or administrator rights.
-#[cfg(unix)]
+/// A folder removed when dropped, for the tests with links.
 struct TempDir(PathBuf);
 
-#[cfg(unix)]
 impl TempDir {
     fn new(prefix: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -40,16 +34,14 @@ impl TempDir {
     }
 }
 
-#[cfg(unix)]
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(unix)]
 fn symlink(target: &str, link: &str) {
-    std::os::unix::fs::symlink(target, link).expect("symlink");
+    tern_server_paths::testing::link(target.as_ref(), link.as_ref()).expect("symlink");
 }
 
 fn process_path(path: &str) -> String {
@@ -351,33 +343,50 @@ fn allows_reads_under_on_request_approval() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn follows_links_before_checking_containment() {
     let workspace = TempDir::new("tern-acp-permission-workspace-");
     let outside = TempDir::new("tern-acp-permission-outside-");
     std::fs::write(outside.join("existing.ts"), "outside").unwrap();
-    symlink(
-        &outside.join("existing.ts"),
-        &workspace.join("linked-file.ts"),
-    );
     symlink(&outside.path(), &workspace.join("linked-directory"));
     std::fs::create_dir(workspace.join("src")).unwrap();
+    symlink(&workspace.join("src"), &workspace.join("linked-src"));
     let write = workspace_write(&workspace.path(), &[]);
     let edit = |policy: &AcpRuntimePolicy, path: &str| {
         acp_permission_disposition(policy, &request("edit", at(&[path])))
     };
-    assert_eq!(edit(&write, "linked-file.ts"), Deny);
+    assert_eq!(edit(&write, "linked-directory/existing.ts"), Deny);
     // A missing leaf below an escaping directory link must not be approved.
     assert_eq!(edit(&write, "linked-directory/new-file.ts"), Deny);
-    // Physical link traversal must be resolved before parent segments.
-    assert_eq!(edit(&write, "linked-directory/../escaped-file.ts"), Deny);
+    // A link that stays inside is no escape.
+    assert_eq!(edit(&write, "linked-src/new-file.ts"), Allow);
+    // Physical link traversal must be resolved before parent segments. Windows
+    // folds `..` before it reads a link, so there this is a file of the
+    // workspace.
+    let climbed = if cfg!(windows) { Allow } else { Deny };
+    assert_eq!(edit(&write, "linked-directory/../escaped-file.ts"), climbed);
     let auto = policy("auto-accept-edits", &workspace.path());
     assert_eq!(edit(&auto, "src/new-file.ts"), Allow);
     assert_eq!(edit(&auto, "linked-directory/new-file.ts"), Ask);
     assert_eq!(edit(&auto, &outside.join("new-file.ts")), Ask);
 }
 
+#[test]
+fn follows_a_link_to_a_file_before_checking_containment() {
+    let workspace = TempDir::new("tern-acp-permission-workspace-");
+    let outside = TempDir::new("tern-acp-permission-outside-");
+    for folder in [&workspace, &outside] {
+        std::fs::write(folder.join("existing.ts"), "").unwrap();
+    }
+    symlink(&outside.join("existing.ts"), &workspace.join("out.ts"));
+    symlink(&workspace.join("existing.ts"), &workspace.join("in.ts"));
+    let write = workspace_write(&workspace.path(), &[]);
+    let edit = |path: &str| acp_permission_disposition(&write, &request("edit", at(&[path])));
+    assert_eq!(edit("out.ts"), Deny);
+    assert_eq!(edit("in.ts"), Allow);
+}
+
+// Not on Windows: `asks_about_a_name_windows_reads_differently` covers it.
 #[cfg(unix)]
 #[test]
 fn checks_a_path_exactly_as_the_agent_sent_it() {
@@ -401,7 +410,6 @@ fn checks_a_path_exactly_as_the_agent_sent_it() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn allows_existing_and_new_files_beneath_canonical_roots() {
     let workspace = TempDir::new("tern-acp-permission-workspace-");
@@ -611,6 +619,7 @@ fn a_folder_holds_itself_and_what_is_below_it() {
 
 /// Windows drops a dot or a space that ends a name and reads some names as devices, and a path
 /// without a drive is on the one the agent works on.
+// Not on macOS, Linux: `checks_a_path_exactly_as_the_agent_sent_it` covers it.
 #[cfg(windows)]
 #[test]
 fn asks_about_a_name_windows_reads_differently() {

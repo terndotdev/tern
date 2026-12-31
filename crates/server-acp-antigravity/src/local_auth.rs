@@ -165,6 +165,8 @@ fn read_store(path: &Path, cli: bool) -> Option<LocalAuth> {
 
 #[cfg(test)]
 mod tests {
+    use tern_server_paths::testing::link;
+
     use super::*;
 
     const FILE: &str =
@@ -240,27 +242,42 @@ mod tests {
         assert!(!format!("{auth:?}").contains("fake-secret"));
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn new_store_locations_ignore_links_and_oversized_files() {
-        use std::os::unix::fs::symlink;
+    /// A home with a token in a folder that is no store.
+    fn home_with_a_token_elsewhere() -> (tempfile::TempDir, PathBuf) {
         let home = tempfile::tempdir().unwrap();
-        let cli = home.path().join("antigravity-cli");
-        let other = home.path().join("other");
-        std::fs::create_dir(&cli).unwrap();
-        std::fs::create_dir(&other).unwrap();
-        let target = other.join("antigravity-oauth-token");
-        std::fs::write(&target, FILE).unwrap();
-        symlink(&other, home.path().join("antigravity-acp")).unwrap();
-        symlink(&target, cli.join("antigravity-oauth-token-unified")).unwrap();
+        for folder in ["antigravity-cli", "other"] {
+            std::fs::create_dir(home.path().join(folder)).unwrap();
+        }
+        let token = home.path().join("other/antigravity-oauth-token");
+        std::fs::write(&token, FILE).unwrap();
+        (home, token)
+    }
+
+    #[test]
+    fn new_store_locations_ignore_linked_folders_and_oversized_files() {
+        let (home, token) = home_with_a_token_elsewhere();
+        let (other, acp) = (token.parent().unwrap(), home.path().join("antigravity-acp"));
+        link(other, &acp).unwrap();
         std::fs::write(
-            cli.join("antigravity-oauth-token-unified-session"),
+            (home.path()).join("antigravity-cli/antigravity-oauth-token-unified-session"),
             format!("{FILE}{}", " ".repeat(1024 * 1024)),
         )
         .unwrap();
         assert_eq!(file_auth(home.path()), LocalAuth::default());
+        // The folder itself, in the link's place, is a store.
+        tern_server_paths::links::remove(&acp).unwrap();
+        std::fs::rename(other, &acp).unwrap();
+        assert!(file_auth(home.path()).email.is_some());
+    }
+
+    #[test]
+    fn a_linked_token_file_is_read_only_where_agy_first_kept_it() {
+        let (home, token) = home_with_a_token_elsewhere();
+        let cli = home.path().join("antigravity-cli");
+        link(&token, &cli.join("antigravity-oauth-token-unified")).unwrap();
+        assert_eq!(file_auth(home.path()), LocalAuth::default());
         let original = cli.join("antigravity-oauth-token");
-        symlink(&target, &original).unwrap();
+        link(&token, &original).unwrap();
         assert_eq!(file_auth(home.path()).token_path, Some(original));
     }
 

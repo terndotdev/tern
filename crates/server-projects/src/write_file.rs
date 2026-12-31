@@ -469,6 +469,10 @@ fn failure(input: &Input, error: WriteError) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use tern_server_paths::testing::link;
+
     use super::*;
     use crate::known::Project;
 
@@ -495,7 +499,7 @@ mod tests {
         };
         // The server keeps its data inside the project, as when a project
         // is the home folder.
-        let base = std::path::Path::new(&root).join(".server");
+        let base = Path::new(&root).join(".server");
         let server = ServerPaths::own(&base, &base.join("userdata"), None);
         Folder {
             _dir: dir,
@@ -654,10 +658,10 @@ mod tests {
         );
     }
 
-    // File modes are Unix's; Windows keeps an access list instead.
+    // Not on Windows: a file has no mode there.
     #[cfg(unix)]
     #[test]
-    fn a_failed_write_leaves_the_file_and_keeps_its_permissions() {
+    fn a_replaced_file_keeps_its_permissions() {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = folder();
         let path = format!("{}/run.sh", folder.root);
@@ -673,19 +677,52 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
 
-        // The folder takes no new file, so the write fails before the
-        // file is touched.
-        std::fs::set_permissions(&folder.root, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let written = write(
-            &input(&folder.root, "run.sh", "lost"),
-            &folder.known,
-            &folder.server,
-            no_git,
-        );
-        std::fs::set_permissions(&folder.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    /// Runs `act` while the system lets nothing take the place of `file`: its
+    /// folder takes no new file.
+    #[cfg(unix)]
+    fn while_kept<T>(file: &Path, act: impl FnOnce() -> T) -> T {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |mode| {
+            let folder = file.parent().unwrap();
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        let done = act();
+        mode(0o755);
+        done
+    }
+
+    /// Runs `act` while the system lets nothing take the place of `file`:
+    /// another program has it open and shares it for reading only.
+    #[cfg(windows)]
+    fn while_kept<T>(file: &Path, act: impl FnOnce() -> T) -> T {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(file)
+            .unwrap();
+        act()
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_file_and_nothing_beside_it() {
+        let folder = folder();
+        let path = Path::new(&folder.root).join("notes.md");
+        std::fs::write(&path, "kept").unwrap();
+        let written = while_kept(&path, || {
+            write(
+                &input(&folder.root, "notes.md", "lost"),
+                &folder.known,
+                &folder.server,
+                no_git,
+            )
+        });
         assert_eq!(failure_of(written), "operation_failed");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
         let leftovers = std::fs::read_dir(&folder.root)
             .unwrap()
             .filter(|entry| {
@@ -711,16 +748,15 @@ mod tests {
             no_git,
         );
         assert_eq!(failure_of(written), "operation_failed");
-        assert!(std::path::Path::new(&format!("{}/dir", folder.root)).is_dir());
+        assert!(Path::new(&folder.root).join("dir").is_dir());
     }
 
-    // Making a link on Windows needs Developer Mode or administrator rights.
-    #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_folder_is_not_followed() {
         let folder = folder();
         let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), format!("{}/out", folder.root)).unwrap();
+        let root = Path::new(&folder.root);
+        link(outside.path(), &root.join("out")).unwrap();
         assert_eq!(
             failure_of(write(
                 &input(&folder.root, "out/a.txt", "x"),
@@ -730,20 +766,33 @@ mod tests {
             )),
             "resolved_path_outside_root"
         );
-        std::os::unix::fs::symlink(
-            format!("{}/missing", outside.path().display()),
-            format!("{}/dangling", folder.root),
-        )
-        .unwrap();
-        assert_eq!(
-            failure_of(write(
-                &input(&folder.root, "dangling", "x"),
+        // Through a link to what is gone, the file would be made outside.
+        let gone = outside.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        link(&gone, &root.join("dangling")).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        for path in ["dangling", "dangling/a.txt"] {
+            let error = write(
+                &input(&folder.root, path, "x"),
                 &folder.known,
                 &folder.server,
-                no_git
-            )),
-            "operation_failed"
-        );
-        assert!(!outside.path().join("a.txt").exists());
+                no_git,
+            )
+            .unwrap_err();
+            assert_eq!(error["operation"], "realpath-target", "{error}");
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+        // A link that stays inside is followed.
+        std::fs::create_dir(root.join("docs")).unwrap();
+        link(&root.join("docs"), &root.join("in")).unwrap();
+        write(
+            &input(&folder.root, "in/a.txt", "x"),
+            &folder.known,
+            &folder.server,
+            no_git,
+        )
+        .unwrap();
+        assert!(root.join("docs/a.txt").is_file());
     }
 }

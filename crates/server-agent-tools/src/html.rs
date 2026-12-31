@@ -369,7 +369,7 @@ fn mib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tern_server_files::links::make_lasting;
+    use tern_server_paths::testing::link as link_to;
 
     struct Place {
         _base: tempfile::TempDir,
@@ -415,7 +415,7 @@ mod tests {
         let key = place.write("project/key.png", b"-----BEGIN PRIVATE KEY-----");
         let internal = place.write("state/secrets/x.png", PNG);
         let link = place.folder.join("link.png");
-        make_lasting(Path::new(&outside), &link).unwrap();
+        link_to(Path::new(&outside), &link).unwrap();
         let link = link.to_string_lossy();
         let page = |path: &str| format!("<img src=\"{path}\">");
         let got = |path: &str, full: bool| {
@@ -461,7 +461,7 @@ mod tests {
             assert!(files.page(&path).is_err(), "{path}");
         }
         let link = place.folder.join("soft.html");
-        make_lasting(Path::new(&secret), &link).unwrap();
+        link_to(Path::new(&secret), &link).unwrap();
         assert!(files.page(&link.to_string_lossy()).is_err());
         std::fs::hard_link(&page, place.folder.join("hard.html")).unwrap();
         assert!(files.page(&page).is_err());

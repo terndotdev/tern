@@ -87,10 +87,10 @@ pub(super) fn acp_canonical_path_for_containment(path: &str) -> Option<String> {
     }
 }
 
-// Making a symlink on Windows needs Developer Mode or administrator rights.
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
+    use std::path::Path;
+
     use super::acp_canonical_path_for_containment;
 
     #[test]
@@ -101,13 +101,13 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         let outside = tern_server_paths::canonicalize(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+        tern_server_paths::testing::link(&outside, &workspace.join("link")).unwrap();
         let path = |rest: &str| format!("{}/{rest}", workspace.display());
         // `mkdir -p new` and then a write would land in `outside`.
         let escaped = acp_canonical_path_for_containment(&path("new/../link/file"));
         let plain = acp_canonical_path_for_containment(&path("new/file"));
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(escaped, Some(format!("{}/file", outside.display())));
-        assert!(plain.is_some_and(|plain| plain.ends_with("/workspace/new/file")));
+        assert_eq!(escaped.as_deref(), outside.join("file").to_str());
+        assert!(plain.is_some_and(|plain| Path::new(&plain).ends_with("workspace/new/file")));
     }
 }

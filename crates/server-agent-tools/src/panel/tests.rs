@@ -1,4 +1,52 @@
+use std::path::PathBuf;
+
 use super::*;
+
+/// A thread's folder with the server's own in it, and a folder beside it.
+struct Place {
+    base: tempfile::TempDir,
+    folder: PathBuf,
+    server: ServerPaths,
+}
+
+impl Place {
+    fn new() -> Self {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("project");
+        for (inside, file) in [
+            ("project/src", "a.rs"),
+            ("project/state/secrets", "key"),
+            ("outside", "secret.txt"),
+        ] {
+            let inside = base.path().join(inside);
+            std::fs::create_dir_all(&inside).unwrap();
+            std::fs::write(inside.join(file), "text").unwrap();
+        }
+        Self {
+            server: ServerPaths::own(&folder, &folder.join("state"), None),
+            base,
+            folder,
+        }
+    }
+
+    /// Links a name in the thread's folder to a file or folder.
+    fn link(&self, to: &str, at: &str) {
+        tern_server_paths::testing::link(&self.base.path().join(to), &self.folder.join(at))
+            .unwrap();
+    }
+
+    fn open(&self, path: &str) -> Result<String, String> {
+        in_folder(path, &self.folder, &self.server)
+    }
+
+    fn refuses(&self, path: &str) {
+        let why = self.open(path).expect_err(path);
+        assert!(
+            why.contains("not a file in this thread's folder"),
+            "{path}: {why}"
+        );
+    }
+}
 
 #[test]
 fn each_tab_takes_only_its_own_inputs() {
@@ -26,50 +74,46 @@ fn each_tab_takes_only_its_own_inputs() {
     );
 }
 
-// Making a link on Windows needs Developer Mode or administrator rights.
-#[cfg(unix)]
 #[test]
 fn only_files_in_the_threads_folder_open() {
-    let base = tempfile::tempdir().unwrap();
-    let folder = base.path().join("project");
-    let state = folder.join("state");
-    std::fs::create_dir_all(folder.join("src")).unwrap();
-    std::fs::create_dir_all(state.join("secrets")).unwrap();
-    for file in [
-        "project/src/a.rs",
-        "project/state/secrets/key",
-        "secret.txt",
-    ] {
-        std::fs::write(base.path().join(file), "text").unwrap();
-    }
-    let link = |to: &str, at: &str| {
-        std::os::unix::fs::symlink(base.path().join(to), folder.join(at)).unwrap();
-    };
-    link("secret.txt", "out.txt");
-    link("project/src/a.rs", "in.rs");
-    let server = ServerPaths::own(&folder, &state, None);
-    let open = |path: &str| in_folder(path, &folder, &server);
+    let place = Place::new();
+    place.link("outside", "out");
+    place.link("project/src", "in");
 
     let found = Ok("src/a.rs".to_owned());
-    assert_eq!(open("src/a.rs"), found);
-    assert_eq!(open("src/../src/a.rs"), found);
-    assert_eq!(open("in.rs"), found);
-    assert_eq!(open(folder.join("src/a.rs").to_str().unwrap()), found);
-
+    let whole = place.folder.join("src/a.rs");
     for path in [
-        "../secret.txt",
-        "src/../../secret.txt",
-        "out.txt",
+        "src/a.rs",
+        "src/../src/a.rs",
+        "in/a.rs",
+        whole.to_str().unwrap(),
+    ] {
+        assert_eq!(place.open(path), found, "{path}");
+    }
+    // Refused for where it is, not for want of a file.
+    assert!(place.folder.join("out/secret.txt").is_file());
+    for path in [
+        "../outside/secret.txt",
+        "src/../../outside/secret.txt",
+        "out/secret.txt",
         "/etc/hosts",
         "missing.rs",
         "state/secrets/key",
     ] {
-        assert!(
-            open(path).is_err_and(|why| why.contains("not a file in this thread's folder")),
-            "{path}"
-        );
+        place.refuses(path);
     }
-    assert!(open("src").is_err_and(|why| why.contains("is a folder")));
+    assert!((place.open("src")).is_err_and(|why| why.contains("is a folder")));
+}
+
+#[test]
+fn a_linked_file_opens_only_when_it_is_in_the_threads_folder() {
+    let place = Place::new();
+    place.link("outside/secret.txt", "out.txt");
+    place.link("project/state/secrets/key", "key.txt");
+    place.link("project/src/a.rs", "in.rs");
+    assert_eq!(place.open("in.rs"), Ok("src/a.rs".to_owned()));
+    place.refuses("out.txt");
+    place.refuses("key.txt");
 }
 
 #[test]

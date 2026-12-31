@@ -4,11 +4,12 @@ mod imports;
 mod systems;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use serde_json::json;
 use tern_protocol::backup::*;
+use tern_server_paths::testing;
 use tern_server_store::db::Database;
 
 use crate::{Backup, Failure};
@@ -405,12 +406,11 @@ fn an_export_writes_nowhere_among_terns_own_files() {
     assert!(settings.starts_with(b"{"));
 }
 
-#[cfg(unix)]
 #[test]
 fn an_export_through_a_link_writes_nowhere_among_terns_own_files() {
     let al = als();
     let link = |to: &str, at: &str| {
-        std::os::unix::fs::symlink(al.home.join(to), al.home.join(at)).unwrap();
+        testing::link(&al.home.join(to), &al.home.join(at)).unwrap();
     };
     link("Library/tern", "alias");
     link("Library/tern/server/userdata", "state");
@@ -428,20 +428,16 @@ fn an_export_through_a_link_writes_nowhere_among_terns_own_files() {
     assert!(al.home.join("backups/a.tern-backup").is_file());
 }
 
-#[cfg(unix)]
 #[test]
 fn links_are_followed_only_within_the_home_folder() {
-    use std::os::unix::fs::symlink;
-    use std::path::Path;
-
     let al = computer("al", "tern");
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("a.md"), "outside").unwrap();
-    al.write("dotfiles/CLAUDE.md", "Kept elsewhere.");
+    al.write("dotfiles/shared/SKILL.md", "Kept elsewhere.");
     al.write(".ssh/id_ed25519", "a key");
     al.write(".claude/skills/own/SKILL.md", "Mine.");
-    let link = |to: &Path, at: &str| symlink(to, al.home.join(".claude").join(at)).unwrap();
-    link(&al.home.join("dotfiles/CLAUDE.md"), "CLAUDE.md");
+    let link = |to: &Path, at: &str| testing::link(to, &al.home.join(".claude").join(at)).unwrap();
+    link(&al.home.join("dotfiles/shared"), "skills/shared");
     link(outside.path(), "skills/theirs");
     link(&al.home.join(".ssh"), "skills/keys");
     link(&al.home.join(".claude/skills"), "skills/own/again");
@@ -450,8 +446,8 @@ fn links_are_followed_only_within_the_home_folder() {
     assert_eq!(
         paths,
         [
-            "agents/claude/CLAUDE.md",
-            "agents/claude/skills/own/SKILL.md"
+            "agents/claude/skills/own/SKILL.md",
+            "agents/claude/skills/shared/SKILL.md"
         ]
     );
     let left: Vec<_> = (found.left_out.iter())
@@ -464,5 +460,32 @@ fn links_are_followed_only_within_the_home_folder() {
             ("~/.claude/skills/own/again", BackupLeftOutReason::Link),
             ("~/.claude/skills/theirs", BackupLeftOutReason::Link),
         ]
+    );
+}
+
+#[test]
+fn a_linked_file_is_taken_along_only_from_the_home_folder() {
+    let al = computer("al", "tern");
+    let outside = tempfile::tempdir().unwrap();
+    let theirs = outside.path().join("a.md");
+    fs::write(&theirs, "outside").unwrap();
+    al.write("dotfiles/CLAUDE.md", "Kept elsewhere.");
+    let claude = al.home.join(".claude");
+    fs::create_dir_all(claude.join("commands")).unwrap();
+    testing::link(
+        &al.home.join("dotfiles/CLAUDE.md"),
+        &claude.join("CLAUDE.md"),
+    )
+    .unwrap();
+    testing::link(&theirs, &claude.join("commands/a.md")).unwrap();
+    let found = crate::agents::collect(&al.home, BackupAgent::Claude);
+    let paths: Vec<&str> = found.items.iter().map(|item| item.path.as_str()).collect();
+    assert_eq!(paths, ["agents/claude/CLAUDE.md"]);
+    let [left] = &found.left_out[..] else {
+        panic!("only the link out stays: {:?}", found.left_out);
+    };
+    assert_eq!(
+        (left.path.as_str(), left.reason),
+        ("~/.claude/commands/a.md", BackupLeftOutReason::Link)
     );
 }

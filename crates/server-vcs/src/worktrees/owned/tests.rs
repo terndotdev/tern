@@ -391,14 +391,13 @@ async fn an_unrelated_folder_is_not_the_owners() {
     assert_eq!(moved, Removal::Kept(Kept::Unclear(Unclear::Repository)));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_link_in_its_place_is_not_followed() {
     let setup = Setup::new();
     let record = setup.made("build").await;
     let moved = setup.scratch.path().join("옮긴 곳");
     std::fs::rename(record.folder(), &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, record.folder()).unwrap();
+    tern_server_paths::testing::link(&moved, record.folder()).unwrap();
     setup.keeps(&record, Kept::Unclear(Unclear::Replaced)).await;
     assert!(moved.join("README.md").exists());
 }
