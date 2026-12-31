@@ -28,6 +28,16 @@ pub struct SubagentsFold {
     visible: usize,
 }
 
+/// What the user does to the group they see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fold {
+    /// To open it if they saw it folded, and to fold it if not, with a subagent at work or
+    /// none then.
+    Toggle { working: bool },
+    /// To show another page after this many rows.
+    ShowMore { shown: usize },
+}
+
 impl Default for SubagentsFold {
     fn default() -> Self {
         Self {
@@ -61,18 +71,25 @@ impl SubagentsFold {
         }
     }
 
+    pub fn take(&mut self, fold: Fold) {
+        match fold {
+            Fold::Toggle { working } => self.toggle(working),
+            Fold::ShowMore { shown } => self.show_more(shown),
+        }
+    }
+
     /// Opens the group the user saw folded, or folds the one they saw open,
     /// with a subagent at work or none then. It keeps how many it shows. A
     /// group put back as it would be on its own follows the subagents again,
     /// so folding the ones that ended does not hide the next one to start.
-    pub fn toggle(&mut self, working: bool) {
+    fn toggle(&mut self, working: bool) {
         let open = !self.is_open(working);
         self.choice = (open != working).then_some(open);
     }
 
     /// Shows one more page after the `shown` rows, and stays open for it once
     /// the subagents at work end.
-    pub fn show_more(&mut self, shown: usize) {
+    fn show_more(&mut self, shown: usize) {
         self.visible = shown.saturating_add(PAGE_COUNT);
         self.choice = Some(true);
     }

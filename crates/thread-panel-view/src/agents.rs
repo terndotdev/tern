@@ -12,7 +12,8 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::{Subagent, SubagentStatus};
-use tern_thread_panel::agents::{AgentGroups, AgentRow, HeadingCount, SubagentsFold};
+use tern_thread_panel::agents::{AgentGroups, AgentRow, Fold, HeadingCount, SubagentsFold};
+use tern_ui::Sends;
 use tern_ui::hover_card::{HoverCard, hover_card_on_left};
 use tern_ui::look::{Lucide, thread_panel_row};
 
@@ -26,20 +27,27 @@ mod tests;
 /// card shows.
 const RESULT_LINES: usize = 6;
 
-/// What the agents section and a subagent's tab ask of the app.
-pub trait Host: Sized + 'static {
-    /// The logo of the provider `driver` names, or a neutral mark, `size`
-    /// pixels wide.
-    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement;
+/// Draws the logo of the provider that a driver names, or a neutral mark, this many pixels
+/// wide.
+pub type ProviderMark = fn(Option<&str>, f32, &App) -> AnyElement;
 
-    /// How much of the subagents' group shows.
-    fn subagents_fold(&mut self) -> &mut SubagentsFold;
+/// The user opens this subagent beside its thread.
+pub struct ShowSubagent(pub ThreadId);
 
-    /// Opens the subagent `child` beside its thread.
-    fn show_subagent(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>);
+/// The user has a subagent stopped, which this command does.
+pub struct StopSubagent(pub Command);
 
-    /// Sends `command`, which stops a subagent.
-    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>);
+/// What the section asks, of the thread it was drawn for.
+pub struct Asks {
+    fold: Sends<Fold>,
+    show: Sends<ShowSubagent>,
+    stop: Sends<StopSubagent>,
+}
+
+impl Asks {
+    pub fn new(fold: Sends<Fold>, show: Sends<ShowSubagent>, stop: Sends<StopSubagent>) -> Self {
+        Self { fold, show, stop }
+    }
 }
 
 /// What the section shows of a thread.
@@ -52,21 +60,24 @@ pub struct Agents<'a> {
     pub providers: &'a [ServerProvider],
     /// How much of the subagents' group shows.
     pub fold: &'a SubagentsFold,
+    pub mark: ProviderMark,
 }
 
 /// The section, with the summary its heading carries: how many agents it
 /// lists, or how many subagents run while it is folded. The summary is `None`
 /// when the section shows without a heading. `None` with nothing to list.
-pub fn section<H: Host>(
+pub fn section(
     agents: Agents<'_>,
+    asks: &Asks,
     folded: bool,
-    cx: &Context<H>,
+    cx: &App,
 ) -> Option<(AnyElement, Option<String>)> {
     let Agents {
         groups,
         handoffs,
         providers,
         fold,
+        mark,
     } = agents;
     if groups.total() + handoffs.len() == 0 {
         return None;
@@ -78,22 +89,24 @@ pub fn section<H: Host>(
             HeadingCount::Listed(listed) => listed.to_string(),
         });
     let body = v_flex()
-        .children(subagents_group(&groups, fold, providers, cx))
+        .children(subagents_group(&groups, fold, providers, mark, asks, cx))
         .children(
             handoffs
                 .into_iter()
-                .map(|(driver, name)| agent_row::<H>(driver, name, cx)),
+                .map(|(driver, name)| agent_row(mark, driver, name, cx)),
         )
         .into_any_element();
     Some((body, summary))
 }
 
 /// The subagents under a row that counts them and opens and folds them.
-fn subagents_group<H: Host>(
+fn subagents_group(
     groups: &AgentGroups<'_>,
     fold: &SubagentsFold,
     providers: &[ServerProvider],
-    cx: &Context<H>,
+    mark: ProviderMark,
+    asks: &Asks,
+    cx: &App,
 ) -> Option<AnyElement> {
     let total = groups.total();
     if total == 0 {
@@ -132,26 +145,24 @@ fn subagents_group<H: Host>(
             .size_3()
             .text_color(muted),
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.subagents_fold().toggle(working);
-            cx.notify();
-        }));
+        .on_click({
+            let fold = asks.fold.clone();
+            move |_, _, cx| fold.send(Fold::Toggle { working }, cx)
+        });
     let now = Timestamp::now();
     let rows = groups
         .rows()
         .take(shown)
-        .map(|agent| subagent_row(agent, providers, now, cx))
+        .map(|agent| subagent_row(agent, providers, mark, asks, now, cx))
         .collect::<Vec<_>>();
     let show_more = (next > 0).then(|| {
         let label = SharedString::from((t.show_more_agents)(next));
+        let fold = asks.fold.clone();
         row(Icon::new(IconName::Plus), label, cx)
             .id("thread-panel-show-more-agents")
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.subagents_fold().show_more(shown);
-                cx.notify();
-            }))
+            .on_click(move |_, _, cx| fold.send(Fold::ShowMore { shown }, cx))
     });
     Some(
         v_flex()
@@ -161,11 +172,13 @@ fn subagents_group<H: Host>(
     )
 }
 
-fn subagent_row<H: Host>(
+fn subagent_row(
     agent: &AgentRow<'_>,
     providers: &[ServerProvider],
+    mark: ProviderMark,
+    asks: &Asks,
     now: Timestamp,
-    cx: &Context<H>,
+    cx: &App,
 ) -> AnyElement {
     let t = t(cx);
     let title = title(agent, cx);
@@ -187,23 +200,22 @@ fn subagent_row<H: Host>(
     } else {
         theme.muted_foreground
     };
-    let child = agent.child.clone();
+    let (child, show) = (agent.child.clone(), asks.show.clone());
     let id = ElementId::Name(format!("thread-panel-agent-{}", child.0).into());
     let stop = agent.stop_command().map(|command| {
-        stop_button("stop-subagent", cx).on_click(cx.listener(move |this, _, _, cx| {
+        let stop = asks.stop.clone();
+        stop_button("stop-subagent", cx).on_click(move |_, _, cx| {
             cx.stop_propagation();
-            this.stop_subagent(command.clone(), cx);
-        }))
+            stop.send(StopSubagent(command.clone()), cx);
+        })
     });
-    let line = agent_row::<H>(agent.driver(providers), title.clone(), cx)
+    let line = agent_row(mark, agent.driver(providers), title.clone(), cx)
         .id(id.clone())
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .child(end_text(trailing.into(), trailing_color))
         .children(stop)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.show_subagent(child.clone(), window, cx);
-        }));
+        .on_click(move |_, _, cx| show.send(ShowSubagent(child.clone()), cx));
     hover_card_on_left(
         line,
         id,
@@ -257,12 +269,12 @@ pub(crate) fn stop_button(id: &'static str, cx: &App) -> Button {
 
 /// A row that a provider's logo leads, at the 16px of the panel's icons, so
 /// it lines up with the rows an icon leads.
-fn agent_row<H: Host>(driver: Option<&str>, label: impl IntoElement, cx: &App) -> Div {
+fn agent_row(mark: ProviderMark, driver: Option<&str>, label: impl IntoElement, cx: &App) -> Div {
     let mark = h_flex()
         .flex_none()
         .size_4()
         .justify_center()
-        .child(H::provider_mark(driver, 16., cx))
+        .child(mark(driver, 16., cx))
         .into_any_element();
     thread_panel_row(mark, label, cx)
 }
