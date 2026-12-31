@@ -223,7 +223,6 @@ impl Workspace {
 
     /// Draws the page again, whose content the workspace holds.
     pub(super) fn draw_workflows(&mut self, cx: &mut Context<Self>) {
-        self.show_step_agent(cx);
         if let Some(page) = self.stage.pages.workflows() {
             App::notify(cx, page.entity_id());
         }

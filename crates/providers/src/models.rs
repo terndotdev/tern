@@ -24,6 +24,8 @@ const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode
 pub struct Models {
     // Shared, as whatever shows them has them all.
     choices: Arc<[ModelChoice]>,
+    /// The same as the step of a workflow can have them ([`within_run_mode`]).
+    of_steps: Arc<[ModelChoice]>,
     /// All of them, also those that cannot run.
     providers: Arc<[ServerProvider]>,
     /// The models the user starred.
@@ -38,8 +40,10 @@ impl Models {
         let no_rewind = providers
             .filter(|provider| provider.supports_conversation_rollback == Some(false))
             .map(|provider| provider.instance_id.clone());
+        let choices = choices(config);
         Self {
-            choices: choices(config).into(),
+            of_steps: choices.iter().map(within_run_mode).collect(),
+            choices: choices.into(),
             providers: config.providers.clone().into(),
             favorites: config.settings.favorites.clone().unwrap_or_default().into(),
             no_rewind: no_rewind.collect(),
@@ -69,6 +73,18 @@ impl Models {
             selection,
             unselected: None,
             runtime: None,
+        }
+    }
+
+    /// The same for the step of a workflow. It offers nothing unless the step `takes`
+    /// another agent.
+    pub fn step_picker(&self, selection: Option<ModelSelection>, takes: bool) -> ModelPickerState {
+        ModelPickerState {
+            models: match takes {
+                true => self.of_steps.clone(),
+                false => Arc::default(),
+            },
+            ..self.picker(selection)
         }
     }
 
@@ -392,7 +408,7 @@ pub fn with_option(selection: &ModelSelection, id: &str, value: OptionValue) -> 
 /// `choice` without the options that set an agent's own mode. A step of a
 /// workflow works in the access mode its workflow gives it, which such an
 /// option would go around, so servers refuse one.
-pub fn within_run_mode(choice: &ModelChoice) -> ModelChoice {
+fn within_run_mode(choice: &ModelChoice) -> ModelChoice {
     let mut choice = choice.clone();
     choice.options.retain(|option| {
         let id = option.id.as_str();
