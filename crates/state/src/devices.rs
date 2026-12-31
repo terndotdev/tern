@@ -31,6 +31,14 @@ pub enum DevicesChange {
     },
     /// The user turned this one off on this thread, so there is nothing left to close.
     TurnedOff { thread: ThreadId, device: DeviceKey },
+    /// The thread on screen shows the devices that have a tab in its panel, and these on its
+    /// card or in a window of their own.
+    ///
+    /// Nothing else has one drawn or no longer drawn. It is not worked out after each input:
+    /// as the window goes to a thread that has the same device open, its panel is there
+    /// before the device has its tab in that. What draws the device would go between the two
+    /// and its picture start over.
+    Show { apart: Vec<DeviceKey> },
 }
 
 /// What goes with a device that [`DevicesChange::Closes`].
@@ -72,11 +80,34 @@ impl State {
             DevicesChange::TurnedOff { thread, device } => {
                 self.window.user_devices_mut().forget(&thread, &device);
             }
+            DevicesChange::Show { apart } => self.show_devices(apart),
             DevicesChange::Closes { device, letting_go } => {
                 out.reply = self.close_device(device, letting_go, &mut out);
             }
         }
         out
+    }
+
+    fn show_devices(&mut self, apart: Vec<DeviceKey>) {
+        let shown: Vec<DeviceKey> = match self.selected() {
+            Some(_) => device_tabs::in_tabs(self.panel().tabs())
+                .chain(apart)
+                .collect(),
+            None => Vec::new(),
+        };
+        let open = self.selected().zip(self.devices()).map(|(thread, said)| {
+            let open = devices::open_on(said, thread).map(DeviceKey::of_session);
+            open.collect::<Vec<_>>()
+        });
+        let open = open.unwrap_or_default();
+        let drawn = self.on_screen.devices_mut();
+        // One that may restart keeps what drew it, with the last picture.
+        drawn.retain(|device| shown.contains(device));
+        for device in shown {
+            if open.contains(&device) && !drawn.contains(&device) {
+                drawn.push(device);
+            }
+        }
     }
 
     fn close_device(

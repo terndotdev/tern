@@ -94,6 +94,7 @@ use tern_conversation::side_chat::Fork;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_core::{Answer, Ticket, Unique, is_settled};
+use tern_devices::DeviceKey;
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
@@ -470,6 +471,8 @@ pub struct Open {
     pub awake: bool,
     /// The panels, each with a place for what its tabs show.
     pub panels: Vec<OpenPanel>,
+    /// The devices of the thread on screen, each with something that draws it.
+    pub devices: Vec<DeviceKey>,
 }
 
 /// What a panel shows of files, and its browser tabs.
@@ -1456,6 +1459,7 @@ impl State {
                     browsers: panel.browsers().ids().collect(),
                 })
                 .collect(),
+            devices: self.on_screen.devices().to_vec(),
         }
     }
 

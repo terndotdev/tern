@@ -293,18 +293,8 @@ pub struct Workspace {
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
-    /// The devices the selected thread shows, in the panel or apart from it.
-    device: Vec<devices::ShownDevice>,
-    /// The setup of a server's devices, while it is open, and which server's.
-    device_setup: Option<(
-        ServerId,
-        WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
-    )>,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
-    /// The mirror of another Mac app's window, while its tab is open.
-    #[cfg(target_os = "macos")]
-    mac_app: Option<Entity<tern_devices_view::mac_app_panel::MacAppPanel>>,
     /// What the server found in messages, and the query it ran.
     message_search: Option<(String, Vec<ThreadSearchMatch>)>,
     /// Waits for typing to pause before searching messages.
@@ -548,6 +538,7 @@ impl Workspace {
                     cx.focus_handle(),
                     cx.focus_handle(),
                 ),
+                devices: stage::Devices::new(),
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
                 modals: Modals::new(),
@@ -584,12 +575,8 @@ impl Workspace {
             dragged_sidebar_width: None,
             message_search: None,
             app_menu: None,
-            #[cfg(target_os = "macos")]
-            mac_app: None,
             docker: None,
             text_panes: Default::default(),
-            device: Vec::new(),
-            device_setup: None,
             floating: Default::default(),
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),

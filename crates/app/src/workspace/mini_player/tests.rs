@@ -154,7 +154,7 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
                 height,
                 ..ScreenConfig::default()
             };
-            let panel = this.device[0].panel.clone();
+            let panel = this.stage.devices.shown[0].panel.clone();
             panel.update(cx, |panel, cx| panel.set_screen(screen, cx));
             let thread = this.thread_key().unwrap();
             let least = mini_player::Frame::default();
@@ -169,7 +169,11 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
                 width: card.size.width.into(),
                 height: card.size.height.into(),
             };
-            this.device[0].panel.read(cx).card(size, cx).screen
+            this.stage.devices.shown[0]
+                .panel
+                .read(cx)
+                .card(size, cx)
+                .screen
         });
         let right = f32::from(pill.right() - card.left());
         let top = f32::from(pill.top() - card.top());

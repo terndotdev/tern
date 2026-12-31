@@ -129,9 +129,11 @@ impl Workspace {
             watches,
             awake,
             panels,
+            devices,
         } = self.state.open();
         self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
+        self.keep_devices(devices, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {

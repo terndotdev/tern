@@ -265,7 +265,9 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
         cx.executor().advance_clock(RESTART_WAIT);
         let gone = places(&workspace, cx);
         assert_eq!((gone.card, gone.window), (None, None), "{case:?}");
-        workspace.read_with(cx, |this, _| assert!(this.device.is_empty(), "{case:?}"));
+        workspace.read_with(cx, |this, _| {
+            assert!(this.stage.devices.shown.is_empty(), "{case:?}")
+        });
         // Its place is there still, should it come back later.
         tell_devices(&workspace, devices(&[(&id, "phone")], &[]), cx);
         let later = places(&workspace, cx);
@@ -712,7 +714,9 @@ fn window_leaves_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(places(&workspace, cx).window, None, "{case:?}");
         tell_devices(&workspace, devices(&both, &[]), cx);
         assert_eq!(places(&workspace, cx).window, None, "{case:?}");
-        workspace.read_with(cx, |this, _| assert!(this.device.is_empty(), "{case:?}"));
+        workspace.read_with(cx, |this, _| {
+            assert!(this.stage.devices.shown.is_empty(), "{case:?}")
+        });
     }
 }
 
@@ -886,7 +890,9 @@ fn drawn_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         workspace.read_with(cx, |this, cx| {
             let drawn = this
-                .device
+                .stage
+                .devices
+                .shown
                 .iter()
                 .filter(|shown| shown.panel.read(cx).is_drawn());
             let mut drawn: Vec<_> = drawn.map(|shown| shown.device.device_id.clone()).collect();
