@@ -103,6 +103,27 @@ export async function pair(code: string, signal: AbortSignal) {
 	};
 }
 
+/**
+ * Asks the server to end the session of `token`. It never fails: a session the server
+ * cannot be told about lasts there until it expires or is revoked on the computer.
+ */
+export async function endSession(token: string) {
+	try {
+		await browserFetch(
+			"/api/auth/session/revoke",
+			new AbortController().signal,
+			{
+				method: "POST",
+				headers: { Authorization: `Bearer ${token}` },
+				// The page may be closed right after.
+				keepalive: true,
+			},
+		);
+	} catch {
+		// Signing out in this browser does not depend on the server.
+	}
+}
+
 export async function socketUrl(token: string, signal: AbortSignal) {
 	await checkVersion(signal);
 	const response = await browserFetch(
