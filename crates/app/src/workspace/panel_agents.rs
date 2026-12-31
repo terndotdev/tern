@@ -171,7 +171,7 @@ impl Workspace {
     /// It stays there whatever an agent asks for. `None` for one the panel
     /// shows, and where the panel has another device to show.
     fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
-        let key = ServerThread::new(self.servers.active_key()?.clone(), thread.clone());
+        let key = ServerThread::new(self.servers().active_key()?.clone(), thread.clone());
         let card = self.floating.players.get(&key).map(|card| &card.source);
         let panel = self.panel_of(&Owner::Thread(thread.clone()));
         let (tab, source) = match surface {
@@ -229,7 +229,7 @@ impl Workspace {
     /// `thread`.
     fn floats_on(&self, thread: &ThreadId, tab: &PanelTab) -> bool {
         let device = DeviceKey::of_tab(tab).map(Source::Device);
-        let server = self.servers.active_key().cloned();
+        let server = self.servers().active_key().cloned();
         server.zip(device).is_some_and(|(server, device)| {
             let thread = ServerThread::new(server, thread.clone());
             self.floating.players.floats(&thread, &device)
@@ -264,7 +264,7 @@ impl Workspace {
             ToolTab::PullRequest => this.place_pull_request(window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
             ToolTab::Device => {
-                if let Some(server) = this.servers.active_key().cloned() {
+                if let Some(server) = this.servers().active_key().cloned() {
                     let thread = ServerThread::new(server, thread.clone());
                     this.show_agents_device(&thread, cx);
                 }
@@ -364,7 +364,7 @@ impl Workspace {
         {
             return Err(outside(path));
         }
-        let (Some(backend), Some(from)) = (self.backend(), self.servers.active_key()) else {
+        let (Some(backend), Some(from)) = (self.backend(), self.servers().active_key()) else {
             return Err(OTHER_SERVER.to_owned());
         };
         let input = ReadFileInput {
@@ -395,7 +395,7 @@ impl Workspace {
             // It became a link out of the folder since the server checked.
             return Err(outside(&path));
         }
-        if !self.servers.is_active(from) {
+        if !self.servers().is_active(from) {
             return Err(OTHER_SERVER.to_owned());
         }
         let mut shown = false;

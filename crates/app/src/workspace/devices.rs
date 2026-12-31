@@ -164,7 +164,7 @@ impl Workspace {
         match &restarting {
             Some(card) => tabs.wait_for(device, card),
             None => {
-                let state = active_devices(&self.runs, &self.servers);
+                let state = active_devices(&self.runs, &self.state);
                 tabs.ask_for(device, false, &thread.id, state)
             }
         }
@@ -250,7 +250,7 @@ impl Workspace {
     /// The user picked `device` in the list of `thread`, whose place its tab
     /// takes.
     fn user_picked(&mut self, thread: &ThreadId, device: &DeviceKey, cx: &mut Context<Self>) {
-        if let Some(server) = self.servers.active_key().cloned() {
+        if let Some(server) = self.servers().active_key().cloned() {
             let players = &mut self.floating.players;
             let thread = ServerThread::new(server, thread.clone());
             players.bring_back(&thread, device);
@@ -259,7 +259,7 @@ impl Workspace {
         }
         // It may open after the user left the thread.
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, _| {
-            let state = active_devices(&this.runs, &this.servers);
+            let state = active_devices(&this.runs, &this.state);
             let tabs = &mut this.panel.device_tabs;
             tabs.ask_for(device, true, thread, state);
         });
@@ -541,7 +541,7 @@ impl Workspace {
         } else {
             players.bring_back(thread, device);
         }
-        if !self.servers.is_active(&thread.server) {
+        if !self.servers().is_active(&thread.server) {
             return;
         }
         self.on_panel_of(Owner::Thread(thread.id.clone()), cx, |this, cx| {
@@ -587,7 +587,7 @@ impl Workspace {
     /// Has nothing wait for `device`, which the user turned off for every
     /// thread of the active server.
     fn forget_stopped(&mut self, device: &DeviceKey, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.active_key().cloned() else {
+        let Some(server) = self.servers().active_key().cloned() else {
             return;
         };
         self.floating

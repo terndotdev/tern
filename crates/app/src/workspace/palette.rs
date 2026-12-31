@@ -401,7 +401,7 @@ impl Host for Workspace {
         let shell = self.shell();
         let prefs = prefs::get(cx);
         let everything = shell.sidebar(&tern_sidebar::View {
-            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            origin: self.servers().active_key().map_or("", ServerKey::origin),
             settings: &prefs.sidebar,
             query: "",
             shelves: Shelves {
@@ -463,7 +463,7 @@ impl Host for Workspace {
 
     /// Opens the command palette, unless there is no server to work on.
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.servers.is_empty() {
+        if self.servers().is_empty() {
             return;
         }
         self.refresh_worktree_branches(None, Reread::Stale);

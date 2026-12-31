@@ -21,10 +21,9 @@ impl Workspace {
     ) -> Option<file_panel::OpenIn> {
         let source = panel.source()?;
         let config = self
-            .servers
+            .servers()
             .get(&ServerKey(source.server.clone()))?
-            .config
-            .as_ref()?;
+            .config()?;
         let editors = open_in::options(&config.available_editors);
         let preferred = open_in::preferred(prefs::get(cx).last_editor.as_deref(), &editors)?;
         Some(file_panel::OpenIn {

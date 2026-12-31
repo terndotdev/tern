@@ -58,7 +58,7 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.runs, &self.servers).cloned() else {
+        let Some(backend) = active_backend(&self.runs, &self.state).cloned() else {
             return;
         };
         let busy = self
@@ -103,7 +103,7 @@ impl Workspace {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value();
         let view = tern_sidebar::View {
-            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            origin: self.servers().active_key().map_or("", ServerKey::origin),
             settings: &prefs.sidebar,
             query: &query,
             shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
@@ -119,7 +119,7 @@ impl Workspace {
     /// Tells how the title generations that ended went.
     pub(super) fn settle_regenerations(&mut self) {
         // The rows, apart from the rest of the workspace this changes.
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         let mut ended = Vec::new();
         self.regenerating
             .retain(|request| match title::outcome(shell, request) {
@@ -389,13 +389,13 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Option<CommandId> {
-        let backend = active_backend(&self.runs, &self.servers)?.clone();
+        let backend = active_backend(&self.runs, &self.state)?.clone();
         if let Some(waiting) = self.state.awaited().repeated(&command) {
             return Some(waiting.clone());
         }
         let joined = self.undos.record(
             &command,
-            active_shell(&self.servers),
+            active_shell(&self.state),
             self.selected.as_ref(),
             cx.background_executor().now(),
         );
@@ -443,13 +443,10 @@ impl Workspace {
 
     /// Undoes the latest thread actions the notice names.
     pub(super) fn undo_thread_action(&mut self, cx: &mut Context<Self>) {
-        let Some(backend) = active_backend(&self.runs, &self.servers).cloned() else {
+        let Some(backend) = active_backend(&self.runs, &self.state).cloned() else {
             return;
         };
-        let Some(undo) = self
-            .undos
-            .take(active_shell(&self.servers), Timestamp::now())
-        else {
+        let Some(undo) = self.undos.take(active_shell(&self.state), Timestamp::now()) else {
             return;
         };
         self.error = None;
@@ -524,7 +521,7 @@ impl Workspace {
         project: ProjectId,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.runs, &self.servers) else {
+        let Some(backend) = active_backend(&self.runs, &self.state) else {
             return;
         };
         self.error = None;

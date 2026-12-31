@@ -104,7 +104,7 @@ fn refuse(
     attempt: Attempt,
     cx: &mut Context<Workspace>,
 ) {
-    let from = this.servers.active_key().unwrap().clone();
+    let from = this.servers().active_key().unwrap().clone();
     refuse_from(this, &from, Refused::request(attempt, thread.map(id)), cx);
 }
 
@@ -124,7 +124,7 @@ fn refuse_message(
     thread: &str,
     cx: &mut Context<Workspace>,
 ) {
-    let from = this.servers.active_key().unwrap().clone();
+    let from = this.servers().active_key().unwrap().clone();
     this.receive(
         &from,
         Event::SendFailed(message, id(thread), REFUSED.to_owned().into()),

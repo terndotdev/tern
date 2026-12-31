@@ -151,7 +151,8 @@ impl Workspace {
     /// Ends the focused terminal, wherever it shows, else the drawer's on
     /// screen. Focus goes to what takes its place.
     pub(super) fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(thread), Some(key)) = (self.selected.clone(), self.servers.active_key().cloned())
+        let (Some(thread), Some(key)) =
+            (self.selected.clone(), self.servers().active_key().cloned())
         else {
             return;
         };
@@ -234,7 +235,9 @@ impl Workspace {
         let drawer_closed = drawer_open && !terminals.is_open(thread);
         terminals.views.remove(&(thread.clone(), id.to_owned()));
         tern_terminal::server::close(&run.backend, thread.clone(), id.to_owned());
-        if drawer_closed && self.selected.as_ref() == Some(thread) && self.servers.is_active(server)
+        if drawer_closed
+            && self.selected.as_ref() == Some(thread)
+            && self.servers().is_active(server)
         {
             self.remember_drawer_closed(cx);
         }
@@ -380,7 +383,8 @@ impl Workspace {
     /// does. When its tab showed, the next frame gives focus to what shows
     /// in its place.
     pub(super) fn close_panel_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(thread), Some(key)) = (self.selected.clone(), self.servers.active_key().cloned())
+        let (Some(thread), Some(key)) =
+            (self.selected.clone(), self.servers().active_key().cloned())
         else {
             return;
         };
@@ -434,7 +438,7 @@ impl Workspace {
         let worktree = self
             .selected_thread()
             .and_then(|thread| thread.worktree_path.clone());
-        let key = self.servers.active_key()?.clone();
+        let key = self.servers().active_key()?.clone();
         let run = self.active_run_mut()?;
         run.old.terminals.sessions.tab(&thread, id)?;
         let id = id.to_owned();
@@ -447,8 +451,8 @@ impl Workspace {
         let (closing_thread, closing_id) = (thread.clone(), id.clone());
         let events = cx.subscribe(&view, move |this, _, event, cx| match event {
             TerminalEvent::Exited => {
-                let thread_on_screen =
-                    this.servers.is_active(&key) && this.selected.as_ref() == Some(&closing_thread);
+                let thread_on_screen = this.servers().is_active(&key)
+                    && this.selected.as_ref() == Some(&closing_thread);
                 let in_drawer = thread_on_screen
                     && this
                         .active_run()
@@ -555,7 +559,7 @@ impl Workspace {
             terminals.views.remove(&(thread.clone(), id.clone()));
             tern_terminal::server::close(&run.backend, thread, id);
         }
-        if self.servers.is_active(from) {
+        if self.servers().is_active(from) {
             self.ensure_terminal_view(cx);
             self.sync_panel_terminals();
             cx.notify();
@@ -663,7 +667,7 @@ impl Host for Workspace {
 
     fn close_drawer_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(key), Some(thread)) =
-            (self.servers.active_key().cloned(), self.selected.clone())
+            (self.servers().active_key().cloned(), self.selected.clone())
         {
             self.close_terminal(&key, &thread, id, cx);
             self.show_terminal(window, cx);

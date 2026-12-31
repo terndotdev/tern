@@ -33,7 +33,7 @@ impl Workspace {
     /// Follows whether tern is held to its start screen, and says whether it
     /// is.
     pub(super) fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
-        let lock = front::node_lock(self.servers.keys().map(ServerKey::origin), cx);
+        let lock = front::node_lock(self.servers().keys().map(ServerKey::origin), cx);
         let locked = lock.is_some();
         let changed = locked != self.node_lock.is_some();
         self.node_lock = lock;
@@ -89,7 +89,7 @@ impl Workspace {
             self.notice = None;
         }
         let reason = t(cx).not_connected;
-        let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+        let keys: Vec<ServerKey> = self.servers().keys().cloned().collect();
         for key in keys {
             // The question they wait for closes with the other dialogs. They
             // go back to their composer.

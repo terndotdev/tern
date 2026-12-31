@@ -83,16 +83,13 @@ impl Workspace {
     /// server's agent instances with their reset credits and usage pages.
     fn limit_accounts(&self, cx: &App) -> Vec<Account> {
         let locale = text::locale(cx);
-        let server = self.servers.active_key().and_then(|key| {
+        let server = self.servers().active_key().and_then(|key| {
             self.server_names()
                 .into_iter()
                 .find(|(named, _)| named == key)
                 .map(|(_, name)| name)
         });
-        let config = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref());
+        let config = self.servers().active().and_then(|server| server.config());
         let reports = self.active_run().map(|run| &run.old.usage_reports);
         self.usage_comparison(cx)
             .into_iter()
@@ -328,13 +325,11 @@ fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
         .server_names()
         .into_iter()
         .filter_map(|(key, label)| {
-            let server = workspace.servers.get(&key)?;
-            let link = match server.status {
-                ConnectionStatus::Connected => Link::Connected,
-                ConnectionStatus::Connecting | ConnectionStatus::Disconnected(_) => {
-                    Link::Connecting
-                }
-                ConnectionStatus::Unauthorized | ConnectionStatus::Unencrypted => Link::Refused,
+            let server = workspace.servers().get(&key)?;
+            let link = match server.link() {
+                state::Link::Connected => Link::Connected,
+                state::Link::Connecting | state::Link::Disconnected(_) => Link::Connecting,
+                state::Link::Unencrypted => Link::Refused,
             };
             Some(tern_usage_view::host::Server {
                 key: key.origin().to_owned(),
@@ -357,10 +352,10 @@ fn price_targets(cx: &App) -> Vec<tern_usage_view::prices::Target> {
         .server_names()
         .into_iter()
         .filter_map(|(key, label)| {
-            let server = workspace.servers.get(&key)?;
+            let server = workspace.servers().get(&key)?;
             let session = workspace.run(&key)?.backend.session()?;
             let capabilities = &session.environment()?.capabilities;
-            (server.status == ConnectionStatus::Connected
+            (server.is_connected()
                 && capabilities.usage_price_overrides
                 && capabilities.usage_model_aliases)
                 .then(|| tern_usage_view::prices::Target {

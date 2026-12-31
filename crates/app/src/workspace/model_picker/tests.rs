@@ -1,6 +1,6 @@
 use super::{
-    Backend, Command, Event, ModelPickerHost, ModelSelection, ServerKey, ThreadId, Workspace,
-    WorkspaceModelPickerHost, test_support,
+    Backend, Command, Event, Input, Link, ModelPickerHost, ModelSelection, ServerKey, ThreadId,
+    Workspace, WorkspaceModelPickerHost, test_support,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, TestAppContext};
@@ -42,8 +42,11 @@ fn selected(this: &mut Workspace, instance: &str, cx: &mut Context<Workspace>) {
 }
 
 /// Has the active server send the same settings again.
-fn settings_came_again(this: &mut Workspace, _: &mut Context<Workspace>) {
-    this.servers.active_mut().unwrap().note_settings();
+fn settings_came_again(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    let server = this.servers().active().unwrap();
+    let settings = Box::new(server.config().unwrap().settings.clone());
+    let server = server.id();
+    this.take(Input::Settings { server, settings }, cx);
 }
 
 fn setup(this: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -184,7 +187,7 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
             workspace.update(cx, |this, cx| {
                 this.activate(&key, cx);
                 this.answer_by(backend.clone());
-                this.set_status(&key, tern_backend::ConnectionStatus::Connected, cx);
+                this.set_link(&key, Link::Connected, cx);
                 setup(this, cx);
                 load(this, projection("home"), cx);
                 this.picker_jump(2, cx);
@@ -198,9 +201,7 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| match change {
                 "server" => this.activate(&other, cx),
-                "connection" => {
-                    this.set_status(&key, tern_backend::ConnectionStatus::Connecting, cx)
-                }
+                "connection" => this.set_link(&key, Link::Connecting, cx),
                 "backend" => this.answer_by(replacement.clone()),
                 "target" => this.models[1].provider = "Replacement".into(),
                 "conversation" => load(this, projection("other"), cx),

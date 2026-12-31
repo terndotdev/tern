@@ -20,7 +20,7 @@ impl Workspace {
     /// Whether the server followed runs on this Mac, so the folders it names
     /// can be opened here.
     pub(super) fn on_this_mac(&self) -> bool {
-        self.servers
+        self.servers()
             .active_key()
             .is_some_and(|key| folders::picker(key.origin()) == folders::Picker::Finder)
     }
@@ -58,7 +58,7 @@ impl Workspace {
     /// `thread` of the active server among every server's, which its mute is
     /// kept by.
     fn scoped(&self, thread: &ThreadId) -> Option<ServerThread> {
-        let key = self.servers.active_key()?;
+        let key = self.servers().active_key()?;
         Some(ServerThread::new(key.clone(), thread.clone()))
     }
 
@@ -71,7 +71,7 @@ impl Workspace {
 
     /// Forgets the picked threads the shell no longer lists.
     pub(super) fn prune_picked(&mut self) {
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         self.picked
             .retain(|id| shell.threads.iter().any(|row| &row.id == id));
     }
@@ -122,7 +122,7 @@ impl sidebar_menus::Host for Workspace {
             folder: project.workspace_root.clone().into(),
             local: self.on_this_mac(),
             movable: !self
-                .servers
+                .servers()
                 .get(server)
                 .is_some_and(|server| server.is_no_project(project)),
         }

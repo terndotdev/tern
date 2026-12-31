@@ -146,7 +146,7 @@ impl Workspace {
     fn shared_claude_for_comparison<'a>(
         &self,
         key: &ServerKey,
-        server: &'a Said,
+        server: &'a state::Server,
         cx: &App,
     ) -> Option<&'a ServerProvider> {
         if key.origin() != tern_connections_view::local::local_origin(cx) {
@@ -154,8 +154,7 @@ impl Workspace {
         }
         let id = self.claude.signed_in.as_deref()?;
         let list = self.claude.list.as_ref()?;
-        let provider =
-            homes_here(Some(list)).signed_in_provider(list, id, server.config.as_ref()?)?;
+        let provider = homes_here(Some(list)).signed_in_provider(list, id, server.config()?)?;
         self.runs
             .of(server)?
             .old
@@ -166,10 +165,10 @@ impl Workspace {
     }
 
     pub(crate) fn usage_comparison(&self, cx: &App) -> Vec<Source> {
-        let active = self.servers.active();
-        let config = active.and_then(|server| server.config.as_ref());
+        let active = self.servers().active();
+        let config = active.and_then(|server| server.config());
         let local = self
-            .servers
+            .servers()
             .active_key()
             .is_none_or(|key| local_server::is_loopback(key.origin()));
         let accounts = self
@@ -181,7 +180,7 @@ impl Workspace {
         let empty_saved = Default::default();
         let empty_reports = Default::default();
         let shared = self
-            .servers
+            .servers()
             .active_key()
             .zip(active)
             .and_then(|(key, server)| self.shared_claude_for_comparison(key, server, cx));
@@ -190,7 +189,7 @@ impl Workspace {
             config.map_or(&empty_saved, |config| &config.settings.provider_instances),
             self.active_run()
                 .map_or(&empty_reports, |run| &run.old.usage_reports),
-            self.status() == Some(&ConnectionStatus::Connected),
+            self.is_connected(),
             usage_comparison::Claude {
                 accounts,
                 active: self.claude.signed_in.as_deref(),
@@ -233,7 +232,7 @@ impl Workspace {
     pub(super) fn show_accounts(&mut self, cx: &mut Context<Self>) {
         // With no server yet, the accounts are still this Mac's.
         let local = self
-            .servers
+            .servers()
             .active_key()
             .is_none_or(|key| local_server::is_loopback(key.origin()));
         let limited_runs = self
@@ -294,10 +293,10 @@ impl Workspace {
     /// `None` when no server on this Mac has sent them.
     fn claude_server_home(&self) -> Option<Option<String>> {
         let config = self
-            .servers
+            .servers()
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
-            .find_map(|(_, server)| server.config.as_ref())?;
+            .find_map(|(_, server)| server.config())?;
         Some(claude_homes::saved_home(config))
     }
 
@@ -407,7 +406,7 @@ impl Workspace {
     /// Takes in the limits the servers show now, as when they arrive: the
     /// accounts or the sign-in may come after them.
     fn record_shown_limits(&mut self, cx: &mut Context<Self>) {
-        let servers: Vec<ServerKey> = self.servers.keys().cloned().collect();
+        let servers: Vec<ServerKey> = self.servers().keys().cloned().collect();
         for key in servers {
             self.claude_limits_arrived(&key, cx);
         }
@@ -490,10 +489,10 @@ impl Workspace {
     /// this Mac: the one the user set, else the one the server found, else
     /// `claude` on their `PATH`.
     fn claude_binary(&self) -> String {
-        self.servers
+        self.servers()
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
-            .find_map(|(_, server)| server.config.as_ref())
+            .find_map(|(_, server)| server.config())
             .and_then(claude_homes::binary)
             .unwrap_or_else(|| "claude".to_owned())
     }
@@ -543,9 +542,9 @@ impl Workspace {
     /// and looks at the folder until it names an account.
     fn open_add_terminal(&mut self, folder: &str, cx: &mut Context<Self>) {
         let opened = (|| {
-            let key = self.servers.active_key()?.clone();
-            let server = self.servers.active()?;
-            let config = server.config.as_ref();
+            let key = self.servers().active_key()?.clone();
+            let server = self.servers().active()?;
+            let config = server.config();
             let instance = Service::Claude.default_instance();
             let path = profiles::profile_path(folder).ok()?;
             let command = add::sign_in_command(config, &path)?;
@@ -757,14 +756,14 @@ impl Workspace {
         let homes = homes_here(self.claude.list.as_ref());
         let path = homes.home_path(home)?;
         let mut wrote = false;
-        for (key, server) in self.servers.iter() {
+        for (key, server) in self.servers().iter() {
             let Some(backend) = self
                 .connected_backend(key)
                 .filter(|_| local_server::is_loopback(key.origin()))
             else {
                 continue;
             };
-            let Some(config) = server.config.as_ref() else {
+            let Some(config) = server.config() else {
                 continue;
             };
             for provider in homes.instances(config) {
@@ -897,15 +896,13 @@ impl Workspace {
     fn runs_reached(&self) -> Reached {
         let homes = homes_here(self.claude.list.as_ref());
         let mut reached = Reached::default();
-        for (key, server) in self.servers.iter() {
-            if local_server::is_loopback(key.origin())
-                && server.status == ConnectionStatus::Connected
-            {
+        for (key, server) in self.servers().iter() {
+            if local_server::is_loopback(key.origin()) && server.is_connected() {
                 reached.add(
                     &homes,
                     key.origin(),
-                    &server.shell.threads,
-                    server.config.as_ref(),
+                    &server.shell().threads,
+                    server.config(),
                 );
             }
         }
@@ -950,18 +947,17 @@ impl Workspace {
         {
             let key = ServerKey(server);
             let (Some(server), Some(backend)) =
-                (self.servers.get(&key), self.connected_backend(&key))
+                (self.servers().get(&key), self.connected_backend(&key))
             else {
                 continue;
             };
-            let row = server.shell.threads.iter().find(|row| row.id == thread);
+            let row = server.shell().threads.iter().find(|row| row.id == thread);
             if row.is_some_and(|row| !LimitedRuns::resumed_after_switch(row)) {
                 continue;
             }
             let held = if manual {
                 row.is_some_and(|row| {
-                    LimitedRuns::stopped_run(row) == Some(&run)
-                        && homes.moves(row, server.config.as_ref())
+                    LimitedRuns::stopped_run(row) == Some(&run) && homes.moves(row, server.config())
                 })
             } else {
                 let its = self.runs.of(server);
@@ -1013,9 +1009,9 @@ impl Workspace {
     /// runs in its folder.
     fn claude_run_left_on(&self, id: &str) -> bool {
         self.claude.switching.left_on(id).any(|left| {
-            let server = self.servers.get(&ServerKey(left.server.clone()));
+            let server = self.servers().get(&ServerKey(left.server.clone()));
             server.is_some_and(|server| {
-                server.shell.threads.iter().any(|row| {
+                server.shell().threads.iter().any(|row| {
                     row.id == left.thread
                         && row.latest_run_id.as_ref() == Some(&left.run)
                         && switching::turn_running([row], |_| true)
@@ -1076,24 +1072,24 @@ impl Workspace {
     /// first server on this Mac that may be running a Claude turn, and the
     /// threads running one.
     fn claude_turns_holding(&self) -> Option<String> {
-        self.servers.iter().find_map(|(key, server)| {
+        self.servers().iter().find_map(|(key, server)| {
             if !local_server::is_loopback(key.origin()) {
                 return None;
             }
             let label = key.label();
-            match server.status {
-                ConnectionStatus::Connecting => Some(format!("{label} is connecting")),
-                ConnectionStatus::Connected if !server.shell.synchronized => {
+            match server.link() {
+                Link::Connecting => Some(format!("{label} is connecting")),
+                Link::Connected if !server.shell().synchronized => {
                     Some(format!("the threads of {label} have not all arrived"))
                 }
-                ConnectionStatus::Connected => {
+                Link::Connected => {
                     let running: Vec<&str> = server
-                        .shell
+                        .shell()
                         .threads
                         .iter()
                         .filter(|thread| {
                             switching::turn_running([*thread], |thread| {
-                                claude_homes::is_claude(thread, server.config.as_ref())
+                                claude_homes::is_claude(thread, server.config())
                             })
                         })
                         .map(|thread| thread.id.as_str())
@@ -1106,7 +1102,7 @@ impl Workspace {
                         )
                     })
                 }
-                _ => None,
+                Link::Disconnected(_) | Link::Unencrypted => None,
             }
         })
     }
@@ -1151,14 +1147,14 @@ impl Workspace {
         if !self.claude.watched {
             return;
         }
-        let (Some(key), Some(server)) = (self.servers.active_key(), self.servers.active()) else {
+        let (Some(key), Some(server)) = (self.servers().active_key(), self.servers().active())
+        else {
             return;
         };
-        let Some(config) = server.config.as_ref() else {
+        let Some(config) = server.config() else {
             return;
         };
-        if !local_server::is_loopback(key.origin()) || server.status != ConnectionStatus::Connected
-        {
+        if !local_server::is_loopback(key.origin()) || !server.is_connected() {
             return;
         }
         let homes = homes_here(self.claude.list.as_ref());
@@ -1261,15 +1257,11 @@ impl Workspace {
         if !local_server::is_loopback(from.origin()) {
             return;
         }
-        let Some(config) = self
-            .servers
-            .get(from)
-            .and_then(|server| server.config.as_ref())
-        else {
+        let Some(config) = self.servers().get(from).and_then(|server| server.config()) else {
             return;
         };
         let now = Timestamp::now();
-        let comparison = self.servers.get(from).and_then(|server| {
+        let comparison = self.servers().get(from).and_then(|server| {
             let provider = self.shared_claude_for_comparison(from, server, cx)?;
             let reports = &self.runs.of(server)?.old.usage_reports;
             reports.get(&provider.instance_id).cloned()
@@ -1311,21 +1303,21 @@ impl Workspace {
     /// Takes in a server's threads: notes the Claude runs a usage limit
     /// stopped, and switches and resumes them when the setting says to.
     pub(super) fn claude_runs_changed(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
         let Some(run) = self.runs.of_mut(server) else {
             return;
         };
         let limited = &mut run.old.limited_runs;
-        let config = server.config.as_ref();
+        let config = server.config();
         let first_look = !limited.primed();
         let before = limited.runs().count();
-        let stopped = limited.observe(&server.shell.threads, |thread| {
+        let stopped = limited.observe(&server.shell().threads, |thread| {
             claude_homes::is_claude(thread, config)
         });
         let after = limited.runs().count();
-        if self.servers.is_active(from) && (before != after || !stopped.is_empty()) {
+        if self.servers().is_active(from) && (before != after || !stopped.is_empty()) {
             self.show_accounts(cx);
         }
         if !stopped.is_empty() {

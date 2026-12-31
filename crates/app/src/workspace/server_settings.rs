@@ -16,7 +16,7 @@ mod tests;
 /// The server on screen.
 pub(crate) fn active(cx: &App) -> Option<ServerKey> {
     let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
-    workspace.servers.active_key().cloned()
+    workspace.servers().active_key().cloned()
 }
 
 /// Changes the settings of `server`, whichever server is on screen by then, and

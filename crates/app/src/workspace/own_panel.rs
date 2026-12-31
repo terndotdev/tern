@@ -159,7 +159,7 @@ impl Workspace {
                     read.owner = owner.clone();
                 }
             }
-            if let Some(server) = self.servers.active_key() {
+            if let Some(server) = self.servers().active_key() {
                 let (project, thread) = (project.clone(), thread.clone());
                 prefs::update_panel_sizes(
                     |sizes| sizes.start(server.origin(), project, thread),
@@ -228,7 +228,7 @@ impl Workspace {
     /// Drops the panels of the active server's threads and projects that
     /// are gone.
     pub(super) fn drop_gone_panels(&mut self, cx: &mut Context<Self>) {
-        let shell = active_shell(&self.servers);
+        let shell = active_shell(&self.state);
         // Until the shell is whole, a thread it does not list yet may still
         // be there.
         if !shell.synchronized {
@@ -300,7 +300,7 @@ impl Workspace {
     /// Asks the server for a file that opens in the panel on screen now,
     /// whichever shows as it arrives.
     pub(super) fn read_for_panel(&mut self, cwd: String, path: String, line: Option<u32>) {
-        let Some(backend) = active_backend(&self.runs, &self.servers) else {
+        let Some(backend) = active_backend(&self.runs, &self.state) else {
             return;
         };
         backend.read_file(cwd.clone(), path.clone(), line);

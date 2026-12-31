@@ -14,14 +14,26 @@ impl Workspace {
     /// Takes `input` in and carries out what it leads to. The window draws again
     /// after each, as it reads what it draws itself from the state.
     pub(super) fn take(&mut self, input: Input, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        let Out { effects, refused } = self.state.apply(input, now);
+        let Out {
+            effects,
+            refused,
+            // For what is left of the old code of an event.
+            changed: _,
+            moved: _,
+        } = self.apply(input, cx);
         // Only a server refuses, and what it says comes in by `take_in`.
         debug_assert!(refused.is_none());
         for effect in effects {
             self.carry_out(effect, cx);
         }
+    }
+
+    /// Changes the state by `input` and ends the connections it no longer needs.
+    pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> Out {
+        let out = self.state.apply(input, cx.background_executor().now());
+        self.runs.keep(self.state.open());
         cx.notify();
+        out
     }
 
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
@@ -63,8 +75,8 @@ impl Workspace {
     /// the state.
     fn counts(&self, cx: &App) -> Counts {
         Counts {
-            threads: self.servers.iter().any(|(_, server)| {
-                let mut threads = server.shell.threads.iter();
+            threads: self.servers().iter().any(|(_, server)| {
+                let mut threads = server.shell().threads.iter();
                 threads.any(|thread| thread.status.is_live())
             }),
             limits: self.thread_panel_shows() && self.limits_checked_lately(),

@@ -22,17 +22,17 @@ impl Workspace {
         self.show_accounts(cx);
         self.settle_claude_install(cx);
         self.show_claude_install(cx);
-        let connected = self.status() == Some(&ConnectionStatus::Connected);
+        let connected = self.is_connected();
         let (Some(key), Some(server), Some(run)) = (
-            self.servers.active_key(),
-            self.servers.active(),
+            self.servers().active_key(),
+            self.servers().active(),
             self.active_run(),
         ) else {
             cx.set_global(ProvidersShown(None));
             return;
         };
         let local = local_server::is_loopback(key.origin());
-        let config = server.config.as_ref();
+        let config = server.config();
         let saved = config
             .map(|config| config.settings.provider_instances.clone())
             .unwrap_or_default();
@@ -78,7 +78,7 @@ impl Workspace {
         install: Option<InstallState>,
         cx: &mut Context<Self>,
     ) {
-        let active = self.servers.is_active(from);
+        let active = self.servers().is_active(from);
         let Some(run) = self.run_mut(from) else {
             return;
         };
@@ -124,7 +124,7 @@ impl Workspace {
         input: RefreshProvidersInput,
         cx: &mut Context<Self>,
     ) {
-        let Some(key) = self.servers.active_key().cloned() else {
+        let Some(key) = self.servers().active_key().cloned() else {
             return;
         };
         let Some(run) = self.run_mut(&key) else {
@@ -146,7 +146,7 @@ impl Workspace {
                 if let Err(error) = result {
                     this.error = Some(error.into());
                 }
-                if this.servers.is_active(&key) {
+                if this.servers().is_active(&key) {
                     this.show_providers(cx);
                 }
             });
@@ -227,12 +227,11 @@ fn account_request(
     let session = shown.session.clone()?;
     let key = ServerKey(shown.origin.clone());
     let workspace = workspace(cx)?;
-    let server = workspace.read(cx).servers.get(&key)?;
+    let server = workspace.read(cx).servers().get(&key)?;
     let run = workspace.read(cx).runs.of(server)?;
     if !run.backend.session()?.same_connection(&session) {
         return None;
     }
-    let revision = server.settings_revision.clone();
     let instance = match &request {
         AccountRequest::Add(id, _) | AccountRequest::Update(id, _) | AccountRequest::Remove(id) => {
             id.as_str()
@@ -251,7 +250,7 @@ fn account_request(
     cx.spawn(async move |cx| {
         let saved: Result<ServerSettings, _> =
             session.call(GET_SETTINGS, serde_json::json!({})).await;
-        let before = revision.get();
+        let before = workspace.read_with(cx, |workspace, _| workspace.settings_revision(&key));
         let result = match saved {
             Ok(settings)
                 if settings.provider_instances.get(&instance) == expected.as_ref()
@@ -272,7 +271,7 @@ fn account_request(
             }
             match result {
                 Ok(event) => {
-                    if (settings_change && before == revision.get())
+                    if (settings_change && before == workspace.settings_revision(&key))
                         || (!settings_change && target.current(cx).is_some())
                     {
                         workspace.receive(&key, event, cx);

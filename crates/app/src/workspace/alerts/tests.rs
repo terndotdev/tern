@@ -161,7 +161,7 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     });
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        assert!(this.servers.is_active(&ServerKey(OTHER.into())));
+        assert!(this.servers().is_active(&ServerKey(OTHER.into())));
         assert_eq!(this.shown(), Shown::Workflows);
         let run = this.shown_workflow_run().unwrap();
         assert_eq!(run.id.as_str(), "run-1");

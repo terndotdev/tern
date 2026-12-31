@@ -42,7 +42,7 @@ impl Host for Workspace {
     /// The thread on screen, among every server's.
     fn thread_key(&self) -> Option<ServerThread> {
         Some(ServerThread::new(
-            self.servers.active_key()?.clone(),
+            self.servers().active_key()?.clone(),
             self.selected.clone()?,
         ))
     }
@@ -246,7 +246,7 @@ impl Workspace {
     /// agent-opened previews do, where nothing of the thread is on a card or
     /// in the window.
     pub(super) fn device_sessions_changed(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
-        let run = self.servers.get(server).and_then(|at| self.runs.of(at));
+        let run = self.servers().get(server).and_then(|at| self.runs.of(at));
         let Some(state) = run.map(|run| &run.old.device_state) else {
             return;
         };
@@ -265,7 +265,7 @@ impl Workspace {
         if let Some(thread) = &on_screen {
             waits.extend(floating.follow_window(&thread.id, state));
         }
-        let active = self.servers.is_active(server);
+        let active = self.servers().is_active(server);
         for (thread, device) in opened {
             // One the user opened or brought back to the panel shows there,
             // where they asked.

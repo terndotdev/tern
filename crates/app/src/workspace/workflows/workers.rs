@@ -37,8 +37,8 @@ impl Workspace {
     /// The title of the worker `thread` that the thread lists leave out, and the
     /// nearest thread above it that they have, which it goes with.
     fn unlisted_worker(&self, thread: &ServerThread) -> Option<(SharedString, Option<ThreadId>)> {
-        let server = self.servers.get(&thread.server)?;
-        let lists = |id: &ThreadId| server.shell.threads.iter().any(|row| row.id == *id);
+        let server = self.servers().get(&thread.server)?;
+        let lists = |id: &ThreadId| server.shell().threads.iter().any(|row| row.id == *id);
         let threads: Vec<&CoordinationThread> =
             self.runs.of(server)?.old.coordination.threads()?.collect();
         let named = |id: &ThreadId| threads.iter().find(|row| row.thread_id == *id).copied();

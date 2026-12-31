@@ -248,7 +248,7 @@ pub fn install_listings(cx: &mut App) {
         backend: |cx| {
             let workspace = workspace(cx)?;
             let workspace = workspace.read(cx);
-            if workspace.status() != Some(&ConnectionStatus::Connected) {
+            if !workspace.is_connected() {
                 return None;
             }
             workspace.backend().cloned()

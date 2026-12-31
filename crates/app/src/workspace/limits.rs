@@ -57,7 +57,7 @@ impl view::Host for LimitsHost {
         cx: &mut App,
     ) {
         let _ = self.workspace.update(cx, |this, cx| {
-            if this.servers.is_active(&self.server) {
+            if this.servers().is_active(&self.server) {
                 this.allow_access_dialog(
                     self.server.clone(),
                     Subject {
@@ -85,11 +85,11 @@ impl view::Host for LimitsHost {
 
     fn move_provider(&self, server: &str, from: &str, to: &str, cx: &mut App) {
         let _ = self.workspace.update(cx, |this, cx| {
-            if this.servers.active_key().is_some_and(|key| key.0 == server)
-                && let Some(config) = this
-                    .servers
-                    .active()
-                    .and_then(|server| server.config.as_ref())
+            if this
+                .servers()
+                .active_key()
+                .is_some_and(|key| key.0 == server)
+                && let Some(config) = this.servers().active().and_then(|server| server.config())
             {
                 if let Err(error) = prefs::move_usage_provider(&config.providers, from, to, cx) {
                     let message = tern_providers_view::text::t(cx).limits.order_save_failed;
@@ -116,14 +116,14 @@ impl Workspace {
 
     /// What the limits section shows of the active server.
     fn limits_section(&self, cx: &App) -> Option<Section<'_>> {
-        let key = self.servers.active_key()?;
-        let server = self.servers.active()?;
-        let config = server.config.as_ref()?;
+        let key = self.servers().active_key()?;
+        let server = self.servers().active()?;
+        let config = server.config()?;
         Some(Section {
             server: &key.0,
             providers: &config.providers,
             choices: prefs::get(cx).usage_providers,
-            connected: server.status == ConnectionStatus::Connected,
+            connected: server.is_connected(),
             refreshing: self.active_run()?.old.limits_refresh.is_shown(),
         })
     }
@@ -152,11 +152,7 @@ impl Workspace {
     /// Whether a provider's limits were checked under a minute ago, while
     /// their details count the seconds since.
     pub(super) fn limits_checked_lately(&self) -> bool {
-        let Some(config) = self
-            .servers
-            .active()
-            .and_then(|server| server.config.as_ref())
-        else {
+        let Some(config) = self.servers().active().and_then(|server| server.config()) else {
             return false;
         };
         usage_limits::checked_lately(&config.providers, Timestamp::now())
@@ -165,7 +161,7 @@ impl Workspace {
     /// Reads the limits again as their details come up, unless that was done
     /// a short while ago, as upstream's usage page does when it opens.
     pub(super) fn limits_shown(&mut self, cx: &App) {
-        let connected = self.status() == Some(&ConnectionStatus::Connected);
+        let connected = self.is_connected();
         if let Some(run) = self.active_run_mut().filter(|_| connected)
             && run
                 .old
@@ -183,17 +179,17 @@ impl Workspace {
         self.claude_limits_arrived(from, cx);
         self.schedule_limits_refresh(from, cx);
         let now = Timestamp::now();
-        let Some(server) = self.servers.get_mut(from) else {
+        let Some(server) = self.servers().get(from).map(state::Server::id) else {
             return;
         };
-        let Some(run) = self.runs.of_mut(server) else {
+        self.take(Input::ResetsPassed { server, by: now }, cx);
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
-        let old = &mut run.old;
-        let Some(config) = &mut server.config else {
+        let (Some(config), Some(Run { old, .. })) = (server.config(), self.runs.of_mut(server))
+        else {
             return;
         };
-        usage_limits::clear_passed_resets(&mut config.providers, now);
         let next = usage_limits::scheduled_reset(&config.providers, now, old.reset_at);
         if old.reset_at == next {
             return;
@@ -226,10 +222,10 @@ impl Workspace {
     /// Reads after a reset as soon as the connection and any earlier read allow.
     /// Otherwise arms this server's periodic refresh, even while it is off screen.
     fn schedule_limits_refresh(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
-        if server.status != ConnectionStatus::Connected {
+        if !server.is_connected() {
             return;
         }
         let Some(run) = self.runs.of_mut(server) else {
@@ -239,7 +235,7 @@ impl Workspace {
         if old.limits_refresh.start_at_reset() {
             old.limits_timer = None;
             run.backend.refresh_limits();
-        } else if server.config.is_some()
+        } else if server.config().is_some()
             && old.limits_timer.is_none()
             && let Some(wait) = old
                 .limits_refresh
@@ -254,14 +250,14 @@ impl Workspace {
     }
 
     fn periodic_limits_refresh(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get(from) else {
+        let Some(server) = self.state.servers().get(from) else {
             return;
         };
         let Some(run) = self.runs.of_mut(server) else {
             return;
         };
         run.old.limits_timer = None;
-        if server.status == ConnectionStatus::Connected
+        if server.is_connected()
             && run
                 .old
                 .limits_refresh
@@ -277,14 +273,17 @@ impl Workspace {
     /// past the sign-in they cached, which reads the limits too, instead of
     /// waiting for their own next check.
     pub(super) fn claude_sign_in_changed(&mut self, cx: &mut Context<Self>) {
-        for (key, server) in self.servers.iter() {
+        for (key, server) in self.servers().iter() {
             let Some(backend) = self
                 .connected_backend(key)
                 .filter(|_| local_server::is_loopback(key.origin()))
             else {
                 continue;
             };
-            let providers = server.config.iter().flat_map(|config| &config.providers);
+            let providers = server
+                .config()
+                .into_iter()
+                .flat_map(|config| &config.providers);
             for provider in providers.filter(|provider| provider.driver.as_deref() == Some(CLAUDE))
             {
                 backend.recheck_sign_in(provider.instance_id.clone());
@@ -296,12 +295,10 @@ impl Workspace {
     /// Older servers leave existing-CLI sign-in to the desktop. Servers
     /// that sign agy in themselves watch their own store and profile.
     fn local_google(&self) -> impl Iterator<Item = (&Backend, &ServerProvider)> {
-        self.servers
+        self.servers()
             .iter()
             .filter(|(key, _)| local_server::is_loopback(key.origin()))
-            .filter_map(|(key, server)| {
-                Some((self.connected_backend(key)?, server.config.as_ref()?))
-            })
+            .filter_map(|(key, server)| Some((self.connected_backend(key)?, server.config()?)))
             .flat_map(|(backend, config)| {
                 provider_settings::local_google(config)
                     .filter(|provider| !provider_settings::signs_in_through_server(provider))
@@ -321,7 +318,7 @@ impl Workspace {
 
     /// Asks the active server to read every provider's limits again.
     pub(super) fn refresh_limits(&mut self, cx: &mut Context<Self>) {
-        let connected = self.status() == Some(&ConnectionStatus::Connected);
+        let connected = self.is_connected();
         if let Some(run) = self.active_run_mut().filter(|_| connected) {
             if run.old.limits_refresh.start() {
                 run.backend.refresh_limits();
@@ -517,13 +514,6 @@ impl Run {
     }
 }
 
-impl Said {
-    pub(super) fn note_settings(&mut self) {
-        self.settings_revision
-            .set(self.settings_revision.get().wrapping_add(1));
-    }
-}
-
 impl Server {
     pub(super) fn check_limits_prompt(&mut self, providers: &[ServerProvider]) {
         if let Some(ask) = self.usage_prompt.as_ref().and_then(std::rc::Weak::upgrade)
@@ -544,6 +534,13 @@ impl Server {
 }
 
 impl Workspace {
+    /// Another one each time the server at `key` sent its settings, also the same
+    /// ones again.
+    pub(super) fn settings_revision(&self, key: &ServerKey) -> Option<tern_core::Unique> {
+        let server = self.servers().get(key)?;
+        Some(server.settings_revision())
+    }
+
     pub(super) fn allow_access_dialog(
         &mut self,
         key: ServerKey,
@@ -552,13 +549,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.servers.get(&key) else {
+        let Some(server) = self.state.servers().get(&key) else {
             return;
         };
         let Some(run) = self.runs.of_mut(server) else {
             return;
         };
-        let (Some(session), Some(config)) = (run.backend.session(), server.config.as_ref()) else {
+        let (Some(session), Some(config)) = (run.backend.session(), server.config()) else {
             return;
         };
         let Some(ask) = Ask::new(subject, config) else {
@@ -579,7 +576,7 @@ impl Workspace {
 
     fn confirm_usage(&mut self, key: &ServerKey, ask: &Rc<AccessAsk>, cx: &mut Context<Self>) {
         use tern_protocol::server::{GET_SETTINGS, UPDATE_SETTINGS};
-        let Some(server) = self.servers.get(key) else {
+        let Some(server) = self.state.servers().get(key) else {
             return;
         };
         let Some(run) = self.runs.of_mut(server) else {
@@ -589,17 +586,22 @@ impl Workspace {
             return;
         }
         run.old.usage_prompt = None;
-        let Some(config) = &server.config else { return };
+        let Some(config) = server.config() else {
+            return;
+        };
         if !ask.ask.unchanged(&config.settings) {
             return;
         }
         let input = ask.ask.request();
-        let revision = server.settings_revision.clone();
         let session = ask.session.clone();
         let key = key.clone();
         cx.spawn(async move |this, cx| {
+            let revision = || {
+                let revision = this.read_with(cx, |this, _| this.settings_revision(&key));
+                revision.ok().flatten()
+            };
             let result = usage_access::grant(
-                &revision,
+                revision,
                 session.call(UPDATE_SETTINGS, input),
                 session.call(GET_SETTINGS, serde_json::json!({})),
             )

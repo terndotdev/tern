@@ -22,11 +22,15 @@ use std::time::Instant;
 
 pub use clock::Counts;
 use for_window::ForWindow;
+use jiff::Timestamp;
 use on_screen::OnScreen;
-pub use server::ServerId;
+pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
+use tern_connections::servers::{ServerKey, Servers};
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
+use tern_protocol::shell::ShellStreamItem;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
 /// What reaches the window and changes what it knows.
@@ -52,8 +56,47 @@ pub enum Input {
     },
     /// The user opened another thread, or a page over it.
     WentElsewhere,
+    /// The window follows the server at `key`, in place of what it followed there.
+    ServerFollowed {
+        key: ServerKey,
+        id: ServerId,
+        token: String,
+    },
+    /// The window no longer follows the server. If it was on screen, the one after
+    /// it is.
+    ServerDropped(ServerKey),
+    /// The window works on this server now.
+    ServerShown(ServerKey),
     /// The window lets go of the server on screen.
     ServerLeft,
+    Linked {
+        server: ServerId,
+        link: Link,
+    },
+    Shell {
+        server: ServerId,
+        item: ShellStreamItem,
+    },
+    /// What the server can run, which it sends first on each connection.
+    Config {
+        server: ServerId,
+        config: Box<ServerConfig>,
+    },
+    Providers {
+        server: ServerId,
+        providers: Vec<ServerProvider>,
+    },
+    Settings {
+        server: ServerId,
+        settings: Box<ServerSettings>,
+    },
+    /// Usage windows of the server may have reset by then.
+    ResetsPassed {
+        server: ServerId,
+        by: Timestamp,
+    },
+    /// The user starred a model of the server on screen, or no longer does.
+    Starred(FavoriteChange),
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// Something else on screen counts the seconds now.
@@ -68,6 +111,12 @@ pub struct Out {
     /// Where the user did what the server refused, by which the window chooses
     /// where to say so. Only [`Input::CommandAnswered`] can tell it.
     pub refused: Option<Origin>,
+    /// Whether [`Input::Shell`] changed a row, or [`Input::Linked`] made the server
+    /// reachable or ended that it was. What is left of the old code goes by it.
+    pub changed: bool,
+    /// The projects that have another folder since [`Input::Shell`]. The old code
+    /// takes along what it keeps by the folder.
+    pub moved: Vec<ProjectMoved>,
 }
 
 impl Out {
@@ -75,8 +124,23 @@ impl Out {
         Self {
             effects: Vec::new(),
             refused: None,
+            changed: false,
+            moved: Vec::new(),
         }
     }
+
+    fn of(changed: bool) -> Self {
+        Self {
+            changed,
+            ..Self::nothing()
+        }
+    }
+}
+
+/// What has to exist outside the state. What it does not name ends.
+pub struct Open {
+    /// The servers the window follows, each over a connection of its own.
+    pub connected: Vec<ServerId>,
 }
 
 /// Something the window does once.
@@ -113,6 +177,9 @@ impl Wakes {
 /// What the window knows, grouped by how long it lasts.
 pub struct State {
     window: ForWindow,
+    /// Every server the window follows, in the order they were added. The active
+    /// one is the one it works on.
+    servers: Servers<Server>,
     on_screen: OnScreen,
     selected_profiles: std::collections::HashSet<u64>,
 }
@@ -121,6 +188,7 @@ impl State {
     pub fn new(locale: Locale, active: bool, now: Instant) -> Self {
         Self {
             window: ForWindow::new(locale, active, now),
+            servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
         }
@@ -131,7 +199,15 @@ impl State {
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
         self.window.pass(now);
         match input {
-            Input::Language(locale) => self.window.speak(locale),
+            Input::Language(locale) => {
+                self.window.speak(locale);
+                let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+                for key in keys {
+                    if let Some(server) = self.servers.get_mut(&key) {
+                        server.name_no_project(locale);
+                    }
+                }
+            }
             Input::ProfilePicked { tab, siblings } => {
                 for old in siblings {
                     self.selected_profiles.remove(&old);
@@ -147,13 +223,83 @@ impl State {
                 return self.on_screen.answer(&command, taken);
             }
             Input::WentElsewhere => self.on_screen.stay(),
+            Input::ServerFollowed { key, id, token } => {
+                self.servers.insert(key, Server::new(id, token));
+            }
+            Input::ServerDropped(key) => {
+                self.servers.remove(&key);
+            }
+            Input::ServerShown(key) => {
+                self.servers.activate(&key);
+            }
             Input::ServerLeft => self.on_screen = OnScreen::new(),
+            Input::Linked { server, link } => {
+                let server = self.server_mut(server);
+                return Out::of(server.is_some_and(|server| server.set_link(link)));
+            }
+            Input::Shell { server, item } => {
+                let locale = self.window.locale();
+                let server = self.server_mut(server);
+                return server.map_or_else(Out::nothing, |server| server.take_shell(item, locale));
+            }
+            Input::Config { server, config } => {
+                let locale = self.window.locale();
+                if let Some(server) = self.server_mut(server) {
+                    server.take_config(*config, locale);
+                }
+            }
+            Input::Providers { server, providers } => {
+                if let Some(server) = self.server_mut(server) {
+                    server.take_providers(providers);
+                }
+            }
+            Input::Settings { server, settings } => {
+                if let Some(server) = self.server_mut(server) {
+                    server.take_settings(*settings);
+                }
+            }
+            Input::ResetsPassed { server, by } => {
+                if let Some(server) = self.server_mut(server) {
+                    server.pass_resets(by);
+                }
+            }
+            Input::Starred(change) => {
+                if let Some(server) = self.servers.active_mut() {
+                    server.star(&change);
+                }
+            }
             Input::Activated(active) => self.window.activate(active),
             Input::Counts(counts) => self.window.count(counts),
             // What it woke for has ended above, as it would have with any input.
             Input::Woke => {}
         }
         Out::nothing()
+    }
+
+    /// `None` for one the window no longer follows, whose last news came late.
+    fn server_mut(&mut self, id: ServerId) -> Option<&mut Server> {
+        let key = self.key_of(id)?.clone();
+        self.servers.get_mut(&key)
+    }
+
+    /// Which server this one following of it is of, while it lasts.
+    pub fn key_of(&self, id: ServerId) -> Option<&ServerKey> {
+        let mut servers = self.servers.iter();
+        servers
+            .find(|(_, server)| server.id() == id)
+            .map(|(key, _)| key)
+    }
+
+    pub fn servers(&self) -> &Servers<Server> {
+        &self.servers
+    }
+
+    /// What has to exist now.
+    pub fn open(&self) -> Open {
+        let servers = self.servers.iter();
+        Open {
+            connected: servers.map(|(_, server)| server.id()).collect(),
+        }
     }
 
     /// What the views are to draw now.

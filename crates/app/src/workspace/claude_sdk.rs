@@ -106,7 +106,8 @@ impl Workspace {
             }
             _ => return false,
         };
-        let (Some(instance), Some(server)) = (instance, self.servers.active_key().cloned()) else {
+        let (Some(instance), Some(server)) = (instance, self.servers().active_key().cloned())
+        else {
             return false;
         };
         let sdk = self.turn_sdk(&server, &instance);
@@ -138,10 +139,10 @@ impl Workspace {
 
     /// Whether a turn on `instance` of `server` waits for the SDK.
     fn turn_sdk(&self, server: &ServerKey, instance: &str) -> TurnSdk {
-        let Some(server) = self.servers.get(server) else {
+        let Some(server) = self.servers().get(server) else {
             return TurnSdk::Ready;
         };
-        let provider = server.config.as_ref().and_then(|config| {
+        let provider = server.config().and_then(|config| {
             config
                 .providers
                 .iter()
@@ -249,7 +250,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(install) = self
-            .servers
+            .servers()
             .get(server)
             .and_then(|server| self.runs.of(server))
             .and_then(|run| run.old.provider_setup.get(instance))
