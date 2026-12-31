@@ -93,8 +93,8 @@ impl Workspace {
     /// The conversation that shows `thread`: the side chat pane's when it
     /// shows it, else the thread's, which drops what is not its own.
     pub(super) fn view_of(&self, thread: &ThreadId, cx: &App) -> Entity<ThreadView> {
-        if self.side_view.read(cx).open_thread() == Some(thread) {
-            self.side_view.clone()
+        if self.stage.conversations.beside.read(cx).open_thread() == Some(thread) {
+            self.stage.conversations.beside.clone()
         } else {
             self.stage.conversations.main.clone()
         }
@@ -146,7 +146,9 @@ impl Workspace {
             // server refuses comes back to the side chat's composer.
             if let Some(draft) = started.message {
                 let side = started.side.clone();
-                self.side_view
+                self.stage
+                    .conversations
+                    .beside
                     .update(cx, |view, cx| view.send_side_chat_question(side, draft, cx));
             }
             if let Some(asked) = self.side_chat_asked.take() {
@@ -183,7 +185,7 @@ impl Workspace {
             Body::Deleted
         } else {
             Body::Conversation {
-                view: self.side_view.clone().into_any_element(),
+                view: self.stage.conversations.beside.clone().into_any_element(),
                 listed,
             }
         };

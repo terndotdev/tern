@@ -134,7 +134,7 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
         answer(this, "child", &answers(3), cx);
         let (main, beside) = (
             this.stage.conversations.main.clone(),
-            this.side_view.clone(),
+            this.stage.conversations.beside.clone(),
         );
         assert_eq!((rows(&main, cx), rows(&beside, cx)), (2, 3));
 
@@ -165,7 +165,7 @@ fn pieces_in_scratch(cx: &mut TestAppContext) {
         this.open_subagent_tab(id("child"), cx);
         let (main, beside) = (
             this.stage.conversations.main.clone(),
-            this.side_view.clone(),
+            this.stage.conversations.beside.clone(),
         );
         let shown = |cx: &App| (rows(&main, cx), rows(&beside, cx));
 

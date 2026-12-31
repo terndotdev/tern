@@ -59,7 +59,7 @@ impl Workspace {
     /// tab of the thread it has open, or the new subagent's while it starts
     /// one of the thread on screen.
     pub(super) fn beside_shown(&self, cx: &App) -> Option<PanelTab> {
-        let view = self.side_view.read(cx);
+        let view = self.stage.conversations.beside.read(cx);
         if let Some(thread) = view.open_thread() {
             return self
                 .panel()
@@ -101,7 +101,7 @@ impl Workspace {
             .and_then(|row| tern_core::menus::thread_folder(row, &shell.projects))
             .map(str::to_owned)
             .or_else(|| self.thread_folder());
-        let opened = self.side_view.update(cx, |view, cx| {
+        let opened = self.stage.conversations.beside.update(cx, |view, cx| {
             let opened = view.open_thread() != thread.as_ref();
             match parent {
                 Some((parent, title)) => view.start_subagent_draft(parent, title, cx),
@@ -126,7 +126,7 @@ impl Workspace {
         let current = self.beside_shown(cx);
         let wanted = self.panel().tabs().beside(current.as_ref());
         // What it shows without a tab, as a thread whose tab closed, goes.
-        let view = self.side_view.read(cx);
+        let view = self.stage.conversations.beside.read(cx);
         let stale = current.is_none()
             && (view.open_thread().is_some() || view.subagent_draft_parent().is_some());
         if wanted != current || stale {
@@ -140,7 +140,7 @@ impl Workspace {
             child: child.clone(),
             summary: self.subagent_summary(child, cx),
             mark: provider_icon,
-            conversation: self.side_view.clone().into_any_element(),
+            conversation: self.stage.conversations.beside.clone().into_any_element(),
             asks: Asks::new(
                 self.on_click(
                     |this, StopSubagent(command), _, cx| {

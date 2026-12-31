@@ -49,7 +49,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let (main, side) = (
                 this.stage.conversations.main.clone(),
-                this.side_view.clone(),
+                this.stage.conversations.beside.clone(),
             );
             for (tab, open) in tabs() {
                 this.select(Some(id("a")), cx);
@@ -141,7 +141,7 @@ fn leave_tabs(
     let (workspace, cx) = open_with_children(cx);
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let side = this.side_view.clone();
+            let side = this.stage.conversations.beside.clone();
             for (tab, open) in tabs() {
                 for (name, still_open, leave) in LEAVES {
                     this.select(Some(id("a")), cx);
@@ -178,7 +178,7 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
         let expected = Said::in_footer(Attempt::Action, cx);
         assert_eq!(said(this, cx), expected, "{name}");
         // Its buttons are not left waiting for the user to come back to.
-        assert!(!waits(&this.side_view, cx), "{name}");
+        assert!(!waits(&this.stage.conversations.beside, cx), "{name}");
     });
 }
 
@@ -245,7 +245,7 @@ fn alone_in_scratch(cx: &mut TestAppContext) {
                     ..Said::in_footer(Attempt::Change, cx)
                 };
                 assert_eq!(said(this, cx), expected, "{name}");
-                begin(&this.side_view.clone(), cx);
+                begin(&this.stage.conversations.beside.clone(), cx);
                 this.dismiss_error(cx);
                 prefs::update_panels(|panels| *panels = Default::default(), cx);
             }
@@ -287,7 +287,7 @@ fn message_in_scratch(cx: &mut TestAppContext) {
     let side = workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
-        this.side_view.clone()
+        this.stage.conversations.beside.clone()
     });
     for (name, leave) in [
         ("shown", None),
@@ -446,12 +446,18 @@ fn new_subagent_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
             this.open_new_subagent_tab(window, cx);
             let failure = (Attempt::Message, REFUSED.into());
-            this.side_view
+            this.stage
+                .conversations
+                .beside
                 .update(cx, |view, cx| view.say_failure(failure.0, failure.1, cx));
             assert_eq!(said(this, cx), Said::in_tab(Attempt::Message, cx));
             this.select(Some(id("b")), cx);
             assert_eq!(
-                this.side_view.read(cx).subagent_draft_parent(),
+                this.stage
+                    .conversations
+                    .beside
+                    .read(cx)
+                    .subagent_draft_parent(),
                 Some(&id("b"))
             );
             assert_eq!(said(this, cx), Said::NOWHERE);
@@ -473,7 +479,7 @@ fn declined_in_scratch(cx: &mut TestAppContext) {
         this.open_subagent_tab(id("child"), cx);
         (
             this.stage.conversations.main.clone(),
-            this.side_view.clone(),
+            this.stage.conversations.beside.clone(),
         )
     });
     for view in [&main, &side] {
@@ -515,7 +521,7 @@ fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
         this.open_subagent_tab(id("child"), cx);
         (
             this.stage.conversations.main.clone(),
-            this.side_view.clone(),
+            this.stage.conversations.beside.clone(),
         )
     });
     write(&main, "From the thread", cx);
@@ -554,7 +560,7 @@ fn claude_sdk_question_in_scratch(cx: &mut TestAppContext) {
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
         let main = this.stage.conversations.main.clone();
-        (main, this.side_view.clone(), recorded)
+        (main, this.stage.conversations.beside.clone(), recorded)
     });
     let mut sent = || {
         let sent = recorded()
