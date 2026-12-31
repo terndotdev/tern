@@ -23,6 +23,7 @@ use super::file_saves::Writer;
 use super::files::FileNotice;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
+use super::sending::Sending;
 use super::server::ServerId;
 use super::subagents::Subagents;
 use super::watches::PanelAround;
@@ -123,6 +124,7 @@ pub(super) struct ForWindow {
     claude_install: Option<Installing>,
     held_messages: HeldMessages,
     composers: Composers,
+    sending: Sending,
     subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
     google_sign_in: SignInWatch,
@@ -187,6 +189,7 @@ impl ForWindow {
             claude_install: None,
             held_messages: HeldMessages::default(),
             composers: Composers::none(),
+            sending: Sending::none(),
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
             user_devices: UserDevices::default(),
@@ -371,6 +374,14 @@ impl ForWindow {
 
     pub(super) fn composers_mut(&mut self) -> &mut Composers {
         &mut self.composers
+    }
+
+    pub(super) fn sending(&self) -> &Sending {
+        &self.sending
+    }
+
+    pub(super) fn sending_mut(&mut self) -> &mut Sending {
+        &mut self.sending
     }
 
     pub(super) fn subagents(&self) -> &Subagents {

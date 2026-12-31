@@ -52,7 +52,7 @@ fn settings(cx: &App) -> Option<&ServerSettings> {
 
 /// The title of `thread` in the language the window shows: a workflow's step
 /// goes by its name.
-pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
+pub(crate) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
     let title = names::thread_title(thread, tern_ui::text::locale(cx));
     title.into_owned().into()
 }

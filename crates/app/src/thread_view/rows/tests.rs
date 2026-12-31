@@ -10,12 +10,12 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
-use tern_conversation::outbox::Intent;
+use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
+use super::super::sending::testing::show_sent;
 use super::super::{ThreadView, ThreadViewEvent, conversation};
-use crate::state::DraftPlace;
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -482,17 +482,15 @@ fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestApp
         (
             "a message",
             |view, cx| {
-                view.show_sent_at(
-                    DraftPlace::Thread(ThreadId("thread".into())),
+                let sent = Sent::new(
                     ThreadId("thread".into()),
                     MessageId("sent".into()),
                     "Next".into(),
-                    "Next".into(),
-                    Vec::new(),
                     Vec::new(),
                     Intent::Turn,
-                    cx,
+                    "2026-12-24T00:00:00Z".into(),
                 );
+                show_sent(view, vec![sent], cx);
             },
             1,
         ),

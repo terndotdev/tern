@@ -11,6 +11,7 @@ use tern_composer::attachments::AttachError;
 use tern_composer::drafts::Draft;
 use tern_conversation::facts::Facts;
 use tern_conversation::limit_recovery::{Recovery, recovery};
+use tern_conversation::outbox::Outbox;
 use tern_core::command::{Attempt, stop_thread};
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
@@ -19,13 +20,14 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
-use super::answers::{AnswerAsk, File, ShownQuestion, To};
+use super::answers::{AnswerAsk, File, QuestionKey, ShownQuestion, To};
 use super::beside::Beside;
 use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
-use super::{Effect, Out, Reply, Server, ServerId, State};
+use super::sending::{CannotSend, SendAsk};
+use super::{Effect, Out, Server, ServerId, State};
 
 /// Which of the two conversations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,8 +54,10 @@ pub(super) struct Talk {
     of: Of,
     /// What became of the last edit of a queued message.
     pub(super) queue_notice: Option<QueueNotice>,
+    /// The thread that its first message is starting, which it shows as it will be.
+    pub(super) launching: Option<ThreadId>,
     /// What failed there last, until the user goes on.
-    failure: Option<TalkFailure>,
+    pub(super) failure: Option<TalkFailure>,
     /// The provider's guess at the next prompt.
     suggestion: Option<PromptSuggestion>,
     /// The run whose suggestion the user put away.
@@ -73,6 +77,8 @@ struct LimitNotice {
 pub enum TalkFailure {
     /// What it was meant to do, and why it failed.
     Of(Attempt, String),
+    /// What its composer holds cannot go, so it holds that still.
+    Cannot(CannotSend),
     /// A new thread did not start, as the folder of its project is not there.
     NoFolder(String),
 }
@@ -92,12 +98,10 @@ pub enum TalkChange {
     },
     /// The conversation says that this failed.
     Failed { pane: Pane, failure: TalkFailure },
-    /// This message goes to a thread, so the approvals that wait there are declined first
-    /// ([`Reply::Declines`](super::Reply::Declines)).
-    Declines {
-        thread: ThreadId,
-        message: MessageId,
-    },
+    /// The user sends what a composer holds.
+    Send { pane: Pane, ask: Box<SendAsk> },
+    /// The server's copies of these messages show.
+    Echoed(Vec<MessageId>),
     /// The composer goes `from` where it was, with what it `held` there, to where the
     /// conversation is now. It gets what is kept for that
     /// ([`Reply::Draft`](super::Reply::Draft)).
@@ -105,12 +109,6 @@ pub enum TalkChange {
         pane: Pane,
         from: Option<DraftPlace>,
         held: Draft<File>,
-    },
-    /// A message that held this did not go, so it goes back to where it was typed.
-    GiveBack {
-        pane: Pane,
-        place: DraftPlace,
-        draft: Draft<File>,
     },
     /// What came back to the composer of `pane` ([`Effect::DraftBack`]), which has `room` for
     /// it while nothing was typed there since.
@@ -143,9 +141,7 @@ pub enum TalkAsk {
     Stop,
     /// To send this, which was made from its items.
     Send(Box<Command>),
-    /// They sent something else from it, so what failed before is over.
-    GoOn,
-    /// The same as they attach files, which leaves that the folder is not there.
+    /// They attach files, so what failed before is over, but that the folder is not there.
     Attach,
     /// To put away what is suggested after this run.
     Dismiss(RunId),
@@ -153,6 +149,16 @@ pub enum TalkAsk {
     Fail(Attempt, String),
     /// Something about the approvals and the questions that wait there.
     Answer(AnswerAsk),
+}
+
+/// What the first message of an empty conversation starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Starts {
+    /// A thread in the project of this title.
+    InProject(String),
+    WithoutProject,
+    /// A subagent of this thread, while the server lists it.
+    Subagent(Option<Box<ThreadShell>>),
 }
 
 /// What a conversation draws of that, besides the items of its thread.
@@ -173,6 +179,12 @@ pub struct ShownTalk {
     pub editing: Option<RunId>,
     /// What became of the last edit, where its message left the queue.
     pub queue_notice: Option<QueueNotice>,
+    /// What its first message starts, where there is no thread yet.
+    pub starts: Option<Starts>,
+    /// The messages on their way that show in it.
+    pub sending: Outbox,
+    /// The previews of their images, by the ids they have there.
+    pub previews: Vec<(String, Option<PictureId>)>,
 }
 
 impl ShownTalk {
@@ -187,6 +199,9 @@ impl ShownTalk {
             responding: HashSet::new(),
             editing: None,
             queue_notice: None,
+            starts: None,
+            sending: Outbox::default(),
+            previews: Vec::new(),
         }
     }
 }
@@ -212,6 +227,7 @@ impl Talk {
                 changes: None,
             },
             queue_notice: None,
+            launching: None,
             on_stream: OnStream::new(),
         }
     }
@@ -222,6 +238,17 @@ impl Talk {
 
     pub(super) fn facts(&self) -> &Facts {
         self.on_stream.facts()
+    }
+
+    /// The question that shows.
+    pub(super) fn question(&self) -> Option<QuestionKey> {
+        let shown = self.on_stream.answers().shown(self.facts())?;
+        Some(shown.active.key())
+    }
+
+    /// The thread whose messages it shows.
+    pub(super) fn shows(&self) -> Option<&ThreadId> {
+        self.thread().or(self.launching.as_ref())
     }
 
     fn turn_to(&mut self, of: Of) {
@@ -295,6 +322,17 @@ impl Talks {
                 out.effects.push(Effect::AnswerRefused(pane));
             }
         }
+    }
+
+    /// Declines the approvals that wait in `thread` and can be answered, as `message` goes to
+    /// it in their place.
+    pub(super) fn decline(&mut self, thread: &ThreadId, message: &MessageId) -> Vec<Command> {
+        let mut talks = self.both_mut().into_iter().map(|(_, talk)| talk);
+        let talk = talks.find(|talk| talk.thread() == Some(thread));
+        talk.map_or_else(Vec::new, |talk| {
+            let (answers, facts) = talk.on_stream.answers_mut();
+            answers.decline(facts, thread, message)
+        })
     }
 
     pub(super) fn message_refused(&mut self, message: &MessageId) {
@@ -390,6 +428,8 @@ impl State {
     pub fn pictures(&self) -> HashSet<PictureId> {
         let files = self.on_screen.talks().files();
         let files = files.chain(self.window.composers().files());
+        let files = files.chain(self.window.sending().files());
+        let files = files.chain(self.on_screen.side_chats().files());
         files.filter_map(|file| file.preview).collect()
     }
 
@@ -426,19 +466,9 @@ impl State {
                 }
             }
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
-            TalkChange::Declines { thread, message } => {
-                let mut on = talks.both_mut().into_iter().map(|(_, talk)| talk);
-                let talk = on.find(|talk| talk.thread() == Some(&thread));
-                let declines = talk.map_or_else(Vec::new, |talk| {
-                    let (answers, facts) = talk.on_stream.answers_mut();
-                    answers.decline(facts, &thread, &message)
-                });
-                out.reply = Some(Reply::Declines(declines));
-            }
+            TalkChange::Send { pane, ask } => return self.send_held(pane, *ask, now),
+            TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
-            TalkChange::GiveBack { pane, place, draft } => {
-                return self.give_draft_back(pane, place, draft);
-            }
             TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
             TalkChange::FileRead {
@@ -479,6 +509,40 @@ impl State {
         }
     }
 
+    fn starts(&self, of: &Of) -> Option<Starts> {
+        match of {
+            Of::Nothing | Of::Thread(_) => None,
+            Of::New(project) => {
+                let server = self.servers.active()?;
+                let mut projects = server.shell().projects.iter();
+                let row = projects.find(|row| row.id == *project)?;
+                Some(if server.is_no_project(row) {
+                    Starts::WithoutProject
+                } else {
+                    Starts::InProject(row.title.clone())
+                })
+            }
+            Of::NewSubagent(parent) => {
+                let row = self.row(parent).cloned().map(Box::new);
+                Some(Starts::Subagent(row))
+            }
+        }
+    }
+
+    /// Does what the user asks about what waits in `pane`, and gives the command that answers
+    /// an approval.
+    pub(super) fn answer(
+        &mut self,
+        pane: Pane,
+        ask: AnswerAsk,
+        now: Instant,
+        out: &mut Out,
+    ) -> Option<Command> {
+        let server = self.servers.active().map(Server::id);
+        let talk = self.on_screen.talks_mut().of_mut(pane);
+        talk.ask(TalkAsk::Answer(ask), pane, server, now, out)
+    }
+
     /// The conversations there have to be, the main one first.
     pub(super) fn open_talks(&self) -> [OpenTalk; 2] {
         [Pane::Main, Pane::Beside].map(|pane| self.talk(pane))
@@ -507,6 +571,9 @@ impl State {
                 responding: talk.on_stream.answers().responding(),
                 editing: self.editing(pane).cloned(),
                 queue_notice: talk.queue_notice,
+                starts: self.starts(talk.of()),
+                sending: self.window.sending().shown(pane, talk.shows()),
+                previews: self.window.sending().previews(pane, talk.shows()),
             }
         })
     }
@@ -535,10 +602,6 @@ impl Talk {
             TalkAsk::Send(command) => {
                 self.failure = None;
                 Some(*command)
-            }
-            TalkAsk::GoOn => {
-                self.failure = None;
-                None
             }
             TalkAsk::Attach => {
                 self.failure

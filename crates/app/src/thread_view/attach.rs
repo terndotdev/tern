@@ -21,7 +21,7 @@ pub(super) type Attachments = ComposerAttachments<Preview>;
 impl ThreadView {
     /// Whether there is a thread or a new thread to attach to.
     pub(super) fn can_attach(&self) -> bool {
-        self.open.is_some() || self.draft.is_some()
+        self.held.place().is_some()
     }
 
     /// Puts a mention of the file at `path`, from the thread's folder, at the
@@ -83,7 +83,7 @@ impl ThreadView {
     }
 
     fn kept_images(&self, cx: &App) -> HashSet<SharedString> {
-        let sent = (self.outbox.images()).map(|id| SharedString::from(id.to_owned()));
+        let sent = (self.talk.sending().images()).map(|id| SharedString::from(id.to_owned()));
         let viewer = self.viewer.as_ref().map(|(viewer, ..)| viewer.read(cx));
         let viewed = viewer.into_iter().flat_map(|viewer| viewer.sent_ids());
         sent.chain(viewed.cloned()).collect()

@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::{RunStatus, ThreadStreamItem};
 
+use super::super::sending::testing::record;
 use super::{Row, ThreadView};
+use crate::state::DraftPlace;
 
 fn history(count: usize) -> Vec<Value> {
     (0..count)
@@ -110,12 +112,9 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
 
 #[gpui_kit::test]
 fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut TestAppContext) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use tern_composer::attachments;
     use tern_composer::dispatch::FollowUp;
-    use tern_protocol::command::{Command, DispatchMode};
+    use tern_protocol::command::DispatchMode;
 
     let (view, cx) = thread(cx, Vec::new(), 1);
     cx.update(|_, cx| {
@@ -125,27 +124,13 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
         });
         crate::keymap::apply(cx);
     });
-    let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
         assert!(view.conversation.thread.run_under_way());
-        let sent = sent.clone();
-        cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
-            if let super::super::ThreadViewEvent::Send(
-                Command::MessageDispatch {
-                    text,
-                    dispatch_mode,
-                    ..
-                },
-                attached,
-            ) = event
-            {
-                sent.borrow_mut()
-                    .push((text.clone(), *dispatch_mode, attached.len()));
-            }
-        })
-        .detach();
+        let place = DraftPlace::Thread(ThreadId("thread".into()));
+        view.leave_place(Some(place), cx);
     });
+    let sent = record(&view, cx);
     let compose = |text: &str, cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| {
             view.focus_composer(window, cx);
@@ -222,30 +207,25 @@ fn a_long_server_message_can_expand_and_collapse_again(cx: &mut TestAppContext) 
 fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext) {
     use crate::prefs::Prefs;
     use crate::{ToggleModePicker, keymap};
-    use std::{cell::RefCell, rc::Rc};
+    use std::rc::Rc;
     use tern_composer::dispatch::FollowUp;
-    use tern_protocol::command::{Command, DispatchMode};
+    use tern_protocol::command::DispatchMode;
     use tern_shortcuts_view::keybindings::Overrides;
 
     // Cmd+Enter on macOS and Ctrl+Enter on Linux, where the input component
     // also submits.
     let secondary = keymap::primary_key!("enter");
     let (view, cx) = thread(cx, Vec::new(), 1);
-    let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
-        let sent = sent.clone();
-        cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
-            if let super::super::ThreadViewEvent::Send(
-                Command::MessageDispatch { dispatch_mode, .. },
-                ..,
-            ) = event
-            {
-                sent.borrow_mut().push(*dispatch_mode);
-            }
-        })
-        .detach();
+        let place = DraftPlace::Thread(ThreadId("thread".into()));
+        view.leave_place(Some(place), cx);
     });
+    let sent = record(&view, cx);
+    let modes = || {
+        let sent = sent.take().into_iter();
+        sent.map(|(_, mode, _)| mode).collect::<Vec<_>>()
+    };
     let other_action = Rc::new(std::cell::Cell::new(0));
     cx.update(|_, cx| {
         let other_action = other_action.clone();
@@ -285,7 +265,7 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         other_action.set(0);
         cx.simulate_keystrokes(secondary);
         if alternate == Some(secondary) {
-            assert_eq!(sent.take(), [DispatchMode::QueueAfterActive]);
+            assert_eq!(modes(), [DispatchMode::QueueAfterActive]);
             continue;
         }
         assert!(sent.borrow().is_empty(), "{secondary} sent with {saved}");
@@ -302,10 +282,10 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         });
         if let Some(chord) = alternate {
             cx.simulate_keystrokes(chord);
-            assert_eq!(sent.take(), [DispatchMode::QueueAfterActive]);
+            assert_eq!(modes(), [DispatchMode::QueueAfterActive]);
         } else {
             cx.simulate_keystrokes("enter");
-            assert_eq!(sent.take(), [DispatchMode::StartImmediately]);
+            assert_eq!(modes(), [DispatchMode::StartImmediately]);
         }
     }
 }

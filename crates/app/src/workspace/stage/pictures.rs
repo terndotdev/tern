@@ -50,6 +50,18 @@ impl Pictures {
             .collect()
     }
 
+    /// The pictures that go by these names in a conversation.
+    pub(in crate::workspace) fn named(
+        &self,
+        previews: &[(String, Option<PictureId>)],
+    ) -> Vec<(String, Option<Preview>)> {
+        let named = previews.iter().map(|(name, id)| {
+            let picture = id.as_ref().and_then(|id| self.0.get(id));
+            (name.clone(), picture.cloned())
+        });
+        named.collect()
+    }
+
     /// Drops those that are in no `use` any more. It waits for the end of an update: a file on
     /// its way back to a composer is in none for a moment.
     pub(in crate::workspace) fn keep(&mut self, used: &HashSet<PictureId>) {

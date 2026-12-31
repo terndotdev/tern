@@ -1,17 +1,21 @@
-//! Side chats beside the threads of the server on screen, and the one on its way. Who
-//! asked for that one, the user with a question or an agent, waits in the window by its
+//! Side chats beside the threads of the server on screen, and the one on its way with the
+//! question that the user asks in it. An agent that asked for one waits in the window by its
 //! name, and hears once how it ended ([`Effect::SideChatEnded`]).
 
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
+use tern_composer::drafts::Draft;
 use tern_conversation::side_chat::{Closed, Fork, SideChats};
 use tern_core::command::delete_thread_if_unused;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_protocol::ids::ThreadId;
 
+use super::answers::File;
+use super::drafts::DraftPlace;
 use super::place::OnThread;
-use super::{Effect, Out, Reply, Request, Server, State, TabChange};
+use super::{Effect, Out, Pane, Reply, Request, Server, State, TabChange};
 
 /// How long one may take to be listed after its fork before it is given up.
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -21,6 +25,18 @@ pub(super) struct SideChatsBeside {
     chats: SideChats,
     /// When the one on its way is given up.
     until: Option<Instant>,
+    /// What the user asks in it first. An agent asks nothing.
+    question: Option<Question>,
+}
+
+/// A `/side` question, with what the composer held and where, to give back should its side
+/// chat not start.
+pub(super) struct Question {
+    pub(super) place: DraftPlace,
+    pub(super) typed: Draft<File>,
+    /// What followed `/side`, as typed.
+    pub(super) asked: String,
+    pub(super) at: (Instant, Timestamp),
 }
 
 impl SideChatsBeside {
@@ -28,7 +44,18 @@ impl SideChatsBeside {
         Self {
             chats: SideChats::default(),
             until: None,
+            question: None,
         }
+    }
+
+    /// The one on its way takes `question` first.
+    pub(super) fn asks(&mut self, question: Question) {
+        self.question = Some(question);
+    }
+
+    pub(super) fn files(&self) -> impl Iterator<Item = &File> {
+        let typed = self.question.iter().map(|question| &question.typed);
+        typed.flat_map(|typed| &typed.attachments)
     }
 
     pub(super) fn until(&self) -> Option<Instant> {
@@ -49,7 +76,7 @@ impl SideChatsBeside {
 
 /// What becomes of them.
 pub enum SideChatChange {
-    /// Forks a thread into one, which opens beside it once it is listed.
+    /// An agent has a thread forked into one, which opens beside it once it is listed.
     /// [`Reply::SideChat`] says whether that is on its way.
     Start(Fork),
     /// The server did not fork this one.
@@ -99,7 +126,7 @@ impl State {
         out
     }
 
-    fn start_side_chat(
+    pub(super) fn start_side_chat(
         &mut self,
         fork: Fork,
         now: Instant,
@@ -119,8 +146,15 @@ impl State {
 
     /// Ends the one on its way, if there is one, and has whoever asked hear how.
     pub(super) fn end_side_chat(&mut self, end: SideChatEnd, out: &mut Out) {
-        if let Some(fork) = self.on_screen.side_chats_mut().cancel() {
-            out.effects.push(Effect::SideChatEnded { fork, end });
+        let beside = self.on_screen.side_chats_mut();
+        let question = beside.question.take();
+        if let Some(fork) = beside.cancel() {
+            let by_user = question.is_some();
+            out.effects
+                .push(Effect::SideChatEnded { fork, end, by_user });
+        }
+        if let Some(Question { place, typed, .. }) = question {
+            self.give_draft_back(Pane::Main, place, typed, out);
         }
     }
 
@@ -168,8 +202,8 @@ impl State {
     /// Opens the one on its way once it is listed, forgets those that are gone, and has the
     /// panel on screen show that of its thread and no other. It runs after each input, so
     /// also where nothing is drawn.
-    pub(super) fn follow_side_chats(&mut self, out: &mut Out) {
-        self.open_listed_side_chat(out);
+    pub(super) fn follow_side_chats(&mut self, now: Instant, out: &mut Out) {
+        self.open_listed_side_chat(now, out);
         let hidden = self.window.panel_prefs().hidden;
         let selected = self.on_screen.place().thread().map(OnThread::id).cloned();
         let shell = self.servers.active().map(Server::shell);
@@ -191,7 +225,7 @@ impl State {
         panel.show_side_chat(shown, &hidden);
     }
 
-    fn open_listed_side_chat(&mut self, out: &mut Out) {
+    fn open_listed_side_chat(&mut self, now: Instant, out: &mut Out) {
         let Some(server) = self.servers.active() else {
             return;
         };
@@ -214,9 +248,15 @@ impl State {
             return;
         };
         beside.until = None;
+        let question = beside.question.take();
         self.throw_away(unused(replaced), out);
+        let by_user = question.is_some();
+        if let Some(question) = question {
+            self.say_aside(fork.side.clone(), question, now, out);
+        }
         let end = SideChatEnd::Listed;
-        out.effects.push(Effect::SideChatEnded { fork, end });
+        out.effects
+            .push(Effect::SideChatEnded { fork, end, by_user });
     }
 
     /// The side chat on its way.

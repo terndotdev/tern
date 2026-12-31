@@ -7,7 +7,7 @@ use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
-use crate::state::{ClaudeSetupChange, TabChange, TerminalAct, TerminalChange};
+use crate::state::{ClaudeSetupChange, DraftPlace, TabChange, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -459,12 +459,8 @@ fn new_subagent_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(said(this, cx), Said::in_tab(Attempt::Message, cx));
             this.select(Some(id("b")), cx);
             assert_eq!(
-                this.stage
-                    .conversations
-                    .beside
-                    .read(cx)
-                    .subagent_draft_parent(),
-                Some(&id("b"))
+                this.state.talk(Pane::Beside).place,
+                Some(DraftPlace::NewSubagent(id("b")))
             );
             assert_eq!(said(this, cx), Said::NOWHERE);
         });

@@ -4,8 +4,11 @@
 use tern_protocol::command::Command;
 use tern_protocol::thread::PromptSuggestion;
 
+use tern_conversation::Thread;
+use tern_conversation::outbox::{Handoff, Outbox};
+
 use super::*;
-use crate::state::{QueueNotice, ShownQuestion, ShownTalk, TalkFailure};
+use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkFailure};
 
 pub(super) struct Given {
     shown: ShownTalk,
@@ -75,16 +78,38 @@ impl Given {
         self.shown.queue_notice
     }
 
+    /// What the first message starts, where there is no thread yet.
+    pub(super) fn starts(&self) -> Option<&Starts> {
+        self.shown.starts.as_ref()
+    }
+
+    /// The messages on their way that show here.
+    pub(super) fn sending(&self) -> &Outbox {
+        &self.shown.sending
+    }
+
+    /// Takes out those whose server copy shows in `thread` now.
+    pub(super) fn settle_sent(&mut self, thread: &Thread) -> Vec<(MessageId, Vec<Handoff>)> {
+        self.shown.sending.settle(thread)
+    }
+
     pub(super) fn stream(&self) -> Option<StreamId> {
         self.stream
     }
 }
 
 impl ThreadView {
-    /// Goes on with what the state has of the conversation now.
-    pub fn show_talk(&mut self, shown: ShownTalk, cx: &mut Context<Self>) {
+    /// Goes on with what the state has of the conversation now. `previews` are those of the
+    /// images on their way.
+    pub fn show_talk(
+        &mut self,
+        shown: ShownTalk,
+        previews: Vec<(String, Option<attach::Preview>)>,
+        cx: &mut Context<Self>,
+    ) {
         let edits = self.talk.shown.editing != shown.editing;
-        self.talk.shown = shown;
+        let before = std::mem::replace(&mut self.talk.shown, shown);
+        self.follow_sent(&before.sending, previews, cx);
         if edits {
             self.conversation.remeasure_queue(cx);
         }
@@ -127,8 +152,10 @@ impl ThreadView {
     ) {
         if let Some(files) = files {
             self.held.attachments = attach::Attachments::from_items(files);
+            self.attach_error = None;
         }
         if let Some(text) = text {
+            self.held.history.clear();
             self.held.put_text(text);
         }
         cx.notify();
@@ -170,9 +197,10 @@ impl ThreadView {
 
     /// What the composer says failed.
     #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<(Attempt, &str)> {
+    pub(crate) fn failure(&self, cx: &App) -> Option<(Attempt, String)> {
         match self.talk.failure()? {
-            TalkFailure::Of(attempt, reason) => Some((*attempt, reason)),
+            TalkFailure::Of(attempt, reason) => Some((*attempt, reason.clone())),
+            TalkFailure::Cannot(why) => Some((why.attempt(), sending::reason(*why, cx))),
             TalkFailure::NoFolder(_) => None,
         }
     }

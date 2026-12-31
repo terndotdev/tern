@@ -40,6 +40,7 @@ mod openings;
 mod panels;
 mod pictures;
 mod place;
+mod sending;
 mod server;
 mod settings;
 mod setup_terminals;
@@ -58,9 +59,7 @@ pub use accounts::{
 pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
-pub use claude_setup::{
-    ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
-};
+pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
@@ -86,14 +85,15 @@ pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, 
 pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
+pub use sending::{CannotSend, SendAsk};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
-pub use subagents::{CannotStart, SubagentChange};
-pub use talk::{Compose, OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
+pub use subagents::SubagentChange;
+pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -193,8 +193,11 @@ pub enum Input {
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
-    /// The server on screen started a thread for the user.
-    Launched(ThreadId),
+    /// The server started a thread for the user.
+    Launched {
+        server: ServerId,
+        thread: ThreadId,
+    },
     /// The work of a thread goes on in a new one, which starts with this message.
     Moving {
         from: ThreadId,
@@ -438,8 +441,9 @@ pub enum Reply {
     DeviceClosed(ClosedDevice),
     /// What the composer of [`TalkChange::Turned`] holds now.
     Draft(tern_composer::drafts::Draft<File>),
-    /// What goes before the message of [`TalkChange::Declines`].
-    Declines(Vec<Command>),
+    /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
+    /// say so in, where that composer is still there.
+    TakenBack(Option<Pane>),
 }
 
 impl Out {
@@ -567,6 +571,12 @@ pub enum Request {
         server: ServerId,
         request: ClaudeSetupRequest,
     },
+    /// To take a message. How that went comes as [`Input::CommandAnswered`],
+    /// [`Input::Launched`] or [`Input::MessageRefused`].
+    Send {
+        server: ServerId,
+        send: ToSend,
+    },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -631,15 +641,17 @@ pub enum Effect {
     },
     /// Another conversation, or none, shows beside the one on screen.
     BesideMoved,
-    /// The side chat on its way is not any more, which whoever asked for it hears.
+    /// The side chat on its way is not any more. An agent that asked for it hears that, and
+    /// the user where they did.
     SideChatEnded {
         fork: Fork,
         end: SideChatEnd,
+        by_user: bool,
     },
-    /// The first message of a new subagent did not go.
-    SubagentNotStarted {
-        message: MessageId,
-        why: CannotStart,
+    /// A message waits for the SDK, which the user is asked to have installed.
+    AskForSdk {
+        server: ServerKey,
+        instance: String,
     },
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
@@ -826,7 +838,7 @@ impl State {
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
         }
-        self.follow_side_chats(out);
+        self.follow_side_chats(now, out);
         self.follow_git(out);
         self.follow_stashes();
         self.look_at_stashes(out);
@@ -885,6 +897,8 @@ impl State {
                 let mut out = Out::nothing();
                 let from = self.draft_place(Pane::Main);
                 self.go(Place::Draft(Draft::new(project, chosen)), now, &mut out);
+                // Begun again, the same one no longer shows what it sent.
+                self.on_screen.talks_mut().of_mut(Pane::Main).launching = None;
                 if carries {
                     self.carry_draft(from);
                 }
@@ -907,7 +921,12 @@ impl State {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
             }
-            Input::Launched(thread) => {
+            Input::Launched { server, thread } => {
+                self.thread_launched(&thread);
+                // The rest is for a thread that opens where the user started it.
+                if self.servers.active().map(Server::id) != Some(server) {
+                    return Out::nothing();
+                }
                 let openings = self.on_screen.openings_mut();
                 openings.await_thread(thread);
                 // The work goes on in the new thread, so the old one is done.
@@ -924,6 +943,10 @@ impl State {
                 self.on_screen.openings_mut().refuse(&message);
                 self.on_screen.talks_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
+                let mut out = Out::nothing();
+                let taken = self.take_back(&message, &mut out);
+                out.reply = taken.map(Reply::TakenBack);
+                return out;
             }
             Input::StartWithoutProject { carries } => {
                 return self.start_without_project(carries);
@@ -958,6 +981,9 @@ impl State {
             } => {
                 let mut out = Out::nothing();
                 self.edit_answered(&command, taken.is_some(), &mut out);
+                if taken.is_some() {
+                    self.message_taken(&command);
+                }
                 // All else that waits for an answer is of the server on screen.
                 if self.servers.active().map(Server::id) != Some(server) {
                     return out;

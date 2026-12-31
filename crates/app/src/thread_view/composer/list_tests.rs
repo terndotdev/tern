@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -8,10 +7,10 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, px,
 };
 use serde_json::json;
-use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
-use super::super::{CommandCatalog, ThreadView, ThreadViewEvent};
+use super::super::sending::testing::{Said, record};
+use super::super::{CommandCatalog, ThreadView};
 use crate::prefs::Prefs;
 use crate::state::DraftPlace;
 
@@ -37,25 +36,32 @@ fn draft(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
 }
 
-type Sent = Rc<RefCell<Vec<String>>>;
+/// The texts of what was sent.
+struct Sent(Said);
+
+impl Sent {
+    fn borrow(&self) -> Vec<String> {
+        let said = self.0.borrow();
+        said.iter().map(|(text, ..)| text.clone()).collect()
+    }
+
+    fn take(&self) -> Vec<String> {
+        let texts = self.borrow();
+        self.0.take();
+        texts
+    }
+}
 
 fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContext, Sent) {
     cx.update(gpui_kit::component::init);
     cx.update(crate::keymap::apply);
     let (view, cx) = cx.add_window_view(ThreadView::new);
-    let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
         let thread = ThreadId("list-thread".into());
         view.open = Some(thread.clone());
-        view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
-        let sent = sent.clone();
-        cx.subscribe_self(move |_, event: &ThreadViewEvent, _| {
-            if let ThreadViewEvent::Send(Command::MessageDispatch { text, .. }, ..) = event {
-                sent.borrow_mut().push(text.clone());
-            }
-        })
-        .detach();
+        view.leave_place(Some(DraftPlace::Thread(thread)), cx);
     });
+    let sent = Sent(record(&view, cx));
     (view, cx, sent)
 }
 

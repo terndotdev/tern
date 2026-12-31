@@ -51,11 +51,10 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
         to.map_or_else(Draft::nothing, |to| self.take(to))
     }
 
-    /// Keeps `draft` as the one of `place`.
+    /// Keeps `draft` as the one of `place`. One with nothing in it leaves what came back
+    /// there as the composer went elsewhere.
     pub fn put_away(&mut self, place: K, draft: Draft<A>) {
-        if draft.is_empty() {
-            self.kept.remove(&place);
-        } else {
+        if !draft.is_empty() {
             self.kept.insert(place, draft);
         }
     }

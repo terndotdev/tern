@@ -1,13 +1,11 @@
 use std::io::Cursor;
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
-use super::super::drafts;
-use super::super::sending::Restore;
+use super::super::sending::testing::show_sent;
 use super::{SentImage, ThreadView};
-use crate::state::DraftPlace;
 
 fn png() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -46,28 +44,21 @@ fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, b
 }
 
 /// Puts a message to the open thread, with the image `id`, on its way.
-fn send(view: &mut ThreadView, id: &str) {
-    let restore = Restore {
-        place: DraftPlace::Thread(ThreadId("first".into())),
-        draft: drafts::Draft {
-            text: String::new(),
-            attachments: Vec::new(),
-        },
-    };
+fn send(view: &mut ThreadView, id: &str, cx: &mut Context<ThreadView>) {
     let image = LocalAttachment {
         id: id.to_owned(),
         name: "a.png".into(),
         image: true,
     };
-    view.outbox.push(Sent::new(
+    let sent = Sent::new(
         ThreadId("first".into()),
         MessageId("message".into()),
         "Look".into(),
         vec![image],
         Intent::Turn,
         "2026-12-24T00:00:00Z".into(),
-        restore,
-    ));
+    );
+    show_sent(view, vec![sent], cx);
     (view.sent_images.borrow_mut()).insert(id.to_owned().into(), SentImage::Loading);
 }
 
@@ -76,7 +67,7 @@ fn another_thread_lets_go_of_the_images_of_the_one_before(cx: &mut TestAppContex
     let (view, cx) = view(&["shown", "late"], cx);
     view.update(cx, |view, cx| {
         view.attachment_bytes("shown".into(), Ok(png()), cx);
-        send(view, "local");
+        send(view, "local", cx);
         view.go(Some(ThreadId("second".into())), cx);
         // Asked for in the thread before, it comes after the reader left.
         view.attachment_bytes("late".into(), Ok(png()), cx);

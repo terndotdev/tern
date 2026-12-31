@@ -38,6 +38,7 @@ mod openings;
 mod panels;
 mod providers;
 mod selection;
+mod sending;
 mod settings;
 mod side_chats;
 mod stashes;

@@ -2,7 +2,6 @@
 //! prompt. `tern_composer_view::card` draws it.
 
 use gpui_kit::component::input::Escape;
-use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
 use tern_conversation::side_chat::{self, Blocked};
@@ -23,8 +22,8 @@ impl ThreadView {
     /// the setting says. The message shows at once, and the server's copy
     /// takes its place once it echoes it back. Nothing goes while an
     /// attachment is still on its way in.
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_with(false, window, cx);
+    pub(super) fn send(&mut self, cx: &mut Context<Self>) {
+        self.send_with(false, cx);
     }
 
     /// How a message sent now goes: `alternate` is the other way from the
@@ -39,136 +38,33 @@ impl ThreadView {
     }
 
     /// Sends what the composer holds, the other way from the setting during
-    /// a run when `alternate`.
-    ///
-    /// A message sent while approvals wait declines them, so the agent takes
-    /// the message in their place, as upstream's `useComposerSend`. With an
-    /// empty composer, the alternate send that steers sends the first queued
-    /// message into the run instead, as upstream's.
-    pub(super) fn send_with(
-        &mut self,
+    /// a run when `alternate`. What that comes to the state decides.
+    pub(super) fn send_with(&mut self, alternate: bool, cx: &mut Context<Self>) {
+        if let Some(place) = self.held.place().cloned() {
+            cx.emit(ThreadViewEvent::Send {
+                place,
+                question: self.question().map(|shown| shown.active.key()),
+                alternate,
+            });
+        }
+    }
+
+    /// What the composer holds to send, how that goes to a run under way, and,
+    /// with an empty composer, what sends the first queued message into the
+    /// run instead, as upstream's alternate send that steers.
+    pub fn offer(
+        &self,
         alternate: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &App,
+    ) -> (
+        drafts::Draft<Staged<attach::Preview>>,
+        DispatchMode,
+        Option<Command>,
     ) {
-        if self.held.attachments.preparing() {
-            return;
-        }
-        let typed = self.held.field.read(cx).value().to_string();
-        // While a queued message is edited, sending saves the edit, as
-        // upstream's Update queued message. A queued message stays in its
-        // thread, so one that says `/side` is not saved.
-        if self.talk.editing().is_some() {
-            if tern_composer::side_chat::parse(&typed).is_some() {
-                let why = t(cx).side_chat_not_queued.to_owned();
-                self.ask(TalkAsk::Fail(Attempt::Change, why), cx);
-                return;
-            }
-            self.save_queued_edit(cx);
-            return;
-        }
-        // `/side` goes to a new side chat, even while a question waits, as
-        // upstream's: the question stays for the thread.
-        if let Some(question) = tern_composer::side_chat::parse(&typed) {
-            self.start_side_chat(question.to_owned(), window, cx);
-            return;
-        }
-        // While a question waits, sending moves on to the next one, or
-        // answers them all after the last, as upstream's composer does.
-        if self.question().is_some() {
-            self.advance_question(window, cx);
-            return;
-        }
         let mode = self.dispatch_mode(alternate, cx);
-        if typed.trim().is_empty() && !self.held.attachments.any_ready() {
-            if alternate && mode == DispatchMode::Steer {
-                self.steer_next(cx);
-            }
-            return;
-        }
-        // What the composer held, to give back should the message not go.
-        let items = self.held.attachments.items().to_vec();
-        let (event, sent) = match &self.open {
-            Some(thread) => {
-                let thread = thread.clone();
-                let (text, outgoing) = self.held.attachments.outgoing(&typed);
-                let Some(command) =
-                    command::send_message(thread.clone(), &text, !outgoing.is_empty(), mode)
-                else {
-                    self.held.attachments = attach::Attachments::from_items(items);
-                    return;
-                };
-                let Command::MessageDispatch { message_id, .. } = &command else {
-                    unreachable!("a message goes as a message dispatch");
-                };
-                let sent = (thread.clone(), message_id.clone(), text);
-                (ThreadViewEvent::Send(command, outgoing), sent)
-            }
-            None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
-                // The server starts a subagent from its text alone.
-                if !self.held.attachments.is_empty() {
-                    let why = t(cx).subagent_without_attachments.to_owned();
-                    self.ask(TalkAsk::Fail(Attempt::Message, why), cx);
-                    return;
-                }
-                let parent = parent.clone();
-                // Chips left of files no longer attached go as their names,
-                // as in any message.
-                let (text, _) = self.held.attachments.outgoing(&typed);
-                let command = tern_core::command::new_id();
-                let thread = tern_protocol::command::started_subagent_thread(&command);
-                let message = tern_protocol::command::started_subagent_message(&command);
-                self.launching = Some(thread.clone());
-                (
-                    ThreadViewEvent::StartSubagent {
-                        parent,
-                        command,
-                        text: text.clone(),
-                    },
-                    (thread, message, text),
-                )
-            }
-            None if self.draft.is_some() => {
-                let (text, outgoing) = self.held.attachments.outgoing(&typed);
-                // The view names the new thread and its message, so the
-                // message shows before the server starts the thread.
-                let thread = ThreadId(tern_core::command::new_id().0);
-                let message = tern_protocol::ids::MessageId(tern_core::command::new_id().0);
-                self.launching = Some(thread.clone());
-                (
-                    ThreadViewEvent::StartThread(
-                        text.clone(),
-                        outgoing,
-                        thread.clone(),
-                        message.clone(),
-                    ),
-                    (thread, message, text),
-                )
-            }
-            None => return,
-        };
-        self.held.sent(window, cx);
-        self.ask(TalkAsk::GoOn, cx);
-        self.attach_error = None;
-        let (thread, message, text) = sent;
-        let chips = match &event {
-            ThreadViewEvent::Send(_, outgoing) | ThreadViewEvent::StartThread(_, outgoing, ..) => {
-                outgoing.iter().map(|sent| sent.chip.clone()).collect()
-            }
-            _ => Vec::new(),
-        };
-        self.show_sent(
-            thread,
-            message,
-            text,
-            typed,
-            items,
-            chips,
-            sending::intent(mode),
-            cx,
-        );
-        cx.emit(event);
-        cx.notify();
+        let steers = alternate && mode == DispatchMode::Steer;
+        let next = steers.then(|| self.first_queued_now()).flatten();
+        (self.held.draft(cx), mode, next)
     }
 
     /// Why the thread on screen cannot start a side chat, if it cannot.
@@ -179,77 +75,6 @@ impl ThreadView {
             self.side_pane,
             self.side_chat_support,
         )
-    }
-
-    /// Asks `question`, what followed `/side` or `/btw`, in a new side chat
-    /// beside the thread on screen, or says why the thread cannot start one
-    /// and leaves the composer as it is.
-    fn start_side_chat(&mut self, question: String, window: &mut Window, cx: &mut Context<Self>) {
-        let t = t(cx);
-        let blocked = self.side_chat_blocked();
-        let (Some(parent), None) = (self.open.clone(), blocked) else {
-            let reason = t.side_chat_blocked(blocked.unwrap_or(Blocked::NotStarted));
-            self.ask(TalkAsk::Fail(Attempt::Message, reason.to_owned()), cx);
-            return;
-        };
-        let Some(place) = self.held.place().cloned() else {
-            return;
-        };
-        // What the composer held, to give back should the side chat not
-        // start or its first message not go.
-        let items = self.held.attachments.items().to_vec();
-        let (text, outgoing) = self.held.attachments.outgoing(&question);
-        let message = (!text.trim().is_empty() || !outgoing.is_empty()).then_some((text, outgoing));
-        let typed = self.held.field.read(cx).value().to_string();
-        let draft = SideChatDraft {
-            place,
-            typed,
-            question,
-            items,
-            message,
-        };
-        self.held.sent(window, cx);
-        self.ask(TalkAsk::GoOn, cx);
-        self.attach_error = None;
-        cx.emit(ThreadViewEvent::SideChat(parent, draft));
-        cx.notify();
-    }
-
-    /// Sends a `/side` question as the first message of its side chat,
-    /// `thread`, as any message goes: it shows at once, and one the server
-    /// refuses comes back to the side chat's composer.
-    pub fn send_side_chat_question(
-        &mut self,
-        thread: ThreadId,
-        draft: SideChatDraft,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((text, outgoing)) = draft.message else {
-            return;
-        };
-        let mode = DispatchMode::Auto;
-        let Some(command) =
-            command::send_message(thread.clone(), &text, !outgoing.is_empty(), mode)
-        else {
-            return;
-        };
-        let Command::MessageDispatch { message_id, .. } = &command else {
-            unreachable!("a message goes as a message dispatch");
-        };
-        let chips = outgoing.iter().map(|sent| sent.chip.clone()).collect();
-        self.show_sent_at(
-            DraftPlace::Thread(thread.clone()),
-            thread,
-            message_id.clone(),
-            text,
-            draft.question,
-            draft.items,
-            chips,
-            sending::intent(mode),
-            cx,
-        );
-        cx.emit(ThreadViewEvent::Send(command, outgoing));
-        cx.notify();
     }
 
     /// The alternate send shortcut: during a run, sends the other way from
@@ -266,7 +91,7 @@ impl ThreadView {
         // The field tells of the text it keeps once this returns. Sending
         // waits for that, as a plain Enter does, so the attachments and a
         // waiting question's answer match what is sent.
-        cx.defer_in(window, |this, window, cx| this.send_with(true, window, cx));
+        cx.defer_in(window, |this, _, cx| this.send_with(true, cx));
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
@@ -404,6 +229,10 @@ impl ThreadView {
                 says: composer_text::t(cx).failed(*attempt, reason),
                 action: None,
             },
+            TalkFailure::Cannot(why) => card::Failure {
+                says: composer_text::t(cx).failed(why.attempt(), &sending::reason(*why, cx)),
+                action: None,
+            },
         })
     }
 
@@ -471,11 +300,11 @@ impl card::Host for ThreadView {
     }
 
     fn save_queued_edit(&mut self, cx: &mut Context<Self>) {
-        ThreadView::save_queued_edit(self, cx);
+        self.send(cx);
     }
 
-    fn send_clicked(&mut self, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_with(keymap::primary_modifier(modifiers), window, cx)
+    fn send_clicked(&mut self, modifiers: Modifiers, _: &mut Window, cx: &mut Context<Self>) {
+        self.send_with(keymap::primary_modifier(modifiers), cx)
     }
 
     fn continues_lists(cx: &App) -> bool {
@@ -511,6 +340,3 @@ impl card::Host for ThreadView {
         crate::workspace::open_link(href, other_way, window, cx);
     }
 }
-
-#[cfg(test)]
-mod side_chat_tests;

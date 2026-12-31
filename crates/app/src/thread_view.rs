@@ -14,14 +14,16 @@ use tern_composer::drafts::{self, Draft};
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
 use tern_conversation::facts::Facts;
+use tern_conversation::outbox::Outbox;
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
-use tern_core::outgoing::Outgoing;
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::ids::{
+    MessageId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId,
+};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
@@ -30,9 +32,9 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{
-    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, StreamId, TalkAsk, TalkChange,
+    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, Starts, StreamId, TalkAsk, TalkChange,
 };
-use crate::workspace::McpSignIns;
+use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
@@ -68,7 +70,6 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
-pub use sending::{Restore, TakenBack};
 mod talk;
 
 pub struct ThreadView {
@@ -88,8 +89,6 @@ pub struct ThreadView {
     /// Whether the composer last drew the pointer as a hand, over a web
     /// link with ⌘ held, so a move on or off one redraws it.
     composer_link_hover: Rc<std::cell::Cell<bool>>,
-    /// With no thread open, the new thread the first message starts.
-    draft: Option<NewThread>,
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Conversation,
@@ -101,10 +100,6 @@ pub struct ThreadView {
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
     pages: Pages,
-    /// The messages sent that the server has not echoed yet, of any thread.
-    outbox: tern_conversation::outbox::Outbox<sending::Restore>,
-    /// The new thread the draft on screen sent its first message to.
-    launching: Option<ThreadId>,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
     /// Whether the server starts threads without a project.
@@ -173,49 +168,6 @@ pub struct ComposerParts {
     pub notice: Option<AnyElement>,
 }
 
-/// The new thread an empty conversation's first message starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NewThread {
-    /// A thread in the project of this title.
-    InProject(SharedString),
-    WithoutProject,
-    /// A subagent of `parent`, titled `title`, which the user starts.
-    Subagent {
-        parent: ThreadId,
-        title: SharedString,
-    },
-}
-
-/// A `/side` question on its way to a new side chat, with what the composer
-/// held, to give back should it not get there.
-#[derive(Clone)]
-pub struct SideChatDraft {
-    /// Where it was typed.
-    place: DraftPlace,
-    /// The whole message, `/side` included.
-    typed: String,
-    /// What followed `/side`, as typed.
-    question: String,
-    /// The attachments the composer held.
-    items: Vec<Staged<attach::Preview>>,
-    /// The text and attachments that go, or `None` for `/side` alone, which
-    /// opens the side chat empty.
-    message: Option<(String, Vec<Outgoing>)>,
-}
-
-impl SideChatDraft {
-    /// What goes back to the composer it was typed in, should its side chat not start.
-    pub fn restore(self) -> Restore {
-        Restore {
-            place: self.place,
-            draft: Draft {
-                text: self.typed,
-                attachments: self.items,
-            },
-        }
-    }
-}
-
 /// What the view asks of the workspace.
 pub enum ThreadViewEvent {
     /// What the user asks of the conversation, by the stream it was drawn for.
@@ -235,35 +187,24 @@ pub enum ThreadViewEvent {
         run: RunId,
         held: Draft<Staged<attach::Preview>>,
     },
-    /// They end the edit, with the text that it saves.
-    EndEdit {
-        stream: StreamId,
-        saves: Option<String>,
-    },
+    /// They end the edit without saving it.
+    CancelEdit(StreamId),
     /// A file that is no longer in the composer was read, or why not.
     FileRead {
         file: String,
         result: Result<Arc<Attachment>, AttachError>,
         preview: Option<attach::Preview>,
     },
-    /// A message to send with attachments, stored first. It declines the approvals that wait.
-    Send(Command, Vec<Outgoing>),
-    /// The first message of a new subagent of the thread, sent with
-    /// `command`, whose id names the subagent and the message
-    /// (`tern_protocol::command::started_subagent_thread`).
-    StartSubagent {
-        parent: ThreadId,
-        command: tern_protocol::ids::CommandId,
-        text: String,
+    /// The user sends what the composer holds, the other way from the setting during a run
+    /// when `alternate`. The composer is read as this is heard, so that what went is not sent
+    /// again. It goes from `place`, as the answer to `question` where one showed.
+    Send {
+        place: DraftPlace,
+        question: Option<QuestionKey>,
+        alternate: bool,
     },
-    /// The first message of a new thread, with the ids the thread and the
-    /// message go by.
-    StartThread(
-        String,
-        Vec<Outgoing>,
-        ThreadId,
-        tern_protocol::ids::MessageId,
-    ),
+    /// The server's copies of these messages show now.
+    Echoed(Vec<MessageId>),
     /// The project of the thread on screen, to point at the folder it was
     /// moved to.
     ChangeProjectFolder,
@@ -280,9 +221,6 @@ pub enum ThreadViewEvent {
     FollowOutput(ThreadId, TurnItemId),
     /// A new thread to fork from a thread at the end of a run.
     Fork(ThreadId, RunId),
-    /// A side chat to start beside the thread, with the question `/side`
-    /// asked, to send it first.
-    SideChat(ThreadId, SideChatDraft),
     /// A code block's shell command to run in a terminal of the thread on
     /// screen.
     RunInTerminal(String),
@@ -329,41 +267,37 @@ impl ThreadView {
         let composer = tern_composer_view::field::new(window, cx);
         let mention_menu = menu::Menu::new(composer.clone());
         let composer_events =
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter {
-                        shift: false,
-                        secondary,
-                    } => {
-                        // The input component also submits on the platform's
-                        // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
-                        // Linux). Once Alternate Send moves off that chord,
-                        // ignore the input fallback. Other commands get the
-                        // key first.
-                        if !secondary
-                            || crate::keymap::keys_for("composer.sendAlternate", cx)
-                                == tern_shortcuts_view::keybindings::Keys::parse(
-                                    crate::keymap::primary_key!("enter"),
-                                )
-                        {
-                            this.send(window, cx);
-                        }
+            cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    // The input component also submits on the platform's
+                    // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
+                    // Linux). Once Alternate Send moves off that chord,
+                    // ignore the input fallback. Other commands get the
+                    // key first.
+                    if !secondary
+                        || crate::keymap::keys_for("composer.sendAlternate", cx)
+                            == tern_shortcuts_view::keybindings::Keys::parse(
+                                crate::keymap::primary_key!("enter"),
+                            )
+                    {
+                        this.send(cx);
                     }
-                    // An attachment follows its chip, and the send button
-                    // whether there is anything to send.
-                    InputEvent::Change => {
-                        this.held.history.text_changed();
-                        let text = this.held.field.read(cx).value();
-                        this.held.attachments.reconcile(&text);
-                        // While a question waits, what is typed is its answer.
-                        this.type_answer(&text, cx);
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            );
+                }
+                // An attachment follows its chip, and the send button
+                // whether there is anything to send.
+                InputEvent::Change => {
+                    this.held.history.text_changed();
+                    let text = this.held.field.read(cx).value();
+                    this.held.attachments.reconcile(&text);
+                    // While a question waits, what is typed is its answer.
+                    this.type_answer(&text, cx);
+                    cx.notify();
+                }
+                _ => {}
+            });
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
         let pages = Pages::new(conversation.scroller().clone());
         // The scroller tells its observers of every scroll and of rows that
@@ -412,7 +346,6 @@ impl ThreadView {
             side_chat_support: None,
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
-            draft: None,
             rewind_supported: true,
             offers_no_project: false,
             conversation,
@@ -420,8 +353,6 @@ impl ThreadView {
             attach_error: None,
             sent_images: attach::SentImages::default(),
             pages,
-            outbox: Default::default(),
-            launching: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
             _scrolling: scrolling,
@@ -489,71 +420,6 @@ impl ThreadView {
         self.conversation.relocalize_find(locale, window, cx);
         self.set_rows(cx);
         cx.notify();
-    }
-
-    /// Shows an empty conversation whose first message starts a thread in
-    /// the project titled `project`, or without one.
-    pub fn start_draft(
-        &mut self,
-        talk: OpenTalk,
-        project: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open(talk, cx);
-        self.mention_menu.reset();
-        self.launching = None;
-        self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
-        cx.notify();
-    }
-
-    /// Shows an empty conversation whose first message starts a subagent
-    /// of `parent`, titled `title`. Its draft stays with `parent`.
-    pub fn start_subagent_draft(
-        &mut self,
-        talk: OpenTalk,
-        parent: ThreadId,
-        title: SharedString,
-        cx: &mut Context<Self>,
-    ) {
-        // The same one keeps what it holds, a first message on its way
-        // included, as the thread's title changes.
-        if self.open.is_none()
-            && let Some(NewThread::Subagent {
-                parent: shown,
-                title: shown_title,
-            }) = &mut self.draft
-            && *shown == parent
-        {
-            if *shown_title != title {
-                *shown_title = title;
-                cx.notify();
-            }
-            return;
-        }
-        self.open(talk, cx);
-        self.mention_menu.reset();
-        self.launching = None;
-        self.draft = Some(NewThread::Subagent { parent, title });
-        cx.notify();
-    }
-
-    /// The thread whose new subagent the empty conversation on screen
-    /// starts, if it starts one.
-    #[cfg(test)]
-    pub fn subagent_draft_parent(&self) -> Option<&ThreadId> {
-        match (&self.open, &self.draft) {
-            (None, Some(NewThread::Subagent { parent, .. })) => Some(parent),
-            _ => None,
-        }
-    }
-
-    /// Shows nothing: no thread, and no new one.
-    pub fn clear(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
-        self.open(talk, cx);
-        if self.draft.take().is_some() {
-            self.launching = None;
-            cx.notify();
-        }
     }
 
     /// The list of the open thread's rows.
@@ -646,7 +512,6 @@ impl ThreadView {
         // Find belongs to the thread it was opened in.
         self.conversation.drop_find();
         self.open = thread;
-        self.draft = None;
         self.mention_menu.reset();
         self.leave_sent_images(cx);
         self.reset(cx);
@@ -755,12 +620,20 @@ impl Render for ThreadView {
         let width = column_width(cx);
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
-        let blank = match (&self.open, &self.draft) {
-            _ if self.sending_here() => None,
-            (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
-            (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
-            (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
-            _ => self.conversation.blank(),
+        let parent = match self.talk.starts() {
+            // It is named after the thread it starts from.
+            Some(Starts::Subagent(parent)) => parent.as_deref(),
+            _ => None,
+        };
+        let parent = parent.map(|parent| shown_title(parent, cx));
+        let blank = match self.talk.starts() {
+            _ if !self.talk.sending().is_empty() => None,
+            Some(Starts::InProject(project)) => Some(Blank::NewThread(project)),
+            Some(Starts::WithoutProject) => Some(Blank::NewThreadWithoutProject),
+            Some(Starts::Subagent(_)) => {
+                Some(Blank::NewSubagent(parent.as_deref().unwrap_or_default()))
+            }
+            None => self.conversation.blank(),
         };
         let rail = (blank.is_none() && self.show_message_rail)
             .then(|| conversation::message_rail(width, self.above, cx));

@@ -74,6 +74,7 @@ impl Window {
             | Request::Stash(_)
             | Request::WriteFile(_)
             | Request::Answer { .. }
+            | Request::Send { .. }
             | Request::TellBrowsers { .. }
             | Request::CloseDevice { .. }
             | Request::ReadFile { .. }
@@ -191,7 +192,7 @@ impl Window {
                     | Effect::TreesMoved
                     | Effect::BesideMoved
                     | Effect::SideChatEnded { .. }
-                    | Effect::SubagentNotStarted { .. }
+                    | Effect::AskForSdk { .. }
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
                     | Effect::Accounts(_)

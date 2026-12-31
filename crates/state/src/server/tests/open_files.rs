@@ -182,7 +182,9 @@ fn a_tab_that_lets_go_of_a_file_writes_its_edits() {
         window.type_in("a.rs");
         let left = window.change_here(leave);
         assert_eq!(written(&left), ["a.rs"]);
-        let [Request::WriteFile(_) | Request::Answer { .. }] = &left.requests[..] else {
+        let [Request::WriteFile(_) | Request::Answer { .. } | Request::Send { .. }] =
+            &left.requests[..]
+        else {
             panic!("nothing else is asked for");
         };
         for request in left.requests {

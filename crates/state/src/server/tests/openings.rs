@@ -64,7 +64,7 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
-        | Effect::SubagentNotStarted { .. }
+        | Effect::AskForSdk { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue
@@ -107,6 +107,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -148,6 +149,7 @@ impl Window {
                 | Request::Stash(_)
                 | Request::WriteFile(_)
                 | Request::Answer { .. }
+                | Request::Send { .. }
                 | Request::TellBrowsers { .. }
                 | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }
@@ -170,7 +172,11 @@ impl Window {
 #[test]
 fn a_thread_that_was_started_opens_once_it_is_listed() {
     let (mut window, server) = window();
-    assert!(opens(window.take(Input::Launched(id("c")))).is_empty());
+    let launched = |thread: &str| Input::Launched {
+        server,
+        thread: id(thread),
+    };
+    assert!(opens(window.take(launched("c"))).is_empty());
     // Also when the user went elsewhere meanwhile.
     window.take(Input::Select(Some(id("b"))));
     assert!(window.list(server, listing(&["a", "b"], false)).is_empty());
@@ -311,17 +317,21 @@ fn a_moved_thread_is_settled_as_the_one_that_carries_its_work_on_starts() {
         from: id("b"),
         first: first(),
     };
-    let (mut window, _) = window();
+    let (mut window, server) = window();
+    let launched = |thread: &str| Input::Launched {
+        server,
+        thread: id(thread),
+    };
     window.take(moving());
     // Another message that did not go changes nothing.
     window.take(Input::MessageRefused(MessageId("other".into())));
-    let started = window.take(Input::Launched(id("c")));
+    let started = window.take(launched("c"));
     assert_eq!(settles(&started), [&id("b")]);
-    assert!(settles(&window.take(Input::Launched(id("d")))).is_empty());
+    assert!(settles(&window.take(launched("d"))).is_empty());
 
     for ends in [Input::MessageRefused(first()), Input::ServerLeft] {
         window.take(moving());
         window.take(ends);
-        assert!(settles(&window.take(Input::Launched(id("c")))).is_empty());
+        assert!(settles(&window.take(launched("c"))).is_empty());
     }
 }

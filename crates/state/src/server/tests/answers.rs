@@ -5,11 +5,11 @@ use std::sync::Arc;
 use tern_composer::composer_attachments::ComposerAttachments;
 use tern_conversation::facts::{Facts, WaitingApproval, WaitingQuestions};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{MessageId, RuntimeRequestId};
+use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::ApprovalDecision;
 
 use super::super::super::{
-    AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, Reply, TalkAsk, TalkChange,
+    AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, TalkAsk, TalkChange, ToSend,
 };
 use super::beside::id;
 use super::talk::window_of_two;
@@ -214,28 +214,41 @@ fn a_message_declines_what_waits_in_its_own_thread() {
         decision: ApprovalDecision::Accept,
     };
     window.answers(Pane::Main, accept);
-    let declines = |window: &mut Window, message: &str| {
-        let (thread, message) = (id("a"), MessageId(message.into()));
-        let out = window.take(Input::Talk(TalkChange::Declines { thread, message }));
-        let Some(Reply::Declines(declines)) = out.reply else {
-            panic!("it is told what goes first");
+    // Sends a message, and gives what goes before it with the message's id.
+    let send = |window: &mut Window| {
+        let out = window.sends(Pane::Main, "Do this instead");
+        let [
+            Request::Send {
+                send: ToSend::Message {
+                    command, before, ..
+                },
+                ..
+            },
+        ] = &out.requests[..]
+        else {
+            panic!("the message goes");
         };
-        let declines = declines.into_iter().map(|decline| {
+        let Command::MessageDispatch { message_id, .. } = &**command else {
+            panic!("only a message goes, not {command:?}");
+        };
+        let declines = before.iter().map(|decline| {
             let Command::RuntimeRequestRespond { request_id, .. } = decline else {
                 panic!("only an answer declines, not {decline:?}");
             };
-            request_id.0
+            request_id.0.clone()
         });
-        declines.collect::<Vec<_>>()
+        (declines.collect::<Vec<_>>(), message_id.clone())
     };
-    assert_eq!(declines(&mut window, "first"), ["waits"]);
-    assert_eq!(declines(&mut window, "second"), [""; 0]);
+    let (declines, first) = send(&mut window);
+    assert_eq!(declines, ["waits"]);
+    let (declines, second) = send(&mut window);
+    assert_eq!(declines, [""; 0]);
     let responding = |window: &Window| window.talk_shown(Pane::Main).responding.len();
     assert_eq!(responding(&window), 2);
     // Only the message that they went before has them wait again.
-    window.take(Input::MessageRefused(MessageId("second".into())));
+    window.take(Input::MessageRefused(second));
     assert_eq!(responding(&window), 2);
-    window.take(Input::MessageRefused(MessageId("first".into())));
+    window.take(Input::MessageRefused(first));
     assert_eq!(responding(&window), 1);
 }
 

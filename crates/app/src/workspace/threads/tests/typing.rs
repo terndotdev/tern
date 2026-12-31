@@ -203,11 +203,7 @@ impl Desk<'_> {
     /// Presses the send button of `view`, `alternate` with the key that sends the other way.
     fn press(&mut self, view: &Entity<ThreadView>, alternate: bool) {
         self.draw();
-        let modifiers = Modifiers {
-            control: alternate && cfg!(not(target_os = "macos")),
-            platform: alternate && cfg!(target_os = "macos"),
-            ..Modifiers::default()
-        };
+        let modifiers = primary(alternate);
         self.cx.update(|window, cx| {
             view.update(cx, |view, cx| view.send_clicked(modifiers, window, cx));
         });
@@ -237,8 +233,8 @@ impl Desk<'_> {
     }
 
     fn failure(&mut self, view: &Entity<ThreadView>) -> Option<String> {
-        view.read_with(self.cx, |view, _| {
-            view.failure().map(|(_, reason)| reason.to_string())
+        view.read_with(self.cx, |view, cx| {
+            view.failure(cx).map(|(_, reason)| reason)
         })
     }
 
@@ -332,6 +328,15 @@ fn png() -> Vec<u8> {
         .write_to(&mut png, image::ImageFormat::Png)
         .unwrap();
     png.into_inner()
+}
+
+/// The modifier that sends the other way, if it is held.
+fn primary(held: bool) -> Modifiers {
+    Modifiers {
+        control: held && cfg!(not(target_os = "macos")),
+        platform: held && cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    }
 }
 
 /// What the server has of a thread, in short.

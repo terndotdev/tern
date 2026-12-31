@@ -123,6 +123,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -379,7 +380,7 @@ impl Window {
                 | Effect::TreesMoved
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
-                | Effect::SubagentNotStarted { .. }
+                | Effect::AskForSdk { .. }
                 | Effect::VisitDue
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept

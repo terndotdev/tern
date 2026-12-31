@@ -26,7 +26,6 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use super::Workspace;
 use super::events::Incoming;
 use super::run::Run;
-use super::stage::Asker;
 use crate::prefs;
 use crate::state::{
     BrowserChange, Input, Link, OpenFileChange, Pane, PanelChange, Reply, ServerId, ShownTalk,
@@ -128,7 +127,7 @@ impl Workspace {
             parent: ThreadId(parent.into()),
             side: ThreadId(side.into()),
         };
-        let asker = Asker::Agent(tokio::sync::oneshot::channel().0);
+        let asker = tokio::sync::oneshot::channel().0;
         assert!(self.ask_for_side_chat(fork, asker, cx).is_ok());
     }
 

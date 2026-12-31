@@ -81,6 +81,7 @@ impl Window {
             | Request::Stash(_)
             | Request::WriteFile(_)
             | Request::Answer { .. }
+            | Request::Send { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. } => panic!("only streams follow from it"),

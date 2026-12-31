@@ -32,12 +32,6 @@ pub enum ClaudeSetupChange {
         server: ServerKey,
         result: Result<(), String>,
     },
-    /// This message waits for the SDK, as [`State::turn_sdk`] says it has to.
-    Hold {
-        server: ServerKey,
-        instance: String,
-        message: Box<HeldMessage>,
-    },
     /// The user has the server install the SDK.
     InstallSdk {
         server: ServerKey,
@@ -56,15 +50,15 @@ pub enum ClaudeSetupChange {
 }
 
 /// A message that waits for the SDK, showing as sent.
-pub struct HeldMessage {
+pub(super) struct HeldMessage {
     pub message: MessageId,
     /// The thread it goes to, or starts.
     pub thread: ThreadId,
-    pub send: HeldSend,
+    pub send: ToSend,
 }
 
-/// What sending it does once the SDK is there.
-pub enum HeldSend {
+/// What sending a message does.
+pub enum ToSend {
     /// It goes to a thread, after the commands that go before it.
     Message {
         command: Box<Command>,
@@ -86,10 +80,7 @@ pub enum ClaudeSetupRequest {
     Look,
     /// To install the SDK for this instance. How far it is comes as its setup, and only a
     /// server that does not begin says so ([`ClaudeSetupChange::SdkRefused`]).
-    InstallSdk {
-        instance: String,
-    },
-    Send(HeldSend),
+    InstallSdk { instance: String },
 }
 
 /// Messages to the server at this key did not go, so their conversations take them back.
@@ -155,15 +146,6 @@ impl State {
                 let installing = installing.filter(|on| on.terminal.server == server);
                 let next = installing.map(|on| on.flow.checked(found.as_ref()));
                 self.follow_install(next, &mut out);
-            }
-            ClaudeSetupChange::Hold {
-                server,
-                instance,
-                message,
-            } => {
-                let sdk = self.turn_sdk(&server, &instance);
-                let waits = self.window.held_messages_mut();
-                waits.hold(server, instance, sdk, *message);
             }
             ClaudeSetupChange::InstallSdk { server, instance } => {
                 if let Some(followed) = self.servers.get(&server) {
@@ -304,7 +286,7 @@ impl State {
             Settled::Waiting => {}
             Settled::Go(messages) => {
                 for HeldMessage { send, .. } in messages {
-                    ask(id, ClaudeSetupRequest::Send(send), out);
+                    out.requests.push(Request::Send { server: id, send });
                 }
             }
             Settled::Back(messages, said) => {

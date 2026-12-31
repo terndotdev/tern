@@ -87,6 +87,7 @@ fn said(this: &Workspace, cx: &App) -> Said {
     let t = tern_composer_view::text::t(cx);
     let says = |pane| match this.talk_shown(pane).failure {
         Some(TalkFailure::Of(attempt, reason)) => Some(t.failed(attempt, &reason)),
+        Some(TalkFailure::Cannot(why)) => panic!("{why:?}, which no server said"),
         Some(TalkFailure::NoFolder(folder)) => panic!("{folder} is there"),
         None => None,
     };
