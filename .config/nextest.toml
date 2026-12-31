@@ -1,0 +1,7 @@
+# These two draw a Mermaid diagram and are the first to read the computer's
+# fonts. On CI's Windows looking through them now and then took 18 to 19 seconds,
+# and well under one a minute later. Why is not known (#1858). Their output, which
+# nextest leaves out of a test that passes, has the time of each step.
+[[profile.default.overrides]]
+filter = 'binary_id(tern::bin/tern) & test(/^workspace::open_files::viewer_tests::/)'
+success-output = "immediate"

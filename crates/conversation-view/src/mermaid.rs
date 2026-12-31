@@ -25,6 +25,7 @@ use tern_ui::theme::chart_colors;
 
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
+use crate::fonts::{Fonts, step};
 use crate::images::{OpenViewer, ViewerItem};
 use crate::text::t;
 
@@ -376,9 +377,18 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
     let palette = palette(cx);
     let key = key(source, &palette);
     let source = source.clone();
-    drawing(key, window, cx, move || {
-        mermaid::render(&source, &palette).map(String::into_bytes)
+    drawing(key, window, cx, |cx| {
+        let fonts = Fonts::new(cx);
+        async move { svg(&source, &palette, fonts.ready()).await }
     })
+}
+
+/// The SVG of the diagram `source`, once `fonts` are read to draw it. One that
+/// cannot be drawn does not wait for them, and shows its code at once.
+async fn svg(source: &str, palette: &Palette, fonts: impl Future<Output = ()>) -> Option<Vec<u8>> {
+    let svg = step("laying it out", || mermaid::render(source, palette))?;
+    fonts.await;
+    Some(svg.into_bytes())
 }
 
 #[cfg(test)]
@@ -386,7 +396,10 @@ mod contrast;
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
+    use std::pin::pin;
     use std::sync::Arc;
+    use std::task::{Context, Poll, Waker};
 
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{SvgRenderer, SvgTextFont, TestAppContext};
@@ -394,7 +407,7 @@ mod tests {
     use tern_ui::code_block::is_closed;
     use usvg::fontdb::Database;
 
-    use super::{View, palette, shown};
+    use super::{View, palette, shown, svg};
 
     /// The value of the attribute `name` in the tag `tag` starts with.
     fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -403,12 +416,9 @@ mod tests {
         Some(value.split_once('"')?.0)
     }
 
-    // The estimate the layout goes by, against the renderer that draws it in
-    // the fonts of the computer the test runs on.
-    #[test]
-    fn a_label_on_a_line_fits_the_gap_left_for_it() {
+    fn one_color() -> Palette {
         let color = || "#101010".to_owned();
-        let palette = Palette {
+        Palette {
             dark: false,
             text: color(),
             line: color(),
@@ -420,7 +430,23 @@ mod tests {
             info: color(),
             danger: color(),
             warning: color(),
-        };
+        }
+    }
+
+    #[test]
+    fn only_a_diagram_that_draws_waits_for_the_fonts() {
+        let palette = one_color();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut poll = |source| pin!(svg(source, &palette, pending())).poll(&mut cx);
+        assert_eq!(poll("not a diagram"), Poll::Ready(None));
+        assert_eq!(poll("flowchart LR\n  A --> B"), Poll::Pending);
+    }
+
+    // The estimate the layout goes by, against the renderer that draws it in
+    // the fonts of the computer the test runs on.
+    #[test]
+    fn a_label_on_a_line_fits_the_gap_left_for_it() {
+        let palette = one_color();
         let labels = [
             "있음",
             "거절",

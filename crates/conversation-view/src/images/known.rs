@@ -25,6 +25,7 @@ use tern_ui::pictures::decode::{self, Fit, Head};
 use tern_ui::pictures::{self, Decoded, Key, Picture};
 
 use super::{SentImages, Source, ViewerItem};
+use crate::fonts::Fonts;
 
 #[cfg(test)]
 mod tests;
@@ -290,8 +291,12 @@ fn draw(
     };
     let came = !key.is_drawn(cx);
     let picture = pictures::draw(key, asked, window, cx, |cx| {
-        let (read, svg) = (read(item, cx), cx.svg_renderer());
-        cx.background_spawn(async move { form.decode(&*read.await?, asked, &svg) })
+        let (read, svg, fonts) = (read(item, cx), cx.svg_renderer(), Fonts::new(cx));
+        cx.background_spawn(async move {
+            let image = read.await?;
+            fonts.ready_for(&image).await;
+            form.decode(&image, asked, &svg)
+        })
     });
     if came && let Some(entry) = entry(at, cx) {
         look(at, entry, cx);

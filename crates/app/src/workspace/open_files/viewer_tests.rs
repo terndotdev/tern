@@ -13,7 +13,7 @@ use tern_ui::look::VIEWER_BUTTON;
 
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, FOLDER, answer, open_window};
+use crate::workspace::test_support::{self, FOLDER, answer, here, open_window};
 
 const DIAGRAM: &str = "```mermaid\nflowchart LR\n  A[One] --> B[Two] --> C[Three]\n```\n\n";
 
@@ -21,7 +21,9 @@ fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
 }
 
+#[track_caller]
 fn draw(cx: &mut VisualTestContext) {
+    here();
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -32,6 +34,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 /// A window on a thread whose one answer is `text`.
+#[track_caller]
 fn open_thread(
     text: String,
     cx: &mut TestAppContext,
@@ -53,11 +56,13 @@ fn diagram(cx: &mut VisualTestContext) -> Bounds<Pixels> {
 }
 
 /// Whether the viewer was drawn over the window.
+#[track_caller]
 fn viewer_shows(cx: &mut VisualTestContext) -> bool {
     draw(cx);
     cx.debug_bounds("image-viewer").is_some()
 }
 
+#[track_caller]
 fn scroll(at: Point<Pixels>, up: f32, cx: &mut VisualTestContext) {
     cx.simulate_event(ScrollEvent {
         position: at,

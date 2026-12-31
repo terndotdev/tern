@@ -1,9 +1,5 @@
-//! Run workspace tests that load preferences in a fresh process with a private home.
-
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+//! What workspace tests share: a process of their own ([`run_in_scratch`]), and a
+//! window with a fake server.
 
 use gpui_kit::component::Root;
 use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
@@ -30,78 +26,12 @@ use super::run::Run;
 use crate::prefs;
 use crate::state::{Input, Link, ServerId};
 
+mod scratch;
+
+pub(super) use scratch::{here, run_in_scratch};
+
 pub(super) const SERVER: &str = "wss://fake.invalid";
 pub(super) const FOLDER: &str = "/project";
-
-/// How long a test in a process of its own may take. It only stops one that hangs, so it is far
-/// more than a slow computer needs.
-const PATIENCE: Duration = Duration::from_secs(5 * 60);
-
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(super) fn run_in_scratch(test: &str) {
-    // Tests that start at the same moment still get a folder each.
-    static STARTED: AtomicUsize = AtomicUsize::new(0);
-    let directory = std::env::temp_dir().join(format!(
-        "tern-workspace-{}-{}-{}",
-        std::process::id(),
-        STARTED.fetch_add(1, Ordering::Relaxed),
-        Timestamp::now().as_nanosecond()
-    ));
-    fs::create_dir(&directory).unwrap();
-    let scratch = Scratch(directory);
-    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
-    let (_, test) = test.split_once("::").unwrap();
-    command
-        .args(["--exact", test, "--ignored"])
-        .current_dir(&scratch.0)
-        .env_clear()
-        .env("TERN_TEST_CLAUDE_FILES", &scratch.0)
-        .env("TERN_KEYCHAIN", "off")
-        .env("USER", "tern-test")
-        .kill_on_drop(true);
-    for (key, dir) in [
-        ("HOME", "home"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_RUNTIME_DIR", "runtime"),
-        ("LOCALAPPDATA", "local"),
-        ("TMPDIR", "tmp"),
-        ("CLAUDE_CONFIG_DIR", "claude"),
-    ] {
-        let path = scratch.0.join(dir);
-        fs::create_dir(&path).unwrap();
-        command.env(key, path);
-    }
-    // The child runs the same test binary, with the same native libraries.
-    if let Some(libraries) = std::env::var_os("LD_LIBRARY_PATH") {
-        command.env("LD_LIBRARY_PATH", libraries);
-    }
-    let output = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            tokio::time::timeout(PATIENCE, command.output())
-                .await
-                .expect("isolated workspace test timed out")
-                .unwrap()
-        });
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
 
 /// What the tests make of a server without its events, so that nothing follows
 /// in the window but what they ask for.
@@ -227,7 +157,9 @@ pub(super) fn thread(id: &str) -> ThreadShell {
 }
 
 /// A window on a server with a project and the threads `a` and `b`.
+#[track_caller]
 pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    here();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::install(
