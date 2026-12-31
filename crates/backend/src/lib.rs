@@ -94,6 +94,8 @@ mod route;
 mod sink;
 mod workflows;
 pub use coordination::CoordinationEvent;
+#[cfg(feature = "testing")]
+pub use live::RecordedLive;
 pub use live::Session;
 pub use route::Route;
 pub use sink::{Gone, Sink};
