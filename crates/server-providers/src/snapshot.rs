@@ -199,8 +199,10 @@ impl ManagedSnapshot {
         self.changes.subscribe()
     }
 
-    fn publish(&self, snapshot: Value) {
-        self.changes.send_replace(snapshot);
+    /// Sends the snapshot to who follows it. `state` is still locked, so of two changes made at
+    /// once the older is not published last.
+    fn publish(&self, state: &MutexGuard<'_, State>) {
+        self.changes.send_replace(state.snapshot.clone());
     }
 
     /// A full check now, after any running one (`refresh`).
@@ -227,9 +229,7 @@ impl ManagedSnapshot {
     pub fn modify(&self, change: impl FnOnce(&mut Value) -> bool) {
         let mut state = lock(&self.state);
         if change(&mut state.snapshot) {
-            let snapshot = state.snapshot.clone();
-            drop(state);
-            self.publish(snapshot);
+            self.publish(&state);
         }
     }
 
@@ -261,15 +261,12 @@ impl ManagedSnapshot {
             }
         }
         let keep_usage = self.check.keeps_usage_after_check(&probed);
-        let next = {
-            let mut state = lock(&self.state);
-            let next = after_check(&state, probed, usage_before.as_ref(), keep_usage);
-            state.usage_label = next.1;
-            state.snapshot = next.0.clone();
-            state.checked = true;
-            next.0
-        };
-        self.publish(next.clone());
+        let mut state = lock(&self.state);
+        let (next, label) = after_check(&state, probed, usage_before.as_ref(), keep_usage);
+        state.usage_label = label;
+        state.snapshot = next.clone();
+        state.checked = true;
+        self.publish(&state);
         next
     }
 
@@ -311,9 +308,8 @@ impl ManagedSnapshot {
             None if complete => Some(None),
             None => state.usage_label.take(),
         };
-        state.snapshot = snapshot.clone();
-        drop(state);
-        self.publish(snapshot);
+        state.snapshot = snapshot;
+        self.publish(&state);
     }
 
     /// `canRefreshUsage`.
@@ -551,7 +547,8 @@ async fn settings_loop(
         let next = this.host.background_settings().provider_health_interval;
         if Some(next) != interval {
             interval = Some(next);
-            this.interval_changed.notify_waiters();
+            // Kept for a loop that has read the old interval and does not wait yet.
+            this.interval_changed.notify_one();
         }
         let _refreshing = this.refresh.lock().await;
         this.apply(false, false).await;
