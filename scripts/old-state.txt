@@ -32,9 +32,6 @@ Workspace.notice
 Workspace.notice_email
 Workspace.file_notice
 Workspace.opening_attachments
-Workspace.regenerating
-Workspace.undos
-Workspace._undo_expiry
 Workspace.model_picker
 Workspace.side_model_picker
 Workspace.step_agent_picker

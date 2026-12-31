@@ -165,6 +165,9 @@ impl Window {
                     | Effect::OpenDraft { .. }
                     | Effect::LeaveGone
                     | Effect::NoProjectRefused(_)
+                    | Effect::TitleAsked
+                    | Effect::TitleKept
+                    | Effect::TitleFailed(_)
                     | Effect::Moved
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)) => {

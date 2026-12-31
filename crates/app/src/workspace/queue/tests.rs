@@ -9,9 +9,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::Event;
+use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
+use tern_core::command::Refused;
 use tern_devices::server::DeviceEvent;
+use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{SettledOverride, ShellStreamItem, ShellThreadStatus, ThreadLocation};
 use tern_protocol::thread::ThreadStreamItem;
@@ -244,9 +246,8 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(counts(cx), nothing);
 }
 
-/// `CommandTaken` is an event the state takes a part of, the wait for the
-/// answer and what comes of it, and the window the rest, the request for a
-/// title.
+/// `CommandFailed` is an event the state takes a part of, the wait for the answer
+/// and what comes of it, and the window the rest, which is to say why.
 #[test]
 fn the_state_takes_its_part_of_an_event_and_the_window_what_is_left() {
     run("both_parts_in_scratch");
@@ -257,36 +258,43 @@ fn the_state_takes_its_part_of_an_event_and_the_window_what_is_left() {
 fn both_parts_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let server = follow_channel(&workspace, cx);
-    let (title, settle) = workspace.update(cx, |this, cx| {
+    let (backend, mut sent) = Backend::record_dispatches();
+    workspace.update(cx, |this, cx| {
+        this.answer_by(backend);
         this.select(Some(id("a")), cx);
-        this.regenerate_title(id("b"), Origin::Sidebar, cx);
-        let title = this.regenerating[0].id.clone();
-        this.settle_all(vec![id("a")], Origin::Sidebar, cx);
-        // The same again sends nothing, and names the one that waits.
-        let again = tern_sidebar::command::settle_thread(id("a"));
-        let settle = this.send(again, Origin::Sidebar, cx).unwrap();
-        (title, settle)
+        let origin = Origin::Sidebar;
+        let thread = id("b");
+        this.take(Input::RegenerateTitle { thread, origin }, cx);
+        let threads = vec![id("a")];
+        this.take(Input::Settle { threads, origin }, cx);
     });
-    let waits = |this: &Workspace, command| this.state.awaited().origin_of(command).is_some();
+    let mut sent = sent();
+    sent.retain(|command| !matches!(command, Command::ThreadVisit { .. }));
+    let [title, settle] = sent.try_into().expect("two commands go");
+    let waits = |this: &Workspace, command: &Command| {
+        let origin = this.state.awaited().origin_of(command.id());
+        origin.is_some()
+    };
     workspace.read_with(cx, |this, _| {
         assert!(waits(this, &title) && waits(this, &settle));
-        assert_eq!(this.regenerating[0].taken_at, None);
+        assert!(this.state.asks_title(&id("b")));
     });
     let mut settled = thread("a");
     settled.settled_override = Some(SettledOverride::Settled);
     // One batch, as a server that is fast sends them.
     for event in [
-        Event::CommandTaken(title.clone(), 7),
+        Event::CommandFailed(Refused::of(&title), "no".into()),
         updated(settled, 1),
-        Event::CommandTaken(settle.clone(), 1),
+        Event::CommandTaken(settle.id().clone(), 1),
     ] {
         assert!(server.send(Incoming::Backend(Box::new(event))).is_ok());
     }
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
         assert!(!waits(this, &title) && !waits(this, &settle));
-        // What is left of the title's answer is the window's.
-        assert_eq!(this.regenerating[0].taken_at, Some(7));
+        assert!(!this.state.asks_title(&id("b")));
+        // What is left of the refusal is the window's.
+        assert_eq!(this.state.failure().unwrap().reason, "no");
         // What the settle's answer leads to is the state's.
         assert_eq!(this.state.selected(), Some(&id("b")));
     });

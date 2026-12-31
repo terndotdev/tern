@@ -11,6 +11,7 @@ use tern_protocol::shell::ShellStreamItem;
 use super::super::{Effect, Failure, Input, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
+mod actions;
 mod news;
 mod openings;
 mod providers;
