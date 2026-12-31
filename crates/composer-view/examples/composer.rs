@@ -232,7 +232,7 @@ impl intake::Host for Example {
         Intake::Open
     }
 
-    fn clear_errors(&mut self) {
+    fn clear_errors(&mut self, _: &mut Context<Self>) {
         self.attach_error = None;
     }
 
@@ -331,7 +331,7 @@ impl card::Host for Example {
         (offered && self.field.read(cx).value().is_empty()).then(|| SUGGESTION.to_owned())
     }
 
-    fn dismiss_suggestion(&mut self, _: &App) {
+    fn dismiss_suggestion(&mut self, _: &mut Context<Self>) {
         self.dismissed = true;
     }
 

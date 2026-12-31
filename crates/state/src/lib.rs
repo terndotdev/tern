@@ -32,6 +32,7 @@ mod google_sign_in;
 mod notice;
 mod on_link;
 mod on_screen;
+mod on_stream;
 mod open_files;
 mod openings;
 mod panels;
@@ -41,6 +42,7 @@ mod settings;
 mod setup_terminals;
 mod side_chats;
 mod subagents;
+mod talk;
 mod terminals;
 mod watches;
 
@@ -72,6 +74,7 @@ pub use git::{
 use jiff::Timestamp;
 pub use notice::Notice;
 use on_screen::OnScreen;
+pub use on_stream::StreamId;
 pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
 pub use openings::Made;
 pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
@@ -84,6 +87,7 @@ pub use server::{
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use subagents::{CannotStart, SubagentChange};
+pub use talk::{OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -338,6 +342,7 @@ pub enum Input {
     Panel(PanelChange),
     Subagents(SubagentChange),
     SideChats(SideChatChange),
+    Talk(TalkChange),
     Devices(DevicesChange),
     /// This server sends from now on what agents ask of the browser tabs, on a connection on
     /// which it was not told yet which there are.
@@ -365,9 +370,10 @@ pub enum Input {
     /// while it shows follows here, and the terminal in front in the panel gets its view,
     /// and not with each input: a thread that the window passed through is not asked about,
     /// and one that it came back to goes on. The servers hear then as well which browser tabs
-    /// there are. It comes where [`State::watches_lag`], [`State::panel_terminal_lags`] or
-    /// [`State::browsers_lag`].
-    UpdateEnded,
+    /// there are, and it is known when the notice of a usage limit reads differently, by what
+    /// time it is. It comes where [`State::watches_lag`], [`State::panel_terminal_lags`],
+    /// [`State::browsers_lag`] or [`State::limits_lag`].
+    UpdateEnded(Timestamp),
     /// Something else on screen counts the seconds now.
     Counts(Counts),
     /// The time [`Wakes`] named has come. This is what it is by the computer's
@@ -470,6 +476,8 @@ pub struct Open {
     pub devices: Vec<DeviceKey>,
     /// What draws the containers of this computer.
     pub docker: Option<DockerId>,
+    /// The two conversations, the main one first.
+    pub talks: [OpenTalk; 2],
 }
 
 /// What a panel shows of files, and its browser tabs.
@@ -662,6 +670,8 @@ pub struct Shown {
     pub toolbar: Option<(PlaceId, Toolbar)>,
     /// What the main conversation is given besides the items of its thread.
     pub conversation: Conversation,
+    /// What that one and the one beside it draw of themselves.
+    pub talks: [ShownTalk; 2],
     /// What the controls of its composer show, and the place that is of.
     pub controls: Option<(PlaceId, Controls)>,
     /// What the conversation beside it is given.
@@ -702,6 +712,8 @@ pub struct Wakes {
     file_notice: Option<Instant>,
     /// As a side chat that is not listed is given up.
     side_chat: Option<Instant>,
+    /// As the notice of a usage limit above a composer reads differently.
+    limit_notice: Option<Instant>,
 }
 
 impl Wakes {
@@ -717,6 +729,7 @@ impl Wakes {
             save,
             file_notice,
             side_chat,
+            limit_notice,
         } = self;
         let others = [
             news,
@@ -728,6 +741,7 @@ impl Wakes {
             save,
             file_notice,
             side_chat,
+            limit_notice,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -939,6 +953,10 @@ impl State {
                 return out;
             }
             Input::Linked { server, link } => {
+                let on_screen = self.servers.active().map(Server::id) == Some(server);
+                if on_screen && link == Link::Connecting {
+                    self.on_screen.talks_mut().start_over();
+                }
                 let server = self.server_mut(server);
                 return Out::of(server.is_some_and(|server| server.set_link(link)));
             }
@@ -961,6 +979,7 @@ impl State {
                     // Before the trees let go of the files of the folder that is gone.
                     for moved in &out.moved {
                         self.close_files_in(&moved.old);
+                        self.on_screen.talks_mut().folder_changed(&moved.old);
                     }
                     out.effects = self.follow_rows();
                     self.subagents_listed();
@@ -1103,6 +1122,7 @@ impl State {
             Input::Panel(change) => return self.change_panels(change, now),
             Input::Subagents(change) => return self.change_subagents(change),
             Input::SideChats(change) => return self.change_side_chats(change, now),
+            Input::Talk(change) => return self.change_talk(change, now),
             Input::Devices(change) => return self.change_devices(change),
             Input::BrowsersFollowed(server) => self.browsers_followed(server),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
@@ -1126,8 +1146,9 @@ impl State {
                     link.watches_mut().take(id, said);
                 }
             }
-            Input::UpdateEnded => {
+            Input::UpdateEnded(time) => {
                 self.show_panel_terminal();
+                self.follow_limit_notices(now, time);
                 let mut out = self.follow_watches();
                 self.tell_browsers(&mut out);
                 return out;
@@ -1139,6 +1160,7 @@ impl State {
                 self.on_screen.git_mut().end_report(now);
                 self.save_paused(now, &mut out);
                 self.end_late_side_chat(now, &mut out);
+                self.on_screen.talks_mut().end_limits(now, time);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, followed)) = self.keyed_mut(server)
@@ -1448,6 +1470,7 @@ impl State {
                 .collect(),
             devices: self.on_screen.devices().to_vec(),
             docker: self.on_screen.docker(),
+            talks: self.open_talks(),
         }
     }
 
@@ -1457,6 +1480,7 @@ impl State {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
+            talks: self.shown_talks(),
             controls: self.controls().map(|controls| (self.place(), controls)),
             beside: self.beside(),
             beside_controls: self.beside_controls(),
@@ -1492,6 +1516,7 @@ impl State {
             save: self.file_saves().writers().filter_map(Writer::due).min(),
             file_notice: self.file_notice().map(FileNotice::until),
             side_chat: self.on_screen.side_chats().until(),
+            limit_notice: self.on_screen.talks().limit_changes(),
         }
     }
 
@@ -1602,15 +1627,20 @@ mod tests {
     const NOTHING: Counts = Counts {
         limits: false,
         agents: false,
+        talks: false,
     };
     /// Each thing alone that has the clock go by the second.
-    const EACH: [Counts; 2] = [
+    const EACH: [Counts; 3] = [
         Counts {
             limits: true,
             ..NOTHING
         },
         Counts {
             agents: true,
+            ..NOTHING
+        },
+        Counts {
+            talks: true,
             ..NOTHING
         },
     ];
@@ -1680,7 +1710,7 @@ mod tests {
     #[test]
     fn other_inputs_neither_end_a_second_nor_put_its_wake_off() {
         let (mut state, began) = state();
-        let [limits, _] = EACH;
+        let [limits, _, _] = EACH;
         state.apply(Input::Counts(limits), began);
         let mut woke = Vec::new();
         for half_seconds in 1..=60 {

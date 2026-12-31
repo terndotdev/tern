@@ -24,7 +24,7 @@ fn view<'a>(
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(ThreadView::new);
     view.update(cx, |view, cx| {
-        view.open(Some(ThreadId("first".into())), cx);
+        view.go(Some(ThreadId("first".into())), cx);
         for id in asked {
             (view.sent_images.borrow_mut()).insert((*id).into(), SentImage::Loading);
         }
@@ -76,7 +76,7 @@ fn another_thread_lets_go_of_the_images_of_the_one_before(cx: &mut TestAppContex
     view.update(cx, |view, cx| {
         view.attachment_bytes("shown".into(), Ok(png()), cx);
         send(view, "local");
-        view.open(Some(ThreadId("second".into())), cx);
+        view.go(Some(ThreadId("second".into())), cx);
         // Asked for in the thread before, it comes after the reader left.
         view.attachment_bytes("late".into(), Ok(png()), cx);
     });

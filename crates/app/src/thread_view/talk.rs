@@ -1,0 +1,97 @@
+//! What the state gives a conversation, and how the view tells it what the thread says and
+//! what the user asks (docs/state.md).
+
+use tern_protocol::command::Command;
+use tern_protocol::thread::PromptSuggestion;
+
+use super::*;
+use crate::state::{ShownTalk, TalkFailure};
+
+pub(super) struct Given {
+    shown: ShownTalk,
+    /// The stream the view follows, once the state gave it one.
+    stream: Option<StreamId>,
+    /// What the state last heard of that stream.
+    told: Facts,
+}
+
+impl Given {
+    pub(super) fn nothing() -> Self {
+        Self {
+            shown: ShownTalk::nothing(),
+            stream: None,
+            told: Facts::none(),
+        }
+    }
+
+    pub(super) fn follow(&mut self, stream: StreamId) {
+        if self.stream != Some(stream) {
+            self.stream = Some(stream);
+            self.told = Facts::none();
+        }
+    }
+
+    /// What the state has to hear, where that is something else than it heard last.
+    pub(super) fn tell(&mut self, facts: Facts) -> Option<TalkChange> {
+        let stream = self.stream?;
+        if facts == self.told {
+            return None;
+        }
+        self.told = facts.clone();
+        Some(TalkChange::Told { stream, facts })
+    }
+
+    pub(super) fn row(&self) -> Option<&tern_protocol::shell::ThreadShell> {
+        self.shown.row.as_ref()
+    }
+
+    pub(super) fn failure(&self) -> Option<&TalkFailure> {
+        self.shown.failure.as_ref()
+    }
+
+    pub(super) fn suggestion(&self) -> Option<&PromptSuggestion> {
+        self.shown.suggestion.as_ref()
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.shown.stopping
+    }
+}
+
+impl ThreadView {
+    /// Goes on with what the state has of the conversation now.
+    pub fn show_talk(&mut self, shown: ShownTalk, cx: &mut Context<Self>) {
+        self.talk.shown = shown;
+        cx.notify();
+    }
+
+    /// Starts over where the state says that the thread is sent anew. It goes to another
+    /// thread by [`ThreadView::open`] alone, which keeps the draft of the one before first.
+    pub fn follow_stream(&mut self, talk: &OpenTalk, cx: &mut Context<Self>) {
+        if self.open == talk.thread && self.talk.stream != Some(talk.stream) {
+            self.talk.follow(talk.stream);
+            self.reset(cx);
+        }
+    }
+
+    /// Has the state do what the user asks. It hears it once this update is over.
+    pub(super) fn ask(&self, ask: TalkAsk, cx: &mut Context<Self>) {
+        if let Some(stream) = self.talk.stream {
+            cx.emit(ThreadViewEvent::Ask(stream, ask));
+        }
+    }
+
+    /// Sends a command that was made from the items of the thread.
+    pub(super) fn dispatch(&self, command: Command, cx: &mut Context<Self>) {
+        self.ask(TalkAsk::Send(Box::new(command)), cx);
+    }
+
+    /// What the composer says failed.
+    #[cfg(test)]
+    pub(crate) fn failure(&self) -> Option<(Attempt, &str)> {
+        match self.talk.failure()? {
+            TalkFailure::Of(attempt, reason) => Some((*attempt, reason)),
+            TalkFailure::NoFolder(_) => None,
+        }
+    }
+}

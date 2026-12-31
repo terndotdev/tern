@@ -203,14 +203,6 @@ impl Workspace {
             }
             Event::Status(status) => {
                 let connected = status == ConnectionStatus::Connected;
-                // The next connection sends the open thread again from a snapshot.
-                if active && status == ConnectionStatus::Connecting {
-                    self.stage.conversations.main.update(cx, ThreadView::reset);
-                    self.stage
-                        .conversations
-                        .beside
-                        .update(cx, ThreadView::reset);
-                }
                 if !connected {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
                 }
@@ -338,7 +330,10 @@ impl Workspace {
                         || matches!(&item, ThreadStreamItem::Event { event, .. }
                             if matches!(&event.change, ThreadChange::Subagent(_))));
                 let view = self.view_of(&thread, cx);
-                view.update(cx, |view, cx| view.apply(&thread, item, cx));
+                let told = view.update(cx, |view, cx| view.apply(&thread, item, cx));
+                if let Some(told) = told {
+                    self.hear(told, cx);
+                }
                 if lineage_changed {
                     cx.notify();
                 }
@@ -350,12 +345,6 @@ impl Workspace {
                 return;
             }
             Event::ResetCreditUsed(result) => self.reset_credit_used(result, cx),
-            Event::PromptSuggestion(thread, suggestion) => {
-                self.stage
-                    .conversations
-                    .main
-                    .update(cx, |view, cx| view.set_suggestion(&thread, suggestion, cx));
-            }
             Event::MediaBytes(path, result) => {
                 self.media_bytes(path, result, cx);
                 return;
@@ -413,6 +402,7 @@ impl Workspace {
             | Event::FileRead { .. }
             | Event::ContentsFound { .. }
             | Event::CommandTaken(..)
+            | Event::PromptSuggestion(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::GitStatus { .. }

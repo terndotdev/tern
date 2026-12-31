@@ -231,7 +231,7 @@ fn told(window: &mut Window) -> Vec<(ServerId, Option<ThreadId>, usize)> {
     if !window.state.browsers_lag() {
         return Vec::new();
     }
-    let requests = window.take(Input::UpdateEnded).requests.into_iter();
+    let requests = window.update_ended().requests.into_iter();
     assert!(!window.state.browsers_lag());
     let told = requests.filter_map(|request| {
         let Request::TellBrowsers { server, report } = request else {

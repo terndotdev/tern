@@ -7,7 +7,7 @@ use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
-use crate::state::{ClaudeSetupChange, Input, TabChange, TerminalAct, TerminalChange};
+use crate::state::{ClaudeSetupChange, TabChange, TerminalAct, TerminalChange};
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
 type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
@@ -44,36 +44,41 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_children(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let (main, side) = (
-                this.stage.conversations.main.clone(),
-                this.stage.conversations.beside.clone(),
-            );
             for (tab, open) in tabs() {
                 this.select(Some(id("a")), cx);
                 open(this, cx);
                 assert!(this.panel().tabs().is_active(&tab));
 
-                begin(&main, cx);
-                begin(&side, cx);
+                begin(this, Pane::Main, cx);
+                begin(this, Pane::Beside, cx);
                 refuse(this, Some("child"), Attempt::Action, cx);
                 assert_eq!(said(this, cx), Said::in_tab(Attempt::Action, cx), "{tab:?}");
                 // Only what waited for that thread is over.
-                assert!(!waits(&side, cx) && waits(&main, cx), "{tab:?}");
+                assert!(
+                    !waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    "{tab:?}"
+                );
 
                 // Pressed again, the tab's own failure is out of date.
-                begin(&side, cx);
+                begin(this, Pane::Beside, cx);
                 refuse(this, Some("a"), Attempt::Change, cx);
                 let expected = Said::in_conversation(Attempt::Change, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
-                assert!(waits(&side, cx) && !waits(&main, cx), "{tab:?}");
+                assert!(
+                    waits(this, Pane::Beside, cx) && !waits(this, Pane::Main, cx),
+                    "{tab:?}"
+                );
 
                 // A thread that neither shows has the footer, and ends nothing
                 // of theirs.
-                begin(&main, cx);
+                begin(this, Pane::Main, cx);
                 refuse(this, Some("b"), Attempt::Action, cx);
                 let expected = Said::in_footer(Attempt::Action, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
-                assert!(waits(&side, cx) && waits(&main, cx), "{tab:?}");
+                assert!(
+                    waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    "{tab:?}"
+                );
                 this.dismiss_error(cx);
 
                 // What is no thread's shows where it does without a tab, and
@@ -81,7 +86,10 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 refuse(this, None, Attempt::Action, cx);
                 let expected = Said::in_conversation(Attempt::Action, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
-                assert!(waits(&side, cx) && waits(&main, cx), "{tab:?}");
+                assert!(
+                    waits(this, Pane::Beside, cx) && waits(this, Pane::Main, cx),
+                    "{tab:?}"
+                );
 
                 this.close_panel_tab(&tab, cx);
                 this.select(None, cx);
@@ -137,12 +145,11 @@ fn leave_tabs(
     let (workspace, cx) = open_with_children(cx);
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let side = this.stage.conversations.beside.clone();
             for (tab, open) in tabs() {
                 for (name, still_open, leave) in LEAVES {
                     this.select(Some(id("a")), cx);
                     open(this, cx);
-                    begin(&side, cx);
+                    begin(this, Pane::Beside, cx);
                     leave(this, &tab, window, cx);
                     check(this, &format!("{tab:?} {name}"), still_open, cx);
 
@@ -174,7 +181,7 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
         let expected = Said::in_footer(Attempt::Action, cx);
         assert_eq!(said(this, cx), expected, "{name}");
         // Its buttons are not left waiting for the user to come back to.
-        assert!(!waits(&this.stage.conversations.beside, cx), "{name}");
+        assert!(!waits(this, Pane::Beside, cx), "{name}");
     });
 }
 
@@ -241,7 +248,7 @@ fn alone_in_scratch(cx: &mut TestAppContext) {
                     ..Said::in_footer(Attempt::Change, cx)
                 };
                 assert_eq!(said(this, cx), expected, "{name}");
-                begin(&this.stage.conversations.beside.clone(), cx);
+                begin(this, Pane::Beside, cx);
                 this.dismiss_error(cx);
                 prefs::update_panels(|panels| *panels = Default::default(), cx);
             }
@@ -368,7 +375,7 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
                 }
                 refuse_message(this, MessageId("resume".into()), "b", cx);
 
-                begin(&this.stage.conversations.main.clone(), cx);
+                begin(this, Pane::Main, cx);
                 this.dismiss_error(cx);
                 refuse_from(this, &server(SERVER), fork, cx);
                 assert!(this.state.starting_side_chat().is_none());
@@ -441,11 +448,8 @@ fn new_subagent_in_scratch(cx: &mut TestAppContext) {
             this.open_new_subagent_tab(window, cx);
             this.select(Some(id("a")), cx);
             this.open_new_subagent_tab(window, cx);
-            let failure = (Attempt::Message, REFUSED.into());
-            this.stage
-                .conversations
-                .beside
-                .update(cx, |view, cx| view.say_failure(failure.0, failure.1, cx));
+            let failure = TalkFailure::Of(Attempt::Message, REFUSED.into());
+            this.fail_in(Pane::Beside, failure, cx);
             assert_eq!(said(this, cx), Said::in_tab(Attempt::Message, cx));
             this.select(Some(id("b")), cx);
             assert_eq!(

@@ -1,0 +1,274 @@
+//! What of a conversation lasts how long: until it is of another thread, until its stream
+//! starts over, or until the user goes on.
+
+use tern_conversation::facts::Facts;
+use tern_core::command::Attempt;
+use tern_core::panel::PanelTab;
+use tern_protocol::command::Command;
+use tern_protocol::ids::RunId;
+use tern_protocol::thread::PromptSuggestion;
+
+use super::super::super::{
+    OpenTalk, Pane, PanelChange, ShownTalk, StreamId, TabChange, TalkAsk, TalkChange, TalkFailure,
+};
+use super::beside::{id, select, window};
+use super::*;
+
+const PANES: [Pane; 2] = [Pane::Main, Pane::Beside];
+const REFUSED: &str = "the server said no";
+
+fn failed() -> TalkFailure {
+    TalkFailure::Of(Attempt::Change, REFUSED.into())
+}
+
+fn facts(working: bool, completed: Option<&str>) -> Facts {
+    Facts {
+        working,
+        completed: completed.map(|run| RunId(run.into())),
+    }
+}
+
+/// As [`window`], with the thread `child` beside the thread `a`.
+fn window_of_two() -> (Window, ServerId) {
+    let (mut window, server) = window();
+    window.tab(TabChange::Open(PanelTab::Subagent(id("child"))));
+    assert_eq!(window.state.talk(Pane::Beside).thread, Some(id("child")));
+    (window, server)
+}
+
+impl Window {
+    fn stream(&self, pane: Pane) -> StreamId {
+        self.state.talk(pane).stream
+    }
+
+    fn talk_shown(&self, pane: Pane) -> ShownTalk {
+        let [main, beside] = self.state.shown().talks;
+        match pane {
+            Pane::Main => main,
+            Pane::Beside => beside,
+        }
+    }
+
+    fn tells(&mut self, stream: StreamId, facts: Facts) {
+        self.take(Input::Talk(TalkChange::Told { stream, facts }));
+    }
+
+    /// The threads that are stopped by what the user asks.
+    fn stop_talk(&mut self, stream: StreamId) -> Vec<String> {
+        let ask = TalkAsk::Stop;
+        let out = self.take(Input::Talk(TalkChange::Asked { stream, ask }));
+        let stops = out.requests.into_iter().map(|request| {
+            let Request::Dispatch { command, .. } = request else {
+                panic!("only a command goes");
+            };
+            let Command::ThreadStop { thread_id, .. } = *command else {
+                panic!("only a stop goes, not {command:?}");
+            };
+            thread_id.0
+        });
+        stops.collect()
+    }
+
+    fn fail(&mut self, pane: Pane, failure: TalkFailure) {
+        self.take(Input::Talk(TalkChange::Failed { pane, failure }));
+    }
+
+    fn ask_talk(&mut self, pane: Pane, ask: TalkAsk) {
+        let stream = self.stream(pane);
+        self.take(Input::Talk(TalkChange::Asked { stream, ask }));
+    }
+}
+
+#[test]
+fn a_stop_goes_once_to_its_own_thread_and_ends_with_the_run_or_the_refusal() {
+    let (mut window, _) = window_of_two();
+    for (pane, other, thread) in [
+        (Pane::Main, Pane::Beside, "a"),
+        (Pane::Beside, Pane::Main, "child"),
+    ] {
+        let stream = window.stream(pane);
+        window.tells(stream, facts(true, None));
+        assert_eq!(window.stop_talk(stream), [thread]);
+        assert_eq!(window.stop_talk(stream), [""; 0], "one is on its way");
+        assert!(window.talk_shown(pane).stopping && !window.talk_shown(other).stopping);
+        // Still at it.
+        window.tells(stream, facts(true, None));
+        assert!(window.talk_shown(pane).stopping);
+        // The run ends, and the next begins before anything is drawn.
+        window.tells(stream, facts(false, None));
+        window.tells(stream, facts(true, None));
+        assert!(!window.talk_shown(pane).stopping);
+
+        window.stop_talk(stream);
+        window.take(Input::Talk(TalkChange::Refused(id("b"))));
+        assert!(
+            window.talk_shown(pane).stopping,
+            "that was another thread's"
+        );
+        window.take(Input::Talk(TalkChange::Refused(id(thread))));
+        assert!(!window.talk_shown(pane).stopping);
+    }
+}
+
+#[test]
+fn a_stream_starts_over_only_as_the_connection_or_the_thread_does() {
+    let (mut window, server) = window_of_two();
+    let streams = |window: &Window| PANES.map(|pane| window.stream(pane));
+    let first = streams(&window);
+    for link in [
+        Link::Connected,
+        Link::Disconnected("gone".into()),
+        Link::Unencrypted,
+    ] {
+        window.link(server, link);
+        assert_eq!(streams(&window), first);
+    }
+    // Another server's connection is none of theirs.
+    let away = window.follow(AWAY, "away");
+    window.link(away, Link::Connecting);
+    assert_eq!(streams(&window), first);
+
+    window.stop_talk(first[0]);
+    window.fail(Pane::Main, failed());
+    window.link(server, Link::Connecting);
+    let second = streams(&window);
+    assert!(
+        PANES
+            .iter()
+            .all(|pane| !first.contains(&window.stream(*pane)))
+    );
+    let main = window.talk_shown(Pane::Main);
+    assert!(!main.stopping);
+    assert_eq!(main.failure, Some(failed()), "it is the thread's");
+
+    // What was drawn or read before does nothing.
+    assert_eq!(window.stop_talk(first[0]), [""; 0]);
+    window.tells(first[0], facts(false, Some("run")));
+    assert_eq!(streams(&window), second);
+
+    // The one on screen alone is another.
+    window.take(select("b"));
+    let OpenTalk { thread, stream } = window.state.talk(Pane::Main);
+    assert_eq!(thread, Some(id("b")));
+    assert_ne!(stream, second[0]);
+    assert_eq!(window.talk_shown(Pane::Main).failure, None);
+}
+
+#[test]
+fn what_failed_stays_until_the_user_goes_on() {
+    let (mut window, server) = window_of_two();
+    let command = || Box::new(tern_core::command::delete_thread(id("a")));
+    let goes_on: [fn(Box<Command>) -> TalkAsk; 3] =
+        [TalkAsk::Send, |_| TalkAsk::GoOn, |_| TalkAsk::Attach];
+    for pane in PANES {
+        for ask in goes_on {
+            window.fail(Pane::Main, failed());
+            window.fail(Pane::Beside, failed());
+            window.ask_talk(pane, ask(command()));
+            let shows = PANES.map(|pane| window.talk_shown(pane).failure.is_some());
+            assert_eq!(shows, PANES.map(|other| other != pane));
+        }
+    }
+    // The new thread is the same one as it is begun again, also by way of none.
+    window.take(new_thread("project"));
+    let folder = TalkFailure::NoFolder("/old".into());
+    window.fail(Pane::Main, folder.clone());
+    window.ask_talk(Pane::Main, TalkAsk::Attach);
+    window.take(Input::Select(None));
+    window.take(new_thread("project"));
+    assert_eq!(window.talk_shown(Pane::Main).failure, Some(folder.clone()));
+    window.take(new_thread("other"));
+    assert_eq!(window.talk_shown(Pane::Main).failure, None);
+
+    // It is over once the project has another folder.
+    window.shell(server, project(2, "moves", "/old"));
+    window.fail(Pane::Main, folder);
+    window.shell(server, project(3, "moves", "/new"));
+    assert_eq!(window.talk_shown(Pane::Main).failure, None);
+}
+
+#[test]
+fn a_prompt_is_suggested_after_the_run_it_was_guessed_for_until_it_is_put_away() {
+    let (mut window, _) = window_of_two();
+    let suggest = |window: &mut Window, thread: &str, run: &str, text: &str| {
+        window.take(Input::Talk(TalkChange::Suggested {
+            thread: id(thread),
+            suggestion: Some(PromptSuggestion {
+                run_id: RunId(run.into()),
+                text: text.into(),
+            }),
+        }));
+    };
+    let offered = |window: &Window| {
+        PANES.map(|pane| {
+            window
+                .talk_shown(pane)
+                .suggestion
+                .map(|suggestion| suggestion.text)
+        })
+    };
+    let stream = window.stream(Pane::Main);
+    suggest(&mut window, "a", "run", "Add tests");
+    assert_eq!(
+        offered(&window),
+        [None, None],
+        "the run is not known to be over"
+    );
+    window.tells(stream, facts(false, Some("run")));
+    assert_eq!(offered(&window), [Some("Add tests".into()), None]);
+    window.tells(stream, facts(true, None));
+    assert_eq!(offered(&window), [None, None]);
+    window.tells(stream, facts(false, Some("next")));
+    assert_eq!(offered(&window), [None, None], "it was for the run before");
+    suggest(&mut window, "a", "next", " ");
+    assert_eq!(offered(&window), [None, None]);
+    suggest(&mut window, "a", "next", "Go on");
+    window.ask_talk(Pane::Main, TalkAsk::Dismiss(RunId("next".into())));
+    assert_eq!(offered(&window), [None, None]);
+
+    // Of the thread beside it none is offered, nor of one that is not on screen.
+    let beside = window.stream(Pane::Beside);
+    window.tells(beside, facts(false, Some("run")));
+    suggest(&mut window, "child", "run", "Not here");
+    suggest(&mut window, "b", "next", "Nor here");
+    assert_eq!(offered(&window), [None, None]);
+}
+
+#[test]
+fn the_notice_of_a_limit_wakes_the_window_as_it_reads_differently() {
+    let (mut window, server) = window_of_two();
+    let minute = Duration::from_secs(60);
+    let limited = |window: &mut Window, reset: Duration| {
+        let mut rows = super::beside::listing(&[("a", "/a"), ("child", "/child")]);
+        let row = &mut rows["snapshot"]["threads"][1];
+        row["status"] = json!("failed");
+        row["latestRunId"] = json!("run");
+        row["lastErrorClass"] = json!("usage_limit");
+        row["usageLimitResetAt"] = json!((window.time() + reset).to_string());
+        window.shell(server, rows);
+    };
+    limited(&mut window, minute);
+    assert!(window.state.limits_lag());
+    window.update_ended();
+    assert!(!window.state.limits_lag());
+    let due = window.now + minute;
+    assert_eq!(window.state.on_screen.talks().limit_changes(), Some(due));
+
+    // Nothing else puts it off or ends it.
+    window.now += minute * 2;
+    window.take(select("a"));
+    assert_eq!(window.state.on_screen.talks().limit_changes(), Some(due));
+    let time = window.time();
+    window.take(Input::Woke(time));
+    assert_eq!(window.state.on_screen.talks().limit_changes(), None);
+    assert!(!window.state.limits_lag());
+
+    // Another reset is another time to wake at, and none once the thread is gone.
+    limited(&mut window, minute);
+    window.update_ended();
+    assert!(window.state.on_screen.talks().limit_changes().is_some());
+    let tab = PanelTab::Subagent(id("child"));
+    let slot = window.state.panel().slot();
+    window.take(Input::Panel(PanelChange::In(slot, TabChange::Close(tab))));
+    assert_eq!(window.state.on_screen.talks().limit_changes(), None);
+}

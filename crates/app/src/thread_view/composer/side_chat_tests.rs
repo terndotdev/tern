@@ -12,6 +12,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
 
 use super::super::{SideChatDraft, ThreadView, ThreadViewEvent};
+use crate::state::ShownTalk;
 
 /// The events the view sent, as `(side chat draft, message command)`.
 type Seen = Rc<RefCell<(Option<SideChatDraft>, Option<Command>)>>;
@@ -42,7 +43,13 @@ fn view_on<'a>(
     view.update(cx, |view, cx| {
         view.open = Some(thread.clone());
         view.move_draft(cx);
-        view.shell_thread = Some(shell(&thread.0));
+        view.show_talk(
+            ShownTalk {
+                row: Some(shell(&thread.0)),
+                ..ShownTalk::nothing()
+            },
+            cx,
+        );
         view.side_chat_support = Some(true);
         let seen = seen.clone();
         cx.subscribe_self(move |_, event: &ThreadViewEvent, _| match event {
@@ -82,15 +89,9 @@ fn a_side_chat_that_does_not_start_gives_its_question_back(cx: &mut TestAppConte
         .take()
         .expect("a side chat was asked for");
 
-    view.update(cx, |view, cx| {
-        view.side_chat_failed(draft, "the fork failed".into(), cx)
-    });
+    view.update(cx, |view, cx| view.take_side_chat_back(draft, cx));
     cx.run_until_parked();
     assert_eq!(value(&view, cx), "/side 반례가 있을까?");
-    assert_eq!(
-        view.read_with(cx, |view, _| view.command_error.clone()),
-        Some((Attempt::Message, "the fork failed".into()))
-    );
 }
 
 #[gpui_kit::test]
@@ -144,10 +145,9 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     assert_eq!(thread_id, side_thread);
     assert_eq!(text, "용어가 뭐였지?");
 
-    let shown = side.update(cx, |view, cx| {
-        view.send_failed(&message_id, "the upload failed".into(), cx)
-    });
-    assert!(shown, "the side chat's pane took the refusal");
+    let taken = side.update(cx, |view, cx| view.take_back(&message_id, cx));
+    let shown = Some((Attempt::Message, true));
+    assert_eq!(taken, shown, "the side chat's pane took it back");
     // The composer takes it at its next draw, as any refused message.
     assert_eq!(
         side.read_with(cx, |view, cx| view

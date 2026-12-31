@@ -127,13 +127,10 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     /// Whether a conversation says above its composer that something failed, and
     /// whether the footer does.
     fn says(&mut self) -> (bool, bool) {
-        self.update(|this, _, cx| {
-            let conversation = [
-                &this.stage.conversations.main,
-                &this.stage.conversations.beside,
-            ]
-            .iter()
-            .any(|view| view.read(cx).failure().is_some());
+        self.update(|this, _, _| {
+            let panes = [Pane::Main, Pane::Beside].into_iter();
+            let mut failures = panes.map(|pane| this.talk_shown(pane).failure);
+            let conversation = failures.any(|failure| failure.is_some());
             (conversation, this.state.failure().is_some())
         })
     }
@@ -538,10 +535,10 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         let refused = delete(&mut desk);
         desk.refuse(&refused);
         // The tab says it, and not the conversation beside it.
-        desk.update(|this, _, cx| {
+        desk.update(|this, _, _| {
             assert!(this.panel().tabs().is_active(&tab));
-            assert!(this.stage.conversations.beside.read(cx).failure().is_some());
-            assert!(this.stage.conversations.main.read(cx).failure().is_none());
+            assert!(this.talk_shown(Pane::Beside).failure.is_some());
+            assert!(this.talk_shown(Pane::Main).failure.is_none());
             assert!(this.state.failure().is_none());
         });
 

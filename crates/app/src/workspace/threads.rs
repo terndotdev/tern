@@ -143,9 +143,10 @@ impl Workspace {
         self.leave_page();
         self.take(Input::Draft { project, chosen }, cx);
         self.sync_project_search(cx);
+        let talk = self.state.talk(Pane::Main);
         self.stage.conversations.main.update(cx, |view, cx| {
             let project = (!without_project).then(|| title.into());
-            view.start_draft(project, carried, cx)
+            view.start_draft(talk, project, carried, cx)
         });
         cx.notify();
     }
@@ -167,9 +168,7 @@ impl Workspace {
                     send_launch(backend, launch, images)
                 }
             }
-            Err(reason) => self.stage.conversations.main.update(cx, |view, cx| {
-                view.send_failed(&message, reason, cx);
-            }),
+            Err(reason) => self.send_failed(Pane::Main, &message, reason, cx),
         }
     }
 

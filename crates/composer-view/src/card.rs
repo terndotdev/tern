@@ -64,7 +64,7 @@ pub trait Host: attachments::Host + menu::Host {
     fn suggestion(&self, cx: &App) -> Option<String>;
 
     /// Puts the suggested prompt offered now away.
-    fn dismiss_suggestion(&mut self, cx: &App);
+    fn dismiss_suggestion(&mut self, cx: &mut Context<Self>);
 
     /// Takes Escape once the menu, the suggestion and the text had it.
     fn escape_stops(&mut self, action: &Escape, window: &mut Window, cx: &mut Context<Self>);

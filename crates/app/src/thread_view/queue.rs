@@ -20,8 +20,7 @@ impl ThreadView {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command::resume_queue(thread)));
+        self.dispatch(command::resume_queue(thread), cx);
         cx.notify();
     }
 
@@ -102,8 +101,7 @@ impl ThreadView {
             &text,
         );
         if let Some(command) = command {
-            self.command_error = None;
-            cx.emit(ThreadViewEvent::Dispatch(command));
+            self.dispatch(command, cx);
         }
         self.held.hold(held);
         self.conversation.remeasure_queue(cx);
@@ -179,8 +177,7 @@ impl ThreadView {
             return;
         };
         if let Some(command) = command::send_queued_now(thread, message) {
-            self.command_error = None;
-            cx.emit(ThreadViewEvent::Dispatch(command));
+            self.dispatch(command, cx);
             cx.notify();
         }
     }
@@ -189,10 +186,7 @@ impl ThreadView {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command::cancel_queued(
-            thread, run,
-        )));
+        self.dispatch(command::cancel_queued(thread, run), cx);
         cx.notify();
     }
 

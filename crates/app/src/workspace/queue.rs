@@ -108,6 +108,12 @@ impl Workspace {
         }
     }
 
+    /// Takes in what a conversation says of itself, before the next event. The conversation
+    /// draws itself again, and the rest of the window only what is another then.
+    pub(super) fn hear(&mut self, told: TalkChange, cx: &mut Context<Self>) {
+        self.take_quietly(Input::Talk(told), cx);
+    }
+
     /// Changes the state by `input`, keeps the connections and the views there have
     /// to be, tells what is new and asks what it calls for. The news comes before
     /// what else follows, as whether it shows goes by what is on screen until then.
@@ -130,6 +136,7 @@ impl Workspace {
             panels,
             devices,
             docker,
+            talks,
         } = self.state.open();
         self.runs.keep(&connected, &watches, awake);
         self.stage.panels.keep(&panels);
@@ -137,6 +144,9 @@ impl Workspace {
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
+        for (view, talk) in self.stage.conversations.views().into_iter().zip(&talks) {
+            view.update(cx, |view, cx| view.follow_stream(talk, cx));
+        }
         for (server, news) in news {
             self.tell_news(&server, &news, cx);
         }
@@ -443,8 +453,12 @@ impl Workspace {
             self.take_quietly(Input::PanelAround(around), cx);
         }
         let state = &self.state;
-        if state.watches_lag() || state.panel_terminal_lags() || state.browsers_lag() {
-            self.take_quietly(Input::UpdateEnded, cx);
+        if state.watches_lag()
+            || state.panel_terminal_lags()
+            || state.browsers_lag()
+            || state.limits_lag()
+        {
+            self.take_quietly(Input::UpdateEnded(Timestamp::now()), cx);
         }
         self.tell_going_back(cx);
         let shown = self.state.shown();
@@ -453,6 +467,7 @@ impl Workspace {
                 half_minutes,
                 toolbar,
                 conversation,
+                talks,
                 controls,
                 beside,
                 beside_controls,
@@ -474,6 +489,12 @@ impl Workspace {
                     .conversations
                     .main
                     .update(cx, |view, cx| view.show(conversation, cx));
+            }
+            let views = self.stage.conversations.views();
+            for (view, (talk, before)) in views.iter().zip(talks.iter().zip(&self.shown.talks)) {
+                if talk != before {
+                    view.update(cx, |view, cx| view.show_talk(talk.clone(), cx));
+                }
             }
             if *controls != self.shown.controls {
                 self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
@@ -512,6 +533,7 @@ impl Workspace {
         Counts {
             limits: self.thread_panel_shows() && self.limits_checked_lately(),
             agents: self.thread_panel_agent_clock(cx),
+            talks: (self.stage.conversations.views().iter()).any(|view| view.read(cx).working()),
         }
     }
 

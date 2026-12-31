@@ -1,6 +1,7 @@
 //! Which thread a server streams to the main conversation, and what else that is given.
 
 use tern_protocol::ids::ThreadId;
+use tern_protocol::shell::ThreadShell;
 
 use super::*;
 
@@ -19,6 +20,12 @@ fn window() -> (Window, ServerId) {
 }
 
 impl Window {
+    /// The row of the thread on screen, as its conversation is given it.
+    fn row_shown(&self) -> Option<ThreadShell> {
+        let [main, _] = self.state.shown().talks;
+        main.row
+    }
+
     /// The threads that `input` has servers stream from now on.
     fn streams(&mut self, input: Input) -> Vec<(ServerId, Option<ThreadId>)> {
         let requests = self.take(input).requests.into_iter();
@@ -105,7 +112,7 @@ fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
     let (mut window, server) = window();
     window.take(Input::Select(Some(id("a"))));
     let shown = window.state.shown().conversation;
-    assert_eq!(shown.row.map(|row| row.id), Some(id("a")));
+    assert_eq!(window.row_shown().map(|row| row.id), Some(id("a")));
     assert_eq!(shown.forks_side_chats, None);
     assert!(!shown.offers_no_project);
 
@@ -126,8 +133,8 @@ fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
 
     // The row is the one of now, and a new thread has none.
     window.shell(server, rows("running"));
-    let row = window.state.shown().conversation.row.unwrap();
+    let row = window.row_shown().unwrap();
     assert!(row.status.is_live());
     window.take(new_thread("project"));
-    assert_eq!(window.state.shown().conversation.row, None);
+    assert_eq!(window.row_shown(), None);
 }

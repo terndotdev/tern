@@ -310,11 +310,11 @@ fn the_panel_has_a_tab_for_each_terminal_that_its_thread_has_there() {
     // Nor does one that the window passes through.
     window.take(select("b"));
     assert!(!window.state.panel_terminal_lags());
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert_eq!((window.tabs(), views(&window)), (Vec::new(), 0));
     window.take(select("a"));
     assert_eq!(window.tabs(), [tab()]);
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert_eq!(views(&window), 1);
     assert!(!window.state.panel_terminal_lags());
 

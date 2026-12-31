@@ -116,8 +116,8 @@ impl intake::Host for ThreadView {
         }
     }
 
-    fn clear_errors(&mut self) {
-        self.command_error = None;
+    fn clear_errors(&mut self, cx: &mut Context<Self>) {
+        self.ask(TalkAsk::Attach, cx);
         self.attach_error = None;
     }
 

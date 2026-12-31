@@ -32,9 +32,13 @@ impl Workspace {
                 NoSideChat::NotConnected => t.side_chat_not_started,
                 NoSideChat::AnotherStarts => t.side_chat_already_starting,
             };
-            self.stage.conversations.main.update(cx, |view, cx| {
-                view.side_chat_failed(*draft, reason.to_owned(), cx)
-            });
+            let main = &self.stage.conversations.main;
+            main.update(cx, |view, cx| view.take_side_chat_back(*draft, cx));
+            self.fail_in(
+                Pane::Main,
+                TalkFailure::Of(Attempt::Message, reason.into()),
+                cx,
+            );
         }
     }
 
@@ -144,10 +148,17 @@ impl Workspace {
     /// The conversation that shows `thread`: the side chat pane's when it
     /// shows it, else the thread's, which drops what is not its own.
     pub(super) fn view_of(&self, thread: &ThreadId, cx: &App) -> Entity<ThreadView> {
+        self.stage
+            .conversations
+            .of(self.pane_of(thread, cx))
+            .clone()
+    }
+
+    pub(super) fn pane_of(&self, thread: &ThreadId, cx: &App) -> Pane {
         if self.stage.conversations.beside.read(cx).open_thread() == Some(thread) {
-            self.stage.conversations.beside.clone()
+            Pane::Beside
         } else {
-            self.stage.conversations.main.clone()
+            Pane::Main
         }
     }
 

@@ -19,10 +19,7 @@ impl ThreadView {
         if !self.responding.insert(request.clone()) {
             return;
         }
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command::respond_to_approval(
-            thread, request, decision,
-        )));
+        self.dispatch(command::respond_to_approval(thread, request, decision), cx);
         cx.notify();
     }
 
@@ -39,7 +36,7 @@ impl ThreadView {
         if !self.responding.insert(request.clone()) {
             return;
         }
-        self.command_error = None;
+        self.ask(TalkAsk::GoOn, cx);
         // The question shown has the composer's files. They leave it with
         // the answer, and come back should it fail.
         if let Some(active) = self

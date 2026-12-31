@@ -184,6 +184,7 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     let nothing = Counts {
         limits: false,
         agents: false,
+        talks: false,
     };
     let send = |event| {
         let sent = server.send(Incoming::Backend(Box::new(event)));

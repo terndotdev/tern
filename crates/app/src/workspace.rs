@@ -58,8 +58,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Launch, Link, OpeningFile, PanelChange, Picker, PlaceId,
-    ProjectMoved, SaveChange, ServerId, State, SubagentChange, Target,
+    self, Ask, Failure, Input, Launch, Link, OpeningFile, Pane, PanelChange, Picker, PlaceId,
+    ProjectMoved, SaveChange, ServerId, State, SubagentChange, TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -707,8 +707,9 @@ impl Workspace {
             this.change_panels(starts, cx);
         }
         match event {
-            ThreadViewEvent::Dispatch(command) => {
-                this.send(command.clone(), Origin::Conversation, cx);
+            ThreadViewEvent::Ask(stream, ask) => {
+                let (stream, ask) = (*stream, ask.clone());
+                this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
             }
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
@@ -943,14 +944,9 @@ impl Workspace {
                     for incoming in batch.drain(..) {
                         this.take_in(id, incoming, cx);
                     }
-                    this.stage
-                        .conversations
-                        .main
-                        .update(cx, |view, cx| view.flush_rows(cx));
-                    this.stage
-                        .conversations
-                        .beside
-                        .update(cx, |view, cx| view.flush_rows(cx));
+                    for view in this.stage.conversations.views() {
+                        view.update(cx, |view, cx| view.flush_rows(cx));
+                    }
                     this.show(cx);
                 });
                 if taken.await.is_none() {
@@ -1000,11 +996,6 @@ impl Workspace {
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
-        self.stage.conversations.main.update(cx, ThreadView::reset);
-        self.stage
-            .conversations
-            .beside
-            .update(cx, ThreadView::reset);
     }
 
     /// Shows what the active server sent.
@@ -1873,14 +1864,6 @@ fn failure_text(failure: &Failure, cx: &App) -> String {
 fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
     // The workspace outlives its sidebar and dialogs.
     let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));
-}
-
-/// Which conversation a composer's controls are for: the main view's, or
-/// the one beside it in the panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Main,
-    Beside,
 }
 
 /// `content` in the column the composer is in, as far in from the
