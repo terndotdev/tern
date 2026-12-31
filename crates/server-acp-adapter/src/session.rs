@@ -4,6 +4,7 @@
 //! - [`state`]: what the session keeps, under one lock.
 //! - [`open`]: starting the agent, `activateSession` and `configureSession`.
 //! - [`turn`]: a turn's start (`startTurn`).
+//! - [`model_restart`]: a new agent for a model the running one does not know yet.
 //! - [`prompt`]: the prompt a turn sends (`resolvePromptParts`).
 //! - [`follow`]: the prompt's answer (`followPrompt`).
 //! - [`finalize`]: `finalizeTurn` and the items a turn's end settles.
@@ -32,6 +33,7 @@ mod deferred;
 mod finalize;
 mod follow;
 mod handler;
+mod model_restart;
 pub(crate) mod open;
 mod plans;
 mod prompt;
@@ -73,6 +75,12 @@ mod wake_tests;
 
 #[cfg(test)]
 mod watchdog_tests;
+
+#[cfg(test)]
+mod model_restart_tests;
+
+#[cfg(test)]
+mod model_restart_program_tests;
 
 #[cfg(test)]
 mod hook_tests;

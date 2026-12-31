@@ -129,6 +129,7 @@ fn host_with(path: &std::path::Path) -> Arc<AcpHost> {
     let base = host();
     Arc::new(AcpHost {
         instance: base.instance.clone(),
+        models: base.models.clone(),
         environment: base.environment.clone(),
         invocation: base.invocation.clone(),
         mcp: base.mcp.clone(),

@@ -107,12 +107,10 @@ impl Session {
             state.latest_runtime_policy = input["runtimePolicy"].clone();
         }
         let session_id = native_session_id(self.driver, provider_thread)?;
-        let restarted = self.restart_runtime_if_required().await?;
-        self.set_up_session(
+        self.set_up_turn(
             &session_id,
             &input["modelSelection"],
             &input["runtimePolicy"],
-            restarted,
         )
         .await?;
         if is_compaction_message(&input["message"]) && !self.advertises_compact(&session_id).await {

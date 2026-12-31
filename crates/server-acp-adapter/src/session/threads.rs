@@ -140,8 +140,20 @@ impl Session {
                 .unwrap_or(&self.input["runtimePolicy"])
                 .clone();
             let runtime = self.runtime()?;
-            self.configure_session(&runtime, &activated, &selection, &policy)
-                .await?;
+            match self
+                .configure_session(&runtime, &activated, &selection, &policy)
+                .await
+            {
+                // The session is loaded, and the turn start answers for its model. An error here
+                // would have the server start the conversation anew.
+                Err(error) if error.refuses_model() => {
+                    if restarted {
+                        self.note_refused_model(selection["model"].as_str().unwrap_or_default());
+                    }
+                    return Ok(Value::Object(self.idle_thread(provider_thread)));
+                }
+                configured => configured?,
+            }
             let mut state = self.lock();
             state.active_selection = Some(selection);
             state.active_interaction_mode = policy["interactionMode"].as_str().map(str::to_owned);
@@ -279,6 +291,9 @@ impl Session {
                 && (turn.prompt_settled || turn.prompt_wire_settled);
             let settled = (turn.prompt_settled || soft) && !turn.finalized;
             self.cancel_pending_runtime_requests(&mut state);
+            if soft {
+                self.note_outliving_tools(&mut state, false);
+            }
             if settled {
                 self.finalize_turn(&mut state, TurnEnd::Interrupted, None);
             }

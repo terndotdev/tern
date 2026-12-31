@@ -20,6 +20,7 @@ use crate::{AcpHost, SelfInvocation};
 pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeAgent>) {
     let host = Arc::new(AcpHost {
         instance: Arc::new(|_| None),
+        models: Arc::new(|_| Vec::new()),
         environment: Arc::new(HashMap::new),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),

@@ -38,6 +38,8 @@ pub(crate) fn initial_state(input: &Value) -> State {
         generations: 0,
         candidate: None,
         runtime_restart_required: false,
+        models_at_start: Vec::new(),
+        refused_models: HashMap::new(),
         provider_session: Map::new(),
         active_turn: None,
         active_session_id: None,
@@ -81,6 +83,7 @@ pub(crate) fn initial_state(input: &Value) -> State {
         tool_call_files: HashMap::new(),
         executed_model: None,
         detached_tools: Default::default(),
+        outliving_tools: HashSet::new(),
         wakes: Default::default(),
         open_agent_requests: HashSet::new(),
         #[cfg(test)]
@@ -170,6 +173,8 @@ impl Session {
         if let Some(previous) = previous {
             previous.close().await;
         }
+        // Read before the agent starts: a list that changes while it does is news to it.
+        let models = self.listed_models();
         let generation = self.lock().generation;
         let runtime = self
             .make_runtime(generation, resume, self.thread_id())
@@ -177,6 +182,7 @@ impl Session {
         {
             let mut state = self.lock();
             if !state.closed {
+                state.models_at_start = models;
                 state.runtime = Some(runtime.clone());
                 return Ok(runtime);
             }
@@ -485,6 +491,7 @@ impl Session {
         state.compaction_markers.clear();
         state.completed_compaction_ids.clear();
         state.snapshot = Snapshot::default();
+        state.outliving_tools.clear();
         Ok(true)
     }
 

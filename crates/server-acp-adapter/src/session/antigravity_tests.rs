@@ -156,6 +156,7 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
     let dir = agy_folder();
     let host = AcpHost {
         instance: Arc::new(|_| None),
+        models: Arc::new(|_| Vec::new()),
         environment: fixed(server_environment(dir.path())),
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
@@ -422,6 +423,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
     .unwrap();
     let instances = HashMap::from([("agy".to_owned(), entry(dir.path(), "existing"))]);
     let host = AcpHost {
+        models: Arc::new(|_| Vec::new()),
         instance: Arc::new(move |id| instances.get(id).cloned()),
         environment: fixed(server_environment(dir.path())),
         invocation: SelfInvocation::default(),
@@ -832,6 +834,7 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
     });
     let host = AcpHost {
         instance: Arc::new(move |_| Some(entry.clone())),
+        models: Arc::new(|_| Vec::new()),
         environment: fixed(HashMap::from([(
             "PATH".to_owned(),
             "/usr/bin:/bin".to_owned(),

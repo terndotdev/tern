@@ -300,6 +300,10 @@ pub(crate) struct State {
     pub generations: u64,
     pub candidate: Option<Candidate>,
     pub runtime_restart_required: bool,
+    /// The models tern listed for the instance when the running agent started.
+    pub models_at_start: Vec<String>,
+    /// The models a newly started agent refused, each with [`Self::models_at_start`] then.
+    pub refused_models: HashMap<String, Vec<String>>,
     pub provider_session: Map<String, Value>,
     pub active_turn: Option<ActiveTurn>,
     pub active_session_id: Option<String>,
@@ -357,6 +361,9 @@ pub(crate) struct State {
     /// `detachedUnawaitedTools`: outliving tools a completed turn did not wait for, with the
     /// turn that shows them.
     pub detached_tools: DetachedTools,
+    /// The tool calls whose end the agent had not reported when their turn ended, by id, until it
+    /// does: they may show as over, but what they run would end with the agent.
+    pub outliving_tools: HashSet<String>,
     /// `wakeBuffer`, `continuationRequested`, `continuationGeneration`, `lastTurnRoute`,
     /// `agentRequests` and `turnAttached`.
     pub wakes: Wakes,
