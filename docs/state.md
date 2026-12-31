@@ -1,6 +1,6 @@
 # Window state
 
-**Merged through [step 3](https://github.com/terndotdev/tern/issues/1570) of 18.** All that changes the state goes through one way in, `Workspace::take`, and what a server sends through `route`. `tern-state` holds the window's own fields, which are its language, whether it is active and its clock, and what is new since, such as the actions on threads that wait for the server on screen to answer. Everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567), and [As far as it goes today](#as-far-as-it-goes-today) says what of it is there.
+**Merged through [step 3](https://github.com/terndotdev/tern/issues/1570) of 18, and the servers of [step 4](https://github.com/terndotdev/tern/issues/1571).** All that changes the state goes through one way in, `Workspace::take`, and what a server sends through `route`. `tern-state` holds the window's own fields, which are its language, whether it is active and its clock, the servers it follows with their connection, rows and config, and what is new since, such as the actions on threads that wait for the server on screen to answer. Everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567), and [As far as it goes today](#as-far-as-it-goes-today) says what of it is there.
 
 The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
 
@@ -44,13 +44,14 @@ Once **the queue is empty**, `Desk` drops unneeded connections, works out `Shown
 
 Each part comes in with its first user, so some are not there yet:
 
-- **`Out`** carries what an answer to a command leads to: its `Effect`s, and where the user did what the server refused. There is no `Request`, `Followed` or `Open` yet.
+- **`Out`** carries what an answer to a command leads to: its `Effect`s, and where the user did what the server refused. `changed` tells the old code whether a row changed or a server became reachable, which only the state still knows. `moved` names the projects a server says are in another folder now, and the old code takes along what it keeps by the folder. There is no `Request` or `Followed` yet.
+- **`Open`** names the connections there have to be. `Workspace::runs` holds one for each, and drops those it no longer names after each input. What of a server has not moved is in `Run::old`, so it ends with the connection, as the whole server did.
 - **`Shown`** counts the half minutes, which the Workflows page draws its times ago by.
-- **`Wakes`** names when the clock goes on: each second while something on screen counts them, else each half minute.
-- **`Counts`** is what counts the seconds. The parts it is read from are not in the state, so `Workspace::show` reads all of it in one place and tells the state when it changed. Each step that moves one of those parts takes its field out.
+- **`Wakes`** names when the clock goes on: each second while a thread works or something on screen counts them, else each half minute.
+- **`Counts`** is what else counts the seconds. The parts it is read from are not in the state, so `Workspace::show` reads all of it in one place and tells the state when it changed. Each step that moves one of those parts takes its field out.
 - **No leftovers.** Nothing an input leads to puts another at the end of a queue yet, so `take` works off one input at a time.
 
-One event can have parts on both sides. `Workspace::take_in` gives the state its part first, then runs what is left of the old handler, and carries out the state's effects last. `CommandTaken` does all three: the state ends the wait for the answer, the window notes when a title was asked for, and the thread after the settled one opens.
+One event can have parts on both sides. `Workspace::take_in` gives the state its part first, then runs the old handler with what `route` says is `Left` of it, and carries out the state's effects last. Rows, a config and providers are too large to have twice, so the state has them alone and the old handler reads them there. `CommandTaken` does all three: the state ends the wait for the answer, the window notes when a title was asked for, and the thread after the settled one opens.
 
 `Workspace::show` runs where an update of the window ends: whenever the window is to be drawn again, and after each batch of events. No change has to call it.
 
@@ -71,7 +72,7 @@ One event can have parts on both sides. `Workspace::take_in` gives the state its
 
 ## Group fields by lifetime
 
-`State` holds `window: ForWindow`, `servers: Vec<Server>` and `on_screen: Option<OnScreen>`. Each group owns its fields privately in one file. Its constructor names every field. No group derives `Default`, so adding a field requires deciding how it starts.
+`State` holds `window: ForWindow`, `servers: Servers<Server>` and `on_screen: Option<OnScreen>`. `Servers`, of `tern-connections`, keeps their order and which one the window works on, and says which is next once that one goes. Each group owns its fields privately in one file. Its constructor names every field. No group derives `Default`, so adding a field requires deciding how it starts.
 
 | Group | Ends when | Examples |
 | --- | --- | --- |
@@ -86,7 +87,7 @@ One event can have parts on both sides. `Workspace::take_in` gives the state its
 | `Panel` | Its thread disappears | Open files. A draft becoming a thread keeps its panel number |
 | `Asked<T>` | An answer arrives or its owner goes away | A single pending request |
 
-A switch replaces the whole group with `Some(OnScreen::new(id))`. That drops all of the previous server's selection and pending reads together. `ServerKey` identifies a server across pairings. A fresh `ServerId` identifies one connection, and a fresh `StreamId` tells a view when its stream starts over.
+A switch replaces the whole group with `Some(OnScreen::new(id))`. That drops all of the previous server's selection and pending reads together. `ServerKey` identifies a server across pairings. A fresh `ServerId` identifies one following of it, which is one backend: pairing again makes another, and what the one before still sends is dropped. A connection that is lost and comes back by itself keeps its `ServerId`, and what ends with it is in `Connected`. A fresh `StreamId` tells a view when its stream starts over.
 
 ## Identities, derived values and work
 
