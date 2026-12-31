@@ -4,6 +4,7 @@
 //! Only the fields tern reads are here.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
@@ -288,6 +289,13 @@ pub struct WorkflowAutonomyPatch {
     pub confirm_publishing: Option<ConfirmPublishing>,
 }
 
+/// How many agent steps of workflows a server lets work at once, across all its
+/// runs. The most is what a workflow definition can ask for (`max`).
+pub const WORKFLOW_AGENT_LIMITS: RangeInclusive<u32> = 1..=20;
+
+/// The limit until the user sets another.
+pub const DEFAULT_WORKFLOW_AGENT_LIMIT: u32 = 2;
+
 /// The server's settings. Only the ones tern shows are here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +327,10 @@ pub struct ServerSettings {
     /// publishes something.
     #[serde(default, deserialize_with = "crate::source_control::setting")]
     pub workflow_autonomy: Option<WorkflowAutonomy>,
+    /// How many agent steps of workflows work at once
+    /// ([`WORKFLOW_AGENT_LIMITS`]). `None` on servers where it cannot be set.
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub workflow_agent_limit: Option<u32>,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -495,6 +507,8 @@ pub struct SettingsPatch {
     pub workflows_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_autonomy: Option<WorkflowAutonomyPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_agent_limit: Option<u32>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]

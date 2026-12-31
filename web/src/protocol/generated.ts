@@ -1690,6 +1690,7 @@ export type server$ServerSettings = {
   "enableAgentMacAppAccess"?: boolean;
   "workflowsEnabled"?: boolean;
   "workflowAutonomy"?: server$WorkflowAutonomy | null;
+  "workflowAgentLimit"?: number | null;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1710,6 +1711,7 @@ export type server$SettingsPatch = {
   "enableAgentMacAppAccess"?: boolean;
   "workflowsEnabled"?: boolean;
   "workflowAutonomy"?: server$WorkflowAutonomyPatch;
+  "workflowAgentLimit"?: number;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;
