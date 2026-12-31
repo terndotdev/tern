@@ -52,3 +52,34 @@ fn projects_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.shows(&view).0, format!("For {project} of {key}"));
     }
 }
+
+#[test]
+fn a_file_is_read_to_its_end_while_a_queued_message_is_edited() {
+    run("drafts::file_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn file_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    // That of this process alone.
+    let path = std::env::current_dir().unwrap().join("shot.png");
+    std::fs::write(&path, png()).unwrap();
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let paths = gpui_kit::ExternalPaths(vec![path].into());
+            intake::drop_files(view, &paths, window, cx);
+            view.begin_queued_edit(RunId("first".into()), window, cx);
+        });
+    });
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.cancel_queued_edit(cx)));
+    desk.type_in(&view, "Look");
+    // The picture is there with its preview, and goes with the message.
+    assert_eq!(desk.shows(&view), ("Look".into(), files(&["shot.png"])));
+    desk.press(&view, false);
+    assert_eq!(desk.said_once().files, ["shot.png"]);
+}

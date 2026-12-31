@@ -125,9 +125,13 @@ impl intake::Host for ThreadView {
         self.attach_error = reason;
     }
 
-    /// One in the draft of another thread.
+    /// One in the draft of another thread, or in the one that waits for the end of an edit.
     fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
-        self.held.put_away().find(|staged| staged.id == id)
+        let edit = self.queued_edit.iter_mut();
+        self.held
+            .put_away()
+            .chain(edit.flat_map(QueuedEdit::attachments_mut))
+            .find(|staged| staged.id == id)
     }
 
     fn finish_elsewhere(

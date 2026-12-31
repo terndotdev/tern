@@ -50,6 +50,11 @@ impl<A> QueuedEdit<A> {
         &self.run
     }
 
+    /// The attachments of what the composer held before, to finish one that was on its way in.
+    pub fn attachments_mut(&mut self) -> impl Iterator<Item = &mut A> {
+        self.stash.attachments.iter_mut()
+    }
+
     /// Whether the message edited still waits in `queued`.
     pub fn waits_in(&self, queued: &[QueuedMessage<'_>]) -> bool {
         queued.iter().any(|message| *message.run == self.run)
