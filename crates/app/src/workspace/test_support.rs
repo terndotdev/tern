@@ -23,6 +23,7 @@ use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
 use tern_scheduled_view::host::ScheduledState;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::events::Incoming;
 use super::{Server, Workspace};
@@ -215,6 +216,27 @@ pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         })
     });
     (workspace, cx)
+}
+
+/// Has the window follow [`SERVER`] again, with the threads it has, over a
+/// channel whose end this gives. So what the test sends comes in as a real
+/// server's events do, in batches.
+pub(super) fn follow_channel(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> UnboundedSender<Incoming> {
+    let (to, events) = unbounded_channel();
+    workspace.update(cx, |this, cx| {
+        let key = ServerKey(SERVER.into());
+        let shell = std::mem::take(&mut this.servers.get_mut(&key).unwrap().shell);
+        let (backend, _) = Backend::record_requests();
+        let started = Ok((backend, (to.clone(), events)));
+        this.finish_start(key.clone(), "again".into(), started, cx);
+        let server = this.servers.get_mut(&key).unwrap();
+        server.shell = shell;
+        server.status = ConnectionStatus::Connected;
+    });
+    to
 }
 
 /// How the tests name the device `id`.

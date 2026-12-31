@@ -119,10 +119,11 @@ impl Workspace {
         self.on_panel_of(owner, cx, |this, cx| {
             let id = this.add_in_profile(profile, window, cx);
             if picked.is_some() {
-                this.state.apply(Input::ProfilePicked {
+                let picked = Input::ProfilePicked {
                     tab: id,
                     siblings: this.panel.previews.iter().map(|(id, ..)| *id).collect(),
-                });
+                };
+                this.take(picked, cx);
                 this.panel.agent_preview = None;
             }
             let tab = PanelTab::Preview(id);
@@ -281,8 +282,8 @@ impl Workspace {
 
     /// Closes a browser tab, which takes its page off the window and frees
     /// it.
-    pub(super) fn drop_preview(&mut self, id: u64) {
-        self.state.apply(Input::BrowserClosed(id));
+    pub(super) fn drop_preview(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.take(Input::BrowserClosed(id), cx);
         self.panel.previews.retain(|(open, _, _)| *open != id);
     }
 

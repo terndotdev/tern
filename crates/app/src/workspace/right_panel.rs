@@ -182,7 +182,7 @@ impl Workspace {
                 }
             }
             // Dropping the tab takes its page off the window and frees it.
-            PanelTab::Preview(id) => self.drop_preview(*id),
+            PanelTab::Preview(id) => self.drop_preview(*id, cx),
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Device { .. } => {

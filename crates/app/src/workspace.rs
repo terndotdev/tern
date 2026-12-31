@@ -142,7 +142,9 @@ mod previews;
 mod project_search;
 mod providers;
 mod pull_requests;
+mod queue;
 mod right_panel;
+mod route;
 mod scheduled;
 mod settings;
 mod side_chat;
@@ -252,6 +254,10 @@ pub struct Workspace {
     /// What the window knows, which takes over the fields below step by step
     /// (docs/state.md).
     state: State,
+    /// What the views were last given of it.
+    shown: crate::state::Shown,
+    /// When the state looks again, and the task that waits for it.
+    wake: Option<(std::time::Instant, Task<()>)>,
     /// What the window needs GPUI for, which takes over the views below.
     stage: Stage,
     /// How a task reaches the window.
@@ -470,8 +476,6 @@ pub struct Workspace {
     /// The palette query that picked the thread being opened, for the visit
     /// that tells the server it opened.
     visit_query: Option<String>,
-    /// Redraws now and then, so a snooze that ends puts its thread back.
-    _clock: Task<()>,
     /// Looks for a sign-in or sign-out with the Claude Code CLI.
     _claude_sign_in: Task<()>,
     _google_sign_in: Task<()>,
@@ -507,9 +511,6 @@ pub struct Workspace {
     _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
-    /// Whether the window is the one the user works in, where they see
-    /// for themselves what notifications would say.
-    window_active: bool,
 }
 
 impl Workspace {
@@ -620,10 +621,11 @@ impl Workspace {
         let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
         let mut previous_route = Vec::new();
         let thread_view_follows = cx.observe_self(move |this, cx| {
+            this.show(cx);
             this.thread_view.update(cx, |_, cx| cx.notify());
             let route = this.shown_alerts();
             if route != previous_route {
-                if this.window_active {
+                if this.state.window_active() {
                     this.track_visit(cx);
                     alerts::dismiss(&route, cx);
                 }
@@ -631,16 +633,16 @@ impl Workspace {
             }
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
-            let was_active = this.window_active;
-            this.window_active = window.is_window_active();
-            if !this.window_active {
+            let was_active = this.state.window_active();
+            this.take(Input::Activated(window.is_window_active()), cx);
+            if !this.state.window_active() {
                 this.close_app_menu(window, cx);
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
                 hover::schedule_dismissal(this, window, cx);
             }
-            if this.window_active {
+            if this.state.window_active() {
                 // X11 may say again that the window at the front has the
                 // keyboard, while the user is composing.
                 if !was_active {
@@ -673,8 +675,15 @@ impl Workspace {
                 window.focus(&this.stage.chrome.focus_handle, cx);
             }
         });
+        let state = State::new(
+            locale,
+            window.is_window_active(),
+            cx.background_executor().now(),
+        );
         let mut this = Self {
-            state: State::new(locale),
+            shown: state.shown(),
+            state,
+            wake: None,
             stage: Stage {
                 chrome: Chrome {
                     focus_handle,
@@ -791,43 +800,6 @@ impl Workspace {
             _google_sign_in: limits::watch_google_sign_in(cx),
             claude: Default::default(),
             claude_install: None,
-            _clock: cx.spawn(async move |this, cx| {
-                let mut ticks = 0u32;
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(1))
-                        .await;
-                    ticks = ticks.wrapping_add(1);
-                    // Each second while a thread works, for its time on the
-                    // sidebar; else each half minute, for the times ago.
-                    let ticked = this.update(cx, |this, cx| {
-                        let working = this.servers.iter().any(|(_, server)| {
-                            server
-                                .shell
-                                .threads
-                                .iter()
-                                .any(|thread| thread.status.is_live())
-                        });
-                        // Each second too while the thread panel counts
-                        // the seconds since the providers' limits were
-                        // checked.
-                        let checking = this.thread_panel_shows() && this.limits_checked_lately();
-                        if working
-                            || checking
-                            || this.thread_panel_agent_clock(cx)
-                            || ticks.is_multiple_of(30)
-                        {
-                            cx.notify();
-                        }
-                        if ticks.is_multiple_of(30) {
-                            this.draw_workflows(cx);
-                        }
-                    });
-                    if ticked.is_err() {
-                        break;
-                    }
-                }
-            }),
             _thread_view_events: thread_view_events,
             claude_sdk_waits: Default::default(),
             claude_sdk_asking: std::rc::Weak::new(),
@@ -839,7 +811,6 @@ impl Workspace {
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
-            window_active: window.is_window_active(),
         };
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
@@ -865,6 +836,7 @@ impl Workspace {
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
+        this.show(cx);
         this
     }
 
@@ -1044,7 +1016,7 @@ impl Workspace {
         if locale == self.state.locale() {
             return;
         }
-        self.state.apply(Input::Language(locale));
+        self.take(Input::Language(locale), cx);
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
         for key in keys {
             if let Some(server) = self.servers.get_mut(&key) {
@@ -1165,6 +1137,7 @@ impl Workspace {
                     }
                     this.thread_view.update(cx, |view, cx| view.flush_rows(cx));
                     this.side_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.show(cx);
                 });
                 if taken.await.is_none() {
                     // The window is gone. Dropping `events` stops the backend.
@@ -1241,7 +1214,7 @@ impl Workspace {
         self.no_project = None;
         self.moving_from = None;
         self.undos.clear();
-        self.state.apply(Input::ServerLeft);
+        self.take(Input::ServerLeft, cx);
         self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1394,7 +1367,7 @@ impl Workspace {
         if self.selected == thread && self.draft.is_none() {
             return;
         }
-        self.state.apply(Input::WentElsewhere);
+        self.take(Input::WentElsewhere, cx);
         self.draft = None;
         self.selected = thread.clone();
         self.show_own_panel(cx);
@@ -1542,7 +1515,7 @@ impl Workspace {
     /// row changes.
     fn track_visit(&mut self, cx: &mut Context<Self>) {
         // A background shell update or a timer behind a page isn't a visit.
-        if !self.window_active || !self.shows_conversation() {
+        if !self.state.window_active() || !self.shows_conversation() {
             return;
         }
         let Some(thread) = self.selected_thread().cloned() else {

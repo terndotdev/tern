@@ -1,6 +1,6 @@
 # Window state
 
-**Merged through [step 2](https://github.com/terndotdev/tern/issues/1569) of 18.** `tern-state` holds the window's first field, its language, which one `Input` changes through `State::apply`, and what is new since, such as the actions on threads that wait for the server on screen to answer. The checks below run. There is no queue yet, and everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
+**Merged through [step 3](https://github.com/terndotdev/tern/issues/1570) of 18.** All that changes the state goes through one way in, `Workspace::take`, and what a server sends through `route`. `tern-state` holds the window's own fields, which are its language, whether it is active and its clock, and what is new since, such as the actions on threads that wait for the server on screen to answer. Everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567), and [As far as it goes today](#as-far-as-it-goes-today) says what of it is there.
 
 The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
 
@@ -39,6 +39,22 @@ Once **the queue is empty**, `Desk` drops unneeded connections, works out `Shown
 
 - `Drawn` carries a measurement only a frame knows.
 - `Told` carries what a conversation knows about itself, such as whether it is working or waiting on a question. The state takes that report before the next event.
+
+### As far as it goes today
+
+Each part comes in with its first user, so some are not there yet:
+
+- **`Out`** carries what an answer to a command leads to: its `Effect`s, and where the user did what the server refused. There is no `Request`, `Followed` or `Open` yet.
+- **`Shown`** counts the half minutes, which the Workflows page draws its times ago by.
+- **`Wakes`** names when the clock goes on: each second while something on screen counts them, else each half minute.
+- **`Counts`** is what counts the seconds. The parts it is read from are not in the state, so `Workspace::show` reads all of it in one place and tells the state when it changed. Each step that moves one of those parts takes its field out.
+- **No leftovers.** Nothing an input leads to puts another at the end of a queue yet, so `take` works off one input at a time.
+
+One event can have parts on both sides. `Workspace::take_in` gives the state its part first, then runs what is left of the old handler, and carries out the state's effects last. `CommandTaken` does all three: the state ends the wait for the answer, the window notes when a title was asked for, and the thread after the settled one opens.
+
+`Workspace::show` runs where an update of the window ends: whenever the window is to be drawn again, and after each batch of events. No change has to call it.
+
+`Door` enters the workspace through its window, so the window is under update while an event is taken in. Updating it by its handle then fails without a word, and `cx.defer` is the way.
 
 ## Where the pieces live
 
@@ -98,6 +114,8 @@ The old host callbacks have four roles.
 The conversation, composer and settings sections follow the same rules. `Layers` keeps focus from returning to a page that has gone away. Preferences, the theme and app-wide UI settings remain globals. When a preference affects a decision, its change enters the queue as an input.
 
 `Desk` holds `state`, `stage`, `open`, `shown`, `runs` (connections), `wake`, `place`, `asks`, `door` and the window's subscriptions. `Stage` groups the GPUI objects into `conversations`, `pages`, `pickers`, `panels`, `terminals`, `devices`, `chrome` and `modals`.
+
+The window's presence, which each connection reports to its server, stays in `Stage`. It hears of every move of the pointer, and as an input each would draw the window again. Whether the window is active, which decides about alerts, is in the state.
 
 ## Checks and migration
 

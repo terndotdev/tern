@@ -102,7 +102,6 @@ Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
 Workspace.visit_query
-Workspace._clock
 Workspace._claude_sign_in
 Workspace._google_sign_in
 Workspace.claude
@@ -120,7 +119,6 @@ Workspace.side_chat_asked
 Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
-Workspace.window_active
 
 Server.token
 Server.backend

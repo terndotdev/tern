@@ -58,7 +58,7 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.servers) else {
+        let Some(backend) = active_backend(&self.servers).cloned() else {
             return;
         };
         let busy = self
@@ -72,16 +72,16 @@ impl Workspace {
         self.error = None;
         self.notice = None;
         let (request, command) = title::regenerate(thread);
-        self.state
-            .apply(Input::CommandSent(Box::new(command.clone()), origin));
+        self.take(Input::CommandSent(Box::new(command.clone()), origin), cx);
         backend.dispatch(command);
         self.regenerating.push(request);
         cx.notify();
     }
 
     /// Takes in that the server on screen took `command`, as the shell's
-    /// change with `sequence`. [`Self::command_refused`] takes in that it did
-    /// not.
+    /// change with `sequence`, apart from what the state makes of it
+    /// ([`Input::CommandAnswered`]). [`Self::command_refused`] takes in that it
+    /// did not.
     pub(super) fn command_taken(
         &mut self,
         command: &CommandId,
@@ -95,28 +95,11 @@ impl Workspace {
             self.settle_regenerations();
             cx.notify();
         }
-        let awaited = self.state.awaited();
-        let deleted = awaited.deleted_by(command).cloned();
-        let leaving = awaited.leaving_with(command).cloned();
-        self.state.apply(Input::CommandAnswered {
-            command: command.clone(),
-            taken: true,
-        });
-        if let Some(deleted) = deleted
-            && self.side_chats.parent_of(&deleted).is_some()
-        {
-            self.side_chats.deleted(&deleted);
-            self.sync_side_chats(cx);
-            cx.notify();
-        }
-        if let Some(leaving) = leaving {
-            self.open_after(&leaving, cx);
-        }
     }
 
     /// Opens the thread after the one on screen, which the server settled, or
     /// a new thread in its project when no other is open.
-    fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
+    pub(super) fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value();
         let view = tern_sidebar::View {
@@ -220,7 +203,7 @@ impl Workspace {
             .selected_thread()
             .and_then(|open| Leaving::new(open, settles));
         if let Some(leaving) = leaving {
-            self.state.apply(Input::SettlingOpen(Box::new(leaving)));
+            self.take(Input::SettlingOpen(Box::new(leaving)), cx);
         }
         cx.notify();
     }
@@ -406,7 +389,7 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Option<CommandId> {
-        let backend = active_backend(&self.servers)?;
+        let backend = active_backend(&self.servers)?.clone();
         if let Some(waiting) = self.state.awaited().repeated(&command) {
             return Some(waiting.clone());
         }
@@ -417,8 +400,7 @@ impl Workspace {
             cx.background_executor().now(),
         );
         let id = command.id().clone();
-        self.state
-            .apply(Input::CommandSent(Box::new(command.clone()), origin));
+        self.take(Input::CommandSent(Box::new(command.clone()), origin), cx);
         backend.dispatch(command);
         if joined {
             self.time_undo_notice(cx);
@@ -461,7 +443,7 @@ impl Workspace {
 
     /// Undoes the latest thread actions the notice names.
     pub(super) fn undo_thread_action(&mut self, cx: &mut Context<Self>) {
-        let Some(backend) = active_backend(&self.servers) else {
+        let Some(backend) = active_backend(&self.servers).cloned() else {
             return;
         };
         let Some(undo) = self
@@ -473,7 +455,7 @@ impl Workspace {
         self.error = None;
         for command in undo.commands {
             let sent = Input::CommandSent(Box::new(command.clone()), Origin::Sidebar);
-            self.state.apply(sent);
+            self.take(sent, cx);
             backend.dispatch(command);
         }
         if undo.reopen.is_some() {

@@ -13,14 +13,18 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod clock;
 mod for_window;
 mod on_screen;
 
+use std::time::Instant;
+
+pub use clock::Counts;
 use for_window::ForWindow;
 use on_screen::OnScreen;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
-use tern_protocol::ids::CommandId;
+use tern_protocol::ids::{CommandId, ThreadId};
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 
 /// What reaches the window and changes what it knows.
@@ -48,6 +52,60 @@ pub enum Input {
     WentElsewhere,
     /// The window lets go of the server on screen.
     ServerLeft,
+    /// The window became the one the user works in, or no longer is.
+    Activated(bool),
+    /// Something else on screen counts the seconds now.
+    Counts(Counts),
+    /// The time [`Wakes`] named has come.
+    Woke,
+}
+
+/// What an input leads to outside the state, for the window to carry out.
+pub struct Out {
+    pub effects: Vec<Effect>,
+    /// Where the user did what the server refused, by which the window chooses
+    /// where to say so. Only [`Input::CommandAnswered`] can tell it.
+    pub refused: Option<Origin>,
+}
+
+impl Out {
+    pub fn nothing() -> Self {
+        Self {
+            effects: Vec::new(),
+            refused: None,
+        }
+    }
+}
+
+/// Something the window does once.
+#[derive(Debug)]
+pub enum Effect {
+    /// The server deleted this thread, so its side chat's tab closes.
+    ThreadDeleted(ThreadId),
+    /// The server settled the thread on screen, which gives way to the next one.
+    /// For now: once the selection is in the state, `apply` opens it.
+    OpenAfter(Box<Leaving>),
+}
+
+/// What the views draw that the window does not draw itself. A view draws again
+/// when its part differs from the last one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// For the times ago on the Workflows page: another number each half minute.
+    pub half_minutes: u64,
+}
+
+/// When the state wants to look again though nothing comes in. Each time is one
+/// it keeps, never one worked out from now, which would never come.
+pub struct Wakes {
+    clock: Instant,
+}
+
+impl Wakes {
+    pub fn earliest(self) -> Instant {
+        let Self { clock } = self;
+        clock
+    }
 }
 
 /// What the window knows, grouped by how long it lasts.
@@ -58,16 +116,18 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(locale: Locale) -> Self {
+    pub fn new(locale: Locale, active: bool, now: Instant) -> Self {
         Self {
-            window: ForWindow::new(locale),
+            window: ForWindow::new(locale, active, now),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
         }
     }
 
-    /// Takes one input in. Nothing else changes the state.
-    pub fn apply(&mut self, input: Input) {
+    /// Takes one input in, first ending what is over by `now`. Nothing else
+    /// changes the state.
+    pub fn apply(&mut self, input: Input, now: Instant) -> Out {
+        self.window.pass(now);
         match input {
             Input::Language(locale) => self.window.speak(locale),
             Input::ProfilePicked { tab, siblings } => {
@@ -81,9 +141,30 @@ impl State {
             }
             Input::CommandSent(command, origin) => self.on_screen.send(*command, origin),
             Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
-            Input::CommandAnswered { command, taken } => self.on_screen.answer(&command, taken),
+            Input::CommandAnswered { command, taken } => {
+                return self.on_screen.answer(&command, taken);
+            }
             Input::WentElsewhere => self.on_screen.stay(),
             Input::ServerLeft => self.on_screen = OnScreen::new(),
+            Input::Activated(active) => self.window.activate(active),
+            Input::Counts(counts) => self.window.count(counts),
+            // What it woke for has ended above, as it would have with any input.
+            Input::Woke => {}
+        }
+        Out::nothing()
+    }
+
+    /// What the views are to draw now.
+    pub fn shown(&self) -> Shown {
+        Shown {
+            half_minutes: self.window.clock().half_minutes(),
+        }
+    }
+
+    /// When to look again. It takes no `now`, so that no time can depend on it.
+    pub fn wakes(&self) -> Wakes {
+        Wakes {
+            clock: self.window.clock().ends(),
         }
     }
 
@@ -101,22 +182,71 @@ impl State {
     pub fn locale(&self) -> Locale {
         self.window.locale()
     }
+
+    /// Whether the window is the one the user works in.
+    pub fn window_active(&self) -> bool {
+        self.window.active()
+    }
+
+    /// What the window last told that counts the seconds.
+    pub fn counts(&self) -> Counts {
+        self.window.clock().counts()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tern_core::command::delete_thread;
+    use tern_protocol::shell::ThreadShell;
+    use tern_sidebar::command::{pin_thread, settle_thread};
+
     use super::*;
+
+    const HALF_SECOND: Duration = Duration::from_millis(500);
+    const NOTHING: Counts = Counts {
+        threads: false,
+        limits: false,
+        agents: false,
+    };
+    /// Each thing alone that has the clock go by the second.
+    const EACH: [Counts; 3] = [
+        Counts {
+            threads: true,
+            ..NOTHING
+        },
+        Counts {
+            limits: true,
+            ..NOTHING
+        },
+        Counts {
+            agents: true,
+            ..NOTHING
+        },
+    ];
+
+    /// A state, and when it began.
+    fn state() -> (State, Instant) {
+        let now = Instant::now();
+        (State::new(Locale::English, true, now), now)
+    }
+
+    fn id(id: &str) -> ThreadId {
+        ThreadId(id.into())
+    }
 
     #[test]
     fn selecting_a_profile_only_affects_its_thread_until_the_tab_closes() {
-        let mut state = State::new(Locale::English);
+        let (mut state, now) = state();
         for (tab, siblings) in [(1, vec![]), (2, vec![]), (3, vec![1])] {
-            state.apply(Input::ProfilePicked { tab, siblings });
+            state.apply(Input::ProfilePicked { tab, siblings }, now);
         }
         assert!(!state.picked_profile(1));
         assert!(state.picked_profile(2));
         assert!(state.picked_profile(3));
-        state.apply(Input::BrowserClosed(3));
+        state.apply(Input::BrowserClosed(3), now);
         assert!(!state.picked_profile(1));
         assert!(!state.picked_profile(3));
         assert!(state.picked_profile(2));
@@ -124,9 +254,164 @@ mod tests {
 
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
-        let mut state = State::new(Locale::Korean);
+        let now = Instant::now();
+        let mut state = State::new(Locale::Korean, true, now);
         assert_eq!(state.locale(), Locale::Korean);
-        state.apply(Input::Language(Locale::English));
+        state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
+    }
+
+    #[test]
+    fn the_window_is_active_as_it_was_last_told() {
+        let now = Instant::now();
+        let mut state = State::new(Locale::English, false, now);
+        assert!(!state.window_active());
+        for active in [true, true, false] {
+            state.apply(Input::Activated(active), now);
+            assert_eq!(state.window_active(), active);
+        }
+    }
+
+    #[test]
+    fn the_clock_goes_by_the_second_only_while_something_counts_them() {
+        let second = Duration::from_secs(1);
+        for counts in EACH {
+            let (mut state, began) = state();
+            assert_eq!(state.wakes().earliest(), began + second * 30);
+            // What begins to count within a second is drawn at its end, as all is.
+            state.apply(Input::Counts(counts), began + second * 4 + HALF_SECOND);
+            for seconds in 5..8 {
+                let end = began + second * seconds;
+                assert_eq!(state.wakes().earliest(), end, "{counts:?}");
+                state.apply(Input::Woke, end);
+            }
+            state.apply(Input::Counts(NOTHING), began + second * 8);
+            assert_eq!(state.wakes().earliest(), began + second * 30, "{counts:?}");
+        }
+    }
+
+    #[test]
+    fn the_clock_goes_on_while_other_inputs_come_each_half_second() {
+        let (mut state, began) = state();
+        let [working, ..] = EACH;
+        state.apply(Input::Counts(working), began);
+        let mut ends = Vec::new();
+        for half_seconds in 1..=60 {
+            let end = state.wakes().earliest();
+            if ends.last() != Some(&end) {
+                ends.push(end);
+            }
+            state.apply(Input::WentElsewhere, began + HALF_SECOND * half_seconds);
+        }
+        let seconds = (1..=30).map(|second| began + Duration::from_secs(second));
+        assert_eq!(ends, seconds.collect::<Vec<_>>());
+        assert_eq!(state.shown().half_minutes, 1);
+    }
+
+    #[test]
+    fn the_times_ago_are_drawn_once_after_the_computer_slept() {
+        let (mut state, began) = state();
+        let drawn = state.shown();
+        let half_minute = Duration::from_secs(30);
+        state.apply(Input::Woke, began + half_minute - HALF_SECOND);
+        assert_eq!(state.shown(), drawn);
+        state.apply(Input::Woke, began + half_minute * 100 + HALF_SECOND);
+        let drawn = state.shown();
+        assert_eq!(drawn.half_minutes, 1);
+        assert_eq!(state.wakes().earliest(), began + half_minute * 101);
+    }
+
+    /// A state in which the threads `a`, on screen, and `b` are being settled
+    /// from the sidebar, with the commands that do so.
+    fn settling() -> (State, Instant, [CommandId; 2]) {
+        let (mut state, now) = state();
+        let commands = ["a", "b"].map(|thread| {
+            let settle = settle_thread(id(thread));
+            let command = settle.id().clone();
+            state.apply(Input::CommandSent(Box::new(settle), Origin::Sidebar), now);
+            command
+        });
+        let open: ThreadShell = serde_json::from_value(json!({
+            "id": "a", "projectId": "project", "title": "a",
+            "modelSelection": { "instanceId": "codex", "model": "fake-model" },
+            "runtimeMode": "full-access", "interactionMode": "default",
+            "lineage": { "relationshipToParent": null }, "status": "idle",
+            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+        }))
+        .unwrap();
+        let [first, second] = commands.clone();
+        let settles = vec![(first, id("a")), (second, id("b"))];
+        let leaving = Leaving::new(&open, settles).unwrap();
+        state.apply(Input::SettlingOpen(Box::new(leaving)), now);
+        (state, now, commands)
+    }
+
+    fn answer(state: &mut State, command: &CommandId, taken: bool, now: Instant) -> Out {
+        let command = command.clone();
+        state.apply(Input::CommandAnswered { command, taken }, now)
+    }
+
+    #[test]
+    fn the_next_thread_opens_with_the_answer_that_settled_the_one_on_screen() {
+        let (mut state, now, [open, other]) = settling();
+        assert!(answer(&mut state, &other, true, now).effects.is_empty());
+        let out = answer(&mut state, &open, true, now);
+        assert!(matches!(out.effects[..], [Effect::OpenAfter(_)]));
+        assert_eq!(out.refused, None);
+        // The same answer again finds nothing that waits.
+        assert!(answer(&mut state, &open, true, now).effects.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_says_where_the_user_acted_and_opens_nothing() {
+        let (mut state, now, [open, _]) = settling();
+        let pin = pin_thread(id("a"), None);
+        let pinned = pin.id().clone();
+        let sent = Input::CommandSent(Box::new(pin), Origin::Conversation);
+        state.apply(sent, now);
+        for (command, origin) in [(open, Origin::Sidebar), (pinned, Origin::Conversation)] {
+            let out = answer(&mut state, &command, false, now);
+            assert!(out.effects.is_empty());
+            assert_eq!(out.refused, Some(origin));
+        }
+    }
+
+    #[test]
+    fn an_answer_opens_nothing_once_the_user_or_the_window_went_elsewhere() {
+        for taken in [true, false] {
+            let (mut state, now, [open, _]) = settling();
+            state.apply(Input::WentElsewhere, now);
+            let out = answer(&mut state, &open, taken, now);
+            assert!(out.effects.is_empty());
+            // It still shows where the user settled it.
+            assert_eq!(out.refused, (!taken).then_some(Origin::Sidebar));
+
+            let (mut state, now, [open, _]) = settling();
+            state.apply(Input::ServerLeft, now);
+            let out = answer(&mut state, &open, taken, now);
+            assert!(out.effects.is_empty());
+            assert_eq!(out.refused, None);
+        }
+    }
+
+    #[test]
+    fn a_deleted_thread_is_named_once_the_server_deleted_it() {
+        for taken in [true, false] {
+            let (mut state, now) = state();
+            let delete = delete_thread(id("side"));
+            let command = delete.id().clone();
+            let sent = Input::CommandSent(Box::new(delete), Origin::Conversation);
+            state.apply(sent, now);
+            let deleted: Vec<_> = answer(&mut state, &command, taken, now)
+                .effects
+                .into_iter()
+                .map(|effect| match effect {
+                    Effect::ThreadDeleted(thread) => thread,
+                    Effect::OpenAfter(leaving) => panic!("{leaving:?}"),
+                })
+                .collect();
+            let expected = if taken { vec![id("side")] } else { vec![] };
+            assert_eq!(deleted, expected);
+        }
     }
 }

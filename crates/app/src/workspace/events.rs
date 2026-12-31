@@ -10,6 +10,9 @@ use tern_protocol::shell::ShellStreamItem;
 use tern_protocol::thread::{ThreadChange, ThreadStreamItem};
 use tern_terminal::server::TerminalEvent;
 
+use super::route::route;
+use crate::state::Out;
+
 /// What comes over one server's channel, by the source that sent it. Each source
 /// is given a [`Sink`](tern_backend::Sink) for its variant as the window starts
 /// following the server.
@@ -34,14 +37,23 @@ pub(super) type Channel = (
 );
 
 impl Workspace {
-    /// Applies what came over the channel of the server at `from`.
+    /// Applies what came over the channel of the server at `from`: the state
+    /// takes its part first, then the old code what is left, and what the state's
+    /// part leads to comes last.
     pub(super) fn take_in(&mut self, from: &ServerKey, incoming: Incoming, cx: &mut Context<Self>) {
         if !self.servers.contains(from) {
             // A server removed meanwhile.
             return;
         }
+        let Out { effects, refused } = match route(&incoming, self.servers.is_active(from)) {
+            Some(input) => {
+                cx.notify();
+                self.state.apply(input, cx.background_executor().now())
+            }
+            None => Out::nothing(),
+        };
         match incoming {
-            Incoming::Backend(event) => self.receive(from, *event, cx),
+            Incoming::Backend(event) => self.receive_backend(from, *event, refused, cx),
             Incoming::Terminal(event) => match event {
                 // A terminal keeps running while its server or thread is not on screen.
                 TerminalEvent::Attach {
@@ -64,12 +76,27 @@ impl Workspace {
             Incoming::Preview(event) => self.receive_preview(from, event, cx),
             Incoming::PreviewRequest(item) => self.receive_preview_request(from, item, cx),
         }
+        for effect in effects {
+            self.carry_out(effect, cx);
+        }
     }
 
-    /// Applies what the server at `from` reported. Only the active server's
-    /// news reaches the conversation and the panels; the others keep their
-    /// rows and connection for the sidebar.
+    /// Applies what the server at `from` reported, or what comes to the same.
     pub(super) fn receive(&mut self, from: &ServerKey, event: Event, cx: &mut Context<Self>) {
+        self.take_in(from, Incoming::Backend(Box::new(event)), cx);
+    }
+
+    /// Applies what the state left of `event`, from the server at `from`. Only
+    /// the active server's news reaches the conversation and the panels; the
+    /// others keep their rows and connection for the sidebar. `refused` is
+    /// where the user did what the server refused, if the state knew.
+    fn receive_backend(
+        &mut self,
+        from: &ServerKey,
+        event: Event,
+        refused: Option<Origin>,
+        cx: &mut Context<Self>,
+    ) {
         let active = self.servers.is_active(from);
         let Some(server) = self.servers.get_mut(from) else {
             // A server removed meanwhile.
@@ -382,8 +409,8 @@ impl Workspace {
                 self.send_refused(from, &message, &thread, reason, cx);
                 return;
             }
-            Event::CommandFailed(refused, reason) => {
-                self.command_refused(from, refused, reason, cx);
+            Event::CommandFailed(request, reason) => {
+                self.command_refused(from, request, reason, refused, cx);
                 return;
             }
             // The rest is about what the window works on, which is the

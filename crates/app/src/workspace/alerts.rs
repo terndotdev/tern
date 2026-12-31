@@ -212,7 +212,7 @@ impl Workspace {
     /// Suppress new alerts for exactly the destinations a visit clears.
     fn focus_on<'a>(&self, from: &'a ServerKey, cx: &App) -> impl Fn(&About) -> Focus + use<'a> {
         let app_in_front = notify::app_in_front(cx);
-        let window_active = self.window_active;
+        let window_active = self.state.window_active();
         let routes = self.shown_alerts();
         move |about| {
             let key = key(from, about);
