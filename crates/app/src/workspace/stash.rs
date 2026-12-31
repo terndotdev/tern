@@ -15,7 +15,7 @@ use tern_git::cli as git_cli;
 use tern_git::stash::{self, Action, Blocked, Op, Stash};
 use tern_git_view::changes_panel::StashActions;
 use tern_git_view::stash as git_stash;
-use tern_git_view::stash_list;
+use tern_git_view::stash_list::{self, Act, ChooseGit, Refresh, ShowChanges, StashChanges};
 
 use super::*;
 use crate::state::{GitChange, StashChange, StashEnded, StashPlace, StashRequest};
@@ -266,53 +266,43 @@ impl Workspace {
 
     /// What the Source Control tab shows: its stashes, with the controls
     /// to stash the working changes and to act on each.
-    pub(super) fn render_source_control(&self, cx: &mut Context<Self>) -> AnyElement {
-        stash_list::render(self, cx)
-    }
-}
-
-impl stash_list::Host for Workspace {
-    fn stash_tab(&self, cx: &App) -> stash_list::Tab<'_> {
+    pub(super) fn render_source_control(&self, cx: &Context<Self>) -> AnyElement {
         let shown = self.state.stashes();
-        stash_list::Tab {
+        let tab = stash_list::Tab {
             context: self.stash_context(cx),
             folder: shown.folder(),
             list: shown.list(),
             reading: self.state.reads_stashes(),
             running: shown.running(),
             report: shown.report(),
-        }
-    }
-
-    fn shown_stash(&self, cx: &App) -> Option<String> {
-        self.shown_stash(cx)
-    }
-
-    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_stash(window, cx);
-    }
-
-    fn reload_stashes(&mut self, cx: &mut Context<Self>) {
-        self.change_stashes(StashChange::Refreshed, cx);
-    }
-
-    fn open_stash(&mut self, picked: &Stash, cx: &mut Context<Self>) {
-        self.show_stash(picked, cx);
-    }
-
-    fn act_on_stash(
-        &mut self,
-        action: Action,
-        picked: &Stash,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(at) = self.state.stash_place() {
-            self.stash_action(at, action, picked, window, cx);
-        }
-    }
-
-    fn choose_git_cli(cx: &mut App) {
-        tern_git_view::cli_setting::choose(cx);
+            shown: self.shown_stash(cx),
+        };
+        let asks = stash_list::Asks::new(
+            self.on_click(
+                |this, StashChanges, window, cx| this.ask_stash(window, cx),
+                cx,
+            ),
+            self.on_click(
+                |this, Refresh, _, cx| this.change_stashes(StashChange::Refreshed, cx),
+                cx,
+            ),
+            self.on_click(
+                |this, ShowChanges(picked), _, cx| this.show_stash(&picked, cx),
+                cx,
+            ),
+            self.on_click(
+                |this, Act { action, stash }, window, cx| {
+                    if let Some(at) = this.state.stash_place() {
+                        this.stash_action(at, action, &stash, window, cx);
+                    }
+                },
+                cx,
+            ),
+            self.on_click(
+                |_, ChooseGit, _, cx| tern_git_view::cli_setting::choose(cx),
+                cx,
+            ),
+        );
+        stash_list::render(&tab, &asks, cx)
     }
 }
