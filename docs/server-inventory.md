@@ -65,6 +65,8 @@ Besides `/ws`, tern reaches the server over HTTP and through the `t3` CLI.
 | `GET /ws` (upgrade) | tern (core), web | Auth sessions; the socket's scopes; refuses an old `orchestrationProtocol` with 426 | Cutover | 2 (verify), 14a and 14b (own mode sessions and scopes, done) |
 | `GET /.well-known/tern/environment` | tern (servers), web, `t3` CLI | The environment's id and label in the base folder | Cutover | 14a (own mode, done) |
 | `POST /oauth/token` | tern (servers) | Consumes a pairing link and writes an auth session | Cutover | 14a (own mode, done) |
+| `POST /api/auth/session/revoke` | web | Revokes the caller's own auth session | tern's own | #1822 (done) |
+| `GET /api/auth/clients`, `POST /api/auth/clients/revoke`, `POST /api/auth/pairing-token` | None yet; this computer only | Reads and revokes paired devices' auth sessions; writes a pairing link | Upstream's routes, but for the list | #1822 (done) |
 | `GET /api/orchestration/threads/:threadId/history` | tern (backend), web | Reads thread projections for an older page | Cutover | 7b (own mode, done) |
 | `POST /api/attachments/upload/*` | tern (backend), web | Writes the attachment file named by `attachments.createUploadUrl` | Cutover | 9a-2 (own mode, done) |
 | `GET /api/assets/*` | tern (backend), web | Checks the asset signature; reads attachments, workspace files and app icons | Cutover | 9a-2 (own mode: attachments and media files, done) |

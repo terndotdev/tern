@@ -109,7 +109,7 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
 
 `--listen-remote <address:port>` opens a second listener for clients on other computers (`crates/server/src/own/remote.rs`; the rules are in `crates/server-auth/src/remote.rs`). It takes only a loopback address: whatever faces the network in front of it ends TLS on this computer. The listener for this computer (`--listen`) keeps every route, so never put a proxy in front of that one. How a phone may reach this listener without a proxy of the user's own is designed, not decided, in [Remote access](remote-access.md).
 
-- **Its own routes.** The router names what a remote client needs: the web client, the environment descriptor, pairing, tickets, `/ws`, thread history, assets and the device hub. A route added to the other listener is not reachable here until someone adds it. `/mcp` is not here. The descriptor, which anyone may read, leaves out this computer's name and model.
+- **Its own routes.** The router names what a remote client needs: the web client, the environment descriptor, pairing, tickets, signing out, `/ws`, thread history, assets and the device hub. A route added to the other listener is not reachable here until someone adds it. `/mcp` is not here, and neither are the routes that [administer devices](#paired-devices). The descriptor, which anyone may read, leaves out this computer's name and model.
 - **What a session may do.** Whatever it was granted, a session here never has `settings:write`, `providers:manage`, `environment:maintain`, `access:*` or `relay:*`, and a code traded here grants none of them. The session of tern's own app is refused, as are the calls that only the app on the server's computer makes (`macApp.share` and the like).
 - **What a device gets.** `auth pairing create` grants the least by default, and `--access` picks more:
 
@@ -127,7 +127,26 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
   - Tickets: 120 at once and 120 more a minute.
   - A limited request gets 429 with `Retry-After`. At most 256 connections without an open socket are served at once, and one that stays silent for 30 seconds is closed.
   - Behind a proxy that adds no address, all clients count as one, so one of them can use up pairing for the others.
-- **Revoking** a session closes its sockets and device streams at once. The signed address of an asset works until it expires, an hour at most.
+- **Revoking** a session closes its sockets and device streams at once, and the addresses of files it got stop working with it ([Paired devices](#paired-devices)).
+
+### Paired devices
+
+A person on this computer lists the devices that may connect, revokes one and lets another in, on the running server (`crates/server-auth/src/access/admin.rs`, `access/devices.rs`). These are HTTP routes with a session's bearer token, on the listener for this computer alone. The remote listener answers them 404, and a session there never holds the scopes they need. No screen calls them yet.
+
+| Route | Scope | Takes | Answers |
+| --- | --- | --- | --- |
+| `GET /api/auth/clients` | `access:read` | | `clients`: for each `sessionId`, `label`, `access` (`read`, `reply`, `full`, or null for other scopes), `scopes`, `issuedAt`, `expiresAt`, `lastConnectedAt`, `connected`, and `current` for the one that asks |
+| `POST /api/auth/clients/revoke` | `access:write` | `sessionId` | `revoked`: false when the session had ended before or is unknown |
+| `POST /api/auth/pairing-token` | `access:write` | `label`, `access` (`read` unless given), `ttlMs` (5 minutes unless given, a day at most), all optional | `credential`, the code, with `id`, `label`, `access`, `scopes` and `expiresAt` |
+
+- **What counts as a device:** a session that a pairing code was traded for, until it is revoked or expires. The session of tern's own app is none, since revoking it would cut off the app that asks. Neither are the sessions the server prints for development (`tern-server --own` without `--no-dev-session`). They are not listed, and revoking one is refused with 403 (`not_a_paired_device`).
+- **One's own session** is not revoked here (403, `current_session_revoke_not_allowed`), since the answer would never arrive. Signing out ends it.
+- **A code grants no more** than the session that asks for it holds.
+- **Labels** come from other computers. The list gives each as one line of at most 100 characters, without control characters or ones that turn the direction of text. It is still text someone else wrote: show it as plain text.
+- **Nothing here holds a secret** but the answer with the new code, which is not logged.
+- **Signing out:** `POST /api/auth/session/revoke`, on both listeners, ends the session whose token the request carries and answers 204. It takes no body, so it can end no other session. Any other token gets the 401 every route gives, and counts towards the limit on credentials. The app's own session cannot sign out this way.
+- **What ends with a session:** its sockets and device streams at once, its tickets, and the addresses of files and uploads it was given, which name the session in their signature. A file that is already being sent is sent to its end, and agents it started go on. The app's own addresses name no session and last until they expire: an hour, or up to an hour and a half for an HTML attachment.
+- **Only the running server closes connections.** A revocation another process writes to the database is seen at the session's next request, and does not close an open socket.
 
 ## Pages of a thread on another computer
 
@@ -135,7 +154,7 @@ An agent's HTML file opens in the browser tab of the user's computer (`docs/ui.m
 
 **Decided in #1280: the signature covers the thread's folder, and each request is checked against it.** The URL is `/api/assets/<claims>.<signature>/<the page's path in the thread's folder>`. A relative URL in the page, `css/app.css` or `../shared/logo.svg`, keeps the signed part, so the browser asks for the file with the same signature and no session. Upstream signs the page's own folder, which breaks a page that loads from beside it. A page that opens on this computer reads the whole thread's folder (#1277), and an agent should not have to know which computer its thread runs on.
 
-- **Who gets one.** A session with `filesystem:read` (`crates/server-auth/src/scopes.rs`), which may read every file of the account anyway. The URL lasts an hour and needs no session, so whoever has it can load what it covers until then. After that a reload shows that the address has expired, and opening the file again makes a new one.
+- **Who gets one.** A session with `filesystem:read` (`crates/server-auth/src/scopes.rs`), which may read every file of the account anyway. The URL lasts an hour and is opened without a credential, so whoever has it can load what it covers until then, or until the session it was made for ends ([Paired devices](#paired-devices)). After that a reload shows that the address has expired, and opening the file again makes a new one.
 - **Which page.** An HTML or PDF file or an image inside the folder the thread works in: its worktree, else its project's folder. `..` and links are followed first, as #1277 does on this computer. A file outside the folder, a folder, a missing file and another type are refused with upstream's error for each and a `message` that says what to pass instead. On Windows a path on a share is refused before it is looked at, unless the thread's folder is on that share, since looking makes Windows sign in to the share's host.
 - **What the page loads.** The server looks the file up again for every request, follows its links, and serves it only from inside the thread's folder, so a link changed after the URL was made leads nowhere. It serves the types upstream lets a page load: HTML, CSS, JavaScript, images, fonts, audio, video and PDF. Hidden files and folders are left out, except below the page's own folder when that one is hidden. So a page cannot load `.env`, `.git` or a JSON file, although the signature covers the whole folder. The URL of a PDF or an image serves that file alone.
 - **What the page may do.** It is served with the sandbox policy of every HTML asset, as upstream does: scripts run, and the page has an origin of its own, so it reads no cookies or storage and cannot call the server as the user. `Cache-Control: private, no-cache` has a reload ask for the file again, since the URL stays the same while the file changes.
