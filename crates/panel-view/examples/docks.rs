@@ -9,9 +9,10 @@
 
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_panel_view::docks::{self, DockResize, Docks, Host, Shown};
+use tern_panel_view::docks::{self, DockResize, Docks, LayoutChange, Shown};
 use tern_panel_view::placement::sizes::SizedBy;
 use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
+use tern_ui::Sends;
 use tern_ui::look;
 use tern_ui::resize::on_release;
 use tern_ui::text;
@@ -34,8 +35,15 @@ impl Example {
     }
 
     /// A pane named `name`, with the buttons that place and size it.
-    fn pane(&self, name: &'static str, surface: Surface, cx: &mut Context<Self>) -> AnyElement {
-        let buttons = docks::layout_buttons(self, surface, cx);
+    fn pane(
+        &self,
+        name: &'static str,
+        surface: Surface,
+        change: &Sends<LayoutChange>,
+        cx: &App,
+    ) -> AnyElement {
+        let change = change.clone();
+        let buttons = docks::layout_buttons(&self.docks, self.layouts, surface, change, cx);
         v_flex()
             .size_full()
             .child(
@@ -59,51 +67,35 @@ fn middle(words: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-impl Host for Example {
-    fn docks(&self) -> &Docks {
-        &self.docks
-    }
-
-    fn docks_mut(&mut self) -> &mut Docks {
-        &mut self.docks
-    }
-
-    fn sized_by(&self) -> SizedBy {
-        SizedBy::default()
-    }
-
-    fn panel_layouts(&self, _: &App) -> PanelLayouts {
-        self.layouts
-    }
-
-    fn change_panel_layouts(
-        &mut self,
-        change: impl FnOnce(&mut PanelLayouts),
-        cx: &mut Context<Self>,
-    ) {
-        change(&mut self.layouts);
-        cx.notify();
-    }
-}
-
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = Shown {
             tools: true,
             terminal: true,
             page: None,
-            sized_by: self.sized_by(),
+            sized_by: SizedBy::default(),
         };
         let layout = self.docks.arrange(shown, 0., self.layouts, window, cx);
-        let tools = self.pane("Tool panel", Surface::Tools, cx);
-        let terminal = self.pane("Terminal", Surface::Terminal, cx);
+        let change = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |change| change,
+            |this: &mut Self, change: LayoutChange, _, cx| {
+                this.docks.let_go();
+                change.apply(&mut this.layouts);
+                cx.notify();
+            },
+        );
+        let tools = self.pane("Tool panel", Surface::Tools, &change, cx);
+        let terminal = self.pane("Terminal", Surface::Terminal, &change, cx);
         let conversation = middle("Conversation", cx);
         let main = docks::compose(
-            self,
+            &self.docks,
             layout,
             Some(conversation),
             Some(tools),
             Some(terminal),
+            &change,
             cx,
         );
         v_flex()
@@ -113,12 +105,21 @@ impl Render for Example {
             // The room the window's top bar takes in tern.
             .pt(px(look::TOP_BAR_HEIGHT))
             .child(on_release(cx.listener(
-                |this, drag: &DockResize, window, cx| docks::end_drag(this, drag, window, cx),
+                |this, drag: &DockResize, window, cx| {
+                    let at = window.mouse_position();
+                    if let Some(change) = this.docks.release(drag, at, &SizedBy::default()) {
+                        change.apply(&mut this.layouts);
+                    }
+                    cx.notify();
+                },
             )))
             .child(div().flex_1().min_h_0().child(main))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DockResize>, _, cx| {
-                    docks::drag_edge(this, event, cx)
+                    let at = event.event.position;
+                    if this.docks.drag(event.drag(cx), at, &SizedBy::default()) {
+                        cx.notify();
+                    }
                 }),
             )
     }

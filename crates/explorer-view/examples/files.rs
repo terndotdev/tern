@@ -8,7 +8,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_explorer::testing;
-use tern_explorer_view::files_tab::{self, FilesPaneResize, ShownFile};
+use tern_explorer_view::files_tab::{self, FilesPaneResize, FilesTab, ShownFile};
 use tern_explorer_view::panel::{FilesEvent, FilesPanel};
 use tern_ui::resize::on_release;
 use tern_ui::text;
@@ -22,8 +22,6 @@ struct Example {
     shown: Option<String>,
     /// The focus the shown file's place tracks.
     file_focus: FocusHandle,
-    /// How wide the window is, which the tab lays the tree out in.
-    room: Option<Pixels>,
     /// Whether the tree's edge is being dragged.
     dragged: bool,
     /// What the tab last asked for beyond listing and searching.
@@ -45,7 +43,6 @@ impl Example {
             files,
             shown: None,
             file_focus: cx.focus_handle(),
-            room: None,
             dragged: false,
             asked: None,
             _events: events,
@@ -103,13 +100,13 @@ impl Example {
     }
 }
 
-impl files_tab::Host for Example {
-    fn files_tree(&self, id: u64) -> Option<(Entity<FilesPanel>, bool)> {
-        (id == TAB).then(|| (self.files.clone(), self.shown.is_some()))
-    }
-
-    fn shown_file(&mut self, id: u64, _: &mut Window, cx: &mut Context<Self>) -> Option<ShownFile> {
-        let path = self.shown.as_ref().filter(|_| id == TAB)?;
+impl Example {
+    /// The file beside the tree, once one is opened there.
+    fn shown_file(&self, cx: &App) -> Option<ShownFile> {
+        let path = self.shown.as_ref()?;
+        if !self.files.read(cx).previewing() {
+            return None;
+        }
         let body = div()
             .size_full()
             .p_3()
@@ -124,20 +121,18 @@ impl files_tab::Host for Example {
             focus: self.file_focus.clone(),
         })
     }
-
-    fn files_tab_room(&self) -> Option<Pixels> {
-        self.room
-    }
-
-    fn files_pane_dragged(&self) -> bool {
-        self.dragged
-    }
 }
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.room = Some(window.bounds().size.width);
-        let tab = files_tab::render(self, TAB, window, cx);
+        let shown = FilesTab {
+            id: TAB,
+            tree: self.files.clone(),
+            file: self.shown_file(cx),
+            room: Some(window.bounds().size.width),
+            dragged: self.dragged,
+        };
+        let tab = files_tab::render(shown, cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -149,7 +144,7 @@ impl Render for Example {
                     cx.notify();
                 },
             )))
-            .child(div().flex_1().min_h_0().children(tab))
+            .child(div().flex_1().min_h_0().child(tab))
             .child(
                 div()
                     .flex_none()

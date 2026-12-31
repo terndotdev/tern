@@ -6,7 +6,6 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tern_backend::Event;
 use tern_connections::servers::ServerKey;
-use tern_panel_view::docks::Host as _;
 use tern_panel_view::placement::{Dock, Surface};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;

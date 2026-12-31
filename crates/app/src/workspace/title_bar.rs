@@ -1,8 +1,9 @@
 //! What the window's top bar shows of the workspace, which
 //! [`tern_panel_view::top_bar`] draws, and what its buttons do.
 
-use tern_panel_view::placement::Dock;
-use tern_panel_view::top_bar::{self, Panel, Place, Project, Terminal, Tools, TopBar};
+use tern_core::panel::{PanelTab, ToolTab};
+use tern_panel_view::placement::{Dock, Surface};
+use tern_panel_view::top_bar::{self, Panel, PanelTabs, Place, Project, Tool, Tools, TopBar};
 use tern_sidebar_view::card::{Badge, project_badge};
 
 use super::*;
@@ -23,7 +24,7 @@ impl Workspace {
         let menu =
             cfg!(any(target_os = "linux", windows)).then(|| self.render_app_menu(window, cx));
         if self.settings.is_some() {
-            return top_bar::over_page::<Self>(px(SETTINGS_COLUMN), menu, cx);
+            return top_bar::over_page(px(SETTINGS_COLUMN), menu, close_when_saved, cx);
         }
         let page_shows =
             self.archive.is_some() || self.listing.is_some() || self.workflows.is_some();
@@ -39,20 +40,37 @@ impl Workspace {
                 },
             },
             place: self.title_bar_place(cx),
-            panel: self.title_bar_panel(tabs_width, cx),
+            panel: {
+                let tabs = tabs_width.map(|width| PanelTabs {
+                    width,
+                    strip: self.tab_strip(cx),
+                    // As the tools, they are not there over a page.
+                    layout_buttons: (!page_shows).then(|| self.layout_buttons(Surface::Tools, cx)),
+                });
+                self.title_bar_panel(tabs, cx)
+            },
             locked: self.node_lock.is_some(),
             // They are of the thread that a page has the place of.
             tools: (!page_shows).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),
-                terminal: Terminal {
+                terminal: Tool {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
+                    action: Box::new(ToggleTerminal),
                     open: self.node_lock.is_none() && self.drawer_is_open(),
                     disabled: self.state.draft().is_some() || self.thread_folder().is_none(),
                 },
-                changes: git_text(cx).changes,
+                changes: Tool {
+                    tooltip: git_text(cx).changes,
+                    action: Box::new(ToggleChanges),
+                    open: self.node_lock.is_none()
+                        && (self.panel().tabs()).is_active(&PanelTab::Tool(ToolTab::Changes)),
+                    disabled: false,
+                },
             }),
+            may_close: close_when_saved,
+            asks: self.top_bar_asks(cx),
         };
-        top_bar::top_bar(self, shown, window, cx)
+        top_bar::top_bar(shown, window, cx)
     }
 
     /// The new thread or thread on screen, or the subagent opened without its
@@ -96,7 +114,39 @@ impl Workspace {
         }
     }
 
-    fn title_bar_panel(&self, tabs_width: Option<Pixels>, cx: &App) -> Panel {
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_hidden = !self.sidebar_hidden;
+        cx.notify();
+    }
+
+    /// The buttons name no thread, so they do what the shortcuts of the same name do, on
+    /// what is on screen by then.
+    fn top_bar_asks(&self, cx: &Context<Self>) -> top_bar::Asks {
+        top_bar::Asks::new(
+            self.sending(
+                |toggle: top_bar::ToggleSidebar| toggle,
+                |this, _, _, cx| this.toggle_sidebar(cx),
+                cx,
+            ),
+            self.sending(
+                |toggle: top_bar::ToggleTerminal| toggle,
+                |this, _, window, cx| this.toggle_terminal(window, cx),
+                cx,
+            ),
+            self.sending(
+                |toggle: top_bar::ToggleChanges| toggle,
+                |this, _, _, cx| this.toggle_changes(cx),
+                cx,
+            ),
+            self.sending(
+                |toggle: top_bar::TogglePanel| toggle,
+                |this, _, window, cx| this.toggle_right_panel(window, cx),
+                cx,
+            ),
+        )
+    }
+
+    fn title_bar_panel(&self, tabs: Option<PanelTabs>, cx: &App) -> Panel {
         let page = self.workflows.as_ref().map(|page| page.read(cx));
         let listing = self.listing.is_some();
         let (dock, open) = if self.node_lock.is_some() {
@@ -112,7 +162,7 @@ impl Workspace {
             )
         };
         Panel {
-            tabs_width,
+            tabs,
             at_bottom: dock == Dock::Bottom,
             open,
             disabled: match page {
@@ -120,37 +170,6 @@ impl Workspace {
                 None => listing && self.panel().tabs().is_empty(),
             },
         }
-    }
-}
-
-impl top_bar::Host for Workspace {
-    fn terminal_action() -> Box<dyn Action> {
-        Box::new(ToggleTerminal)
-    }
-
-    fn changes_action() -> Box<dyn Action> {
-        Box::new(ToggleChanges)
-    }
-
-    fn may_close(cx: &mut App) -> bool {
-        close_when_saved(cx)
-    }
-
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_hidden = !self.sidebar_hidden;
-        cx.notify();
-    }
-
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::toggle_terminal(self, window, cx);
-    }
-
-    fn toggle_changes(&mut self, cx: &mut Context<Self>) {
-        Workspace::toggle_changes(self, cx);
-    }
-
-    fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Workspace::toggle_right_panel(self, window, cx);
     }
 }
 

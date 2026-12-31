@@ -5,10 +5,11 @@
 use std::collections::HashSet;
 
 use tern_core::panel::owners::Owner;
-use tern_panel_view::docks::{self, Docks, Host, Layout, Shown};
+use tern_panel_view::docks::{self, DockResize, Layout, LayoutChange, Shown};
 use tern_panel_view::placement::sizes::{Beside, Page, SizedBy, TabKind};
-use tern_panel_view::placement::{PanelLayouts, PanelMode};
+use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
 use tern_protocol::ids::ThreadId;
+use tern_ui::Sends;
 
 use super::*;
 
@@ -125,17 +126,8 @@ impl Workspace {
         };
         prefs::update_panel_sizes(|sizes| sizes.retain(stays), cx);
     }
-}
 
-impl Host for Workspace {
-    fn docks(&self) -> &Docks {
-        &self.stage.chrome.docks
-    }
-
-    fn docks_mut(&mut self) -> &mut Docks {
-        &mut self.stage.chrome.docks
-    }
-
+    /// What the panel's size goes by now.
     fn sized_by(&self) -> SizedBy {
         let beside = match (&self.listing, &self.workflows) {
             (Some(listing), _) => Beside::Page(match listing.kind() {
@@ -148,15 +140,62 @@ impl Host for Workspace {
         SizedBy::new(beside, self.panel().tabs().active().map(TabKind::of))
     }
 
-    fn panel_layouts(&self, cx: &App) -> PanelLayouts {
-        prefs::panels_sized_by(&self.sized_by(), cx)
+    /// The buttons in the header of `surface` that move it and change its size.
+    pub(super) fn layout_buttons(&self, surface: Surface, cx: &Context<Self>) -> AnyElement {
+        let panels = prefs::panels_sized_by(&self.sized_by(), cx);
+        let (docks, change) = (&self.stage.chrome.docks, self.layout_changes(cx));
+        docks::layout_buttons(docks, panels, surface, change, cx).into_any_element()
     }
 
-    fn change_panel_layouts(
-        &mut self,
+    /// Lets the docks ask for another layout. It is the one of what shows by then, as the
+    /// keys of the same name have it.
+    pub(super) fn layout_changes(&self, cx: &Context<Self>) -> Sends<LayoutChange> {
+        self.sending(
+            |change| change,
+            |this, change: LayoutChange, _, cx| {
+                this.stage.chrome.docks.let_go();
+                this.change_panel_layouts(|panels| change.apply(panels), cx);
+                cx.notify();
+            },
+            cx,
+        )
+    }
+
+    /// Changes how the panel and the drawer show beside what is on screen, and keeps it
+    /// for the next launch.
+    pub(super) fn change_panel_layouts(
+        &self,
         change: impl FnOnce(&mut PanelLayouts),
         cx: &mut Context<Self>,
     ) {
         prefs::update_panels_sized_by(&self.sized_by(), change, cx);
+    }
+
+    /// Follows a dock's edge as it is dragged.
+    pub(super) fn drag_dock_edge(
+        &mut self,
+        event: &DragMoveEvent<DockResize>,
+        cx: &mut Context<Self>,
+    ) {
+        let sized_by = self.sized_by();
+        let docks = &mut self.stage.chrome.docks;
+        if docks.drag(event.drag(cx), event.event.position, &sized_by) {
+            cx.notify();
+        }
+    }
+
+    /// Keeps the size that a drag on a dock's edge left, once it was let go.
+    pub(super) fn end_dock_drag(
+        &mut self,
+        drag: &DockResize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (sized_by, position) = (self.sized_by(), window.mouse_position());
+        let docks = &mut self.stage.chrome.docks;
+        if let Some(change) = docks.release(drag, position, &sized_by) {
+            self.change_panel_layouts(|panels| change.apply(panels), cx);
+        }
+        cx.notify();
     }
 }

@@ -10,7 +10,6 @@ use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::panel::PanelTab;
-use tern_panel_view::docks::Host as _;
 use tern_panel_view::placement::sizes::{Beside, SizedBy, TabKind};
 use tern_panel_view::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use tern_preview::testing::FakeWebView;
