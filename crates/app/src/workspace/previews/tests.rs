@@ -1,25 +1,17 @@
-//! A link to a page that is open in a browser tab brings that tab back, one that
-//! asks for a tab of its own gets it in the same thread, and an agent reaches the
-//! windows a page opens. The tabs here are over fake web views, since a test
-//! window holds no real one.
-
-use std::rc::Rc;
-use std::time::{Duration, Instant};
+//! A link to a page that is open in a browser tab brings that tab back, and one that
+//! asks for a tab of its own gets it in the same thread. The tabs here are over fake
+//! web views, since a test window holds no real one.
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-use tern_core::Unique;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::Target;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
-use tern_preview::opening::NewWindow;
 use tern_preview::testing::{Calls, FakeWebView};
-use tern_preview_view::host::{Host, Opened};
 use tern_preview_view::panel::PreviewPanel;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::preview_automation::{Address, Operation, Readiness, Status};
+use tern_protocol::preview_automation::Operation;
 
 use crate::workspace::Workspace;
-use crate::workspace::preview_agents::Asked;
 use crate::workspace::test_support::{self, open_window};
 
 mod agents;
@@ -79,11 +71,8 @@ fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext
             cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx));
         panel.update(cx, |panel, cx| panel.open(web(url), window, cx));
         workspace.update(cx, |this, cx| {
-            let id = Unique::fresh();
-            let tab = PanelTab::Preview(id);
-            let events = cx.subscribe_in(&panel, window, Workspace::preview_event);
-            this.views_mut().previews.push((id, panel.clone(), events));
-            this.show_preview(tab.clone(), window, cx);
+            let tab = this.open_browser_over(panel, window, cx);
+            this.sync_previews(true, window, cx);
             tab
         })
     });
@@ -339,105 +328,17 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(latest(cx), Profile::Incognito);
     ask(&first, true, cx);
     assert_eq!(latest(cx), Profile::Original);
+    let server = agents::listen(&workspace, cx);
     let new_agent_tab = |cx: &mut VisualTestContext| {
-        ask_as_agent(
-            &workspace,
-            None,
-            Operation::Open {
-                address: None,
-                show: false,
-                reuse: false,
-            },
-            cx,
-        )
-        .unwrap();
+        let open = Operation::Open {
+            address: None,
+            show: false,
+            reuse: false,
+        };
+        server.asks(&workspace, ("new", "a", None), open, cx);
         latest(cx)
     };
     assert_eq!(new_agent_tab(cx), Profile::Incognito);
     workspace.update(cx, |this, cx| this.close_panel_tab(&selected, cx));
     assert_eq!(new_agent_tab(cx), Profile::Original);
-}
-
-/// Does `operation` on the page `tab` names, as an agent of the thread `a`, and
-/// answers why it could not.
-fn ask_as_agent(
-    workspace: &Entity<Workspace>,
-    tab: Option<&str>,
-    operation: Operation,
-    cx: &mut VisualTestContext,
-) -> Result<(), String> {
-    let asked = Asked {
-        thread: &ThreadId("a".into()),
-        tab,
-        served: None,
-        deadline: Instant::now() + Duration::from_secs(1),
-    };
-    let started = cx.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            this.start_preview_request(asked, operation, window, cx)
-        })
-    });
-    cx.run_until_parked();
-    started.map(drop)
-}
-
-#[test]
-fn an_agent_reaches_the_window_its_tab_opened() {
-    run("window_in_scratch");
-}
-
-#[gpui_kit::test]
-#[ignore = "runs in the subprocess with a scratch home"]
-fn window_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, first, _second, cx) = open_tabs(cx);
-    let thread = ThreadId("a".into());
-    let status = |cx: &mut VisualTestContext| -> Status {
-        workspace.read_with(cx, |this, cx| {
-            let worked = this.agents_tab(&thread, None, cx).unwrap();
-            this.preview_status(&thread, worked, cx)
-        })
-    };
-    let (view, calls) = FakeWebView::new();
-    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
-    events.send(HostEvent::Ready).unwrap();
-    let opened = Opened::new(receiver, true, |_, _| Some(Host::over(Box::new(view))));
-    let window = NewWindow::new((None, None), opened);
-    let opened = HostEvent::Opened(Rc::new(window));
-    first.events.send(opened).unwrap();
-    cx.run_until_parked();
-
-    // The window comes after the tab whose page opened it.
-    let tabs = status(cx).tabs;
-    let openers: Vec<_> = tabs.iter().map(|tab| tab.opened_by.as_ref()).collect();
-    assert_eq!(openers, [None, Some(&tabs[0].tab_id), None]);
-    let (tab, window) = (tabs[0].tab_id.as_str(), tabs[1].tab_id.as_str());
-
-    // Its page is waited for, so it goes nowhere else.
-    let navigate = Operation::Navigate {
-        address: Address::Url { url: SECOND.into() },
-        readiness: Readiness::None,
-    };
-    // A script could lead it elsewhere too, or type a password.
-    let evaluate = Operation::Evaluate {
-        expression: "location.href = '/'".into(),
-        await_promise: true,
-    };
-    for refused in [navigate, evaluate] {
-        assert!(ask_as_agent(&workspace, Some(window), refused, cx).is_err());
-    }
-    let look = |cx: &mut VisualTestContext| {
-        let snapshot = Operation::Snapshot {
-            picture: tern_protocol::preview_automation::Picture::None,
-        };
-        ask_as_agent(&workspace, Some(window), snapshot, cx)
-    };
-    assert_eq!(look(cx), Ok(()));
-    assert_eq!(status(cx).tab_id.as_deref(), Some(window));
-
-    // The agent goes on in the tab once the window is gone.
-    let closed = ask_as_agent(&workspace, Some(window), Operation::Close, cx);
-    assert_eq!(closed, Ok(()));
-    assert_eq!(Rc::strong_count(&calls), 1, "its web view is gone");
-    assert_eq!(status(cx).tab_id.as_deref(), Some(tab));
-    assert!(look(cx).is_err());
 }

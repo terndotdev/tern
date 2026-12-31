@@ -20,7 +20,6 @@ use tokio::sync::oneshot;
 
 use crate::state::{FileId, OpenPanel, Slot};
 use crate::workspace::files::Tree;
-use crate::workspace::preview_agents::AgentsPage;
 
 pub(in crate::workspace) struct Panels {
     views: HashMap<Slot, PanelViews>,
@@ -118,14 +117,21 @@ impl Panels {
     }
 
     /// Has a place for the views of each panel of `open`, and drops those of the others and
-    /// of the files and trees that no tab shows.
+    /// of the files, trees and browser tabs that are not there.
     pub(in crate::workspace) fn keep(&mut self, open: &[OpenPanel]) {
         self.views
             .retain(|slot, _| open.iter().any(|panel| panel.slot == *slot));
-        for OpenPanel { slot, files, trees } in open {
+        for OpenPanel {
+            slot,
+            files,
+            trees,
+            browsers,
+        } in open
+        {
             let views = self.views_mut(*slot);
             views.files.retain(|file, _| files.contains(file));
             views.trees.retain(|tree| trees.contains(&tree.id));
+            views.previews.retain(|(tab, ..)| browsers.contains(tab));
         }
     }
 }
@@ -144,11 +150,8 @@ pub(in crate::workspace) struct PanelViews {
     pub(in crate::workspace) changes: Option<(Entity<ChangesPanel>, Subscription)>,
     /// The thread's pull request, while its tab is open.
     pub(in crate::workspace) pull_request: Option<(Entity<PullRequestPanel>, Subscription)>,
-    /// The browser tabs, by the number each took as it opened.
+    /// The browser tabs, by the number each took as it opened, in that order.
     pub(in crate::workspace) previews: Vec<(Unique, Entity<PreviewPanel>, Subscription)>,
-    /// The browser tab, or the window of its page, that the thread's agent worked in
-    /// last.
-    pub(in crate::workspace) agent_preview: Option<AgentsPage>,
     /// The search of the thread's files, while its tab is open.
     pub(in crate::workspace) project_search: Option<(Entity<SearchPanel>, Subscription)>,
     /// The server's devices to pick one from, while the tab of that list is open.
@@ -164,7 +167,6 @@ impl PanelViews {
             changes: None,
             pull_request: None,
             previews: Vec::new(),
-            agent_preview: None,
             project_search: None,
             devices: None,
         }

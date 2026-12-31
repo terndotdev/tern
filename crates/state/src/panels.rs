@@ -13,6 +13,7 @@ use tern_devices::device_tabs::{DeviceTabs, Known, Opening};
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{ProjectId, ThreadId};
 
+use super::browsers::{BrowserChange, Browsers};
 use super::open_files::{FileId, FilesTab, OpenFile, OpenFileChange, OpenFiles};
 use super::place::{Place, Where};
 use super::{Effect, Out, Server, State};
@@ -34,6 +35,7 @@ pub struct Panel {
     stash_folder: Option<String>,
     /// The files that its tabs show.
     files: OpenFiles,
+    browsers: Browsers,
     /// What it knows of the devices with tabs of their own.
     device_tabs: DeviceTabs,
     /// For a thread that the lists leave out, the one it was opened from, which it goes
@@ -51,6 +53,7 @@ impl Keep for Panel {
             mode: PanelMode::default(),
             stash_folder: None,
             files: OpenFiles::none(),
+            browsers: Browsers::none(),
             device_tabs: DeviceTabs::default(),
             opened_from: None,
             new_subagent: None,
@@ -106,6 +109,14 @@ impl Panel {
         (&mut self.tabs, &mut self.files)
     }
 
+    pub(super) fn browsers(&self) -> &Browsers {
+        &self.browsers
+    }
+
+    pub(super) fn tabs_and_browsers(&mut self) -> (&mut Tabs, &mut Browsers) {
+        (&mut self.tabs, &mut self.browsers)
+    }
+
     /// For a thread that the lists leave out, the one it was opened from.
     pub fn opened_from(&self) -> Option<&ThreadId> {
         self.opened_from.as_ref()
@@ -148,7 +159,6 @@ impl Panel {
             TabChange::Open(tab) => {
                 self.tabs.open(tab, hidden);
             }
-            TabChange::OpenBehind(tab) => self.tabs.open_behind(tab),
             TabChange::Activate(tab) => {
                 self.tabs.activate(&tab);
             }
@@ -160,6 +170,7 @@ impl Panel {
                 if tab == PanelTab::Tool(ToolTab::Changes) {
                     self.stash_folder = None;
                 }
+                self.browsers.close(&tab);
                 self.tabs.close(&tab);
             }
             TabChange::Replace { old, new } => {
@@ -167,8 +178,9 @@ impl Panel {
             }
             TabChange::Toggle => self.tabs.toggle_collapsed(),
             TabChange::Device(change) => self.change_device(change, hidden),
-            // The state does it, as the edits of files go with that.
-            TabChange::Files(_) => {}
+            // The state does these, as the edits of files go with one, and the window is told
+            // which tab the other opened.
+            TabChange::Files(_) | TabChange::Browser(_) => {}
         }
         if !self.tabs.contains(&PanelTab::NewSubagent) {
             self.new_subagent = None;
@@ -238,8 +250,6 @@ pub enum PanelChange {
 pub enum TabChange {
     /// Shows this tab, which joins the others unless the user hid its tool.
     Open(PanelTab),
-    /// Adds this tab and leaves what shows as it is.
-    OpenBehind(PanelTab),
     /// Shows this tab, if it is open.
     Activate(PanelTab),
     /// The user turned to this tab.
@@ -254,6 +264,7 @@ pub enum TabChange {
     Toggle,
     Device(DeviceChange),
     Files(OpenFileChange),
+    Browser(BrowserChange),
 }
 
 /// What becomes of the tabs of devices.
@@ -388,6 +399,10 @@ impl State {
             PanelChange::In(slot, TabChange::Files(change)) => {
                 return self.change_open_files(slot, change, now);
             }
+            PanelChange::In(slot, TabChange::Browser(change)) => {
+                let panel = self.panel_mut(slot);
+                out.reply = panel.and_then(|panel| panel.change_browsers(change, &hidden));
+            }
             PanelChange::In(slot, change) => {
                 // A terminal that the user is brought to gets the keys at once, so it
                 // needs its view before the update ends.
@@ -399,13 +414,13 @@ impl State {
                         self.panel_mut(slot).and_then(|panel| panel.close_file(tab))
                     }
                     TabChange::Open(_)
-                    | TabChange::OpenBehind(_)
                     | TabChange::Activate(_)
                     | TabChange::Turned(_)
                     | TabChange::Replace { .. }
                     | TabChange::Toggle
                     | TabChange::Device(_)
-                    | TabChange::Files(_) => None,
+                    | TabChange::Files(_)
+                    | TabChange::Browser(_) => None,
                 };
                 if matches!(change, TabChange::Close(PanelTab::NewSubagent))
                     && let Some(Owner::Thread(parent)) = self.owner_at(slot).cloned()

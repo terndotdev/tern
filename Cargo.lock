@@ -10533,6 +10533,7 @@ dependencies = [
  "tern-git",
  "tern-l10n",
  "tern-notifications",
+ "tern-preview",
  "tern-protocol",
  "tern-providers",
  "tern-sidebar",

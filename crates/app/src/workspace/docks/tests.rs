@@ -4,12 +4,11 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    Point, Subscription, TestAppContext, VisualTestContext, Window, point, px, size,
+    Point, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
-use tern_core::Unique;
 use tern_core::panel::PanelTab;
 use tern_panel_view::placement::sizes::{Beside, SizedBy, TabKind};
 use tern_panel_view::placement::{Dock, PanelLayouts, PanelMode, Surface};
@@ -67,15 +66,7 @@ fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pa
         let (_, events) = tokio::sync::mpsc::unbounded_channel();
         let view = Box::new(view);
         let panel = cx.new(|cx| PreviewPanel::with_view(view, None, events, window, cx));
-        workspace.update(cx, |this, cx| {
-            let id = Unique::fresh();
-            let kept = (id, panel, Subscription::new(|| {}));
-            this.views_mut().previews.push(kept);
-            let tab = PanelTab::Preview(id);
-            this.change_tabs_here(TabChange::Open(tab.clone()), cx);
-            cx.notify();
-            tab
-        })
+        workspace.update(cx, |this, cx| this.open_browser_over(panel, window, cx))
     });
     draw(cx);
     tab

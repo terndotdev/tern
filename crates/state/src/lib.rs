@@ -16,6 +16,7 @@
 mod accounts;
 mod actions;
 mod beside;
+mod browsers;
 mod claude_setup;
 mod clock;
 mod connected;
@@ -48,6 +49,7 @@ pub use accounts::{
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
 pub use beside::{Beside, BesideConversation, Target};
+pub use browsers::{BrowserChange, BrowserPage, BrowserRefusal, BrowserUse, OpenedBrowser};
 pub use claude_setup::{
     ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
 };
@@ -135,13 +137,6 @@ pub enum Input {
     At(PlaceId, Ask),
     /// The language tern shows is another one now.
     Language(Locale),
-    /// The person opened a tab in a specific profile. Only that thread's
-    /// previous choice is superseded.
-    ProfilePicked {
-        tab: Unique,
-        siblings: Vec<Unique>,
-    },
-    BrowserClosed(Unique),
     /// The window goes to this thread of the server on screen, or to none.
     Select(Option<ThreadId>),
     /// It goes to a thread that the lists may leave out, under this title.
@@ -410,6 +405,8 @@ pub enum Reply {
     Shows(Placed),
     /// Whether that of [`SideChatChange::Start`] is on its way.
     SideChat(Result<(), NoSideChat>),
+    /// The browser tab of [`BrowserChange::Open`] or [`BrowserChange::OpenForAgent`].
+    Browser(OpenedBrowser),
 }
 
 impl Out {
@@ -457,12 +454,14 @@ pub struct Open {
     pub panels: Vec<OpenPanel>,
 }
 
-/// What a panel shows of files.
+/// What a panel shows of files, and its browser tabs.
 pub struct OpenPanel {
     pub slot: Slot,
     pub files: Vec<FileId>,
     /// The Files tabs, each with its tree.
     pub trees: Vec<Unique>,
+    /// The browser tabs, which keep their pages also while they are off screen.
+    pub browsers: Vec<Unique>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -712,7 +711,6 @@ pub struct State {
     /// one is the one it works on.
     servers: Servers<Server>,
     on_screen: OnScreen,
-    selected_profiles: std::collections::HashSet<Unique>,
 }
 
 impl State {
@@ -721,7 +719,6 @@ impl State {
             window: ForWindow::new(launch, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
-            selected_profiles: Default::default(),
         };
         if state.window.panel_at_launch().is_some() {
             state.open_empty_panel();
@@ -780,15 +777,6 @@ impl State {
                 } else {
                     Out::nothing()
                 };
-            }
-            Input::ProfilePicked { tab, siblings } => {
-                for old in siblings {
-                    self.selected_profiles.remove(&old);
-                }
-                self.selected_profiles.insert(tab);
-            }
-            Input::BrowserClosed(tab) => {
-                self.selected_profiles.remove(&tab);
             }
             Input::Select(thread) => return self.select(thread, now),
             Input::SelectUnlisted {
@@ -1421,6 +1409,7 @@ impl State {
                     slot: panel.slot(),
                     files: panel.files().ids().collect(),
                     trees: panel.files_tabs().iter().map(|tab| tab.id()).collect(),
+                    browsers: panel.browsers().ids().collect(),
                 })
                 .collect(),
         }
@@ -1549,11 +1538,6 @@ impl State {
         self.window.notice()
     }
 
-    /// Whether this live tab supplies the profile for its thread's new agent tabs.
-    pub fn picked_profile(&self, tab: Unique) -> bool {
-        self.selected_profiles.contains(&tab)
-    }
-
     /// The language the window was last told to show.
     pub fn locale(&self) -> Locale {
         self.window.locale()
@@ -1598,22 +1582,6 @@ mod tests {
     fn state() -> (State, Instant) {
         let now = Instant::now();
         (State::new(Launch::plain(), now), now)
-    }
-
-    #[test]
-    fn selecting_a_profile_only_affects_its_thread_until_the_tab_closes() {
-        let (mut state, now) = state();
-        let [one, two, three] = std::array::from_fn(|_| Unique::fresh());
-        for (tab, siblings) in [(one, vec![]), (two, vec![]), (three, vec![one])] {
-            state.apply(Input::ProfilePicked { tab, siblings }, now);
-        }
-        assert!(!state.picked_profile(one));
-        assert!(state.picked_profile(two));
-        assert!(state.picked_profile(three));
-        state.apply(Input::BrowserClosed(three), now);
-        assert!(!state.picked_profile(one));
-        assert!(!state.picked_profile(three));
-        assert!(state.picked_profile(two));
     }
 
     #[test]
