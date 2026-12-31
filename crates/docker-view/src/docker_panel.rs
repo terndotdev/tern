@@ -50,7 +50,7 @@ pub struct DockerPanel {
     looking: bool,
     containers: Vec<Container>,
     /// The thread's worktree and its project's folder, whose compose
-    /// projects come first.
+    /// projects are marked.
     folders: Vec<String>,
     /// The container whose log shows, by id.
     selected: Option<String>,

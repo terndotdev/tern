@@ -15,7 +15,7 @@ pub struct DockerId(Unique);
 #[derive(Debug, PartialEq, Eq)]
 pub struct ShownDocker {
     pub id: DockerId,
-    /// The folders whose compose projects come first: those of the thread on screen.
+    /// The folders whose compose projects are marked: those of the thread on screen.
     pub folders: Vec<String>,
 }
 

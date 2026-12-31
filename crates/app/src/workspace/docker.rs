@@ -1,5 +1,5 @@
 //! The Docker tab: shown only for a server on this Mac, whose containers the
-//! local `docker` CLI sees. Which folders put their compose project first in it, the
+//! local `docker` CLI sees. Which folders have their compose project marked in it, the
 //! state says.
 
 use tern_core::panel::{PanelTab, ToolTab};
@@ -48,7 +48,7 @@ impl Workspace {
         self.stage.panels.docker.as_ref().map(|(_, panel)| panel)
     }
 
-    /// Tells what draws the containers which folders put their compose project first.
+    /// Tells what draws the containers which folders have their compose project marked.
     pub(super) fn show_docker(&self, shown: Option<&ShownDocker>, cx: &mut Context<Self>) {
         if let (Some(shown), Some(panel)) = (shown, self.docker_panel()) {
             let folders = shown.folders.clone();

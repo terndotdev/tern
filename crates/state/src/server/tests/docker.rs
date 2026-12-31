@@ -1,5 +1,5 @@
-//! For how long the containers of this computer are followed, and which folders put their
-//! compose project first.
+//! For how long the containers of this computer are followed, and which folders have their
+//! compose project marked.
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::ids::ThreadId;

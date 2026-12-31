@@ -1,5 +1,5 @@
 //! Which threads have the Docker tab, for how long its containers are followed and whose
-//! folders come first. It runs on a fake engine here, never on the computer's own
+//! projects are marked. It runs on a fake engine here, never on the computer's own
 //! ([`Workspace::new_docker_panel`]).
 
 use gpui_kit::{Entity, EntityId, TestAppContext, VisualTestContext};
@@ -42,7 +42,7 @@ fn toggle(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// What draws the containers, and the folders whose projects come first in it.
+/// What draws the containers, and the folders whose projects are marked in it.
 fn shown(
     workspace: &Entity<Workspace>,
     cx: &mut VisualTestContext,
@@ -101,10 +101,10 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(shown(&workspace, cx), None);
 }
 
-/// The tab lost the folder as a new thread opened, and put its project no longer first,
+/// The tab lost the folder as a new thread opened, and with it the mark on its project,
 /// until something changed in the list of threads.
 #[test]
-fn the_folder_of_a_new_thread_comes_first_at_once() {
+fn the_project_of_a_new_thread_is_marked_at_once() {
     run("draft_in_scratch");
 }
 
