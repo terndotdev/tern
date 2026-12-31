@@ -16,11 +16,12 @@ def request(repository, token, path, **more):
     )
 
 
-def reader(repository, token):
-    """What gets an endpoint of the repository."""
+def reader(repository, token, left=lambda: 10):
+    """What gets an endpoint of the repository. `left` says how many seconds a request may
+    wait for GitHub, and is asked again for each one."""
 
     def get(path):
-        with urllib.request.urlopen(request(repository, token, path), timeout=10) as response:
+        with urllib.request.urlopen(request(repository, token, path), timeout=left()) as response:
             return json.load(response)
 
     return get
