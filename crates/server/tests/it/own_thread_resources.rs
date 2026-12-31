@@ -1,4 +1,4 @@
-//! Linux PTY and process sampling through the thread resource subscription.
+//! Terminal and process sampling through the thread resource subscription.
 
 use serde_json::{Value, json};
 use tern_protocol::thread_resources::{SUBSCRIBE, Sample};
@@ -6,6 +6,19 @@ use tern_protocol::thread_resources::{SUBSCRIBE, Sample};
 use crate::common::{
     PATIENCE, Socket, Streamed, TestResult, call, collect, open, pinned_home, scratch_tools,
     start_own_with, start_stream,
+};
+
+/// Keeps a processor busy from the terminal's shell, and stops that again.
+const WORK: [&str; 2] = if cfg!(windows) {
+    [
+        "$workload = Start-Process powershell -NoNewWindow -PassThru -ArgumentList '-NoProfile', '-Command', 'while (1) {}'\r",
+        "Stop-Process -InputObject $workload\r",
+    ]
+} else {
+    [
+        "yes > /dev/null & workload=$!\n",
+        "kill \"$workload\"; wait \"$workload\"\n",
+    ]
 };
 
 #[tokio::test(flavor = "multi_thread")]
@@ -33,13 +46,8 @@ async fn thread_resources_follow_a_busy_terminal_until_it_closes() -> TestResult
         );
         assert!(initial.shared.is_empty());
 
-        write(
-            &mut control,
-            2,
-            &terminal,
-            "yes > /dev/null & workload=$!\n",
-        )
-        .await?;
+        let [start, stop] = WORK;
+        write(&mut control, 2, &terminal, start).await?;
         let busy = until(&mut listener, |value| {
             value
                 .dedicated
@@ -47,13 +55,7 @@ async fn thread_resources_follow_a_busy_terminal_until_it_closes() -> TestResult
                 .is_some_and(|cpu| cpu > 10.0)
         })
         .await?;
-        write(
-            &mut control,
-            3,
-            &terminal,
-            "kill \"$workload\"; wait \"$workload\"\n",
-        )
-        .await?;
+        write(&mut control, 3, &terminal, stop).await?;
         let idle = until(&mut listener, |value| {
             value
                 .dedicated

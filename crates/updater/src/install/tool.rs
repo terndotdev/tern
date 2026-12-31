@@ -109,16 +109,36 @@ fn stop(mut child: Child) {
 #[cfg(test)]
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
 
-    fn shell(script: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg(script);
+    /// A tool that runs `script` in the shell, or on Windows `powershell` in PowerShell.
+    fn shell(script: &str, powershell: &str) -> Command {
+        let (program, args, script) = if cfg!(windows) {
+            let args = ["-NoProfile", "-NonInteractive", "-Command"].as_slice();
+            ("powershell", args, powershell)
+        } else {
+            ("/bin/sh", ["-c"].as_slice(), script)
+        };
+        let mut command = Command::new(program);
+        command.args(args).arg(script);
         command
+    }
+
+    /// Whether a process has the ID `pid`.
+    fn runs(pid: &str) -> bool {
+        shell(
+            &format!("/bin/kill -0 {pid} 2> /dev/null"),
+            &format!("Get-Process -Id {pid} -ErrorAction Stop"),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
     }
 
     #[test]
@@ -128,8 +148,11 @@ mod tests {
         // A slow computer can stop the tool before it has said its ID, so it gets longer then.
         let mut limit = Duration::from_millis(500);
         let pid = loop {
-            let mut stalls = shell("echo $$ > \"$0\"; exec /bin/sleep 600");
-            let error = run(stalls.arg(&written), limit).unwrap_err();
+            let mut stalls = shell(
+                "echo $$ > \"$WRITTEN\"; exec /bin/sleep 600",
+                "[IO.File]::WriteAllText($env:WRITTEN, \"$PID`n\"); Start-Sleep 600",
+            );
+            let error = run(stalls.env("WRITTEN", &written), limit).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             match fs::read_to_string(&written) {
                 Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
@@ -139,13 +162,8 @@ mod tests {
         };
         // Stopped and collected: no process, not even a zombie, has its ID. A slow computer may
         // collect it a moment later, on the thread that waits for it.
-        let alive = || {
-            let mut kill = Command::new("/bin/kill");
-            kill.args(["-0", &pid]).stderr(Stdio::null());
-            kill.status().unwrap().success()
-        };
         let deadline = Instant::now() + PATIENCE;
-        while alive() {
+        while runs(&pid) {
             assert!(Instant::now() < deadline, "the tool goes on");
             thread::sleep(POLL);
         }
@@ -153,8 +171,11 @@ mod tests {
 
     #[test]
     fn output_larger_than_a_pipe_holds_is_read_whole() {
-        let script = "/usr/bin/head -c 300000 /dev/zero; /usr/bin/head -c 200000 /dev/zero >&2";
-        let output = run(&mut shell(script), PATIENCE).unwrap();
+        let mut prints = shell(
+            "/usr/bin/head -c 300000 /dev/zero; /usr/bin/head -c 200000 /dev/zero >&2",
+            "[Console]::Out.Write('0' * 300000); [Console]::Error.Write('0' * 200000)",
+        );
+        let output = run(&mut prints, PATIENCE).unwrap();
         assert!(output.status.success());
         assert_eq!(
             (output.stdout.len(), output.stderr.len()),
@@ -163,9 +184,15 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_tool_answers_and_a_killed_one_does_not() {
-        let output = run(&mut shell("exit 3"), PATIENCE).unwrap();
+    fn a_failing_tool_answers() {
+        let output = run(&mut shell("exit 3", "exit 3"), PATIENCE).unwrap();
         assert_eq!(output.status.code(), Some(3));
-        assert!(run(&mut shell("kill -9 $$"), PATIENCE).is_err());
+    }
+
+    // Not on Windows: a program that was ended has an exit code there, as one that failed has.
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_tool_does_not_answer() {
+        assert!(run(&mut shell("kill -9 $$", ""), PATIENCE).is_err());
     }
 }

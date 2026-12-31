@@ -655,14 +655,12 @@ mod tests {
         assert!(lost.contains("Try again"), "{lost}");
     }
 
-    #[cfg(windows)]
     #[test]
-    fn an_agents_file_takes_windows_paths() {
+    fn an_agents_file_is_named_by_its_path_or_its_link() {
         let site = site();
         let inside = (site.page.clone(), site.folder.clone());
-        // `C:\...`, as Windows writes it, and `file:///C:/...`.
+        // On Windows `C:\...`, as it writes a path, and `file:///C:/...`.
         let path = site.page.to_string_lossy().into_owned();
-        assert!(path.contains('\\'), "{path}");
         assert_eq!(file(&path, &site.folder, true), Ok(inside.clone()));
         let link = url::Url::from_file_path(&site.page).unwrap().to_string();
         assert_eq!(file(&link, &site.folder, true), Ok(inside));

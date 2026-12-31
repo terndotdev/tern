@@ -87,6 +87,7 @@ mod tests {
     }
 
     /// Root may change any folder, so there the mode says nothing.
+    // Not on Windows: a program of an administrator, as on CI, may open a folder that refuses it.
     #[cfg(unix)]
     #[test]
     fn a_folder_without_the_users_write_permission_may_not_be_changed() {
@@ -165,7 +166,7 @@ mod tests {
         assert!(!is_private(&open(&folder).unwrap()).unwrap());
     }
 
-    /// On Unix a mode says it for each file by itself.
+    // Not on macOS, Linux: the mode of a file says it there for that file alone.
     #[cfg(windows)]
     #[test]
     fn a_file_lets_in_whom_its_folder_does() {

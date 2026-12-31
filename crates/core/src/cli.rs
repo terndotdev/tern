@@ -209,6 +209,7 @@ mod tests {
         );
     }
 
+    // Not on Windows: `a_windows_path_is_read_with_its_drives_spaces_and_any_case` covers it.
     #[cfg(unix)]
     #[test]
     fn a_tool_is_looked_for_where_the_user_chose_then_on_path_then_in_known_places() {
@@ -234,6 +235,7 @@ mod tests {
         assert_eq!(chosen_path("~/tool", None), Some("~/tool".into()));
     }
 
+    // Not on macOS, Linux: `a_tool_is_looked_for_where_the_user_chose_then_on_path_then_in_known_places` covers it.
     #[cfg(windows)]
     #[test]
     fn a_windows_path_is_read_with_its_drives_spaces_and_any_case() {

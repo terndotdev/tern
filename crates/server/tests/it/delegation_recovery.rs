@@ -1,8 +1,5 @@
 //! A restart catches up on the terminal child and the wake left in a migrated own-mode store.
 
-#![cfg(unix)]
-
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -12,19 +9,15 @@ use tern_server::own::db::Database;
 use tern_server::own::turns::write::{self, Domain};
 use tern_server_provider::ids;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::time::timeout;
 
-use crate::common::{PATIENCE, TestResult};
+use crate::common::{self, PATIENCE, TestResult};
 
 const AT: &str = "2026-12-12T00:00:00.000Z";
 
 async fn boot(base: &Path, home: &Path) -> TestResult<Child> {
-    let shell = home.join("shell");
-    // Run the PATH capture without loading a login profile or finding real provider CLIs.
-    std::fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$2\"\n")?;
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700))?;
-    let mut server = Command::new(env!("CARGO_BIN_EXE_tern-server"))
+    let mut server = common::server(home, &[])?
         .args([
             "--listen",
             "127.0.0.1:0",
@@ -34,21 +27,10 @@ async fn boot(base: &Path, home: &Path) -> TestResult<Child> {
         ])
         .arg(base)
         .current_dir(base)
-        .env_clear()
-        .env("HOME", home)
-        .env("PATH", home)
-        .env("SHELL", shell)
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_RUNTIME_DIR", home.join("runtime"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("TERN_KEYCHAIN", "off")
         .env("RUST_LOG", "tern_server_threads::threads::delegation=debug")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()?;
     let stderr = server
         .stderr

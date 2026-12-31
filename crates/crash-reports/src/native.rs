@@ -322,6 +322,7 @@ mod tests {
         assert!(own > FRAMES / 2, "{crash:?}");
     }
 
+    // Not on Windows: an abort there ends the program before any code of its own can write it down.
     #[cfg(unix)]
     #[test]
     fn an_abort_is_written_down() {

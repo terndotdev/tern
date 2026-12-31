@@ -1,5 +1,6 @@
 use super::*;
 use tern_server_paths::links;
+use tern_server_paths::testing::link;
 use tern_server_store::settings::Settings as Store;
 
 pub(super) fn no_sessions() -> StopSessions {
@@ -101,13 +102,28 @@ async fn a_failed_sign_out_keeps_both_profiles_and_a_retry_only_signs_out_its_ow
 
 #[tokio::test]
 async fn a_successful_acp_logout_requires_all_google_stores_to_be_absent() {
-    for (marker, name, remaining) in [
+    what_a_logout_leaves_refuses_it(&[
         ("keep-logout-token", "antigravity-oauth-token", "original"),
         ("truncate-logout-token", "antigravity-oauth-token", "empty"),
-        ("link-after-logout", "antigravity-oauth-token", "link"),
         ("", "antigravity-oauth-token-unified", "synthetic"),
         ("", "antigravity-oauth-token-unified-session", "synthetic"),
-    ] {
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_successful_acp_logout_requires_that_no_link_is_left() {
+    // The agy of the test makes such a link too, and cannot say why it may not.
+    let scratch = tempfile::tempdir().unwrap();
+    link(Path::new("missing"), &scratch.path().join("link")).unwrap();
+    what_a_logout_leaves_refuses_it(&[("link-after-logout", "antigravity-oauth-token", "link")])
+        .await;
+}
+
+/// Each `cases` entry has the file that tells the test's agy what to leave, the name of what is
+/// left and what it holds.
+async fn what_a_logout_leaves_refuses_it(cases: &[(&str, &str, &str)]) {
+    for &(marker, name, remaining) in cases {
         let fixture = Fixture::new();
         let instance = fixture.instance(json!({ "binaryPath": fixture.agy })).await;
         sign_in(&instance).await;
@@ -154,7 +170,7 @@ async fn a_linked_token_cannot_send_acp_logout() {
     let token = profile.join("antigravity-acp/antigravity-oauth-token");
     let target = fixture.dir.path().join("preserved");
     std::fs::rename(&token, &target).unwrap();
-    links::make(&target, &token).unwrap();
+    link(&target, &token).unwrap();
     let before = std::fs::read(&target).unwrap();
     assert!(
         instance
@@ -179,7 +195,7 @@ async fn a_linked_managed_profile_cannot_send_acp_logout() {
     let profile = antigravity_instance(&instance).unwrap().profile_directory();
     let target = fixture.dir.path().join("linked-profile");
     std::fs::rename(&profile, &target).unwrap();
-    links::make(&target, &profile).unwrap();
+    link(&target, &profile).unwrap();
     let token = target.join("antigravity-acp/antigravity-oauth-token");
     let before = std::fs::read(&token).unwrap();
 

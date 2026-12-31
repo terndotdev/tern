@@ -413,6 +413,7 @@ fn list(folder: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
+    // Not on Windows: the `node_is_looked_for_where_it_is_usually_installed` below covers it.
     #[cfg(unix)]
     #[test]
     fn node_is_looked_for_where_it_is_usually_installed() {
@@ -455,6 +456,7 @@ mod tests {
         assert_eq!(found, places);
     }
 
+    // Not on macOS, Linux: the `node_is_looked_for_where_it_is_usually_installed` above covers it.
     #[cfg(windows)]
     #[test]
     fn node_is_looked_for_where_it_is_usually_installed() {
@@ -635,6 +637,7 @@ mod tests {
         assert_eq!(fnm(Path::new("relative")), usual);
     }
 
+    // Not on Windows: it has no XDG folders.
     #[cfg(unix)]
     #[test]
     fn fnm_is_looked_for_in_the_xdg_data_folder() {

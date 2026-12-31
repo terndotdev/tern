@@ -524,6 +524,8 @@ mod tests {
         );
     }
 }
+
+// Not on macOS, Linux: a path there names no other computer and no device by its prefix.
 #[cfg(windows)]
 #[test]
 fn network_and_device_paths_are_rejected_before_looking_at_either_path() {

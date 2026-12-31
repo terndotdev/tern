@@ -692,6 +692,7 @@ mod tests {
         assert_eq!(not_repo.push_blocked(), Some(Blocked::NotRepo));
     }
 
+    // Not on Windows: the `git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it` below covers it.
     #[cfg(unix)]
     #[test]
     fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
@@ -714,6 +715,7 @@ mod tests {
         );
     }
 
+    // Not on macOS, Linux: the `git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it` above covers it.
     #[cfg(windows)]
     #[test]
     fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
