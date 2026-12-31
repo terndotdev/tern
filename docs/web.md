@@ -18,8 +18,11 @@ expires or is [revoked on the computer](server.md#paired-devices).
 The client checks the server's protocol version and fetches a fresh RPC
 ticket each time it opens a WebSocket. It subscribes to the server's shell for
 a snapshot and live changes. After a disconnect it retries with backoff and
-loads a fresh snapshot. Vite proxies the descriptor, pairing, RPC ticket and
-WebSocket routes to the local development server, along with history and assets.
+loads a fresh snapshot. When the page becomes visible or the network returns,
+it retries at once, or checks within 5 seconds that an open connection still
+answers (15 while the first snapshot loads). Vite proxies the descriptor,
+pairing, RPC ticket and WebSocket routes to the local development server, along
+with history and assets.
 
 A thread opens with a recent snapshot and follows live updates. **Load earlier
 messages** fetches a page while keeping the current reading position. Expand a
