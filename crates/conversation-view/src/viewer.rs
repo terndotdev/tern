@@ -4,11 +4,11 @@
 //! the shared dialog backdrop, its name and place among its images under
 //! it, arrows on either side and a close button in the corner.
 //!
-//! A click zooms in and out, a pinch or a Control-scroll zooms at the
-//! pointer, and a scroll or a drag pans. Left and Right step through the
-//! images, Escape closes it, and so does a click on the empty area around the
-//! image, but not a drag that ends there. `docs/ui.md` presents it as a
-//! dialog: it covers the window and dims what is behind it.
+//! A click zooms in and out, a scroll or a pinch zooms at the pointer, and a
+//! drag pans. Upstream's scroll pans and zooms only with Control. Left and
+//! Right step through the images, Escape closes it, and so does a click on the
+//! empty area around the image, but not a drag that ends there. `docs/ui.md`
+//! presents it as a dialog: it covers the window and dims what is behind it.
 
 use std::collections::HashMap;
 
@@ -314,6 +314,33 @@ impl<V: ImageHost> ImageViewer<V> {
         }
     }
 
+    /// Zooms at the pointer as the wheel or two fingers scroll, wherever over
+    /// the viewer they do: beside the image, at the edge nearest to it.
+    fn scroll(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = (f32::from(delta.x), f32::from(delta.y));
+        let frame = self.frame.get();
+        let at = event.position.max(&frame.origin).min(&frame.bottom_right());
+        let at = self.in_frame(at);
+        let Some(view) = self.current_view() else {
+            return;
+        };
+        if !view.scroll_zoom(delta, Some(at)) {
+            return;
+        }
+        // A drag goes on from where the zoom left the image, and is no click
+        // that would zoom back once it is let go.
+        let scroll = view.scroll();
+        if let Some(drag) = &mut self.drag {
+            *drag = Drag {
+                start: event.position,
+                scroll,
+                moved: true,
+            };
+        }
+        cx.notify();
+    }
+
     /// The image in its frame, or what shows while it is read or when it
     /// could not be.
     fn render_image(&mut self, room: Extent, cx: &mut Context<Self>) -> AnyElement {
@@ -402,17 +429,6 @@ impl<V: ImageHost> ImageViewer<V> {
                             this.release(event.position, cx);
                         }),
                     )
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                        cx.stop_propagation();
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-                        if event.modifiers.control {
-                            let at = this.in_frame(event.position);
-                            this.zoom(|view| view.wheel_zoom(dy, Some(at)), cx);
-                        } else {
-                            this.zoom(|view| view.pan_by(-dx, -dy), cx);
-                        }
-                    }))
                     .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                         cx.stop_propagation();
                         let at = this.in_frame(event.position);
@@ -635,7 +651,11 @@ impl<V: ImageHost> Render for ImageViewer<V> {
                 )
                 // A right click on the empty area opens nothing behind it.
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                // Nothing behind it scrolls, also once it cannot zoom further.
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.scroll(event, window, cx);
+                }))
                 // The title bar's strip still moves the window.
                 .child(
                     div()

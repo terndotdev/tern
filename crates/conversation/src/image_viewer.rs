@@ -17,6 +17,13 @@ pub const PAN_STEP: f32 = 40.;
 pub const DRAG_SLOP: f32 = 4.;
 /// What `+` and `-` zoom by.
 const KEY_ZOOM: f32 = 1.5;
+/// How much a scroll zooms for each pixel it goes. A notch of a mouse's wheel
+/// is three lines on Windows and Linux, about 78 pixels, and zooms by a
+/// quarter. A swipe of two fingers over 200 pixels zooms almost to twice.
+const SCROLL_ZOOM: f32 = 0.003;
+/// The most pixels one scroll event zooms for, so a wheel set to scroll a page
+/// a notch, or one spun fast, does not go from one end to the other at once.
+const MOST_SCROLL: f32 = 120.;
 
 /// A width and a height, in pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -179,7 +186,12 @@ impl ZoomView {
     /// frame stays centered in the window as it grows, so the point moves
     /// with its edge.
     pub fn zoom_to(&mut self, next: f32, at: Option<(f32, f32)>) -> bool {
-        let next = next.clamp(1., MAX_ZOOM);
+        let mut next = next.clamp(1., MAX_ZOOM);
+        // Rounding leaves a scroll back a hair over the fit, where a click
+        // would seem to do nothing.
+        if next < 1. + 1e-4 {
+            next = 1.;
+        }
         if next == self.zoom {
             return false;
         }
@@ -223,18 +235,16 @@ impl ZoomView {
         self.zoom_to(self.zoom * (1. + delta), at)
     }
 
-    /// A Control-scroll `up` pixels up, which upstream reads as a pinch, as
-    /// the browser sends one.
-    pub fn wheel_zoom(&mut self, up: f32, at: Option<(f32, f32)>) -> bool {
-        self.zoom_to(self.zoom * (up * 0.01).exp(), at)
-    }
-
-    /// Pans by `dx` and `dy`, within the image. Whether it moved.
-    pub fn pan_by(&mut self, dx: f32, dy: f32) -> bool {
-        let before = self.scroll;
-        self.scroll = (self.scroll.0 + dx, self.scroll.1 + dy);
-        self.clamp_scroll();
-        self.scroll != before
+    /// A scroll by `across` and `up` pixels at `at`, of a wheel or of two
+    /// fingers: up zooms in and down zooms out, unlike upstream's, which pans
+    /// without Control. One that goes sideways more than up or down does
+    /// nothing, so a swipe across does not zoom by what little it strays.
+    pub fn scroll_zoom(&mut self, (across, up): (f32, f32), at: Option<(f32, f32)>) -> bool {
+        if across.abs() > up.abs() {
+            return false;
+        }
+        let up = up.clamp(-MOST_SCROLL, MOST_SCROLL);
+        self.zoom_to(self.zoom * (up * SCROLL_ZOOM).exp(), at)
     }
 
     /// Pans to `scroll`, within the image, as a drag does.
@@ -262,7 +272,7 @@ impl ZoomView {
             Arrow::Down => (0., PAN_STEP),
         };
         // At the image's edge the key is still the image's, not the gallery's.
-        self.pan_by(dx, dy);
+        self.pan_to((self.scroll.0 + dx, self.scroll.1 + dy));
         true
     }
 
@@ -516,11 +526,52 @@ mod tests {
         let mut view = ZoomView::new(Extent::new(400., 200.), Extent::new(600., 600.), false);
         view.toggle(None);
         assert_eq!(view.frame(), Extent::new(600., 400.));
-        assert!(view.pan_by(1000., 1000.));
+        view.pan_to((1000., 1000.));
         assert_eq!(view.scroll(), (200., 0.));
         assert!(view.toggle(None));
         assert_eq!(view.frame(), Extent::new(400., 200.));
-        assert!(!view.pan_by(10., 10.));
+        view.pan_to((10., 10.));
+        assert_eq!(view.scroll(), (0., 0.));
+    }
+
+    #[test]
+    fn a_notch_of_the_wheel_zooms_by_a_step_whatever_it_is_set_to_scroll() {
+        let zoomed = |up: f32| {
+            let mut view = ZoomView::new(Extent::new(800., 600.), Extent::new(400., 300.), false);
+            view.scroll_zoom((0., up), None);
+            view.zoom()
+        };
+        // Three lines, as Windows and Linux have it at first.
+        let notch = zoomed(78.);
+        assert!((1.2..1.3).contains(&notch), "{notch}");
+        // A page a notch, which Windows gives as billions of lines.
+        let page = zoomed(1e11);
+        assert!((notch..1.5).contains(&page), "{page}");
+        // The small steps of a trackpad add up smoothly.
+        assert!((1.0..1.02).contains(&zoomed(5.)));
+    }
+
+    #[test]
+    fn a_scroll_back_undoes_a_scroll() {
+        let mut view = ZoomView::new(Extent::new(800., 600.), Extent::new(400., 300.), false);
+        let at = Some((100., 60.));
+        assert!(view.scroll_zoom((0., 78.), at));
+        assert!(view.scroll_zoom((0., 78.), at));
+        assert!(view.scroll_zoom((0., -78.), at));
+        assert!(view.scroll_zoom((0., -78.), at));
+        // All the way, so the next click zooms in.
+        assert!(!view.zoomed());
+    }
+
+    #[test]
+    fn a_scroll_sideways_does_not_zoom() {
+        let mut view = ZoomView::new(Extent::new(800., 600.), Extent::new(400., 300.), false);
+        view.zoom_in();
+        let before = view;
+        for scroll in [(78., 0.), (-40., 3.), (40., -39.), (0., 0.)] {
+            assert!(!view.scroll_zoom(scroll, Some((10., 10.))), "{scroll:?}");
+            assert_eq!(view, before, "{scroll:?}");
+        }
     }
 
     #[test]

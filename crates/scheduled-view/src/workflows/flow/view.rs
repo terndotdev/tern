@@ -289,7 +289,7 @@ impl FlowView {
             .children(self.drag.get().map(|_| self.clone().follow_drag(moved)))
     }
 
-    /// Has a wheel turned with Control zoom, as it does in the image viewer.
+    /// Has a wheel turned with Control zoom.
     fn zoom_by_wheel(self: Rc<Self>) -> impl IntoElement {
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
