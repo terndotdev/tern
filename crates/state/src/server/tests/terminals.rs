@@ -115,6 +115,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::FollowBeside { .. }
         | Request::Limits { .. }
         | Request::Accounts(_)
         | Request::ClaudeSetup { .. }
@@ -373,6 +374,8 @@ impl Window {
                 | Effect::PanelCame(_)
                 | Effect::PanelTaken { .. }
                 | Effect::TreesMoved
+                | Effect::BesideMoved
+                | Effect::SubagentNotStarted { .. }
                 | Effect::VisitDue
                 | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)

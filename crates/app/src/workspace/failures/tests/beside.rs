@@ -116,7 +116,6 @@ const LEAVES: [Leave; 9] = [
     }),
     ("with the panel", true, |this, _, _, cx| {
         this.change_tabs_here(TabChange::Toggle, cx);
-        this.sync_beside_view(cx);
     }),
     ("behind the archive", true, |this, _, window, cx| {
         this.open_page(Page::Archive, window, cx)

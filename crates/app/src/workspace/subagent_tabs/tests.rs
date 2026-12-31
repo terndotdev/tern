@@ -1,10 +1,12 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
 use tern_backend::{Backend, Event, RecordedConversation};
+use tern_conversation_view::steps::Host as _;
 use tern_core::panel::PanelTab;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
 use crate::prefs::{self, Language};
 use crate::state::TabChange;
@@ -140,7 +142,6 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
             // A side chat keeps what it forked with.
             this.let_go(&subagent("one"), cx);
             this.change_tabs_here(TabChange::Open(PanelTab::SideChat(id("one"))), cx);
-            this.sync_beside_view(cx);
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });
@@ -165,7 +166,6 @@ fn language_in_scratch(cx: &mut TestAppContext) {
             workspace.update(cx, |this, cx| {
                 this.select(Some(id("a")), cx);
                 this.change_tabs_here(TabChange::Open(tab.clone()), cx);
-                this.sync_beside_view(cx);
             })
         });
         for (language, locale) in [
@@ -175,7 +175,7 @@ fn language_in_scratch(cx: &mut TestAppContext) {
             cx.update(|_, cx| prefs::set_language(language, cx));
             let expected = tern_composer_view::text::text(locale).composer_placeholder;
             workspace.read_with(cx, |this, cx| {
-                assert_eq!(this.beside_shown(cx).as_ref(), Some(&tab));
+                assert_eq!(this.state.beside_tab().as_ref(), Some(&tab));
                 for view in [
                     &this.stage.conversations.main,
                     &this.stage.conversations.beside,
@@ -294,4 +294,34 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(besides(), [some("one"), None]);
+}
+
+#[test]
+fn the_conversation_beside_has_its_folder_before_what_comes_next() {
+    run("folder_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn folder_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("one"), cx);
+        let folder = |this: &Workspace, cx: &Context<Workspace>| {
+            let beside = this.stage.conversations.beside.read(cx);
+            beside.folder().map(|folder| folder.to_string())
+        };
+        assert_eq!(folder(this, cx).as_deref(), Some(test_support::FOLDER));
+        // An item of the thread can come in the same batch as its row, before anything draws.
+        let mut row = test_support::thread("one");
+        row.worktree_path = Some("/worktree".into());
+        let listed = ShellStreamItem::ThreadUpdated {
+            sequence: this.shell().sequence + 1,
+            location: ThreadLocation::Active,
+            thread: Box::new(row),
+        };
+        this.receive(&ServerKey(SERVER.into()), Event::Shell(listed), cx);
+        assert_eq!(folder(this, cx).as_deref(), Some("/worktree"));
+    });
 }

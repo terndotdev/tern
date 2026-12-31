@@ -78,7 +78,6 @@ impl Workspace {
         }: NotSent,
         cx: &mut Context<Self>,
     ) {
-        self.subagent_refused(message);
         self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
         let sender = [
@@ -186,7 +185,7 @@ impl Workspace {
     /// back.
     pub(super) fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
         let (open, on_screen) = if *view == self.stage.conversations.beside {
-            let tab = self.beside_shown(cx).filter(
+            let tab = self.state.beside_tab().filter(
                 |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),
             );
             let on_screen = tab.as_ref().is_some_and(|tab| {

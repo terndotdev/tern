@@ -40,6 +40,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::FollowBeside { .. }
             | Request::Limits { .. }
             | Request::Accounts(_)
             | Request::ClaudeSetup { .. }

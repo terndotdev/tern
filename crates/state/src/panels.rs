@@ -126,7 +126,7 @@ impl Panel {
         self.tabs.show_terminals(terminals);
     }
 
-    fn change(&mut self, change: TabChange, hidden: &ToolLayout) {
+    pub(super) fn change(&mut self, change: TabChange, hidden: &ToolLayout) {
         match change {
             TabChange::Open(tab) => {
                 self.tabs.open(tab, hidden);
@@ -397,6 +397,11 @@ impl State {
                     | TabChange::Device(_)
                     | TabChange::Files(_) => None,
                 };
+                if matches!(change, TabChange::Close(PanelTab::NewSubagent))
+                    && let Some(Owner::Thread(parent)) = self.owner_at(slot).cloned()
+                {
+                    self.window.subagents_mut().tab_closed(&parent);
+                }
                 if let Some(panel) = self.panel_mut(slot) {
                     panel.change(change, &hidden);
                 }
@@ -458,6 +463,12 @@ impl State {
     pub fn panel_at(&self, slot: Slot) -> Option<&Panel> {
         let mut panels = self.panels().map(|(_, panel)| panel);
         panels.find(|panel| panel.slot == slot)
+    }
+
+    /// Whose that is.
+    fn owner_at(&self, slot: Slot) -> Option<&Owner> {
+        let mut panels = self.panels();
+        panels.find_map(|(owner, panel)| (panel.slot == slot).then_some(owner))
     }
 
     pub(super) fn panel_mut(&mut self, slot: Slot) -> Option<&mut Panel> {

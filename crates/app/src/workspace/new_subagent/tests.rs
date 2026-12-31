@@ -8,6 +8,7 @@ use tern_protocol::command::{
 };
 use tern_protocol::ids::{CommandId, ThreadId};
 
+use crate::state::{Input, SubagentChange};
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
@@ -44,6 +45,16 @@ fn with_models(
         cx,
     );
     sent
+}
+
+/// Has the composer beside `a` start a subagent of it, by `command`.
+fn start(this: &mut Workspace, command: &CommandId, cx: &mut Context<Workspace>) {
+    let start = SubagentChange::Start {
+        parent: id("a"),
+        command: command.clone(),
+        text: "Check the tests".into(),
+    };
+    this.take(Input::Subagents(start), cx);
 }
 
 /// Lists `child`, a subagent of `parent`, as the shell would.
@@ -121,7 +132,7 @@ fn start_in_scratch(cx: &mut TestAppContext) {
 
             // Its first message starts it as a subagent of the thread.
             let command = CommandId("start-1".into());
-            this.start_new_subagent(&id("a"), &command, "Check the tests", cx);
+            start(this, &command, cx);
             let Some(Command::SubagentStart {
                 parent_thread_id,
                 model_selection,
@@ -143,7 +154,6 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             assert!(this.panel().tabs().is_empty());
             let child = started_subagent_thread(&command);
             list(this, &child, "a", cx);
-            this.sync_started_subagents(cx);
             assert!(this.panel().tabs().is_empty());
             this.select(Some(id("a")), cx);
             assert_eq!(
@@ -192,11 +202,11 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
             this.open_surface(Surface::Subagent, window, cx);
             let command = CommandId("start-2".into());
-            this.start_new_subagent(&id("a"), &command, "Check the tests", cx);
+            start(this, &command, cx);
             assert_eq!(sent().len(), 1);
-            this.subagent_refused(&started_subagent_message(&command));
+            let message = started_subagent_message(&command);
+            this.take(Input::MessageRefused(message), cx);
             list(this, &started_subagent_thread(&command), "a", cx);
-            this.sync_started_subagents(cx);
             assert_eq!(this.panel().tabs().tabs(), [PanelTab::NewSubagent]);
 
             // Closed, it lets go of the draft beside the thread.

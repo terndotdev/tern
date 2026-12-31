@@ -228,6 +228,11 @@ impl Workspace {
                     backend.open_thread(thread);
                 }
             }
+            Request::FollowBeside { server, thread } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.open_side_thread(thread);
+                }
+            }
             Request::Watch { server, id, watch } => self.watch(server, id, watch, cx),
             Request::Limits { server, request } => self.ask_limits(server, request, cx),
             Request::Accounts(request) => self.ask_of_accounts(request, cx),
@@ -371,6 +376,10 @@ impl Workspace {
             Effect::Moved => self.follow_selection(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
+            Effect::BesideMoved => self.show_beside(cx),
+            Effect::SubagentNotStarted { message, why } => {
+                self.subagent_not_started(&message, why, cx);
+            }
             Effect::TreesMoved => self.show_trees(cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
@@ -427,6 +436,8 @@ impl Workspace {
                 toolbar,
                 conversation,
                 controls,
+                beside,
+                beside_controls,
                 accounts,
                 adding,
                 installing,
@@ -448,6 +459,13 @@ impl Workspace {
             if *controls != self.shown.controls {
                 self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
             }
+            if *beside != self.shown.beside {
+                self.show_beside(cx);
+            }
+            if *beside_controls != self.shown.beside_controls {
+                let beside = beside_controls.as_ref();
+                self.show_beside_controls(beside.map(|(_, target, shown)| (target, shown)), cx);
+            }
             if *accounts != self.shown.accounts || *adding != self.shown.adding {
                 self.show_accounts(cx);
             }
@@ -462,7 +480,6 @@ impl Workspace {
             }
             self.shown = shown;
         }
-        self.show_beside_controls(cx);
         self.show_step_agent(cx);
         self.wake_at(self.state.wakes().earliest(), cx);
     }

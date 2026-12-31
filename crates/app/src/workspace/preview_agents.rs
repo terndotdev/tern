@@ -313,7 +313,6 @@ impl Workspace {
                         this.drop_preview(slot, page.tab, cx);
                         let closed = TabChange::Close(PanelTab::Preview(page.tab));
                         this.change_tabs(slot, closed, cx);
-                        this.sync_beside_view(cx);
                     });
                 }
                 cx.notify();

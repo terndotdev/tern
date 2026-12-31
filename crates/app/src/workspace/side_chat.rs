@@ -175,7 +175,6 @@ impl Workspace {
         }
         let shown = self.side_chats.shown(self.state.selected()).cloned();
         self.change_tabs(self.panel().slot(), TabChange::SideChat(shown), cx);
-        self.sync_beside_view(cx);
     }
 
     /// The side chat's tab.

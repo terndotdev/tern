@@ -66,6 +66,7 @@ impl Window {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::FollowBeside { .. }
             | Request::Limits { .. }
             | Request::Accounts(_)
             | Request::ClaudeSetup { .. }
@@ -185,6 +186,8 @@ impl Window {
                     | Effect::PanelCame(_)
                     | Effect::PanelTaken { .. }
                     | Effect::TreesMoved
+                    | Effect::BesideMoved
+                    | Effect::SubagentNotStarted { .. }
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed

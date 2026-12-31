@@ -20,6 +20,7 @@ use super::file_saves::Writer;
 use super::files::FileNotice;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
+use super::subagents::Subagents;
 use super::watches::PanelAround;
 
 /// How the window is as it opens.
@@ -117,6 +118,7 @@ pub(super) struct ForWindow {
     /// The install of Claude Code under way, on the server that it began on.
     claude_install: Option<Installing>,
     held_messages: HeldMessages,
+    subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
     google_sign_in: SignInWatch,
 }
@@ -173,6 +175,7 @@ impl ForWindow {
             claude: ClaudeAccounts::new(claude_homes, accounts),
             claude_install: None,
             held_messages: HeldMessages::default(),
+            subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
         }
     }
@@ -346,6 +349,14 @@ impl ForWindow {
 
     pub(super) fn held_messages_mut(&mut self) -> &mut HeldMessages {
         &mut self.held_messages
+    }
+
+    pub(super) fn subagents(&self) -> &Subagents {
+        &self.subagents
+    }
+
+    pub(super) fn subagents_mut(&mut self) -> &mut Subagents {
+        &mut self.subagents
     }
 
     pub(super) fn google_sign_in_mut(&mut self) -> &mut SignInWatch {

@@ -34,8 +34,7 @@ impl State {
 
     /// What `thread` runs on, while the server on screen lists it.
     pub fn settings_of(&self, thread: &ThreadId) -> Option<Settings> {
-        let mut rows = self.servers.active()?.shell().threads.iter();
-        let row = rows.find(|row| &row.id == thread)?;
+        let row = self.row(thread)?;
         Some((
             row.model_selection.clone(),
             row.runtime_mode.clone(),
