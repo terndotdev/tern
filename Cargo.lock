@@ -9994,6 +9994,7 @@ dependencies = [
  "tern-protocol",
  "tern-server-paths",
  "tern-server-process",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
