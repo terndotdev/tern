@@ -103,7 +103,7 @@ impl Workspace {
         opening::project(
             prefs::get(cx).listings_open_on,
             self.selected_thread().map(|thread| &thread.project_id),
-            self.draft.as_ref(),
+            self.state.draft(),
             &listed,
         )
     }
@@ -192,7 +192,7 @@ impl Workspace {
     ) {
         // The new thread takes the page's place.
         self.new_thread(project.clone(), cx);
-        if self.draft.as_ref() != Some(&project) {
+        if self.state.draft() != Some(&project) {
             self.fail(tern_listings_view::text::t(cx).project_gone, cx);
             cx.notify();
             return;

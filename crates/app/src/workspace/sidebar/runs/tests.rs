@@ -141,7 +141,7 @@ fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Open {
     workspace.read_with(cx, |this, _| {
         let run = this.active_run().unwrap().old.workflows.open_run();
         let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
-        (run, this.selected.as_ref().map(|thread| thread.0.clone()))
+        (run, this.state.selected().map(|thread| thread.0.clone()))
     })
 }
 

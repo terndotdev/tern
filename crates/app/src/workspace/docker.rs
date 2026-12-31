@@ -51,7 +51,7 @@ impl Workspace {
     /// The thread's worktree, then its project's folder, or the folder of
     /// the project a new thread would start in.
     fn docker_folders(&self) -> Vec<String> {
-        let project = self.draft.clone().or_else(|| {
+        let project = self.state.draft().cloned().or_else(|| {
             self.selected_thread()
                 .map(|thread| thread.project_id.clone())
         });

@@ -116,9 +116,9 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn titled(this: &Workspace) -> (Option<&str>, Option<&str>) {
-    let title = this.opened_subagent_title.as_ref();
+    let title = this.state.unlisted_title();
     let parent = this.panel.opened_from.as_ref();
-    (title.map(|title| &**title), parent.map(ThreadId::as_str))
+    (title, parent.map(ThreadId::as_str))
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
 
     open("b", cx);
     workspace.read_with(cx, |this, _| {
-        assert_eq!(this.selected, Some(ThreadId("b".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("b".into())));
         assert_eq!(titled(this), (None, None));
         assert!(this.state.failure().is_none());
     });
@@ -162,7 +162,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
     // them that is there.
     open("part", cx);
     workspace.read_with(cx, |this, _| {
-        assert_eq!(this.selected, Some(ThreadId("part".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("part".into())));
         assert_eq!(titled(this), (Some("part"), Some("a")));
         assert!(this.state.failure().is_none());
     });
@@ -220,7 +220,7 @@ fn asks_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| {
         assert!(this.servers().is_active(&ServerKey(OTHER.into())));
         assert!(this.settings.is_none());
-        assert_eq!(this.selected, Some(ThreadId("part".into())));
+        assert_eq!(this.state.selected(), Some(&ThreadId("part".into())));
         assert_eq!(titled(this), (Some("part"), Some("a")));
     });
     // The user sees what the alert was about.

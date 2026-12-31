@@ -307,7 +307,7 @@ impl Workspace {
             // The conversation redraws itself. The panel also reads agent
             // records. Each conversation takes its own thread's.
             Event::Thread(thread, item) => {
-                let lineage_changed = self.selected.as_ref() == Some(&thread)
+                let lineage_changed = self.state.selected() == Some(&thread)
                     && self.thread_panel_shows()
                     && (matches!(&item, ThreadStreamItem::Snapshot { .. })
                         || matches!(&item, ThreadStreamItem::Event { event, .. }
@@ -522,8 +522,8 @@ impl Workspace {
             self.sync_files_tabs(cx);
             self.sync_stashes(cx);
             self.sync_git();
-            if let Some(selected) = &self.selected
-                && self.opened_subagent_title.is_none()
+            if let Some(selected) = self.state.selected()
+                && self.state.unlisted_title().is_none()
                 && !self
                     .shell()
                     .threads

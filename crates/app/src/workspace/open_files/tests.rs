@@ -55,7 +55,7 @@ fn not_served_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("b")), cx);
             let (file, folder) = (page(path.clone()), Some(FOLDER.to_owned()));
             this.served_page(None, file, folder, Owner::Thread(id("a")), window, cx);
-            assert_eq!(this.selected, Some(id("b")));
+            assert_eq!(this.state.selected(), Some(&id("b")));
             assert!(this.file_notice.is_none());
         });
     });

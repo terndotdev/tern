@@ -264,7 +264,7 @@ impl Workspace {
             tabs.ask_for(device, true, thread, state);
         });
         self.follow_devices(cx);
-        if self.selected.as_ref() == Some(thread) {
+        if self.state.selected() == Some(thread) {
             self.panel.tabs.activate(&device.tab());
         }
     }
@@ -273,7 +273,7 @@ impl Workspace {
     pub(super) fn sync_devices(&mut self, cx: &mut Context<Self>) {
         let backend = self.backend().cloned();
         let state = self.loaded_device_state().cloned();
-        let thread = self.selected.clone();
+        let thread = self.state.selected().cloned();
         if let Some((list, _)) = &self.panel.devices {
             list.update(cx, |list, cx| list.set(backend, state.as_ref(), thread, cx));
         }
@@ -302,8 +302,8 @@ impl Workspace {
 
     /// Whether the user opened `device` on the thread on screen.
     pub(super) fn user_opened(&self, device: &DeviceKey) -> bool {
-        self.selected
-            .as_ref()
+        self.state
+            .selected()
             .is_some_and(|thread| self.user_devices.opened(thread, device))
     }
 

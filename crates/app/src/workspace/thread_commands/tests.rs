@@ -154,7 +154,7 @@ fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
         format!(
             "{:?}",
             (
-                &this.selected,
+                this.state.selected(),
                 this.panel.tabs.tabs(),
                 this.panel.tabs.is_shown(),
                 this.drawer_is_open(),

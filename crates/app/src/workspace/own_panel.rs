@@ -105,7 +105,7 @@ impl Workspace {
     /// was, which is put away as it is. The last edits of its files are
     /// written first.
     pub(super) fn show_own_panel(&mut self, cx: &mut Context<Self>) {
-        let owner = match (&self.draft, &self.selected) {
+        let owner = match (self.state.draft(), self.state.selected()) {
             (Some(project), _) => Owner::Draft(project.clone()),
             (None, Some(thread)) => Owner::Thread(thread.clone()),
             (None, None) => Owner::Nothing,
@@ -222,7 +222,7 @@ impl Workspace {
         self.panel
             .opened_from
             .clone()
-            .or_else(|| self.selected.clone())
+            .or_else(|| self.state.selected().cloned())
     }
 
     /// Drops the panels of the active server's threads and projects that

@@ -292,7 +292,7 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
     // One of them is left, which is not the one on screen.
     click("sidebar-thread-a", toggle, cx);
     let opened = |cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |this, _| this.selected.clone().unwrap().0)
+        workspace.read_with(cx, |this, _| this.state.selected().cloned().unwrap().0)
     };
     assert_eq!(opened(cx), "a");
     if PRIMARY_IS_CONTROL {

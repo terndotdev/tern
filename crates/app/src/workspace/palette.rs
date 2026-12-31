@@ -25,7 +25,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
     let t = t(cx);
     let prefs = prefs::get(cx);
     let thread = workspace.selected_thread().is_some();
-    let draft = workspace.draft.is_some();
+    let draft = workspace.state.draft().is_some();
     let suggestions = cx
         .try_global::<ServerSettingsShown>()
         .and_then(|shown| shown.0.as_ref())
@@ -434,7 +434,7 @@ impl Host for Workspace {
     }
 
     fn palette_selected(&self) -> Option<&ThreadId> {
-        self.selected.as_ref()
+        self.state.selected()
     }
 
     fn palette_focus(&self) -> &FocusHandle {
@@ -495,7 +495,7 @@ impl Workspace {
         let id = self
             .selected_thread()
             .map(|thread| &thread.project_id)
-            .or(self.draft.as_ref())?;
+            .or(self.state.draft())?;
         self.shell()
             .projects
             .iter()

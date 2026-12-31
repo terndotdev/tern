@@ -43,7 +43,7 @@ impl Workspace {
         self.settings.is_none()
             && self.usage.is_none()
             && !self.page_shows()
-            && self.draft.is_none()
+            && self.state.draft().is_none()
     }
 
     /// What a visit reveals. A run shows all its needs and a coordinator

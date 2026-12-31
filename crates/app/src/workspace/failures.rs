@@ -184,13 +184,13 @@ impl Workspace {
             (tab.is_some(), on_screen)
         } else {
             // What `render_main` draws the conversation for.
-            let new_thread = self.draft.as_ref().is_some_and(|draft| {
+            let new_thread = self.state.draft().is_some_and(|draft| {
                 let mut projects = self.shell().projects.iter();
                 projects.any(|project| &project.id == draft)
             });
             let open = new_thread
                 || self.selected_thread().is_some()
-                || self.opened_subagent_title.is_some();
+                || self.state.unlisted_title().is_some();
             let hidden =
                 self.settings.is_some() || self.page_shows() || self.dock_hides_conversation(cx);
             (open, !hidden)

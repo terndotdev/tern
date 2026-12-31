@@ -338,7 +338,7 @@ impl Workspace {
             server_host,
             this_mac,
             folder: self.thread_folder().map(std::path::PathBuf::from),
-            thread: self.selected.clone(),
+            thread: self.state.selected().cloned(),
         }
     }
 

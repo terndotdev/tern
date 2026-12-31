@@ -26,7 +26,7 @@ impl Workspace {
             return None;
         }
         let thread = match self.picked.threads() {
-            [] => self.selected.as_ref()?,
+            [] => self.state.selected()?,
             [picked] => picked,
             _ => return None,
         };

@@ -55,7 +55,7 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
         let row = cx.debug_bounds("sidebar-thread-c").unwrap();
         assert_eq!(row.top(), if cancel { c.top() } else { b.top() });
         workspace.read_with(cx, |this, cx| {
-            assert!(this.selected.is_none());
+            assert!(this.state.selected().is_none());
             let listing = this.listing(cx);
             let order: Vec<_> = listing.threads().map(|id| id.0.as_str()).collect();
             assert_eq!(
@@ -72,7 +72,7 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_click(b.center(), modifiers);
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        assert_eq!(this.selected.as_ref().unwrap().0, "c")
+        assert_eq!(this.state.selected().unwrap().0, "c")
     });
 }
 
@@ -111,7 +111,7 @@ fn callout_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_click(thread, Default::default());
     assert!(calls_out(cx));
     workspace.read_with(cx, |this, _| {
-        assert_eq!(this.selected.as_ref().unwrap().0, "b")
+        assert_eq!(this.state.selected().unwrap().0, "b")
     });
 
     // It goes with the button it is over: with the sidebar, on the pages that

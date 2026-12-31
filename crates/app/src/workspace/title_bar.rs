@@ -47,7 +47,7 @@ impl Workspace {
                 terminal: Terminal {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
                     open: self.node_lock.is_none() && self.drawer_is_open(),
-                    disabled: self.draft.is_some() || self.thread_folder().is_none(),
+                    disabled: self.state.draft().is_some() || self.thread_folder().is_none(),
                 },
                 changes: git_text(cx).changes,
             }),
@@ -69,7 +69,7 @@ impl Workspace {
                 badge: project_badge(Badge::of(project, self.is_no_project_here(project)), cx),
             })
         };
-        match (self.draft.as_ref(), self.selected_thread()) {
+        match (self.state.draft(), self.selected_thread()) {
             (Some(draft), _) => {
                 let project = project(draft, cx);
                 Place {
@@ -92,7 +92,10 @@ impl Workspace {
                 ),
             },
             (None, None) => Place {
-                title: self.opened_subagent_title.clone(),
+                title: self
+                    .state
+                    .unlisted_title()
+                    .map(|title| title.to_owned().into()),
                 mark: self.render_pull_request_mark(cx),
                 ..Place::default()
             },

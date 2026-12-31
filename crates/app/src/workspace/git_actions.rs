@@ -27,7 +27,7 @@ pub(super) struct ThreadGit {
 impl Workspace {
     /// The thread on screen, its project and the folder it works in.
     pub(super) fn git_target(&self) -> Option<(ThreadId, ProjectId, String)> {
-        if self.draft.is_some() {
+        if self.state.draft().is_some() {
             return None;
         }
         let thread = self.selected_thread()?;

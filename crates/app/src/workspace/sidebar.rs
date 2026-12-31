@@ -423,7 +423,7 @@ impl list::Host for Workspace {
             // The start screen shows in its place.
             false
         } else if self.picked.is_empty() {
-            self.selected.as_ref() == Some(thread)
+            self.state.selected() == Some(thread)
         } else {
             self.picked.contains(thread)
         }

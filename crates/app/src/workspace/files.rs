@@ -196,7 +196,7 @@ impl Workspace {
         let project = self
             .selected_thread()
             .map(|thread| thread.project_id.clone())
-            .or_else(|| self.draft.clone());
+            .or_else(|| self.state.draft().cloned());
         self.shell()
             .projects
             .iter()

@@ -12,7 +12,7 @@ impl Workspace {
     pub(crate) fn screen(&self) -> Screen {
         let page = match self.shown() {
             _ if self.usage.is_some() => Page::Usage,
-            Shown::Thread if self.selected.is_some() && self.node_lock.is_none() => {
+            Shown::Thread if self.state.selected().is_some() && self.node_lock.is_none() => {
                 Page::Conversation
             }
             Shown::Thread => Page::NoThread,
@@ -26,7 +26,7 @@ impl Workspace {
         let panels = std::iter::once(&self.panel).chain(self.panels.away());
         Screen {
             page,
-            thread: self.selected.as_ref().map(|thread| thread.0.clone()),
+            thread: self.state.selected().map(|thread| thread.0.clone()),
             threads: shells.map(|shell| shell.threads.len()).sum(),
             tabs: panels.map(|panel| panel.tabs.tabs().len()).sum(),
         }

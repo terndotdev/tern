@@ -38,7 +38,7 @@ static COMMANDS: &[ThreadCommand] = &[
     command!(TogglePin, |this, _, cx| this.toggle_pin(cx)),
     command!(ToggleSettle, |this, _, cx| this.toggle_settle(cx)),
     command!(RegenerateTitle, |this, _, cx| {
-        if let Some(thread) = this.selected.clone() {
+        if let Some(thread) = this.state.selected().cloned() {
             this.regenerate_title(thread, Origin::Conversation, cx);
         }
     }),

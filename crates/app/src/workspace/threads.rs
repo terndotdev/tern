@@ -46,7 +46,7 @@ impl Workspace {
 
     /// Opens the thread `step` places from the selected one in the sidebar.
     pub(super) fn step_thread(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(thread) = self.listing(cx).step(self.selected.as_ref(), step) {
+        if let Some(thread) = self.listing(cx).step(self.state.selected(), step) {
             self.select(Some(thread), cx);
         }
     }
@@ -211,8 +211,9 @@ impl Workspace {
     /// start one without.
     pub(super) fn new_thread_here(&mut self, cx: &mut Context<Self>) {
         let project = self
-            .draft
-            .clone()
+            .state
+            .draft()
+            .cloned()
             .or_else(|| {
                 self.selected_thread()
                     .map(|thread| thread.project_id.clone())
@@ -248,7 +249,7 @@ impl Workspace {
         };
         self.select(None, cx);
         self.leave_page();
-        self.draft = Some(project);
+        self.take(Input::Draft(project), cx);
         self.show_own_panel(cx);
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
@@ -300,7 +301,7 @@ impl Workspace {
         message: MessageId,
         cx: &App,
     ) -> Result<LaunchThread, String> {
-        let (Some(project), Some(_)) = (self.draft.clone(), self.backend()) else {
+        let (Some(project), Some(_)) = (self.state.draft().cloned(), self.backend()) else {
             return Err(t(cx).not_connected.into());
         };
         let Some(workspace) = branches::strategy(self.git.draft.choice(), self.git.draft.refs())
@@ -394,7 +395,7 @@ impl Workspace {
         let joined = self.undos.record(
             &command,
             active_shell(&self.state),
-            self.selected.as_ref(),
+            self.state.selected(),
             cx.background_executor().now(),
         );
         let id = command.id().clone();
@@ -479,7 +480,7 @@ impl Workspace {
             window.dispatch_action(Box::new(Cancel), cx);
             return;
         }
-        let target = match (self.draft.clone(), self.selected.clone()) {
+        let target = match (self.state.draft().cloned(), self.state.selected().cloned()) {
             (Some(project), _) => Target::Draft(project),
             (None, Some(thread)) => Target::Thread(thread),
             (None, None) => return,

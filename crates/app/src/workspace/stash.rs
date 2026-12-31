@@ -87,7 +87,7 @@ impl Workspace {
     /// Follows the thread's folder: another folder forgets the stashes of
     /// the last one, and reads its own while the tab is open.
     pub(super) fn sync_stashes(&mut self, cx: &mut Context<Self>) {
-        let folder = self.thread_folder().filter(|_| self.draft.is_none());
+        let folder = self.thread_folder();
         // A thread that shows a stash keeps it until its folder changes.
         if self.panel.stash_folder.is_some() && self.panel.stash_folder != folder {
             self.panel.stash_folder = None;
@@ -117,7 +117,7 @@ impl Workspace {
 
     /// Reads the stashes of the thread's folder.
     fn load_stashes(&mut self, cx: &mut Context<Self>) {
-        let folder = self.thread_folder().filter(|_| self.draft.is_none());
+        let folder = self.thread_folder();
         self.stashes.shown.start_read(folder.clone());
         let (Some(folder), Some(git), true) = (folder, self.git_cli(cx), self.on_this_mac()) else {
             self.stashes._list_task = None;

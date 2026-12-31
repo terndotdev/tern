@@ -120,7 +120,7 @@ impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
     }
 
     fn open(&mut self) -> Option<String> {
-        self.update(|this, _, _| this.selected.clone().map(|thread| thread.0))
+        self.update(|this, _, _| this.state.selected().cloned().map(|thread| thread.0))
     }
 
     /// Whether a conversation says above its composer that something failed, and
@@ -172,7 +172,7 @@ fn settled_in_scratch(cx: &mut TestAppContext) {
     let settles = desk.settle(&["c"]);
     desk.take(&settles[0]);
     assert_eq!(desk.open(), None);
-    let draft = desk.update(|this, _, _| this.draft.clone());
+    let draft = desk.update(|this, _, _| this.state.draft().cloned());
     assert_eq!(draft.unwrap().0, "project");
 }
 

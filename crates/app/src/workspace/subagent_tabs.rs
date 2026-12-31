@@ -32,22 +32,6 @@ impl Workspace {
         self.select_unlisted(child, title, parent, cx);
     }
 
-    /// Opens `thread` in the main view under its `title`, where the thread
-    /// lists may leave it out. It then goes with `parent`, which they have.
-    pub(super) fn select_unlisted(
-        &mut self,
-        thread: ThreadId,
-        title: SharedString,
-        parent: Option<ThreadId>,
-        cx: &mut Context<Self>,
-    ) {
-        self.select(Some(thread), cx);
-        if self.selected_thread().is_none() {
-            self.panel.opened_from = parent;
-        }
-        self.opened_subagent_title = Some(title);
-    }
-
     /// The driver whose logo marks `tab` in the panel's strip: for a
     /// subagent, the provider that runs it, as its row in the Agents section
     /// picks it, and for a new one, the provider of the model its composer
@@ -57,7 +41,7 @@ impl Workspace {
         match tab {
             PanelTab::Subagent(child) => self.subagent_summary(child, cx).driver,
             PanelTab::NewSubagent => {
-                let parent = self.selected.clone()?;
+                let parent = self.state.selected().cloned()?;
                 let (model, _, _) = self.current_settings(&Target::NewSubagent(parent))?;
                 let instance = model.0.get("instanceId")?.as_str()?;
                 tern_providers_interface::instances::listed(instance, self.providers())?
@@ -83,7 +67,7 @@ impl Workspace {
                 .cloned();
         }
         view.subagent_draft_parent()
-            .filter(|parent| self.selected.as_ref() == Some(*parent))
+            .filter(|parent| self.state.selected() == Some(*parent))
             .map(|_| PanelTab::NewSubagent)
     }
 

@@ -494,7 +494,7 @@ impl Workspace {
     /// The step that the thread on screen is the thread of, with the thread and
     /// the server of both. One of a run on another machine has no run here.
     fn shown_step(&self) -> Option<(&Workflows, &ThreadShell, &WorkflowOrigin)> {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let thread = self.selected_thread()?;
         let step = step_of(thread)?;
         let is_here = self.environment() == Some(&step.environment_id);
         is_here.then_some((&self.active_run()?.old.workflows, thread, step))
@@ -619,7 +619,7 @@ impl Host for WorkspaceHost {
     }
 
     fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
-        self.0.upgrade()?.read(cx).selected.as_ref()
+        self.0.upgrade()?.read(cx).state.selected()
     }
 
     fn show_page(&self, window: &mut Window, cx: &mut App) {

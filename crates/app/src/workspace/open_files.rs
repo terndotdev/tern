@@ -112,7 +112,9 @@ impl Workspace {
                     .update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
             }
             Opening::ViewerFromServer => {
-                let (Some(backend), Some(thread)) = (self.backend(), self.selected.clone()) else {
+                let (Some(backend), Some(thread)) =
+                    (self.backend(), self.state.selected().cloned())
+                else {
                     return;
                 };
                 backend.load_media(thread, file.path.clone());
@@ -122,7 +124,9 @@ impl Workspace {
             }
             Opening::DefaultApp => cx.open_with_system(std::path::Path::new(&file.path)),
             Opening::BrowserFromServer => {
-                if let (Some(backend), Some(thread)) = (self.backend(), self.selected.clone()) {
+                if let (Some(backend), Some(thread)) =
+                    (self.backend(), self.state.selected().cloned())
+                {
                     backend.media_url(thread, file.path);
                 }
             }
@@ -165,7 +169,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(backend), Some(thread)) = (self.backend(), self.selected.as_ref()) else {
+        let (Some(backend), Some(thread)) = (self.backend(), self.state.selected()) else {
             return self.show_source(file, folder, false, window, cx);
         };
         let page = if file_open::inside(&file.path, folder.as_deref()) {

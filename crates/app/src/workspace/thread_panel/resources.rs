@@ -16,14 +16,14 @@ impl Workspace {
     pub(in crate::workspace) fn follow_thread_resources(&mut self, cx: &mut Context<Self>) {
         let target = (|| {
             if !self.thread_panel_shows()
-                || self.draft.is_some()
+                || self.state.draft().is_some()
                 || !prefs::get(cx)
                     .thread_sections
                     .is_visible(Section::Resources)
             {
                 return None;
             }
-            let thread = self.selected.clone()?;
+            let thread = self.state.selected().cloned()?;
             Some((self.backend()?.session()?, thread))
         })();
         match (&self.thread_resources.connection, &target) {

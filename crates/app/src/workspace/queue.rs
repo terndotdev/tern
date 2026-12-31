@@ -133,6 +133,7 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            Effect::Moved => self.follow_selection(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
         }
     }

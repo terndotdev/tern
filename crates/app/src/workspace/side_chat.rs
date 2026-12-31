@@ -149,7 +149,7 @@ impl Workspace {
                 let _ = asked.send(Ok(()));
             }
             // The side chat shows at once, as upstream's tab does.
-            if self.selected.as_ref() == Some(&started.parent) {
+            if self.state.selected() == Some(&started.parent) {
                 self.panel.tabs.open(
                     PanelTab::SideChat(started.side),
                     &prefs::get(cx).panel_tools,
@@ -169,7 +169,7 @@ impl Workspace {
                 }
             }
         }
-        let shown = self.side_chats.shown(self.selected.as_ref()).cloned();
+        let shown = self.side_chats.shown(self.state.selected()).cloned();
         self.panel.tabs.close_where(
             |tab| matches!(tab, PanelTab::SideChat(side) if Some(side) != shown.as_ref()),
         );
