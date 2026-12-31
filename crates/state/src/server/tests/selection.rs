@@ -61,7 +61,8 @@ impl Window {
             Request::MakeNoProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
-            | Request::FollowSetup { .. } => panic!("a visit is a command"),
+            | Request::FollowSetup { .. }
+            | Request::CloseTerminal { .. } => panic!("a visit is a command"),
         }
     }
 }
@@ -170,7 +171,8 @@ impl Window {
                     | Effect::TitleFailed(_)
                     | Effect::Moved
                     | Effect::ThreadDeleted(_)
-                    | Effect::OpenAfter(_)) => {
+                    | Effect::OpenAfter(_)
+                    | Effect::DrawerClosed) => {
                         panic!("{other:?}")
                     }
                 }

@@ -48,7 +48,8 @@ fn sent(out: Out) -> Vec<Command> {
         Request::MakeNoProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
-        | Request::FollowSetup { .. } => panic!("only commands go"),
+        | Request::FollowSetup { .. }
+        | Request::CloseTerminal { .. } => panic!("only commands go"),
     });
     requests.collect()
 }
@@ -66,7 +67,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::LeaveGone
         | Effect::NoProjectRefused(_)
         | Effect::Moved
-        | Effect::VisitDue => panic!("nothing else goes on"),
+        | Effect::VisitDue
+        | Effect::DrawerClosed => panic!("nothing else goes on"),
     });
     effects.collect()
 }

@@ -15,15 +15,19 @@ pub(super) struct ForWindow {
     clock: Clock,
     /// The connect form, which is there with no server too.
     connect_form: Form,
+    /// Whether the terminal drawer was open at the last quit and none has opened
+    /// since.
+    restores_drawer: bool,
 }
 
 impl ForWindow {
-    pub(super) fn new(locale: Locale, active: bool, now: Instant) -> Self {
+    pub(super) fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
         Self {
             locale,
             active,
             clock: Clock::new(now),
             connect_form: Form::new(),
+            restores_drawer: drawer_was_open,
         }
     }
 
@@ -58,6 +62,14 @@ impl ForWindow {
 
     pub(super) fn connect_form(&self) -> &Form {
         &self.connect_form
+    }
+
+    pub(super) fn drawer_opened(&mut self) {
+        self.restores_drawer = false;
+    }
+
+    pub(super) fn restores_drawer(&self) -> bool {
+        self.restores_drawer
     }
 
     pub(super) fn clock(&self) -> &Clock {

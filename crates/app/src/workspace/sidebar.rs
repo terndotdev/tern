@@ -487,8 +487,9 @@ impl list::Host for Workspace {
             agent,
             handed_off_from: hover_facts::handed_off_from(thread, providers),
             terminals: self
-                .run(server)
-                .map_or(0, |run| run.old.terminals.running(&thread.id)),
+                .servers()
+                .get(server)
+                .map_or(0, |server| server.terminals().running(&thread.id)),
         }
     }
 

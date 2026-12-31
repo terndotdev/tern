@@ -5,6 +5,7 @@ use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::Source;
 use tern_devices_view::mini_player::Host as _;
+use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
@@ -96,6 +97,32 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             assert!(unknown.unwrap_err().contains("term-1, term-2"));
 
             assert!(this.stage.chrome.focus_handle.is_focused(window));
+        });
+    });
+}
+
+#[test]
+fn the_last_terminal_of_the_drawer_closes_it_as_it_goes_to_the_panel() {
+    run("drawer_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn drawer_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let kept = |cx: &gpui_kit::App| prefs::get(cx).panels.terminal.mode;
+            this.select(Some(id("a")), cx);
+            this.toggle_terminal(window, cx);
+            this.new_terminal(window, cx);
+            for (shown, stays) in [("term-1", true), ("term-2", false)] {
+                let opened = open(this, "a", terminal(Some(shown), false), window, cx).unwrap();
+                assert_eq!(opened.terminal_id.as_deref(), Some(shown));
+                assert!(this.panel.tabs.is_active(&PanelTab::Terminal(shown.into())));
+                assert_eq!(this.drawer_is_open(), stays);
+                assert_eq!(kept(cx) != PanelMode::Collapsed, stays);
+            }
         });
     });
 }

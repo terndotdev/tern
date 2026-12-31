@@ -482,7 +482,7 @@ impl Workspace {
         let had_focus = launcher.contains_focused(window, cx);
         let terminal_had_focus = matches!(
             self.focused_terminal(window, cx),
-            Some((_, terminals::Refocus::Panel))
+            Some((_, stage::Refocus::Panel))
         );
         self.panel.tabs.toggle_collapsed();
         self.remember_panel_visibility(cx);

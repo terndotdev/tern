@@ -19,7 +19,8 @@ impl Window {
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
             | Request::CheckProviders { .. }
-            | Request::FollowSetup { .. } => {
+            | Request::FollowSetup { .. }
+            | Request::CloseTerminal { .. } => {
                 panic!("a card's refresh asks for its own check alone")
             }
         });
@@ -48,7 +49,8 @@ impl Window {
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
             | Request::CheckProvider { .. }
-            | Request::CheckProviders { .. } => {
+            | Request::CheckProviders { .. }
+            | Request::CloseTerminal { .. } => {
                 panic!("nobody asked for a check")
             }
         });

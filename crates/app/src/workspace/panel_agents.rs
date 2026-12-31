@@ -25,6 +25,7 @@ use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
 use super::*;
+use crate::state::{TerminalAct, TerminalChange};
 
 #[cfg(test)]
 mod tests;
@@ -310,17 +311,11 @@ impl Workspace {
         };
         let wanted = asked.map(str::to_owned).or(shows);
         let on_screen = self.is_on_screen(thread);
-        let drawer = on_screen && self.drawer_is_open();
-        let Some(run) = self.active_run_mut() else {
-            return Err(OTHER_SERVER.to_owned());
-        };
-        let sessions = &mut run.old.terminals.sessions;
-        let Some(id) = sessions.show_in_panel(thread, wanted.as_deref(), fresh) else {
-            let have: Vec<&str> = sessions
-                .tabs(thread)
-                .iter()
-                .map(|tab| tab.id.as_str())
-                .collect();
+        let tabs = self.terminals().ok_or(OTHER_SERVER)?.tabs(thread);
+        if let Some(wanted) = &wanted
+            && !tabs.iter().any(|tab| tab.id == *wanted)
+        {
+            let have: Vec<&str> = tabs.iter().map(|tab| tab.id.as_str()).collect();
             return Err(match have.as_slice() {
                 [] => {
                     "This thread has no terminal yet. Leave terminalId out to start one.".to_owned()
@@ -330,14 +325,21 @@ impl Workspace {
                     have.join(", ")
                 ),
             });
-        };
-        if drawer && !self.drawer_is_open() {
-            // Its last terminal moved to the panel.
-            self.remember_drawer_closed(cx);
         }
+        let act = TerminalChange::Act {
+            thread: thread.clone(),
+            act: TerminalAct::ToPanel {
+                terminal: wanted.clone(),
+                fresh,
+            },
+        };
+        self.take(Input::Terminals(act), cx);
         if on_screen {
             self.sync_panel_terminals();
         }
+        // The last one there, when none is named.
+        let last = || self.terminals()?.panel(thread).last().cloned();
+        let id = wanted.or_else(last).ok_or(OTHER_SERVER)?;
         let tab = PanelTab::Terminal(id.clone());
         self.on_agents_panel(thread, cx, |this, cx| {
             this.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
