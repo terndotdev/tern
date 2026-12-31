@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(folders(Os::Mac, &variables(&[]), &|_| true), None);
     }
 
-    // `/xdg` is not absolute on Windows, where no XDG folder is looked for.
+    // Not on Windows: `/xdg` is not absolute there, and it has no XDG folders.
     #[cfg(unix)]
     #[test]
     fn linux_follows_the_xdg_folders_and_ignores_relative_ones() {

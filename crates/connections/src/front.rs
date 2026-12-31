@@ -507,7 +507,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     fn own() -> Own {
         Own {
             base_dir: "/tern".into(),
@@ -516,11 +515,43 @@ mod tests {
         }
     }
 
-    /// A stand-in for the server: runs `script`, which prints what the server
-    /// would, and stops when its standard input closes, as
-    /// `--exit-with-stdin` does. It is a shell script, so the tests that run
-    /// it run on Unix.
-    ///
+    const LISTENS: &str = "tern-server listening on http://127.0.0.1:54321";
+
+    /// What a stand-in for the server does once it has said its lines.
+    #[derive(Clone, Copy)]
+    enum Then {
+        /// Stops when its standard input closes, as `--exit-with-stdin` does.
+        Waits,
+        Exits(i32),
+    }
+
+    /// A stand-in for the server, which prints `lines`, and the file for its log. It is a script
+    /// for the shell, or on Windows a command file.
+    fn stand_in(name: &str, lines: &[&str], then: Then) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tern-front-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (
+            write_stand_in(&dir, lines, then),
+            dir.join("tern-server.log"),
+        )
+    }
+
+    #[cfg(windows)]
+    fn write_stand_in(dir: &Path, lines: &[&str], then: Then) -> PathBuf {
+        let mut script = String::from("@echo off\r\n");
+        for line in lines {
+            script += &format!("echo {line}\r\n");
+        }
+        script += &match then {
+            // Reads to the end of its input.
+            Then::Waits => "findstr . > nul\r\n".to_owned(),
+            Then::Exits(code) => format!("exit /b {code}\r\n"),
+        };
+        let command_file = dir.join("tern-server.cmd");
+        std::fs::write(&command_file, script).unwrap();
+        command_file
+    }
+
     /// The tests run in parallel threads, and a thread that spawns a process
     /// forks a copy of every descriptor this process holds. Were the stand-in
     /// written here, a fork taken while it was open for writing would keep it
@@ -529,12 +560,18 @@ mod tests {
     /// and `cp` makes the stand-in in a process of its own, killed if it
     /// stalls: once it exits, no process holds the stand-in open for writing.
     #[cfg(unix)]
-    fn stand_in(name: &str, script: &str) -> (PathBuf, PathBuf) {
+    fn write_stand_in(dir: &Path, lines: &[&str], then: Then) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("tern-front-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let mut script = String::from("#!/bin/sh\n");
+        for line in lines {
+            script += &format!("echo \"{line}\"\n");
+        }
+        script += &match then {
+            Then::Waits => "cat > /dev/null\n".to_owned(),
+            Then::Exits(code) => format!("exit {code}\n"),
+        };
         let source = dir.join("stand-in.sh");
-        std::fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::write(&source, script).unwrap();
         let binary = dir.join(BINARY);
         let mut cp = Command::new("/bin/cp");
         cp.arg(&source).arg(&binary);
@@ -546,16 +583,19 @@ mod tests {
             String::from_utf8_lossy(&copied.stderr)
         );
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (binary, dir.join("tern-server.log"))
+        binary
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_server_prints_its_session_before_it_listens_and_the_log_never_holds_it() {
         let (binary, log) = stand_in(
             "own",
-            "echo 'tern-server session secret.token'; echo 'opened the database'; \
-             echo 'tern-server listening on http://127.0.0.1:54321'; cat > /dev/null",
+            &[
+                "tern-server session secret.token",
+                "opened the database",
+                LISTENS,
+            ],
+            Then::Waits,
         );
         let (exits, exited) = mpsc::channel();
         let (front, origin, session) = Front::start(&binary, &own(), &log, move |status| {
@@ -575,13 +615,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
+    // Not on Linux, Windows: the setting is of the memory allocator of macOS.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_servers_allocator_gives_empty_pages_back() {
         let (binary, log) = stand_in(
             "allocator",
-            "echo \"allocator $MallocSpaceEfficient\"; echo 'tern-server session t'; \
-             echo 'tern-server listening on http://127.0.0.1:54321'; cat > /dev/null",
+            &[
+                "allocator $MallocSpaceEfficient",
+                "tern-server session t",
+                LISTENS,
+            ],
+            Then::Waits,
         );
         let (front, _, _) = Front::start(&binary, &own(), &log, |_| {}).unwrap();
         front.stop();
@@ -590,14 +635,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_server_that_exits_on_its_own_is_reported() {
-        let (binary, log) = stand_in(
-            "exits",
-            "echo 'tern-server session t'; \
-             echo 'tern-server listening on http://127.0.0.1:54321'; exit 3",
-        );
+        let (binary, log) = stand_in("exits", &["tern-server session t", LISTENS], Then::Exits(3));
         let (exits, exited) = mpsc::channel();
         let (_front, _, _) = Front::start(&binary, &own(), &log, move |status| {
             let _ = exits.send(status);
@@ -608,18 +648,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_server_that_never_listens_or_gives_no_session_fails_to_start() {
-        let (binary, log) = stand_in("fails", "echo 'cannot listen' >&2; exit 1");
+        let (binary, log) = stand_in("fails", &["cannot listen"], Then::Exits(1));
         assert!(Front::start(&binary, &own(), &log, |_| {}).is_err());
         let missing = Front::start(&binary.with_file_name("none"), &own(), &log, |_| {});
         assert!(missing.is_err());
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
-        let (binary, log) = stand_in(
-            "sessionless",
-            "echo 'tern-server listening on http://127.0.0.1:54321'; cat > /dev/null",
-        );
+        let (binary, log) = stand_in("sessionless", &[LISTENS], Then::Waits);
         assert_eq!(
             Front::start(&binary, &own(), &log, |_| {}).err().as_deref(),
             Some("it gave no session")

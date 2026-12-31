@@ -251,15 +251,14 @@ async fn only_a_known_shortfall_on_the_install_volume_stops_the_download() {
     }
 }
 
-#[cfg(windows)]
 #[test]
-fn windows_checks_the_named_directory_or_reports_unknown() {
+fn the_space_free_is_the_named_folders_or_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let versions = dir.path().join("설치 폴더").join("versions");
     std::fs::create_dir_all(&versions).unwrap();
     assert!(files::free_bytes(&versions).is_some());
     assert_eq!(files::free_bytes(&versions.join("missing")), None);
-    assert_eq!(files::free_bytes(Path::new("C:\\\0ignored")), None);
+    assert_eq!(files::free_bytes(&versions.join("\0ignored")), None);
 }
 
 #[tokio::test]

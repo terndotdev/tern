@@ -71,7 +71,7 @@ async fn an_instance_runs_its_own_executable_then_the_managed_release_then_agy_o
     // A link into the managed release is the release, by its record.
     let link = dir.path().join("links").join(on_path.file_name().unwrap());
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-    tern_server_paths::links::make(&managed, &link).unwrap();
+    tern_server_paths::testing::link(&managed, &link).unwrap();
     let found = installation
         .resolve(&link.display().to_string(), &env)
         .await

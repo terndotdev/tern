@@ -1069,6 +1069,7 @@ mod tests {
         assert_eq!(log_lines(&log), ["한글", "\u{fffd} ok"]);
     }
 
+    // Not on Windows: the `the_chosen_cli_comes_first_then_path_then_known_places` below covers it.
     #[cfg(unix)]
     #[test]
     fn the_chosen_cli_comes_first_then_path_then_known_places() {
@@ -1102,6 +1103,7 @@ mod tests {
         assert_eq!(automatic.len(), 3);
     }
 
+    // Not on macOS, Linux: the `the_chosen_cli_comes_first_then_path_then_known_places` above covers it.
     #[cfg(windows)]
     #[test]
     fn the_chosen_cli_comes_first_then_path_then_known_places() {

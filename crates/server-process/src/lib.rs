@@ -29,6 +29,7 @@ mod list;
 mod parent;
 #[cfg(windows)]
 mod running;
+// Not on macOS, Linux: a `Tree` does nothing there, and `check_tests` covers what does.
 #[cfg(all(test, windows))]
 mod tests;
 #[cfg(unix)]

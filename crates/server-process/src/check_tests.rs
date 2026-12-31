@@ -121,6 +121,7 @@ async fn a_check_of_a_program_that_is_missing_says_so() -> TestResult {
 }
 
 /// Whether the check ended by itself or was stopped, its whole process group goes.
+// Not on Windows: no shell watches the server there, the system does.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_check_leaves_no_watching_shell() -> TestResult {

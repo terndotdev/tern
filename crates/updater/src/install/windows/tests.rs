@@ -91,6 +91,7 @@ fn the_new_process_confirms_its_own_version_once() {
     }
 }
 
+// Not on macOS, Linux: only Windows has the PowerShell and the file locks the scripts use.
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn helper_checks_the_locked_bytes_and_handles_setup_failures() {

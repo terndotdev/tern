@@ -574,10 +574,10 @@ mod tests {
         assert_eq!(shell_candidates(None, None), vec![fallback.to_owned()]);
     }
 
-    // Windows reads no login shell; these run one.
-    #[cfg(unix)]
     /// The regression of the switch to the Rust adapter: tern started from Finder runs with
     /// launchd's `PATH`, and the user's agy lives where only their shell profile looks.
+    // Not on Windows: it has no login shell.
+    #[cfg(unix)]
     #[test]
     fn the_users_own_agy_is_found_on_the_login_shells_path_when_tern_starts_from_finder() {
         use std::os::unix::fs::PermissionsExt;
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(hydrated.resolve_executable().unwrap(), agy);
     }
 
-    // Windows reads no login shell; these run one.
+    // Not on Windows: it has no login shell.
     #[cfg(unix)]
     #[test]
     fn a_real_login_shell_is_read() {
@@ -627,7 +627,7 @@ mod tests {
         assert!(!read.contains_key("ANDROID_SDK_ROOT"));
     }
 
-    // Windows reads no login shell; these run one.
+    // Not on Windows: it has no login shell.
     #[cfg(unix)]
     #[test]
     fn a_program_that_leaves_its_output_open_is_not_waited_for() {
