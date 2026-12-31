@@ -39,7 +39,7 @@ static COMMANDS: &[ThreadCommand] = &[
     command!(ToggleSettle, |this, _, cx| this.toggle_settle(cx)),
     command!(RegenerateTitle, |this, _, cx| {
         if let Some(thread) = this.selected.clone() {
-            this.regenerate_title(thread, cx);
+            this.regenerate_title(thread, Origin::Conversation, cx);
         }
     }),
     command!(SteerQueued, |this, _, cx| {

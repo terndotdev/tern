@@ -2,6 +2,10 @@
 //! it was for while that is on screen, in the main view or in a tab beside
 //! it, and the sidebar's footer while it is not. What belongs to no
 //! conversation, such as a Git step, is the footer's from the start.
+//!
+//! An action on a thread, such as settling it, goes by where the user acted.
+//! One done from the sidebar is the footer's, on screen or not, since that also
+//! says what was done. One done at the conversation goes by the rule above.
 
 use tern_core::panel::PanelTab;
 
@@ -23,8 +27,9 @@ impl Workspace {
             attempt,
             thread,
             fork,
-            regeneration,
+            command,
         } = refused;
+        let mut origin = None;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.
         if self.servers.is_active(from) {
@@ -43,12 +48,29 @@ impl Workspace {
             // lost with the connection fails here too: if the server took it
             // all the same, the thread's row names it after the reconnect,
             // which keeps the item off until it ends.
-            if let Some(request) = &regeneration {
-                self.regenerating.retain(|asked| &asked.id != request);
+            if let Some(command) = &command {
+                self.regenerating.retain(|asked| &asked.id != command);
+                self.undo_refused(command, cx);
+                origin = self.state.awaited().origin_of(command);
+                self.state.apply(Input::CommandAnswered {
+                    command: command.clone(),
+                    taken: false,
+                });
                 cx.notify();
             }
         }
-        self.say_failure(from, thread.as_ref(), attempt, reason.into(), cx);
+        let reason = reason.into();
+        if origin.is_some() && self.sidebar_hidden {
+            // Nobody can read the footer then, so the conversation on screen
+            // says it of a thread that is not.
+            let own = thread.and_then(|thread| self.showing(&thread, cx));
+            let view = own.unwrap_or_else(|| self.thread_view.clone());
+            self.say_in(Some(view), from, attempt, reason, cx);
+        } else if origin == Some(Origin::Sidebar) {
+            self.say_in(None, from, attempt, reason, cx);
+        } else {
+            self.say_failure(from, thread.as_ref(), attempt, reason, cx);
+        }
     }
 
     /// Takes in that `message` did not go to `thread` on the server at
@@ -91,14 +113,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let view = match thread {
-            Some(thread) => {
-                let view = self.view_of(thread, cx);
-                let shows = view.read(cx).open_thread() == Some(thread);
-                shows.then_some(view)
-            }
+            Some(thread) => self.showing(thread, cx),
             None => Some(self.thread_view.clone()),
         };
         self.say_in(view, from, attempt, reason, cx);
+    }
+
+    /// The conversation that has `thread` open, if one does.
+    fn showing(&self, thread: &ThreadId, cx: &App) -> Option<Entity<ThreadView>> {
+        let view = self.view_of(thread, cx);
+        (view.read(cx).open_thread() == Some(thread)).then_some(view)
     }
 
     /// Has `view` say what failed, or the footer when there is none or the

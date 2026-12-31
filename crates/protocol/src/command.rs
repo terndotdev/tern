@@ -320,6 +320,45 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// The id the server's answer to it is known by.
+    pub fn id(&self) -> &CommandId {
+        match self {
+            Self::MessageDispatch { command_id, .. }
+            | Self::ThreadRename { command_id, .. }
+            | Self::ThreadRegenerateTitle { command_id, .. }
+            | Self::ThreadArchive { command_id, .. }
+            | Self::ThreadPin { command_id, .. }
+            | Self::ThreadPinReorder { command_id, .. }
+            | Self::ThreadActiveReorder { command_id, .. }
+            | Self::ThreadUnpin { command_id, .. }
+            | Self::ThreadVisit { command_id, .. }
+            | Self::ThreadMarkUnread { command_id, .. }
+            | Self::ThreadUnarchive { command_id, .. }
+            | Self::ThreadDelete { command_id, .. }
+            | Self::ThreadModelSet { command_id, .. }
+            | Self::ThreadRuntimeModeSet { command_id, .. }
+            | Self::ThreadInteractionModeSet { command_id, .. }
+            | Self::ThreadStop { command_id, .. }
+            | Self::SubagentStop { command_id, .. }
+            | Self::SubagentStart { command_id, .. }
+            | Self::ThreadFork { command_id, .. }
+            | Self::ThreadSettle { command_id, .. }
+            | Self::ThreadUnsettle { command_id, .. }
+            | Self::ThreadSnooze { command_id, .. }
+            | Self::ThreadMetadataUpdate { command_id, .. }
+            | Self::ThreadUnsnooze { command_id, .. }
+            | Self::QueueResume { command_id, .. }
+            | Self::QueuedRunStart { command_id, .. }
+            | Self::QueuedRunEdit { command_id, .. }
+            | Self::QueuedMessagePromoteToSteer { command_id, .. }
+            | Self::QueuedRunCancel { command_id, .. }
+            | Self::CheckpointRollback { command_id, .. }
+            | Self::RuntimeRequestRespond { command_id, .. } => command_id,
+        }
+    }
+}
+
 /// Who brought a thread back from Settled, or woke it from a snooze.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

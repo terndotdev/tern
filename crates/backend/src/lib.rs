@@ -141,9 +141,10 @@ pub enum Event {
     /// The server refused a request that was not a message, with what it was
     /// meant to do, for which thread, and the reason.
     CommandFailed(Refused, String),
-    /// The server took this request for a new title, as the shell's change
-    /// with this sequence. How it ends shows on the thread's row.
-    RegenerationTaken(CommandId, u64),
+    /// The server took this command, as the shell's change with this
+    /// sequence, which can come before this or after it. One it refused comes
+    /// as [`Event::CommandFailed`], or a message as [`Event::SendFailed`].
+    CommandTaken(CommandId, u64),
     /// A message was not sent to its thread, or to the one it starts, with
     /// the reason.
     SendFailed(MessageId, ThreadId, String),
@@ -641,9 +642,10 @@ impl Backend {
         let _ = self.requests.send(Request::OpenSide(thread));
     }
 
-    /// Sends `command` to the server. A failure arrives as
-    /// [`Event::CommandFailed`]. While the connection is down the command waits
-    /// for the next one.
+    /// Sends `command` to the server, whose answer arrives as
+    /// [`Event::CommandTaken`] or [`Event::CommandFailed`]. One that the
+    /// connection was lost before counts as failed. While the connection is
+    /// down the command waits for the next one.
     pub fn dispatch(&self, command: Command) {
         self.dispatch_with(command, Vec::new());
     }
@@ -1801,7 +1803,7 @@ async fn session(
                             _ => None,
                         };
                         let refused = Refused::of(&command);
-                        let regeneration = refused.regeneration.clone();
+                        let id = command.id().clone();
                         let failed = |error: String| match &message {
                             Some((message, thread)) => {
                                 Event::SendFailed(message.clone(), thread.clone(), error)
@@ -1839,13 +1841,10 @@ async fn session(
                             .call::<DispatchResult>(DISPATCH_COMMAND, command)
                             .await;
                         let event = match result {
-                            Ok(DispatchResult { sequence }) => regeneration
-                                .map(|request| Event::RegenerationTaken(request, sequence)),
-                            Err(error) => Some(failed(error.to_string())),
+                            Ok(DispatchResult { sequence }) => Event::CommandTaken(id, sequence),
+                            Err(error) => failed(error.to_string()),
                         };
-                        if let Some(event) = event {
-                            let _ = events.send(event);
-                        }
+                        let _ = events.send(event);
                     });
                 }
                 Request::Answer(mut command, attached) => {
@@ -1853,6 +1852,7 @@ async fn session(
                     let events = events.clone();
                     let endpoint = endpoint.clone();
                     let refused = Refused::of(&command);
+                    let id = command.id().clone();
                     tokio::spawn(async move {
                         if let Command::RuntimeRequestRespond {
                             attachments_by_question_id,
@@ -1882,10 +1882,11 @@ async fn session(
                         let result = connection
                             .call::<DispatchResult>(DISPATCH_COMMAND, command)
                             .await;
-                        if let Err(error) = result {
-                            let _ =
-                                events.send(Event::CommandFailed(refused, error.to_string()));
-                        }
+                        let event = match result {
+                            Ok(DispatchResult { sequence }) => Event::CommandTaken(id, sequence),
+                            Err(error) => Event::CommandFailed(refused, error.to_string()),
+                        };
+                        let _ = events.send(event);
                     });
                 }
             },
@@ -2490,5 +2491,96 @@ mod history_tests {
             assert!(!last.has_more_history);
         };
         tokio::join!(server, client);
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use serde_json::json;
+    use tern_core::command::rename_thread;
+
+    use super::workflows::tests::connected;
+    use super::*;
+
+    /// What a command without an answer waits for is over with the connection
+    /// too, so nothing waits for good.
+    #[tokio::test]
+    async fn each_command_is_told_taken_or_failed_by_its_id() {
+        let (connection, mut server) = connected().await;
+        let endpoint = Endpoint {
+            origin: "ws://127.0.0.1:3773".into(),
+            bearer_token: "fake".into(),
+        };
+        let commands = ["taken", "refused", "lost"].map(|title| {
+            let Some(command) = rename_thread(ThreadId("a".into()), "", title) else {
+                panic!("a new title is a command");
+            };
+            command
+        });
+        let (requests, mut requested) = mpsc::unbounded_channel();
+        for command in &commands {
+            let request = Request::Dispatch(command.clone(), Vec::new(), Vec::new());
+            requests.send(request).unwrap();
+        }
+        let (events, mut told) = mpsc::unbounded_channel();
+        let serve = async move {
+            for _ in 0..commands.len() {
+                let request = loop {
+                    let request = server.heard().await;
+                    if request["tag"] == DISPATCH_COMMAND {
+                        break request;
+                    }
+                };
+                let exit = match request["payload"]["title"].as_str().unwrap() {
+                    "taken" => json!({"_tag": "Success", "value": {"sequence": 7}}),
+                    "refused" => json!({
+                        "_tag": "Failure",
+                        "cause": [{"_tag": "Fail", "error": {"message": "no"}}],
+                    }),
+                    _ => continue,
+                };
+                server.exit(&request["id"], exit).await;
+            }
+            commands.map(|command| command.id().clone())
+        };
+        let (live, _) = watch::channel(None);
+        let mut features = Features::default();
+        let id = Arc::new(());
+        let (mut open, mut side, mut run) = (None, None, None);
+        let (mut follows, mut connects, mut setup) = (Vec::new(), Vec::new(), Vec::new());
+        // The server goes once it heard all three, which ends the session.
+        let (_, [taken, refused, lost]) = tokio::join!(
+            session(
+                connection,
+                &id,
+                &live,
+                &endpoint,
+                &events,
+                &mut requested,
+                &mut open,
+                &mut side,
+                &mut run,
+                &mut features,
+                &mut follows,
+                &mut connects,
+                &mut setup,
+            ),
+            serve,
+        );
+        drop(events);
+        let mut answers = HashMap::new();
+        while let Some(event) = told.recv().await {
+            match event {
+                Event::CommandTaken(command, sequence) => {
+                    answers.insert(command, Some(sequence));
+                }
+                Event::CommandFailed(failed, _) => {
+                    answers.insert(failed.command.unwrap(), None);
+                }
+                _ => {}
+            }
+        }
+        let expected = [(taken, Some(7)), (refused, None), (lost, None)];
+        assert_eq!(answers, HashMap::from(expected));
     }
 }

@@ -1,6 +1,6 @@
 # Window state
 
-**Merged through [step 2](https://github.com/terndotdev/tern/issues/1569) of 18.** `tern-state` holds the window's first field, its language, which one `Input` changes through `State::apply`. The checks below run. There is no queue yet, and everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
+**Merged through [step 2](https://github.com/terndotdev/tern/issues/1569) of 18.** `tern-state` holds the window's first field, its language, which one `Input` changes through `State::apply`, and what is new since, such as the actions on threads that wait for the server on screen to answer. The checks below run. There is no queue yet, and everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
 
 The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
 

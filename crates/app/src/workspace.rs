@@ -45,10 +45,11 @@ use tern_providers_interface::modes;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
 use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
+use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
-use tern_sidebar::undo::{self, Undos};
+use tern_sidebar::undo::Undos;
 use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
@@ -943,7 +944,9 @@ impl Workspace {
             this.panels.start(project.clone(), thread.clone());
         }
         match event {
-            ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
+            ThreadViewEvent::Dispatch(command) => {
+                this.send(command.clone(), Origin::Conversation, cx);
+            }
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
             | ThreadViewEvent::StartSubagent { .. }
@@ -1232,6 +1235,7 @@ impl Workspace {
         self.no_project = None;
         self.moving_from = None;
         self.undos.clear();
+        self.state.apply(Input::ServerLeft);
         self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1384,6 +1388,7 @@ impl Workspace {
         if self.selected == thread && self.draft.is_none() {
             return;
         }
+        self.state.apply(Input::WentElsewhere);
         self.draft = None;
         self.selected = thread.clone();
         self.show_own_panel(cx);
@@ -2267,7 +2272,8 @@ impl From<&'static str> for Failure {
     }
 }
 
-/// Sends `command` through the workspace's backend.
+/// Sends `command` through the workspace's backend, for the sidebar and the
+/// archive.
 fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
     // The workspace outlives its sidebar and dialogs.
     let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));

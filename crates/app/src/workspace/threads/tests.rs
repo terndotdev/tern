@@ -1,5 +1,6 @@
 //! A thread's title can be asked for again once the last request ended,
-//! however it did.
+//! however it did. What the actions on the thread on screen do is in
+//! `leaving`, and what their notice says in `undo`.
 
 use gpui_kit::{App, Context, TestAppContext};
 use tern_backend::{Backend, Event};
@@ -8,10 +9,14 @@ use tern_core::command::{Refused, rename_thread};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRegeneration};
+use tern_sidebar::awaited::Origin;
 use tern_sidebar_view::menus::Host as _;
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window};
+
+mod leaving;
+mod undo;
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -64,10 +69,10 @@ fn ask(
     cx: &mut Context<Workspace>,
 ) -> (CommandId, Command) {
     assert!(offers(this, cx));
-    this.regenerate_title(ThreadId("a".into()), cx);
+    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
     assert!(!offers(this, cx));
     // A second click does not ask twice.
-    this.regenerate_title(ThreadId("a".into()), cx);
+    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
     let [command] = sent().try_into().expect("one request goes");
     let Command::ThreadRegenerateTitle { command_id, .. } = &command else {
         panic!("expected a title request, got {command:?}");
@@ -126,7 +131,7 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             this.servers.active_mut().unwrap().backend = backend;
 
             let (request, _) = ask(this, &mut sent, cx);
-            receive(this, Event::RegenerationTaken(request.clone(), 2), cx);
+            receive(this, Event::CommandTaken(request.clone(), 2), cx);
             update(this, 1, |row| row.title = "Before".into(), cx);
             assert!(!offers(this, cx), "the row is from before the request");
             update(this, 2, |row| row.title_regeneration = names(&request), cx);
@@ -139,7 +144,7 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             let (request, _) = ask(this, &mut sent, cx);
             update(this, 5, |row| row.title = "Mine again".into(), cx);
             assert!(!offers(this, cx), "the server has not answered yet");
-            receive(this, Event::RegenerationTaken(request, 4), cx);
+            receive(this, Event::CommandTaken(request, 4), cx);
             assert!(offers(this, cx));
             assert!(!says(this));
         });

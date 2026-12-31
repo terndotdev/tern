@@ -5,6 +5,7 @@ use tern_git::branches;
 use tern_connections_view::folder_browser;
 
 use tern_protocol::command::LaunchThread;
+use tern_sidebar::awaited::Leaving;
 
 use super::*;
 
@@ -51,7 +52,12 @@ impl Workspace {
     }
 
     /// Asks the server for a title that fits `thread`'s conversation.
-    pub(super) fn regenerate_title(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+    pub(super) fn regenerate_title(
+        &mut self,
+        thread: ThreadId,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
         let Some(backend) = active_backend(&self.servers) else {
             return;
         };
@@ -66,19 +72,64 @@ impl Workspace {
         self.error = None;
         self.notice = None;
         let (request, command) = title::regenerate(thread);
+        self.state
+            .apply(Input::CommandSent(Box::new(command.clone()), origin));
         backend.dispatch(command);
         self.regenerating.push(request);
         cx.notify();
     }
 
-    /// Takes in that the server took `request` for a new title as the
-    /// shell's change with `sequence`.
-    pub(super) fn regeneration_taken(&mut self, request: &CommandId, sequence: u64) {
+    /// Takes in that the server on screen took `command`, as the shell's
+    /// change with `sequence`. [`Self::command_refused`] takes in that it did
+    /// not.
+    pub(super) fn command_taken(
+        &mut self,
+        command: &CommandId,
+        sequence: u64,
+        cx: &mut Context<Self>,
+    ) {
         let mut asked = self.regenerating.iter_mut();
-        if let Some(asked) = asked.find(|asked| &asked.id == request) {
+        if let Some(asked) = asked.find(|asked| &asked.id == command) {
             asked.taken_at = Some(sequence);
             // The rows may have come this far before the answer did.
             self.settle_regenerations();
+            cx.notify();
+        }
+        let awaited = self.state.awaited();
+        let deleted = awaited.deleted_by(command).cloned();
+        let leaving = awaited.leaving_with(command).cloned();
+        self.state.apply(Input::CommandAnswered {
+            command: command.clone(),
+            taken: true,
+        });
+        if let Some(deleted) = deleted
+            && self.side_chats.parent_of(&deleted).is_some()
+        {
+            self.side_chats.deleted(&deleted);
+            self.sync_side_chats(cx);
+            cx.notify();
+        }
+        if let Some(leaving) = leaving {
+            self.open_after(&leaving, cx);
+        }
+    }
+
+    /// Opens the thread after the one on screen, which the server settled, or
+    /// a new thread in its project when no other is open.
+    fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
+        let prefs = prefs::get(cx);
+        let query = self.search.read(cx).value();
+        let view = tern_sidebar::View {
+            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            settings: &prefs.sidebar,
+            query: &query,
+            shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
+            collapsed: &prefs.collapsed_groups,
+            now: Timestamp::now(),
+        };
+        match settled.next(self.shell(), &view) {
+            Some(next) => self.select(Some(next), cx),
+            None => self.new_thread(settled.project().clone(), cx),
         }
     }
 
@@ -133,48 +184,43 @@ impl Workspace {
         let id = thread.id.clone();
         if is_settled(thread) {
             self.error = None;
-            self.send(sidebar_command::unsettle_thread(id), cx);
+            self.send(
+                sidebar_command::unsettle_thread(id),
+                Origin::Conversation,
+                cx,
+            );
         } else {
-            self.settle(id, cx);
+            self.settle_all(vec![id], Origin::Conversation, cx);
         }
     }
 
-    /// Settles `thread`. When it is on screen, opens the next thread still
-    /// open, or a new thread in its project when there is none.
-    pub(super) fn settle(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
-        self.settle_all(vec![thread], cx);
-    }
-
-    /// Settles `threads`. When the open thread is one of them, the next
-    /// thread still open takes its place.
-    pub(super) fn settle_all(&mut self, threads: Vec<ThreadId>, cx: &mut Context<Self>) {
+    /// Settles `threads`. When the thread on screen is one of them, the next
+    /// one takes its place once the server settled it
+    /// ([`Self::command_taken`]). One that the server refuses to settle stays,
+    /// and the window says why where the user acted, at `origin`.
+    pub(super) fn settle_all(
+        &mut self,
+        threads: Vec<ThreadId>,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) {
         if self.backend().is_none() {
             return;
         }
         self.error = None;
-        for thread in &threads {
-            self.send(sidebar_command::settle_thread(thread.clone()), cx);
-        }
-        if let Some(open) = self.selected.clone().filter(|open| threads.contains(open)) {
-            let prefs = prefs::get(cx);
-            let query = self.search.read(cx).value();
-            let view = tern_sidebar::View {
-                origin: self.servers.active_key().map_or("", ServerKey::origin),
-                settings: &prefs.sidebar,
-                query: &query,
-                shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
-                collapsed: &prefs.collapsed_groups,
-                now: Timestamp::now(),
-            };
-            let project = self.selected_thread().map(|row| row.project_id.clone());
-            match self.shell().after_settling_in(&open, &threads, &view) {
-                Some(next) => self.select(Some(next), cx),
-                None => {
-                    if let Some(project) = project {
-                        self.new_thread(project, cx);
-                    }
-                }
-            }
+        let settles: Vec<(CommandId, ThreadId)> = threads
+            .into_iter()
+            .filter_map(|thread| {
+                let settle = sidebar_command::settle_thread(thread.clone());
+                let command = self.send(settle, origin, cx)?;
+                Some((command, thread))
+            })
+            .collect();
+        let leaving = self
+            .selected_thread()
+            .and_then(|open| Leaving::new(open, settles));
+        if let Some(leaving) = leaving {
+            self.state.apply(Input::SettlingOpen(Box::new(leaving)));
         }
         cx.notify();
     }
@@ -337,40 +383,80 @@ impl Workspace {
         } else {
             sidebar_command::pin_thread(id, pin_order::top_key(self.shell()))
         };
-        self.send(command, cx);
+        self.send(command, Origin::Conversation, cx);
     }
 
-    /// Sends `command` while there is a server to take it.
+    /// Sends `command` for the sidebar while there is a server to take it.
     pub(super) fn dispatch(&mut self, command: Command, cx: &mut Context<Self>) {
         if self.backend().is_some() {
             // The error shown is about an earlier command.
             self.error = None;
-            self.send(command, cx);
+            self.send(command, Origin::Sidebar, cx);
             cx.notify();
         }
     }
 
-    /// Sends `command`, noting it first for undo.
-    pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        let Some(backend) = active_backend(&self.servers) else {
-            return;
-        };
+    /// Sends `command` for what the user did at `origin`, noting it first for
+    /// undo. While an action on a thread
+    /// waits for its answer, the same one again is not sent. Returns the id of
+    /// the command whose answer says how it went, or `None` without a server.
+    pub(super) fn send(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        cx: &mut Context<Self>,
+    ) -> Option<CommandId> {
+        let backend = active_backend(&self.servers)?;
+        if let Some(waiting) = self.state.awaited().repeated(&command) {
+            return Some(waiting.clone());
+        }
         let joined = self.undos.record(
             &command,
             active_shell(&self.servers),
             self.selected.as_ref(),
+            cx.background_executor().now(),
         );
+        let id = command.id().clone();
+        self.state
+            .apply(Input::CommandSent(Box::new(command.clone()), origin));
         backend.dispatch(command);
         if joined {
-            self._undo_expiry = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(undo::NOTICE_FOR).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.undos.clear();
-                    cx.notify();
-                });
-            }));
+            self.time_undo_notice(cx);
         }
         cx.notify();
+        Some(id)
+    }
+
+    /// Takes in that the server refused `command`, which the notice may say
+    /// was done.
+    pub(super) fn undo_refused(&mut self, command: &CommandId, cx: &mut Context<Self>) {
+        if self.undos.refused(command) {
+            self.time_undo_notice(cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends the undo notice once its time is over.
+    fn time_undo_notice(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        // With no action in it nothing shows, and the time under way ends what
+        // a refusal could still bring back.
+        let Some(left) = self.undos.time_left(now) else {
+            return;
+        };
+        if left.is_zero() {
+            // It was over before what is refused now took its place.
+            self.undos.clear();
+            self._undo_expiry = None;
+            return;
+        }
+        self._undo_expiry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(left).await;
+            let _ = this.update(cx, |this, cx| {
+                this.undos.clear();
+                cx.notify();
+            });
+        }));
     }
 
     /// Undoes the latest thread actions the notice names.
@@ -386,6 +472,8 @@ impl Workspace {
         };
         self.error = None;
         for command in undo.commands {
+            let sent = Input::CommandSent(Box::new(command.clone()), Origin::Sidebar);
+            self.state.apply(sent);
             backend.dispatch(command);
         }
         if undo.reopen.is_some() {
@@ -442,7 +530,7 @@ impl Workspace {
     pub(super) fn move_pin(&mut self, thread: &ThreadId, up: bool, cx: &mut Context<Self>) {
         self.error = None;
         for (id, key) in pin_order::move_in(self.shell(), thread, up, Timestamp::now()) {
-            self.send(sidebar_command::reorder_pin(id, key), cx);
+            self.send(sidebar_command::reorder_pin(id, key), Origin::Sidebar, cx);
         }
         cx.notify();
     }

@@ -139,7 +139,7 @@ impl sidebar_menus::Host for Workspace {
             }
             ThreadAction::MoveUp => self.move_pin(&id, true, cx),
             ThreadAction::MoveDown => self.move_pin(&id, false, cx),
-            ThreadAction::Settle => self.settle(id, cx),
+            ThreadAction::Settle => self.settle_all(vec![id], Origin::Sidebar, cx),
             ThreadAction::MoveToProject(project) => self.move_thread(id, project, cx),
             ThreadAction::ToggleMute => {
                 if let Some(thread) = self.scoped(&id) {
@@ -149,7 +149,7 @@ impl sidebar_menus::Host for Workspace {
             ThreadAction::Rename => {
                 rename_thread_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
             }
-            ThreadAction::RegenerateTitle => self.regenerate_title(id, cx),
+            ThreadAction::RegenerateTitle => self.regenerate_title(id, Origin::Sidebar, cx),
             ThreadAction::Delete => {
                 delete_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
             }
@@ -169,18 +169,18 @@ impl sidebar_menus::Host for Workspace {
                     .map(thread_menus::mark_read)
                     .collect();
                 for command in commands {
-                    self.send(command, cx);
+                    self.send(command, Origin::Sidebar, cx);
                 }
             }
             PickedAction::MarkUnread => {
                 for id in bulk.mark_unread {
-                    self.send(sidebar_command::mark_unread(id), cx);
+                    self.send(sidebar_command::mark_unread(id), Origin::Sidebar, cx);
                 }
             }
-            PickedAction::Settle => self.settle_all(bulk.settle, cx),
+            PickedAction::Settle => self.settle_all(bulk.settle, Origin::Sidebar, cx),
             PickedAction::Archive => {
                 for id in bulk.archive {
-                    self.send(sidebar_command::archive_thread(id), cx);
+                    self.send(sidebar_command::archive_thread(id), Origin::Sidebar, cx);
                 }
             }
         }
