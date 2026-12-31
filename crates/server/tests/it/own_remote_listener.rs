@@ -8,16 +8,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::common::{Socket, TestResult, call, connect, connect_with_status};
+use crate::common::{PATIENCE, Socket, TestResult, call, connect, connect_with_status};
 use crate::own_access::{http_with, pairing_form};
 use crate::own_remote::{GUESSED_AT, HOST, STRANGER, Server, now_ms, start};
 
 const STATE: &str = "/api/remote-listener";
 const START: &str = "/api/remote-listener/start";
 const STOP: &str = "/api/remote-listener/stop";
-
-/// Long enough for a connection to close on a busy machine.
-const SOON: Duration = Duration::from_secs(5);
 
 fn administrator(server: &Server) -> TestResult<String> {
     let issued = server.own.access.issue_app_session(now_ms());
@@ -58,7 +55,7 @@ fn on(port: u16) -> (u16, Value) {
 }
 
 async fn ends(what: &str, end: impl Future<Output = ()>) -> TestResult {
-    Ok(tokio::time::timeout(SOON, end)
+    Ok(tokio::time::timeout(PATIENCE, end)
         .await
         .map_err(|_| format!("{what} outlived the listener"))?)
 }
@@ -219,7 +216,7 @@ async fn calls_at_once_leave_it_as_the_state_says() -> TestResult {
         let (_, state) = ask(server.local, &app, ("GET", STATE), "").await?;
         let connects = TcpStream::connect(("127.0.0.1", server.remote));
         if state["listening"] == true {
-            tokio::time::timeout(SOON, connects).await??;
+            tokio::time::timeout(PATIENCE, connects).await??;
         } else {
             // Windows takes two seconds to say that nobody listens.
             let connected = tokio::time::timeout(Duration::from_millis(300), connects).await;
@@ -250,7 +247,7 @@ async fn nothing_that_connects_while_it_stops_slips_through() -> TestResult {
         tokio::time::sleep(Duration::from_millis(round)).await;
         server.own.remote.stop().await;
         for opened in opening {
-            let opened = tokio::time::timeout(SOON, opened).await??;
+            let opened = tokio::time::timeout(PATIENCE, opened).await??;
             if let Some(mut socket) = opened {
                 ends("a socket", async {
                     while let Some(Ok(_)) = socket.next().await {}

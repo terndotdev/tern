@@ -132,15 +132,12 @@ impl Replay {
             replay::effects_done(db, THREAD).await;
             self.assert_replay_complete().await
         };
-        // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
-        tokio::time::timeout(Duration::from_secs(60), settled)
-            .await
-            .map_err(|_| {
-                format!(
-                    "Codex did not settle and finish replay ({})",
-                    self.base.display()
-                )
-            })?
+        tokio::time::timeout(PATIENCE, settled).await.map_err(|_| {
+            format!(
+                "Codex did not settle and finish replay ({})",
+                self.base.display()
+            )
+        })?
     }
 
     async fn assert_replay_complete(&self) -> TestResult {
@@ -397,9 +394,9 @@ async fn client() {
         assert_eq!(reports.last().unwrap()["type"], "turn.terminal");
         replay.assert_replay_complete().await.unwrap();
     };
-    tokio::time::timeout(Duration::from_secs(5), collect)
+    tokio::time::timeout(PATIENCE, collect)
         .await
-        .expect("Codex did not finish the replay within 5 seconds");
+        .expect("Codex did not finish the replay in time");
 }
 
 /// A session closes a thread and resumes it, whether the app-server confirms the close, cancels
@@ -513,7 +510,7 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestR
         let mut close = Box::pin(session.close_thread(&thread.id));
         let notification = tokio::select! {
             result = &mut close => return Err(format!("close finished before the fake replied: {result:?}").into()),
-            event = tokio::time::timeout(Duration::from_secs(5), events.recv()) => event?.ok_or("session ended before unsubscribe notification")?,
+            event = tokio::time::timeout(PATIENCE, events.recv()) => event?.ok_or("session ended before unsubscribe notification")?,
         };
         assert!(
             matches!(notification, Event::Notification { method, .. } if method == "test/unsubscribeReceived")
@@ -547,10 +544,10 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestR
             .notify("test/releaseClose", Value::Null)
             .await?;
     }
-    let resumed = tokio::time::timeout(Duration::from_secs(5), resume).await??;
+    let resumed = tokio::time::timeout(PATIENCE, resume).await??;
     assert_eq!(resumed.id, thread.id);
     if has_close_notification {
-        let closed = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        let closed = tokio::time::timeout(PATIENCE, events.recv())
             .await?
             .ok_or("session ended before thread/closed")?;
         assert!(matches!(closed, Event::Notification { method, params }

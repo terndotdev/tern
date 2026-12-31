@@ -1685,7 +1685,7 @@ mod tests {
         let request = requests.first().ok_or("valid frame was empty")?;
         assert!(request.payload.is_some());
         receive(&socket, request).await;
-        let reply = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+        let reply = tokio::time::timeout(crate::PATIENCE, replies.recv())
             .await?
             .ok_or("valid shell stream closed before its snapshot")?;
         let reply: Value = serde_json::from_str(reply.to_text()?)?;

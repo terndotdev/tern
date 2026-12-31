@@ -3,17 +3,13 @@
 
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::common::{Socket, TestResult, call, connect, git, repository, scratch};
-
-/// Far longer than it takes, so a busy CI machine does not fail it.
-const PATIENCE: Duration = Duration::from_secs(30);
+use crate::common::{PATIENCE, Socket, TestResult, call, connect, git, repository, scratch};
 
 /// The server on `base`, started as the app starts it, and the app's connection to it. Its input
 /// stays open as long as the child is held.

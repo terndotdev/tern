@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 const INTERRUPT: &str = "tern_thread_interrupt";
@@ -29,7 +31,7 @@ pub(super) async fn wait_run(
     ordinal: i64,
     status: &str,
 ) -> TestResult<Value> {
-    match tokio::time::timeout(Duration::from_secs(15), async {
+    match tokio::time::timeout(PATIENCE, async {
         loop {
             let run = run_record(own, thread, ordinal)?;
             if run["status"] == status {
@@ -54,7 +56,7 @@ pub(super) async fn wait_run(
 /// provider, and the event still changes the thread's records, its `updatedAt` too.
 pub(super) async fn turns_stored(own: &Own, threads: &[&str]) -> TestResult {
     for thread in threads {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(PATIENCE, async {
             while !own.db.read(|tx| {
                 tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns \

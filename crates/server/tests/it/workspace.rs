@@ -88,13 +88,9 @@ async fn terminals() -> TestResult {
     )
     .await?;
     let mut metadata = Streamed::default();
-    collect(
-        &mut metadata_socket,
-        1,
-        &mut metadata,
-        |items| !items.is_empty(),
-        Duration::from_secs(60),
-    )
+    collect(&mut metadata_socket, 1, &mut metadata, |items| {
+        !items.is_empty()
+    })
     .await?;
     assert_eq!(
         metadata.items[0]["type"], "snapshot",
@@ -114,17 +110,11 @@ async fn terminals() -> TestResult {
     };
     start_stream(&mut socket, 3, "terminal.attach", &attach("first")).await?;
     let mut first = Streamed::default();
-    collect(
-        &mut socket,
-        3,
-        &mut first,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["type"] == "started" || item["type"] == "snapshot")
-        },
-        Duration::from_secs(60),
-    )
+    collect(&mut socket, 3, &mut first, |items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "started" || item["type"] == "snapshot")
+    })
     .await?;
     assert!(first.exit.is_none(), "{:?}", first.exit);
 
@@ -137,13 +127,9 @@ async fn terminals() -> TestResult {
     let exit = call_beside(&mut socket, 4, "terminal.write", &write, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
     let expected = format!("tern-42 {}", cwd.display());
-    collect(
-        &mut socket,
-        3,
-        &mut first,
-        |items| printed(items).contains(&expected),
-        Duration::from_secs(30),
-    )
+    collect(&mut socket, 3, &mut first, |items| {
+        printed(items).contains(&expected)
+    })
     .await?;
     assert!(
         printed(&first.items).contains(&expected),
@@ -152,17 +138,11 @@ async fn terminals() -> TestResult {
         first.items
     );
 
-    collect(
-        &mut metadata_socket,
-        1,
-        &mut metadata,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["type"] == "upsert" && item["terminal"]["terminalId"] == "first")
-        },
-        Duration::from_secs(30),
-    )
+    collect(&mut metadata_socket, 1, &mut metadata, |items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "upsert" && item["terminal"]["terminalId"] == "first")
+    })
     .await?;
     assert!(
         metadata
@@ -179,59 +159,38 @@ async fn terminals() -> TestResult {
     let close = json!({ "threadId": "t-term", "terminalId": "first", "deleteHistory": true });
     let exit = call_beside(&mut socket, 6, "terminal.close", &close, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
-    collect(
-        &mut socket,
-        3,
-        &mut first,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["type"] == "closed" || item["type"] == "exited")
-        },
-        Duration::from_secs(30),
-    )
+    collect(&mut socket, 3, &mut first, |items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "closed" || item["type"] == "exited")
+    })
     .await?;
 
     // A terminal the thread still has when it is deleted stops with it.
     let mut second_socket = open(&address).await?;
     start_stream(&mut second_socket, 1, "terminal.attach", &attach("second")).await?;
     let mut second = Streamed::default();
-    collect(
-        &mut second_socket,
-        1,
-        &mut second,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["type"] == "started" || item["type"] == "snapshot")
-        },
-        Duration::from_secs(60),
-    )
+    collect(&mut second_socket, 1, &mut second, |items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "started" || item["type"] == "snapshot")
+    })
     .await?;
     let delete =
         json!({ "type": "thread.delete", "commandId": "s-t-term-delete", "threadId": "t-term" });
     let exit = call_beside(&mut socket, 7, DISPATCH, &delete, 3, &mut first).await?;
     assert_eq!(exit["_tag"], "Success", "{exit}");
-    let started = Instant::now();
-    while !metadata
-        .items
-        .iter()
-        .any(|item| item["type"] == "remove" && item["terminalId"] == "second")
-    {
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the deleted thread's terminal stayed: {:?}",
-            metadata.items
-        );
-        collect(
-            &mut metadata_socket,
-            1,
-            &mut metadata,
-            |_| false,
-            Duration::from_millis(500),
-        )
-        .await?;
-    }
+    let removed = |items: &[Value]| {
+        items
+            .iter()
+            .any(|item| item["type"] == "remove" && item["terminalId"] == "second")
+    };
+    collect(&mut metadata_socket, 1, &mut metadata, removed).await?;
+    assert!(
+        removed(&metadata.items),
+        "the deleted thread's terminal stayed: {:?}",
+        metadata.items
+    );
     drop(own);
     Ok(())
 }
@@ -254,7 +213,7 @@ fn launch(command: &str, thread: &str, strategy: Value) -> Value {
 /// The project's setup script, written as a project copied from T3 Code holds it.
 fn set_setup_script(db: &Path, command: &str) -> rusqlite::Result<()> {
     let connection = rusqlite::Connection::open(db)?;
-    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.busy_timeout(PATIENCE)?;
     let scripts = json!([{
         "id": "setup",
         "name": "Setup",
@@ -533,7 +492,7 @@ async fn checkout_status_follows_external_worktree_switches() -> TestResult {
 /// A project's settle script, which runs in a thread's worktree once the thread settles.
 fn set_settle_script(db: &Path, command: &str) -> rusqlite::Result<()> {
     let connection = rusqlite::Connection::open(db)?;
-    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.busy_timeout(PATIENCE)?;
     let scripts = json!([{
         "id": "settle",
         "name": "Settle",
@@ -553,7 +512,7 @@ fn set_settle_script(db: &Path, command: &str) -> rusqlite::Result<()> {
 /// since.
 fn age(db: &Path, thread: &str, at: &str) -> rusqlite::Result<()> {
     let connection = rusqlite::Connection::open(db)?;
-    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.busy_timeout(PATIENCE)?;
     connection.execute(
         "UPDATE orchestration_v2_projection_messages SET updated_at = ?2 WHERE thread_id = ?1",
         [thread, at],
@@ -576,10 +535,11 @@ fn settled(db: &Path, thread: &str) -> rusqlite::Result<(Option<String>, Option<
         )
 }
 
+/// Waits for what a project's script writes, in a shell that starts first.
 async fn wait_for_file(path: &Path) -> TestResult {
     let started = Instant::now();
     while !path.exists() {
-        if started.elapsed() >= Duration::from_secs(30) {
+        if started.elapsed() >= WHOLE_TURN {
             return Err(format!("{} never appeared", path.display()).into());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -638,31 +598,35 @@ async fn automatic_settlement() -> TestResult {
     let mut terminal_socket = open(&address).await?;
     start_stream(&mut terminal_socket, 1, "terminal.attach", &attach).await?;
     let mut terminal = Streamed::default();
-    collect(
-        &mut terminal_socket,
-        1,
-        &mut terminal,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["type"] == "started" || item["type"] == "snapshot")
-        },
-        Duration::from_secs(60),
-    )
+    collect(&mut terminal_socket, 1, &mut terminal, |items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "started" || item["type"] == "snapshot")
+    })
     .await?;
     // PowerShell's own `sleep` is no program.
     let wait = if cfg!(windows) {
-        "ping -n 600 127.0.0.1\r"
+        "\"tern-$(40+2)\"; ping -n 600 127.0.0.1\r"
     } else {
-        "sleep 600\r"
+        "echo tern-$((40+2)); sleep 600\r"
     };
     let write = json!({ "threadId": "t-busy", "terminalId": "work", "data": wait });
     assert_eq!(
         call(&mut socket, 5, "terminal.write", &write).await?["_tag"],
         "Success"
     );
-    // The terminal manager notices a running program on its next poll.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // What the shell itself runs as it starts is over once it runs what was written.
+    collect(&mut terminal_socket, 1, &mut terminal, |items| {
+        printed(items).contains("tern-42")
+    })
+    .await?;
+    tokio::time::timeout(PATIENCE, async {
+        while !own.terminals.has_active_subprocess("t-busy").await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "the program never ran in the busy thread's terminal")?;
 
     own.threads.sweep().await;
     assert_eq!(
@@ -841,7 +805,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
                 .ok_or_else(|| std::io::Error::other("fixture repository path is not UTF-8"))?,
             &["worktree", "list", "--porcelain"],
         )
-        .timeout(Duration::from_secs(5))
+        .timeout(PATIENCE)
         .run()
         .map_err(|error| std::io::Error::other(format!("list fixture worktrees: {error:?}")))
     })

@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server::bridge;
@@ -46,7 +45,7 @@ async fn until_listed(
             row["checkedAt"].is_string() && row["installed"] == true && skills(row) == expected
         })
     };
-    collect(socket, CONFIG, config, listed, Duration::from_secs(30)).await?;
+    collect(socket, CONFIG, config, listed).await?;
     let found = row(&config.items, instance).map(skills);
     assert!(
         listed(&config.items),

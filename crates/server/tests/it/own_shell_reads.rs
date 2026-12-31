@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -101,7 +102,7 @@ fn searches() -> Vec<Value> {
 }
 
 /// Waits until a snapshot names the identity of every project with a remote, whose lookups a read
-/// or their creation asked for, and a moment more for the other lookups asked for with them.
+/// or their creation asked for.
 async fn warm(socket: &mut Socket) -> TestResult {
     let started = Instant::now();
     loop {
@@ -116,16 +117,11 @@ async fn warm(socket: &mut Socket) -> TestResult {
             has_remote && shell["repositoryIdentity"].is_null()
         });
         if !unknown {
-            break;
+            return Ok(());
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "no identity: {exit}"
-        );
+        assert!(started.elapsed() < PATIENCE, "no identity: {exit}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    Ok(())
 }
 
 /// Opens a shell stream on a new socket and reads it until it is synchronized or ends.
@@ -133,14 +129,7 @@ async fn shell_stream(address: &str, payload: &Value) -> TestResult<(Socket, Str
     let mut socket = open(address).await?;
     let mut streamed = Streamed::default();
     start_stream(&mut socket, 1, SHELL, payload).await?;
-    collect(
-        &mut socket,
-        1,
-        &mut streamed,
-        synchronized,
-        Duration::from_secs(20),
-    )
-    .await?;
+    collect(&mut socket, 1, &mut streamed, synchronized).await?;
     Ok((socket, streamed))
 }
 
@@ -153,7 +142,8 @@ fn observed(streamed: &Streamed) -> Value {
 }
 
 /// Waits until a shell stream opens with every project's lookup fresh, so the streams compared
-/// next do not depend on when each server last looked: a lookup is fresh for a minute.
+/// next do not depend on when each server last looked. The lookups stay fresh from then on, since
+/// the test stops the clock they age by.
 async fn fresh(address: &str) -> TestResult {
     let started = Instant::now();
     loop {
@@ -177,7 +167,7 @@ async fn fresh(address: &str) -> TestResult {
             return Ok(());
         }
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            started.elapsed() < PATIENCE,
             "lookups did not finish: {:?}",
             streamed.items.first()
         );
@@ -209,6 +199,7 @@ async fn shells(address: &str, round: &str, also: &[i64]) -> TestResult<(Vec<Obs
 /// stream watches.
 async fn reads(
     address: &str,
+    db: &Path,
     root: &Path,
     items: &[(String, String, bool)],
 ) -> TestResult<Vec<Observation>> {
@@ -268,23 +259,12 @@ async fn reads(
             observations.push((format!("command {}", payload["commandId"]), exit));
         }
         fresh(address).await?;
-        // A stream watches while the commands run, acknowledging each chunk as it comes, so no
-        // item waits to be coalesced with a later one.
+        // A stream watches the commands. What each sends is read and acknowledged before the next
+        // one, so no item waits to be coalesced with a later one.
         let (mut watcher, mut watched) =
             shell_stream(address, &json!({ "requestCompletionMarker": true })).await?;
         let opened = watched.items.len();
-        let watching = tokio::spawn(async move {
-            collect(
-                &mut watcher,
-                1,
-                &mut watched,
-                |_| false,
-                Duration::from_secs(3),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-            Ok::<_, String>(watched)
-        });
+        let mut sent = opened;
         for payload in commands() {
             let method = if payload["type"]
                 .as_str()
@@ -295,10 +275,16 @@ async fn reads(
                 DISPATCH
             };
             let exit = call(&mut socket, next(), method, &payload).await?;
+            // Each command that is not refused sends one item.
+            if exit["_tag"] == "Success" {
+                sent += 1;
+                collect(&mut watcher, 1, &mut watched, |items| items.len() >= sent).await?;
+            }
             observations.push((format!("command {}", payload["commandId"]), exit));
-            tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let watched = watching.await??;
+        // A deleted thread's content goes after its command is answered.
+        replay::all_effects_done(db).await;
+        collect_more(&mut watcher, 1, &mut watched).await?;
         observations.push((
             "live shell after commands".to_owned(),
             json!({ "items": watched.items[opened..], "exit": watched.exit }),
@@ -411,8 +397,15 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         load_rows(&path, &root, &seed)?;
     }
     let items: Vec<(String, String, bool)> = serde_json::from_value(recorded["items"].clone())?;
-    let (_own, address) = start_own_with(&base, scratch_tools(&home)).await?;
-    let observations = normalized(reads(&address, &root, &items).await?, &root, &home)?;
+    let (own, address) = start_own_with(&base, scratch_tools(&home)).await?;
+    // A lookup is asked for again once it is a minute old, which a stream shows.
+    static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+    own.shell.enrichment.set_clock(|| *STARTED);
+    let observations = normalized(
+        reads(&address, own.db.path(), &root, &items).await?,
+        &root,
+        &home,
+    )?;
     let recorded: Vec<Observation> = serde_json::from_value(recorded["observations"].clone())?;
     let differences = differences(&recorded, &digests(&observations));
     assert!(

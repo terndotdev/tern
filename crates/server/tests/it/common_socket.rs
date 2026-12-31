@@ -1,13 +1,11 @@
 //! Failure and retry through the socket and startup helpers used by the integration tests.
 
-use std::time::Duration;
-
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::common::{TestResult, call, call_stream, connect, open, start_own};
+use crate::common::{PATIENCE, TestResult, call, call_stream, connect, open, start_own};
 
 #[tokio::test]
 async fn startup_failure_leaves_the_base_available_for_a_retry() -> TestResult {
@@ -76,9 +74,6 @@ async fn a_disconnected_stream_fails_and_a_new_connection_can_retry() -> TestRes
         assert_eq!(exit, reply);
         TestResult::Ok(())
     };
-    tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::try_join!(server, client)
-    })
-    .await??;
+    tokio::time::timeout(PATIENCE, async { tokio::try_join!(server, client) }).await??;
     Ok(())
 }

@@ -11,7 +11,6 @@ mod worktrees;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -32,11 +31,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::common::fake_provider::{self, Turn};
 use crate::common::{
-    Socket, Streamed, TestResult, call, call_stream, collect, connect, scratch_tools,
+    PATIENCE, Socket, Streamed, TestResult, call, call_stream, collect, connect, scratch_tools,
     serve_on_loopback, start_stream,
 };
 
-const PATIENCE: Duration = Duration::from_secs(30);
 const READ: &str = "orchestration:read";
 const OPERATE: &str = "orchestration:operate";
 const WRITE: &str = "source-control:write";
@@ -215,7 +213,7 @@ async fn follow<T: DeserializeOwned>(
             .filter(|item| wanted(item))
     };
     let done = |items: &[Value]| latest(items).is_some();
-    collect(socket, id, streamed, done, PATIENCE).await?;
+    collect(socket, id, streamed, done).await?;
     latest(&streamed.items).ok_or_else(|| format!("stream {id} stopped at {streamed:?}").into())
 }
 
@@ -333,7 +331,7 @@ async fn a_run_is_planned_started_followed_and_decided_over_the_connection() -> 
     assert_eq!(last.run.status, WorkflowRunStatus::Completed);
     assert_eq!(last.steps[1].decision.as_ref(), Some(&decision));
     // Nothing more can come of a run that ended, so its stream does.
-    collect(&mut desk, 2, &mut run, |_| false, PATIENCE).await?;
+    collect(&mut desk, 2, &mut run, |_| false).await?;
     assert_eq!(
         run.exit.as_ref().map(|exit| &exit["_tag"]),
         Some(&json!("Success"))
@@ -861,14 +859,7 @@ async fn scheduled_tasks_go_on_beside_a_server_without_workflows() -> TestResult
     let (mut client, _) = server.client("Desk", &[READ, OPERATE]).await?;
     let mut config = Streamed::default();
     start_stream(&mut client, 1, "subscribeServerConfig", &json!({})).await?;
-    collect(
-        &mut client,
-        1,
-        &mut config,
-        |items| !items.is_empty(),
-        PATIENCE,
-    )
-    .await?;
+    collect(&mut client, 1, &mut config, |items| !items.is_empty()).await?;
     let config: ServerConfig = serde_json::from_value(config.items[0]["config"].clone())?;
     assert!(config.supports_workflows());
 
@@ -880,7 +871,7 @@ async fn scheduled_tasks_go_on_beside_a_server_without_workflows() -> TestResult
             last.is_some_and(|tasks| tasks.len() == count)
         }
     };
-    collect(&mut client, 2, &mut tasks, has(0), PATIENCE).await?;
+    collect(&mut client, 2, &mut tasks, has(0)).await?;
     let (mut other, _) = server.client("Other", &[READ, OPERATE]).await?;
     let task = json!({
         "commandId": "c", "title": "Daily summary", "prompt": "Summarize the day",
@@ -890,7 +881,7 @@ async fn scheduled_tasks_go_on_beside_a_server_without_workflows() -> TestResult
         "interactionMode": "default",
     });
     success::<Value>(&call(&mut other, 1, "scheduledTasks.upsert", &task).await?)?;
-    collect(&mut client, 2, &mut tasks, has(1), PATIENCE).await?;
+    collect(&mut client, 2, &mut tasks, has(1)).await?;
     assert!(has(1)(&tasks.items), "{tasks:?}");
 
     // It has no workflow to start, and says so.

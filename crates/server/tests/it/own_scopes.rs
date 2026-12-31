@@ -2,8 +2,6 @@
 //! upstream refused the same calls in `tests/fixtures/scopes.json` (recorded with
 //! `tests/fixtures/record-scopes.ts`).
 
-use std::time::Duration;
-
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,7 +10,7 @@ use tern_protocol::usage::GET_SUMMARY;
 use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::common::{Socket, TestResult, connect, serve_on_loopback};
+use crate::common::{PATIENCE, Socket, TestResult, connect, serve_on_loopback};
 use tern_server::own::Own;
 
 const FIXTURE: &str = include_str!("../fixtures/scopes.json");
@@ -62,7 +60,7 @@ async fn call_raw(socket: &mut Socket, id: u64, tag: &str, payload: &str) -> Tes
     socket.send(Message::text(request)).await?;
     let key = id.to_string();
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+        let message = tokio::time::timeout(PATIENCE, socket.next())
             .await
             .map_err(|_| format!("scope test request {id} timed out"))?
             .ok_or_else(|| format!("scope test socket closed before request {id} exited"))??;

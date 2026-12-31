@@ -1,7 +1,6 @@
 //! Project defaults across the mutation RPC, live shell stream and snapshots.
 
 use std::path::Path;
-use std::time::Duration;
 
 use crate::common::{Socket, Streamed, TestResult, call, collect, open, start_own, start_stream};
 use serde_json::{Value, json};
@@ -35,14 +34,7 @@ async fn snapshot(address: &str) -> TestResult<Vec<Value>> {
     let mut socket = open(address).await?;
     let mut stream = Streamed::default();
     start_stream(&mut socket, 1, SHELL, &json!({})).await?;
-    collect(
-        &mut socket,
-        1,
-        &mut stream,
-        |items| !items.is_empty(),
-        Duration::from_secs(10),
-    )
-    .await?;
+    collect(&mut socket, 1, &mut stream, |items| !items.is_empty()).await?;
     let snapshot = stream
         .items
         .first()
@@ -69,14 +61,7 @@ async fn project_defaults_are_atomic_scoped_and_published() -> TestResult {
     let mut listener = open(&first_url).await?;
     let mut stream = Streamed::default();
     start_stream(&mut listener, 1, SHELL, &json!({})).await?;
-    collect(
-        &mut listener,
-        1,
-        &mut stream,
-        |items| !items.is_empty(),
-        Duration::from_secs(10),
-    )
-    .await?;
+    collect(&mut listener, 1, &mut stream, |items| !items.is_empty()).await?;
     assert_eq!(stream.items[0]["kind"], "snapshot");
 
     let primary = json!({"instanceId":"codex","model":"example","options":[{"id":"reasoningEffort","value":"high"}]});
@@ -93,17 +78,11 @@ async fn project_defaults_are_atomic_scoped_and_published() -> TestResult {
     )
     .await?;
     assert_eq!(saved["_tag"], "Success", "{saved}");
-    collect(
-        &mut listener,
-        1,
-        &mut stream,
-        |items| {
-            items
-                .iter()
-                .any(|item| item["kind"] == "project.updated" && item["project"]["id"] == "studio")
-        },
-        Duration::from_secs(10),
-    )
+    collect(&mut listener, 1, &mut stream, |items| {
+        items
+            .iter()
+            .any(|item| item["kind"] == "project.updated" && item["project"]["id"] == "studio")
+    })
     .await?;
     let live = &stream
         .items

@@ -125,8 +125,7 @@ pub(super) async fn run() -> TestResult {
             .iter()
             .filter(|ask| matches!(ask.outcome(mode), Outcome::Declined))
             .count();
-        // Own mode's start takes over 10 seconds while macOS is slow to stop its file watches.
-        tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::time::timeout(PATIENCE, async {
             decline_each(&address, own.db.path(), &workspace, mode, shown).await?;
             replay::settle(own.db.path(), THREAD, 1).await;
             replay.assert_replay_complete().await

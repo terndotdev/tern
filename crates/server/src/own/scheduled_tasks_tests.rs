@@ -356,7 +356,7 @@ fn set_workflows(own: &Own, on: bool) {
 
 /// Waits until the workflow runner is on or off.
 async fn workflows_turn(own: &Own, on: bool) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while own.workflows.enabled() != on {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -399,7 +399,7 @@ async fn the_workflow_runner_has_as_many_agents_at_work_as_the_settings_say() {
     assert_eq!(own.workflows.agent_limit(), 5);
     let patch = json!({ "patch": { "workflowAgentLimit": 3 } });
     own.settings.update(&patch).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::PATIENCE, async {
         while own.workflows.agent_limit() != 3 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -459,7 +459,7 @@ async fn a_workflow_schedule_starts_its_run_and_leaves_the_tasks_alone() {
     own.run_scheduled_tasks();
 
     let mut changes = own.workflows.store().changes();
-    let run = tokio::time::timeout(Duration::from_secs(10), async {
+    let run = tokio::time::timeout(crate::PATIENCE, async {
         loop {
             let run = own.workflows.store().runs(None, 10).unwrap().pop();
             if let Some(run) = run {

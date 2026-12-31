@@ -2,8 +2,6 @@
 //! its turn ends. The panic once ended the start of the turn, so the message was lost and its
 //! thread stayed at running (#1689).
 
-use std::time::Duration;
-
 use serde_json::json;
 use tern_server_wire::Answer;
 
@@ -44,7 +42,7 @@ async fn a_message_the_markdown_parser_panics_on_reaches_the_agent() -> TestResu
         let answer = call(&mut socket, id, method, &input).await?;
         assert_eq!(answer["_tag"], "Success", "{answer}");
     }
-    let turn = tokio::time::timeout(Duration::from_secs(15), turns.recv())
+    let turn = tokio::time::timeout(PATIENCE, turns.recv())
         .await
         .map_err(|_| "the message did not reach the agent")?
         .ok_or("no fake provider")?;
@@ -54,7 +52,7 @@ async fn a_message_the_markdown_parser_panics_on_reaches_the_agent() -> TestResu
     turn.answer("Done.").await?;
     let waited = own
         .threads
-        .wait(&json!({ "projectId": "p-main", "threadId": THREAD, "timeoutMs": 10_000 }))
+        .wait(&json!({ "projectId": "p-main", "threadId": THREAD, "timeoutMs": PATIENCE.as_millis() }))
         .await;
     let Answer::Exit(Ok(waited)) = waited else {
         return Err(format!("the thread was not waited for: {waited:?}").into());

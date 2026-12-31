@@ -24,8 +24,6 @@ mod wait_hint;
 mod workflow_steps;
 mod workflows;
 
-use std::time::Duration;
-
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
@@ -77,7 +75,7 @@ impl McpClient {
         let request = request
             .body(Full::new(Bytes::from(message.to_string())))
             .map_err(std::io::Error::other)?;
-        let response = tokio::time::timeout(Duration::from_secs(15), self.client.request(request))
+        let response = tokio::time::timeout(PATIENCE, self.client.request(request))
             .await
             .map_err(|_| {
                 std::io::Error::other(format!("MCP {} request timed out", message["method"]))
@@ -87,7 +85,7 @@ impl McpClient {
         if let Some(session) = response.headers().get("mcp-session-id") {
             self.session = Some(session.to_str().map_err(std::io::Error::other)?.to_owned());
         }
-        let body = tokio::time::timeout(Duration::from_secs(15), response.into_body().collect())
+        let body = tokio::time::timeout(PATIENCE, response.into_body().collect())
             .await
             .map_err(|_| {
                 std::io::Error::other(format!("MCP {} response body timed out", message["method"]))
@@ -216,7 +214,7 @@ async fn wait_for_shell(
     id: &str,
     check: impl Fn(&Value) -> bool,
 ) -> TestResult<Value> {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let shell = own
                 .shell
@@ -427,7 +425,7 @@ async fn thread_configuration_checks_write_access_live_runs_and_mode_ceilings() 
 
     let mut changes = own.db.changes();
     dispatch(&mut socket, replay::message("agent", 1)).await?;
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let shell = own.shell.thread_shell("agent").unwrap();
             if shell["activityRunStatus"] == "running" {

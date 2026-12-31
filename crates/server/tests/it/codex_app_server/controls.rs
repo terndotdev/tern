@@ -129,7 +129,7 @@ pub(super) async fn run() -> TestResult {
     let reply = call(&mut socket, 3, DISPATCH, &message).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
-    let request_id = tokio::time::timeout(Duration::from_secs(15), async {
+    let request_id = tokio::time::timeout(PATIENCE, async {
         use rusqlite::OptionalExtension;
         loop {
             let id = own.db.read(|tx| {
@@ -170,7 +170,7 @@ pub(super) async fn run() -> TestResult {
     )
     .await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let list = own.providers.current();
             let provider = list
@@ -198,7 +198,7 @@ pub(super) async fn run() -> TestResult {
     compact["text"] = json!("/compact");
     let reply = call(&mut socket, 5, DISPATCH, &compact).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
-    tokio::time::timeout(Duration::from_secs(25), async {
+    tokio::time::timeout(PATIENCE, async {
         replay::settle(own.db.path(), THREAD, 2).await;
         replay::effects_done(own.db.path(), THREAD).await;
         let target = "t-codex-fork";

@@ -13,7 +13,6 @@ use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
@@ -127,7 +126,7 @@ async fn node_pipe() {
         }))
         .await
         .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(60), async {
+    let result = tokio::time::timeout(PATIENCE, async {
         loop {
             match query.events.recv().await {
                 Some(QueryEvent::Message(message)) if message["type"] == "result" => {
@@ -145,7 +144,7 @@ async fn node_pipe() {
     assert_eq!(callbacks.asked.lock().unwrap()[0]["toolName"], "Bash");
 
     query.control.close(false).await.unwrap();
-    let end = tokio::time::timeout(Duration::from_secs(30), async {
+    let end = tokio::time::timeout(PATIENCE, async {
         loop {
             if let Some(QueryEvent::Ended(end)) = query.events.recv().await {
                 break end;
@@ -239,7 +238,7 @@ async fn the_adapter_runs_the_sdk_the_server_installed() {
     );
 
     let started = installer.start().await.unwrap();
-    let ended = tokio::time::timeout(Duration::from_secs(60), async {
+    let ended = tokio::time::timeout(PATIENCE, async {
         while let Some(state) = changes.next().await {
             let running = matches!(
                 state["phase"].as_str(),

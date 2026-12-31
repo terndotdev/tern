@@ -2,8 +2,6 @@
 //! another one: its turn says which folder is missing and what to do, and goes on once the folder
 //! is there.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tern_server_wire::Answer;
 
@@ -38,7 +36,7 @@ async fn a_turn_names_the_worktree_that_is_not_there_and_goes_on_once_it_is() ->
     }
     let waited = own
         .threads
-        .wait(&json!({ "projectId": "p-main", "threadId": THREAD, "timeoutMs": 10_000 }))
+        .wait(&json!({ "projectId": "p-main", "threadId": THREAD, "timeoutMs": PATIENCE.as_millis() }))
         .await;
     let Answer::Exit(Ok(waited)) = waited else {
         return Err(format!("the thread was not waited for: {waited:?}").into());
@@ -56,7 +54,7 @@ async fn a_turn_names_the_worktree_that_is_not_there_and_goes_on_once_it_is() ->
     std::fs::create_dir_all(&tree)?;
     let answer = call(&mut socket, 4, DISPATCH, &replay::message(THREAD, 1)).await?;
     assert_eq!(answer["_tag"], "Success", "{answer}");
-    let turn = tokio::time::timeout(Duration::from_secs(15), turns.recv())
+    let turn = tokio::time::timeout(PATIENCE, turns.recv())
         .await
         .map_err(|_| "no turn started once the folder was there")?
         .ok_or("no fake provider")?;

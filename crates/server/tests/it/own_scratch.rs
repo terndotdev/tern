@@ -4,7 +4,6 @@
 //! works there, never in the other base.
 
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_protocol::project::ENSURE_SCRATCH;
@@ -148,8 +147,7 @@ async fn advertised(own: &Own, port: u16) -> TestResult<Value> {
     let mut socket = session(own, port, &["orchestration:read"]).await?;
     start_stream(&mut socket, 1, SUBSCRIBE_SERVER_CONFIG, &json!({})).await?;
     let mut config = Streamed::default();
-    let wait = Duration::from_secs(30);
-    collect(&mut socket, 1, &mut config, |items| !items.is_empty(), wait).await?;
+    collect(&mut socket, 1, &mut config, |items| !items.is_empty()).await?;
     let snapshot = config.items.first().ok_or("no config snapshot")?;
     Ok(snapshot["config"]["scratchWorkspaceRoot"].clone())
 }

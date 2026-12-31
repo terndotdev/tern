@@ -3,7 +3,6 @@
 //! said, though the agent's own session stayed behind.
 
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_protocol::backup::*;
@@ -34,7 +33,7 @@ async fn say(
     let mut message = replay::message(THREAD, index);
     message["text"] = json!(text);
     succeed(socket, 100 + index as u64, DISPATCH, message).await?;
-    let turn = tokio::time::timeout(Duration::from_secs(15), turns.recv()).await;
+    let turn = tokio::time::timeout(PATIENCE, turns.recv()).await;
     Ok(turn
         .map_err(|_| format!("no turn started for message {index}"))?
         .ok_or("no fake provider")?)
@@ -137,7 +136,7 @@ async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestRes
             .spawn()?
     };
     // It waits up to ten seconds for the server before it. One that takes longer is killed.
-    let taken = tokio::time::timeout(Duration::from_secs(30), taking_in.wait_with_output())
+    let taken = tokio::time::timeout(PATIENCE, taking_in.wait_with_output())
         .await
         .map_err(|_| "the import was not taken in in time")??;
     assert!(taken.status.success(), "{taken:?}");

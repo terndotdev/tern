@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 const CREATE: &str = "create_issue";
@@ -331,7 +333,7 @@ async fn writes_recheck_authority_and_repository_after_preflight() -> TestResult
             )
             .await
         });
-        tokio::time::timeout(Duration::from_secs(5), pause.requested.notified())
+        tokio::time::timeout(PATIENCE, pause.requested.notified())
             .await
             .unwrap();
         match change {

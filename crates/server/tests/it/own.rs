@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use tern_server::own::{self, Own};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::common::{Socket, TestResult, connect, connect_with_status, serve_on_loopback};
+use crate::common::{
+    PATIENCE, Socket, TestResult, connect, connect_with_status, serve_on_loopback,
+};
 
 async fn start() -> TestResult<(tempfile::TempDir, Arc<Own>, String)> {
     let dir = tempfile::tempdir()?;
@@ -35,7 +37,7 @@ async fn send(socket: &mut Socket, message: Value) -> TestResult {
 
 async fn receive(socket: &mut Socket) -> TestResult<Value> {
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+        let message = tokio::time::timeout(PATIENCE, socket.next())
             .await
             .map_err(|_| "timed out waiting for the test WebSocket message")?
             .ok_or("test WebSocket closed before its next message")??;

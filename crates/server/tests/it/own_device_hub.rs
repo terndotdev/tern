@@ -40,7 +40,7 @@ use tokio_tungstenite::tungstenite::handshake::server::create_response_with_body
 use tokio_tungstenite::tungstenite::protocol::Role;
 use url::Url;
 
-use crate::common::{TestResult, serve_on_loopback};
+use crate::common::{PATIENCE, TestResult, serve_on_loopback};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\0\0\0\0";
 const PART: &[u8] = b"--frame\r\nContent-Length: 3\r\n\r\nabc\r\n";
@@ -103,12 +103,10 @@ impl FakeHub {
     }
 
     async fn observed(&mut self) -> TestResult<Seen> {
-        Ok(
-            tokio::time::timeout(Duration::from_secs(5), self.seen.recv())
-                .await
-                .map_err(|_| "timed out waiting for the fake hub to observe a request")?
-                .ok_or("fake hub stopped observing requests")??,
-        )
+        Ok(tokio::time::timeout(PATIENCE, self.seen.recv())
+            .await
+            .map_err(|_| "timed out waiting for the fake hub to observe a request")?
+            .ok_or("fake hub stopped observing requests")??)
     }
 }
 
@@ -353,7 +351,7 @@ fn issue(own: &Own, scopes: &[&str]) -> TestResult<Issued> {
                     .map(|scope| (*scope).to_owned())
                     .collect::<Vec<_>>(),
                 method: "bearer-access-token",
-                ttl_ms: 60_000,
+                ttl_ms: access::SESSION_TTL_MS,
                 renewal_window_ms: None,
                 proof_key: None,
                 client: &access::Client::default(),
@@ -431,11 +429,9 @@ impl Harness {
         let request = request
             .header(header::CONTENT_TYPE, "application/json")
             .body(body(payload))?;
-        Ok(
-            tokio::time::timeout(Duration::from_secs(5), self.client.request(request))
-                .await
-                .map_err(|_| "timed out waiting for a device proxy response")??,
-        )
+        Ok(tokio::time::timeout(PATIENCE, self.client.request(request))
+            .await
+            .map_err(|_| "timed out waiting for a device proxy response")??)
     }
 
     fn websocket(&self, path: &str, token: &str) -> TestResult<Request<()>> {
@@ -587,7 +583,7 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     let mut video = response.into_body();
     let mut rendered = Vec::new();
     while rendered.len() < PART.len() * 2 {
-        let frame = tokio::time::timeout(Duration::from_secs(3), video.frame())
+        let frame = tokio::time::timeout(PATIENCE, video.frame())
             .await
             .map_err(|_| "timed out reading fake multipart video")?
             .ok_or("fake multipart video ended early")??;
@@ -626,7 +622,7 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
     for message in [Message::text("data"), Message::binary(b"bytes".as_slice())] {
         socket.send(message.clone()).await?;
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), socket.next())
+            tokio::time::timeout(PATIENCE, socket.next())
                 .await
                 .map_err(|_| "timed out waiting for fake hub socket echo")?
                 .ok_or("fake hub socket closed before echoing")??,
@@ -641,12 +637,12 @@ async fn native_proxy_repeats_a_still_and_ends_streams_and_sockets_on_revocation
             .map_err(|error| format!("revoke fake hub session: {error:?}"))?
     );
     assert!(
-        tokio::time::timeout(Duration::from_secs(3), video.frame())
+        tokio::time::timeout(PATIENCE, video.frame())
             .await
             .map_err(|_| "fake hub video stayed open after revocation")?
             .is_none()
     );
-    let closed = tokio::time::timeout(Duration::from_secs(3), socket.next())
+    let closed = tokio::time::timeout(PATIENCE, socket.next())
         .await
         .map_err(|_| "fake hub socket stayed open after revocation")?;
     assert!(!matches!(
@@ -681,17 +677,17 @@ async fn stopping_the_remote_listener_ends_device_streams_and_sockets_that_came_
     assert!(frames.frame().await.is_some_and(|frame| frame.is_ok()));
     let (mut outside, _) = tokio_tungstenite::connect_async(test.websocket(socket, token)?).await?;
 
-    tokio::time::timeout(Duration::from_secs(10), test.own.remote.stop()).await?;
+    tokio::time::timeout(PATIENCE, test.own.remote.stop()).await?;
     let ended = async {
         while let Some(Ok(_)) = frames.frame().await {}
         while let Some(Ok(_)) = outside.next().await {}
     };
-    tokio::time::timeout(Duration::from_secs(5), ended)
+    tokio::time::timeout(PATIENCE, ended)
         .await
         .map_err(|_| "a device stream outlived the listener it came through")?;
     // The one opened on this computer goes on.
     here.send(Message::text("still here")).await?;
-    let echo = tokio::time::timeout(Duration::from_secs(5), here.next()).await?;
+    let echo = tokio::time::timeout(PATIENCE, here.next()).await?;
     assert_eq!(
         echo.ok_or("the local socket ended")??,
         Message::text("still here")
@@ -971,18 +967,15 @@ async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> Test
         .ok_or("fake hub has no loopback address")?;
     url.set_scheme("ws")
         .map_err(|_| "invalid fake hub WebSocket scheme")?;
-    let (mut socket, _) = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio_tungstenite::connect_async(url.as_str()),
-    )
-    .await??;
+    let (mut socket, _) =
+        tokio::time::timeout(PATIENCE, tokio_tungstenite::connect_async(url.as_str())).await??;
     assert_eq!(hub.observed().await?.path, "/api/devices/ws");
 
     drop(hub);
 
     let (socket_end, listener_end) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(3), socket.next()),
-        tokio::time::timeout(Duration::from_secs(3), refused(address)),
+        tokio::time::timeout(PATIENCE, socket.next()),
+        tokio::time::timeout(PATIENCE, refused(address)),
     );
     assert_eq!(
         (socket_end.is_ok(), listener_end.is_ok()),

@@ -51,13 +51,13 @@ impl Mcp {
                 .header("mcp-protocol-version", "2025-06-18");
         }
         let request = request.body(Full::new(Bytes::from(message.to_string())))?;
-        let response = tokio::time::timeout(Duration::from_secs(15), self.client.request(request))
+        let response = tokio::time::timeout(PATIENCE, self.client.request(request))
             .await
             .map_err(|_| "the Mac app fixture MCP response timed out")??;
         if let Some(session) = response.headers().get("mcp-session-id") {
             self.session = Some(session.to_str()?.to_owned());
         }
-        let body = tokio::time::timeout(Duration::from_secs(15), response.into_body().collect())
+        let body = tokio::time::timeout(PATIENCE, response.into_body().collect())
             .await
             .map_err(|_| "the Mac app fixture MCP response body timed out")??
             .to_bytes();
@@ -117,7 +117,7 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAABkAAAASw";
 /// The next request the fake app's stream sends, acknowledged.
 async fn next_request(app: &mut Socket) -> TestResult<Value> {
     loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), app.next())
+        let message = tokio::time::timeout(PATIENCE, app.next())
             .await
             .map_err(|_| "timed out waiting for a Mac app fixture socket request")?
             .ok_or("Mac app fixture socket closed before its next request")??;
@@ -322,15 +322,17 @@ async fn agents_reach_only_the_shared_window_and_only_while_allowed() -> TestRes
 
     // When the app goes away, so does the window it shared.
     drop(app);
-    let mut gone = Value::Null;
-    for _ in 0..50 {
-        gone = call(&mut client, 8, "macApp.status", &json!({})).await?;
-        if gone["value"]["connected"] == false {
-            break;
+    let gone = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let status = call(&mut client, 8, "macApp.status", &json!({})).await?;
+            if status["value"]["connected"] == false {
+                return TestResult::Ok(status);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(gone["value"]["connected"], false, "{gone}");
+    })
+    .await
+    .map_err(|_| "the app that went away stayed connected")??;
     assert_eq!(gone["value"]["window"], Value::Null);
     Ok(())
 }

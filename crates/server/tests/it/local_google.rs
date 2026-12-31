@@ -3,17 +3,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 use crate::common::{
-    self, Socket, Streamed, TestResult, call, collect, connect, replay, start_stream,
+    self, PATIENCE, Socket, Streamed, TestResult, call, collect, connect, replay, start_stream,
 };
 
-const PATIENCE: Duration = Duration::from_secs(30);
 const SAVED: &str = "antigravity";
 const NEW: &str = "agy-new";
 const EXISTING: &str = "agy-existing";
@@ -209,7 +207,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
             })
         })
     };
-    collect(socket, 7, &mut stream, registered, PATIENCE).await?;
+    collect(socket, 7, &mut stream, registered).await?;
     assert!(
         registered(&stream.items),
         "new Google instance was not published"
@@ -281,14 +279,7 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
         // Edit the snapshot as the desktop does, by copying the instance and changing its path.
         let mut config = Streamed::default();
         start_stream(&mut socket, 8, "subscribeServerConfig", &json!({})).await?;
-        collect(
-            &mut socket,
-            8,
-            &mut config,
-            |items| !items.is_empty(),
-            PATIENCE,
-        )
-        .await?;
+        collect(&mut socket, 8, &mut config, |items| !items.is_empty()).await?;
         let mut edited = config.items[0]["config"]["settings"]["providerInstances"][SAVED].clone();
         assert_eq!(edited["driver"], "antigravity");
         assert!(edited["config"].get("setupMode").is_none());
@@ -360,12 +351,7 @@ async fn desktop_and_standalone_servers_use_their_google_default_for_saved_and_n
             replay::message("t-google-mode", 0),
         )
         .await?;
-        tokio::time::timeout(
-            PATIENCE,
-            replay::settle(&fixture.state.join("statev2.sqlite"), "t-google-mode", 1),
-        )
-        .await
-        .expect("the fake turn settles");
+        replay::settle(&fixture.state.join("statev2.sqlite"), "t-google-mode", 1).await;
         let launched_profile = fs::read_to_string(&fixture.launched_profile).unwrap();
         let expected = if local {
             fixture.home.join(".gemini")

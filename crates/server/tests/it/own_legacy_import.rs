@@ -130,13 +130,9 @@ async fn run(target: &Target<'_>, steps: &[Step]) -> TestResult<Vec<(String, Val
             SUBSCRIBE => {
                 let mut streamed = Streamed::default();
                 start_stream(&mut socket, id, SUBSCRIBE, payload).await?;
-                collect(
-                    &mut socket,
-                    id,
-                    &mut streamed,
-                    |items| items.iter().any(|item| item["kind"] == "synchronized"),
-                    Duration::from_secs(20),
-                )
+                collect(&mut socket, id, &mut streamed, |items| {
+                    items.iter().any(|item| item["kind"] == "synchronized")
+                })
                 .await?;
                 if streamed.exit.is_none() {
                     let interrupt = json!({ "_tag": "Interrupt", "requestId": id.to_string() });
@@ -227,10 +223,7 @@ async fn settled(db: &Path) -> rusqlite::Result<()> {
         if waiting == 0 {
             return Ok(());
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "{waiting} still waiting"
-        );
+        assert!(started.elapsed() < PATIENCE, "{waiting} still waiting");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

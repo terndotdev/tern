@@ -5,7 +5,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use hyper::StatusCode;
 use hyper::header::{ETAG, HeaderValue, IF_NONE_MATCH};
@@ -16,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::common::fake_provider::{self, Turn};
 use crate::common::{
-    TestResult, call, git, open, replay, repository, scratch_tools, start_own_with,
+    PATIENCE, TestResult, call, git, open, replay, repository, scratch_tools, start_own_with,
 };
 use crate::own_workflows::github::{Asked, REPOSITORY, Reply, json_reply, locked, loopback_with};
 
@@ -244,7 +243,7 @@ async fn a_merge_wakes_the_thread_at_the_next_sweep_and_quiet_sweeps_cost_no_quo
     for name in [FINGERPRINT, "issue", DETAIL] {
         assert!(asked.iter().any(|asked| asked == name), "{name}: {asked:?}");
     }
-    let wake = tokio::time::timeout(Duration::from_secs(30), fixture.turns.recv())
+    let wake = tokio::time::timeout(PATIENCE, fixture.turns.recv())
         .await?
         .ok_or("the provider stopped")?;
     let text = wake.input.to_string();

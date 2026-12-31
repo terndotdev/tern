@@ -629,7 +629,7 @@ mod tests {
         command.args(["-c", "sleep 600 & echo started"]);
         let started = Instant::now();
         assert!(run_bounded(command, Duration::from_millis(500)).is_err());
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(started.elapsed() < crate::PATIENCE);
     }
 
     #[test]

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tern_server::own::access::{Client, Issue, pairing};
+use tern_server::own::access::{Client, Issue, SESSION_TTL_MS, pairing};
 
-use crate::common::{Socket, TestResult, call, connect_with_status};
+use crate::common::{PATIENCE, Socket, TestResult, call, connect_with_status};
 use crate::own_access::{http_with, session_id};
 use crate::own_remote::{HOST, PAGE, PHONE, STRANGER, Server, now_ms, start};
 
@@ -54,7 +54,7 @@ async fn remote(server: &Server, token: &str, path: &str, body: &str) -> TestRes
 
 async fn closes(socket: &mut Socket) -> TestResult {
     let closed = async { while let Some(Ok(_)) = socket.next().await {} };
-    Ok(tokio::time::timeout(Duration::from_secs(5), closed)
+    Ok(tokio::time::timeout(PATIENCE, closed)
         .await
         .map_err(|_| "the socket of an ended session stayed open")?)
 }
@@ -204,7 +204,7 @@ async fn a_socket_that_opens_while_its_session_is_revoked_does_not_stay() -> Tes
         subject: pairing::SUBJECT,
         scopes: &["orchestration:read".to_owned()],
         method: "bearer-access-token",
-        ttl_ms: 60_000,
+        ttl_ms: SESSION_TTL_MS,
         renewal_window_ms: None,
         proof_key: None,
         client: &Client::default(),

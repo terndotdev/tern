@@ -125,7 +125,7 @@ async fn run(after_completion: bool) -> TestResult {
     let reply = call(&mut socket, 3, DISPATCH, &prompt).await?;
     assert_eq!(reply["_tag"], "Success", "{reply}");
 
-    let request_id = tokio::time::timeout(Duration::from_secs(30), async {
+    let request_id = tokio::time::timeout(PATIENCE, async {
         loop {
             let request = own.db.read(|tx| tx.query_row(
                 "SELECT request.runtime_request_id, item.payload_json
@@ -164,7 +164,7 @@ async fn run(after_completion: bool) -> TestResult {
     let refused = call(&mut socket, 7, DISPATCH, &answer).await?;
     assert_eq!(refused["_tag"], "Failure", "{refused}");
 
-    tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(PATIENCE, async {
         replay.assert_replay_complete().await?;
         replay::settle(own.db.path(), THREAD, if after_completion { 2 } else { 1 }).await;
         replay::effects_done(own.db.path(), THREAD).await;

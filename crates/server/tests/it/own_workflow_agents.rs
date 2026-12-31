@@ -41,11 +41,11 @@ use tern_server_threads::threads::Answer;
 use tern_server_threads::threads::launch::{Launch, Strategy};
 use tern_server_threads::turns::intake::{Create, Message, WorkflowOrigin};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::common::fake_provider::{self, Turn};
-use crate::common::{TestResult, scratch_tools};
+use crate::common::{PATIENCE, TestResult, scratch_tools};
 
-const PATIENCE: Duration = Duration::from_secs(30);
 const WORKFLOW: &str = "review";
 
 /// A review, and, when the run asks for one, a check of what it answered.
@@ -86,7 +86,12 @@ struct Server {
     engine: Arc<Engine>,
     worktrees: Arc<Workspaces>,
     turns: UnboundedReceiver<Turn>,
+    /// The times of the steps' agents, which run out only when a test says so.
+    limits: UnboundedReceiver<Limit>,
 }
+
+/// How long a step's agent may take, and what ends that time.
+type Limit = (Duration, oneshot::Sender<()>);
 
 impl Server {
     fn open(root: &Path, base: &Path) -> TestResult<Self> {
@@ -121,6 +126,16 @@ impl Server {
             environment,
             Arc::new(BuiltinSteps::new(worktrees.clone(), own.vcs.clone())),
         );
+        let (started, limits) = mpsc::unbounded_channel();
+        let steps = steps.with_timer(Arc::new(move |limit| {
+            let (end, ended) = oneshot::channel();
+            let _ = started.send((limit, end));
+            Box::pin(async move {
+                if ended.await.is_err() {
+                    std::future::pending().await
+                }
+            })
+        }));
         let template = |workflow, plan: fn(&Value) -> Result<Plan, String>| {
             Template::new(workflow, 1, &[], plan)
         };
@@ -133,6 +148,7 @@ impl Server {
             worktrees,
             own,
             turns,
+            limits,
         })
     }
 
@@ -212,6 +228,15 @@ impl Server {
             })
             .await?;
         Ok(run.summary.id)
+    }
+
+    /// Ends the time of the step under way, which may take ten minutes.
+    async fn time_is_up(&mut self) -> TestResult {
+        let started = tokio::time::timeout(PATIENCE, self.limits.recv()).await?;
+        let (limit, end) = started.ok_or("the server has no steps")?;
+        assert_eq!(limit, Duration::from_secs(600));
+        end.send(())
+            .map_err(|()| "the step ended before its time".into())
     }
 
     async fn turn(&mut self) -> TestResult<Turn> {
@@ -678,12 +703,14 @@ async fn a_turn_that_takes_too_long_is_stopped() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut server = Server::start(dir.path(), json!({})).await?;
     let run = server
-        .run(json!({ "review": model("codex", "gpt-5.4"), "minutes": 0.02 }))
+        .run(json!({ "review": model("codex", "gpt-5.4"), "minutes": 10 }))
         .await?;
     let turn = server.turn().await?;
+    server.runs_are(&turn.thread, &["running"]).await?;
+    server.time_is_up().await?;
     let detail = server.held(&run).await?;
     assert!(
-        detail.contains("the agent did not finish in 1 minute, so tern stopped it."),
+        detail.contains("the agent did not finish in 10 minutes, so tern stopped it."),
         "{detail}"
     );
     server.runs_are(&turn.thread, &["interrupted"]).await?;

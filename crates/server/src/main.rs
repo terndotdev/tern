@@ -19,6 +19,11 @@ mod input;
 mod managed_codex_token;
 mod power;
 
+/// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
+/// than a slow computer needs.
+#[cfg(test)]
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 const USAGE: &str =
     "usage: tern-server [--listen <address:port>] [--listen-remote <address:port>] --own <dir>
                    [--exit-with-stdin] [--no-dev-session] [--app-session]

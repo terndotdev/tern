@@ -1,7 +1,7 @@
 //! Switching isolated Codex homes keeps the visible thread without transmitting history.
 
 use crate::common::replay::*;
-use crate::common::{TestResult, fake_provider, scratch_tools};
+use crate::common::{PATIENCE, TestResult, fake_provider, scratch_tools};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -91,7 +91,7 @@ async fn shadow_switches_drop_native_context_and_keep_history_across_restart() -
     // No in-memory indication of a switch survives reopening the database.
     let old = Arc::downgrade(&own);
     drop(own);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while old.strong_count() > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -195,9 +195,8 @@ async fn a_busy_switch_cannot_redirect_a_queued_message() -> TestResult {
     let (_dir, own) = setup().await?;
     let mut turns = fake_provider::controlled(&own);
     thread(&own).await;
-    let timeout = std::time::Duration::from_secs(5);
     dispatch(&own, message(THREAD, 0)).await;
-    let running = tokio::time::timeout(timeout, turns.recv()).await?.unwrap();
+    let running = tokio::time::timeout(PATIENCE, turns.recv()).await?.unwrap();
     let shadow = issue(&own).await?;
     let busy = own.threads.dispatch_from_client(&pick(&shadow)).await;
     assert!(
@@ -209,7 +208,7 @@ async fn a_busy_switch_cannot_redirect_a_queued_message() -> TestResult {
     dispatch(&own, queued).await;
     assert!(turns.try_recv().is_err());
     running.finish("completed").await?;
-    tokio::time::timeout(timeout, turns.recv())
+    tokio::time::timeout(PATIENCE, turns.recv())
         .await?
         .unwrap()
         .finish("completed")

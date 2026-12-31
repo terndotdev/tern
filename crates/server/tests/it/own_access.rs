@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -16,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 
-use crate::common::{TestResult, connect, connect_with_status, serve_on_loopback};
+use crate::common::{PATIENCE, TestResult, connect, connect_with_status, serve_on_loopback};
 
 const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
 
@@ -56,12 +55,9 @@ pub async fn http_with(
     request.push_str(body);
     stream.write_all(request.as_bytes()).await?;
     let mut response = String::new();
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        stream.read_to_string(&mut response),
-    )
-    .await
-    .map_err(|_| "timed out waiting for the test HTTP response")??;
+    tokio::time::timeout(PATIENCE, stream.read_to_string(&mut response))
+        .await
+        .map_err(|_| "timed out waiting for the test HTTP response")??;
     let (head, body) = response
         .split_once("\r\n\r\n")
         .ok_or("test HTTP response ended before its header terminator")?;
@@ -125,7 +121,7 @@ async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() -> TestResu
     mint.args(["auth", "pairing", "create", "--base-dir"])
         .arg(dir.path())
         .args(["--json", "--label", "tern", "--ttl", "2m"]);
-    let output = tokio::time::timeout(Duration::from_secs(10), mint.output())
+    let output = tokio::time::timeout(PATIENCE, mint.output())
         .await
         .map_err(|_| "test server did not mint a pairing code in time")??;
     assert!(
@@ -155,7 +151,7 @@ async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() -> TestResu
             .revoke(&session_id(token)?, 0)
             .map_err(|error| format!("revoke test session: {error:?}"))?
     );
-    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+    let closed = tokio::time::timeout(PATIENCE, async {
         while let Some(Ok(message)) = socket.next().await {
             if message.is_close() {
                 return;
@@ -202,7 +198,7 @@ async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
         .spawn()?;
     let mut stdout = BufReader::new(child.stdout.take().ok_or("server stdout was not piped")?);
     let mut line = String::new();
-    tokio::time::timeout(Duration::from_secs(10), stdout.read_line(&mut line))
+    tokio::time::timeout(PATIENCE, stdout.read_line(&mut line))
         .await
         .map_err(|_| "test server did not announce its listener")??;
     let port: u16 = line
@@ -226,12 +222,12 @@ async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
         terminate
             .args(["-TERM", &pid.to_string()])
             .kill_on_drop(true);
-        let status = tokio::time::timeout(Duration::from_secs(10), terminate.status())
+        let status = tokio::time::timeout(PATIENCE, terminate.status())
             .await
             .map_err(|_| "sending SIGTERM to the test server timed out")??;
         assert!(status.success(), "sending SIGTERM failed: {status}");
     }
-    tokio::time::timeout(Duration::from_secs(10), child.wait())
+    tokio::time::timeout(PATIENCE, child.wait())
         .await
         .map_err(|_| "test server did not exit once it was told to stop")??;
     assert!(!file.exists(), "the runtime file outlived the server");
@@ -252,7 +248,7 @@ async fn a_truncated_http_response_fails_the_fixture_request() -> TestResult {
         peer.write_all(b"HTTP/1.1 200 OK\r\n").await?;
         peer.shutdown().await
     };
-    let (response, sent) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (response, sent) = tokio::time::timeout(PATIENCE, async {
         tokio::join!(http(port, "GET", "/fixture", ""), server)
     })
     .await?;
