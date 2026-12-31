@@ -92,7 +92,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     let (backend, mut sent) = Backend::record_dispatches();
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.servers.active_mut().unwrap().backend = backend;
+            this.answer_by(backend);
             let (request, command) = ask(this, &mut sent, cx);
 
             let rename = rename_thread(ThreadId("a".into()), "a", "Mine").unwrap();
@@ -128,7 +128,7 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
     let (backend, mut sent) = Backend::record_dispatches();
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.servers.active_mut().unwrap().backend = backend;
+            this.answer_by(backend);
 
             let (request, _) = ask(this, &mut sent, cx);
             receive(this, Event::CommandTaken(request.clone(), 2), cx);

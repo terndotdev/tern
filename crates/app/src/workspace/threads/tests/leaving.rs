@@ -14,7 +14,7 @@ use tern_sidebar_view::footer::{Host as _, Page};
 use tern_sidebar_view::menus::PickedAction;
 
 use super::*;
-use crate::workspace::test_support::{fake_server, thread};
+use crate::workspace::test_support::thread;
 
 const REFUSED: &str = "still running background agents";
 
@@ -35,9 +35,9 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
     let (backend, sent) = Backend::record_dispatches();
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let server = this.servers.active_mut().unwrap();
-            server.backend = backend;
-            server.shell.threads = ["a", "b", "c"].map(thread).into();
+            this.answer_by(backend);
+            let threads = ["a", "b", "c"].map(thread).into();
+            this.change_shell(|shell| shell.threads = threads, cx);
             this.select(Some(id("a")), cx);
             let listing = this.listing(cx);
             assert_eq!(
@@ -295,8 +295,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
         let (backend, _) = Backend::record_requests();
         let mut shell = this.shell().clone();
         shell.threads = vec![thread("z")];
-        let server = fake_server(backend, shell, cx);
-        this.servers.insert(other.clone(), server);
+        this.add_server(&other, backend, shell, cx);
     });
     for refused in [false, true] {
         for back in [false, true] {
@@ -440,7 +439,8 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     for (make, stays) in actions {
         desk.update(|this, _, cx| {
-            this.servers.active_mut().unwrap().shell.threads = ["a", "b"].map(thread).into();
+            let threads = ["a", "b"].map(thread).into();
+            this.change_shell(|shell| shell.threads = threads, cx);
             this.select(Some(id("a")), cx);
         });
         desk.sent();
@@ -469,7 +469,8 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
 
     // The menu of picked threads archives through the same way.
     desk.update(|this, _, cx| {
-        this.servers.active_mut().unwrap().shell.threads = ["a", "b"].map(thread).into();
+        let threads = ["a", "b"].map(thread).into();
+        this.change_shell(|shell| shell.threads = threads, cx);
         this.select(Some(id("a")), cx);
         this.picked.toggle(&id("b"), Some(&id("a")));
         this.act_on_picked(PickedAction::Archive, cx);
@@ -496,8 +497,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
     // The answer and the row's end come in either order.
     for row_first in [false, true] {
         desk.update(|this, _, cx| {
-            let threads = &mut this.servers.active_mut().unwrap().shell.threads;
-            threads.push(thread("side"));
+            this.change_shell(|shell| shell.threads.push(thread("side")), cx);
             assert!(this.side_chats.begin(id("a"), id("side"), None));
             this.sync_side_chats(cx);
         });

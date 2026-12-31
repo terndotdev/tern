@@ -96,7 +96,7 @@ impl Workspace {
             }
             RequestItem::Request(request) => request,
         };
-        let Some(backend) = self.servers.get(from).map(|server| server.backend.clone()) else {
+        let Some(backend) = self.run(from).map(|run| run.backend.clone()) else {
             return;
         };
         let (window, active) = (self.door.window(), self.servers.is_active(from));
@@ -146,8 +146,8 @@ impl Workspace {
             .filter(|(key, _)| now.as_ref().is_none_or(|(now, _)| now != key))
             .map(|(key, _)| (key, ReportInput::default()));
         for (key, report) in left.into_iter().chain(now) {
-            if let Some(server) = self.servers.get(&key) {
-                let told = automation::report(&server.backend, report);
+            if let Some(run) = self.run(&key) {
+                let told = automation::report(&run.backend, report);
                 cx.background_spawn(told).detach();
             }
         }

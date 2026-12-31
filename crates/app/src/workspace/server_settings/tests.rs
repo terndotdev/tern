@@ -12,7 +12,7 @@ use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS};
 use tern_scheduled::workflows::Failure;
 
 use super::ask;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window};
+use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Links, ServerSettingsShown};
 
 const ASKED: &str = "wss://asked.invalid";
@@ -31,9 +31,8 @@ fn answered_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
         workspace.update(cx, |this, cx| {
-            let server = fake_server(backend, Shell::default(), cx);
-            this.servers.insert(key.clone(), server);
-            this.servers.activate(&key);
+            this.add_server(&key, backend, Shell::default(), cx);
+            this.activate(&key, cx);
         });
     });
     let mut change = |answer: Option<fn(RecordedCall)>, cx: &mut VisualTestContext| {
@@ -88,7 +87,7 @@ fn answered_in_scratch(cx: &mut TestAppContext) {
 
     // It goes to its own server also when another one shows, whose settings stay.
     workspace.update(cx, |this, cx| {
-        this.servers.activate(&ServerKey(SERVER.into()));
+        this.activate(&ServerKey(SERVER.into()), cx);
         cx.set_global(ServerSettingsShown(None));
     });
     assert_eq!(change(Some(made), cx), Ok(()));

@@ -64,7 +64,7 @@ impl ModelPickerHost for StepAgentHost {
 
     fn unselected_label(&self, cx: &App) -> Option<SharedString> {
         let workspace = self.0.upgrade()?.read(cx);
-        let open = workspace.servers.active()?.workflows.open_run()?;
+        let open = workspace.active_run()?.old.workflows.open_run()?;
         let planned = open.agent_edit()?.pick() == Some(&Pick::Planned);
         planned.then(|| planned_agent(cx).into())
     }
@@ -79,17 +79,17 @@ impl ModelPickerHost for StepAgentHost {
 impl Workspace {
     /// The agent of the picked step, or the one the user picked for it.
     fn step_agent(&self) -> Option<&ModelSelection> {
-        self.servers.active()?.workflows.picked_agent()
+        self.active_run()?.old.workflows.picked_agent()
     }
 
     /// What the picker offers for the picked step: nothing while it takes no
     /// other agent, when its button only names the one it has.
     fn step_agent_state(&self) -> ModelPickerState {
-        let server = self.servers.active();
-        let takes = server.is_some_and(|server| server.workflows.can_pick_agent());
+        let run = self.active_run();
+        let takes = run.is_some_and(|run| run.old.workflows.can_pick_agent());
         let models = self.models.iter().filter(|_| takes);
         ModelPickerState {
-            enabled: server.is_some(),
+            enabled: run.is_some(),
             models: models.map(models::within_run_mode).collect(),
             providers: self.providers().to_vec(),
             favorites: self.favorites().to_vec(),
@@ -98,8 +98,8 @@ impl Workspace {
     }
 
     pub(super) fn edit_step_agent(&mut self, editing: AgentEditing, cx: &mut Context<Self>) {
-        if let Some(server) = self.servers.active_mut() {
-            server.workflows.edit_agent(editing);
+        if let Some(run) = self.active_run_mut() {
+            run.old.workflows.edit_agent(editing);
             self.draw_workflows(cx);
         }
     }

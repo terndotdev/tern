@@ -300,7 +300,7 @@ impl Workspace {
     /// Asks the server for a file that opens in the panel on screen now,
     /// whichever shows as it arrives.
     pub(super) fn read_for_panel(&mut self, cwd: String, path: String, line: Option<u32>) {
-        let Some(backend) = active_backend(&self.servers) else {
+        let Some(backend) = active_backend(&self.runs, &self.servers) else {
             return;
         };
         backend.read_file(cwd.clone(), path.clone(), line);

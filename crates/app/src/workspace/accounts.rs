@@ -146,7 +146,7 @@ impl Workspace {
     fn shared_claude_for_comparison<'a>(
         &self,
         key: &ServerKey,
-        server: &'a Server,
+        server: &'a Said,
         cx: &App,
     ) -> Option<&'a ServerProvider> {
         if key.origin() != tern_connections_view::local::local_origin(cx) {
@@ -156,7 +156,9 @@ impl Workspace {
         let list = self.claude.list.as_ref()?;
         let provider =
             homes_here(Some(list)).signed_in_provider(list, id, server.config.as_ref()?)?;
-        server
+        self.runs
+            .of(server)?
+            .old
             .usage_reports
             .get(&provider.instance_id)
             .is_none_or(|limits| self.claude.switching.fresh(&limits.checked_at))
@@ -186,7 +188,8 @@ impl Workspace {
         usage_comparison::sources(
             config.map_or(&[], |config| &config.providers),
             config.map_or(&empty_saved, |config| &config.settings.provider_instances),
-            active.map_or(&empty_reports, |server| &server.usage_reports),
+            self.active_run()
+                .map_or(&empty_reports, |run| &run.old.usage_reports),
             self.status() == Some(&ConnectionStatus::Connected),
             usage_comparison::Claude {
                 accounts,
@@ -234,9 +237,8 @@ impl Workspace {
             .active_key()
             .is_none_or(|key| local_server::is_loopback(key.origin()));
         let limited_runs = self
-            .servers
-            .active()
-            .map(|server| server.limited_runs.runs().cloned().collect())
+            .active_run()
+            .map(|run| run.old.limited_runs.runs().cloned().collect())
             .unwrap_or_default();
         let claude = &self.claude;
         let name = |id: &str| {
@@ -550,7 +552,7 @@ impl Workspace {
             let cwd = config
                 .and_then(|config| config.cwd.clone())
                 .unwrap_or_else(home_or_root);
-            let backend = server.backend.clone();
+            let backend = self.backend()?.clone();
             let id = format!("claude-login-{}", Timestamp::now().as_millisecond());
             let thread = ThreadId(add::TERMINAL_THREAD.to_owned());
             let terminal_id = id.clone();
@@ -626,9 +628,9 @@ impl Workspace {
         let Some(terminal) = terminal else {
             return;
         };
-        if let Some(server) = self.servers.get(&terminal.server) {
+        if let Some(run) = self.run(&terminal.server) {
             tern_terminal::server::close(
-                &server.backend,
+                &run.backend,
                 ThreadId(add::TERMINAL_THREAD.to_owned()),
                 terminal.id,
             );
@@ -756,11 +758,12 @@ impl Workspace {
         let path = homes.home_path(home)?;
         let mut wrote = false;
         for (key, server) in self.servers.iter() {
-            if !local_server::is_loopback(key.origin())
-                || server.status != ConnectionStatus::Connected
-            {
+            let Some(backend) = self
+                .connected_backend(key)
+                .filter(|_| local_server::is_loopback(key.origin()))
+            else {
                 continue;
-            }
+            };
             let Some(config) = server.config.as_ref() else {
                 continue;
             };
@@ -769,7 +772,7 @@ impl Workspace {
                     .settings
                     .provider_instances
                     .get(&provider.instance_id);
-                server.backend.save_provider_instance(
+                backend.save_provider_instance(
                     &provider.instance_id,
                     provider_settings::with_home_path(
                         saved,
@@ -945,12 +948,12 @@ impl Workspace {
             run,
         } in resume
         {
-            let Some(server) = self.servers.get(&ServerKey(server)) else {
+            let key = ServerKey(server);
+            let (Some(server), Some(backend)) =
+                (self.servers.get(&key), self.connected_backend(&key))
+            else {
                 continue;
             };
-            if server.status != ConnectionStatus::Connected {
-                continue;
-            }
             let row = server.shell.threads.iter().find(|row| row.id == thread);
             if row.is_some_and(|row| !LimitedRuns::resumed_after_switch(row)) {
                 continue;
@@ -961,10 +964,11 @@ impl Workspace {
                         && homes.moves(row, server.config.as_ref())
                 })
             } else {
-                server.limited_runs.still_limited(&thread, &run)
+                let its = self.runs.of(server);
+                its.is_some_and(|its| its.old.limited_runs.still_limited(&thread, &run))
             };
             if held {
-                server.backend.dispatch(command::continue_run(thread, run));
+                backend.dispatch(command::continue_run(thread, run));
             }
         }
     }
@@ -984,10 +988,11 @@ impl Workspace {
             return;
         }
         for key in servers {
-            let Some(server) = self.servers.get(&key) else {
+            let Some(run) = self.run(&key) else {
                 continue;
             };
-            let stopped: Vec<_> = server
+            let stopped: Vec<_> = run
+                .old
                 .limited_runs
                 .stopped()
                 .map(|(thread, run)| claude_run(&key, thread.clone(), run.clone()))
@@ -1160,7 +1165,9 @@ impl Workspace {
         let Some(instance) = homes.checking_instance(config) else {
             return;
         };
-        let backend = server.backend.clone();
+        let Some(backend) = self.backend().cloned() else {
+            return;
+        };
         let claude = &mut self.claude;
         let Some(list) = claude.list.as_ref() else {
             return;
@@ -1264,7 +1271,8 @@ impl Workspace {
         let now = Timestamp::now();
         let comparison = self.servers.get(from).and_then(|server| {
             let provider = self.shared_claude_for_comparison(from, server, cx)?;
-            server.usage_reports.get(&provider.instance_id).cloned()
+            let reports = &self.runs.of(server)?.old.usage_reports;
+            reports.get(&provider.instance_id).cloned()
         });
         let fresh: Vec<UsageLimits> = claude_homes::with_limits(config)
             .filter_map(|provider| provider.usage_limits.clone())
@@ -1303,18 +1311,20 @@ impl Workspace {
     /// Takes in a server's threads: notes the Claude runs a usage limit
     /// stopped, and switches and resumes them when the setting says to.
     pub(super) fn claude_runs_changed(&mut self, from: &ServerKey, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get_mut(from) else {
+        let Some(server) = self.servers.get(from) else {
             return;
         };
+        let Some(run) = self.runs.of_mut(server) else {
+            return;
+        };
+        let limited = &mut run.old.limited_runs;
         let config = server.config.as_ref();
-        let first_look = !server.limited_runs.primed();
-        let before = server.limited_runs.runs().count();
-        let stopped = server
-            .limited_runs
-            .observe(&server.shell.threads, |thread| {
-                claude_homes::is_claude(thread, config)
-            });
-        let after = server.limited_runs.runs().count();
+        let first_look = !limited.primed();
+        let before = limited.runs().count();
+        let stopped = limited.observe(&server.shell.threads, |thread| {
+            claude_homes::is_claude(thread, config)
+        });
+        let after = limited.runs().count();
         if self.servers.is_active(from) && (before != after || !stopped.is_empty()) {
             self.show_accounts(cx);
         }

@@ -61,7 +61,7 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
             let run = workflow_run_detail(&WorkflowRunId(RUN.into()), Timestamp::now());
             let run = WorkflowEvent::Run(Box::new(run.unwrap()));
             this.receive(&key, Event::Workflows(run), cx);
-            let workflows = &mut this.servers.active_mut().unwrap().workflows;
+            let workflows = &mut this.active_run_mut().unwrap().old.workflows;
             workflows.pick_step(Some("fix-2".into()));
         });
     });
@@ -125,7 +125,7 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
-        let workflows = &this.servers.active().unwrap().workflows;
+        let workflows = &this.active_run().unwrap().old.workflows;
         // The fake server has no connection.
         assert_eq!(workflows.failed_change(), Some(&Failure::Offline));
         assert_eq!(workflows.picked_agent(), Some(&picked));
@@ -146,7 +146,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert!(is_open(&workspace, cx));
     workspace.update(cx, |this, cx| {
-        let workflows = &mut this.servers.active_mut().unwrap().workflows;
+        let workflows = &mut this.active_run_mut().unwrap().old.workflows;
         change_workflow_run(workflows, |detail| {
             let last = detail.steps.last().unwrap().clone();
             detail.steps.push(WorkflowStep {

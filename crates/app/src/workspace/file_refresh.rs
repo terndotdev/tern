@@ -119,8 +119,8 @@ impl Workspace {
 
     /// The server that read a file, while tern is connected to it.
     fn connected_to(&self, source: &FileSource) -> Option<Backend> {
-        let server = self.servers.get(&ServerKey(source.server.clone()))?;
-        (server.status == ConnectionStatus::Connected).then(|| server.backend.clone())
+        self.connected_backend(&ServerKey(source.server.clone()))
+            .cloned()
     }
 
     /// Shows what the refresh `id` came to, and says whether the file has to

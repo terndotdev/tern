@@ -6,7 +6,7 @@ use tern_protocol::server::SettingsPatch;
 use tern_protocol::shell::ModelSelection;
 use tern_providers::model_options::RememberedOptions;
 
-use super::{Server, Workspace};
+use super::{Run, Said, Workspace};
 
 impl Workspace {
     /// Sends the server at `key` the options that changed while it was not
@@ -17,18 +17,20 @@ impl Workspace {
         let Some(server) = self.servers.get(key) else {
             return;
         };
-        let Some(saved) = saved(server) else {
+        let (Some(saved), Some(run)) = (saved(server), self.runs.of(server)) else {
             return;
         };
-        send(server, self.model_options.missing_from(&saved));
+        send(run, self.model_options.missing_from(&saved));
     }
 
     /// Sends every server the options `selection` sets for its model, since
     /// the app remembers them for all of them.
     pub(super) fn send_model_options(&self, selection: &ModelSelection) {
         for (_, server) in self.servers.iter() {
-            if saved(server).is_some() {
-                send(server, vec![selection.clone()]);
+            if saved(server).is_some()
+                && let Some(run) = self.runs.of(server)
+            {
+                send(run, vec![selection.clone()]);
             }
         }
     }
@@ -36,7 +38,7 @@ impl Workspace {
 
 /// What `server` keeps, or `None` when it sent no settings yet or does not
 /// keep model options, as an older one.
-fn saved(server: &Server) -> Option<RememberedOptions> {
+fn saved(server: &Said) -> Option<RememberedOptions> {
     let options = server
         .config
         .as_ref()?
@@ -46,11 +48,11 @@ fn saved(server: &Server) -> Option<RememberedOptions> {
     Some(RememberedOptions::read(Some(options)))
 }
 
-fn send(server: &Server, selections: Vec<ModelSelection>) {
+fn send(run: &Run, selections: Vec<ModelSelection>) {
     if selections.is_empty() {
         return;
     }
-    server.backend.update_settings(SettingsPatch {
+    run.backend.update_settings(SettingsPatch {
         set_model_options: Some(selections),
         ..SettingsPatch::default()
     });
@@ -123,8 +125,7 @@ mod tests {
             let (backend, recorded) = Backend::record_requests();
             cx.update(|_, cx| {
                 workspace.update(cx, |this, cx| {
-                    let server = test_support::fake_server(backend, Default::default(), cx);
-                    this.servers.insert(ServerKey(key.into()), server);
+                    this.add_server(&ServerKey(key.into()), backend, Default::default(), cx);
                 });
             });
             recorded

@@ -43,8 +43,9 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
         prefs::set_language(Language::English, cx);
         prefs::set_auto_save(false, cx);
         workspace.update(cx, |this, cx| {
-            let server = this.servers.remove(&ServerKey(SERVER.into())).unwrap();
-            this.servers.insert(here(), server);
+            let (backend, shell) = (this.backend().unwrap().clone(), this.shell().clone());
+            this.servers.remove(&ServerKey(SERVER.into()));
+            this.add_server(&here(), backend, shell, cx);
             this.select(Some(ThreadId("a".into())), cx);
             this.stage.chrome.focus_handle.focus(window, cx);
         });
@@ -409,8 +410,7 @@ fn lets_go_in_scratch(cx: &mut TestAppContext) {
     let elsewhere = ServerKey(SERVER.into());
     workspace.update(cx, |this, cx| {
         let (backend, _) = Backend::record_requests();
-        let server = test_support::fake_server(backend, Shell::default(), cx);
-        this.servers.insert(elsewhere.clone(), server);
+        this.add_server(&elsewhere, backend, Shell::default(), cx);
         this.sync_node_lock(cx);
     });
     draw(cx);

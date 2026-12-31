@@ -5,6 +5,7 @@ use super::{
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
+use tern_core::Shell;
 use tern_protocol::thread::{ThreadProjection, ThreadStreamItem};
 
 fn projection(instance: &str) -> ThreadProjection {
@@ -34,9 +35,15 @@ fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
     });
 }
 
-fn selected(this: &mut Workspace, instance: &str) {
-    this.servers.active_mut().unwrap().shell.threads[0].model_selection =
-        ModelSelection(json!({"instanceId":instance,"model":"flash"}));
+fn selected(this: &mut Workspace, instance: &str, cx: &mut Context<Workspace>) {
+    let selection = ModelSelection(json!({"instanceId":instance,"model":"flash"}));
+    let change = |shell: &mut Shell| shell.threads[0].model_selection = selection;
+    this.change_shell(change, cx);
+}
+
+/// Has the active server send the same settings again.
+fn settings_came_again(this: &mut Workspace, _: &mut Context<Workspace>) {
+    this.servers.active_mut().unwrap().note_settings();
 }
 
 fn setup(this: &mut Workspace, cx: &mut Context<Workspace>) {
@@ -51,7 +58,7 @@ fn setup(this: &mut Workspace, cx: &mut Context<Workspace>) {
             "status":"ready","models":[{"slug":"flash","name":"Gemini Flash"}]
         })
     });
-    selected(this, "home");
+    selected(this, "home", cx);
     this.receive(&ServerKey(test_support::SERVER.into()),Event::Config(serde_json::from_value(json!({
         "providers":providers, "settings":{"favorites":[{"provider":"home","model":"flash"},{"provider":"work","model":"flash"}]}
     })).unwrap()),cx);
@@ -74,7 +81,7 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
     let (backend, mut sent) = Backend::record_dispatches();
     let (home, work, other) = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.servers.active_mut().unwrap().backend = backend;
+            this.answer_by(backend);
             setup(this, cx);
             let models = &this.models;
             (models[0].clone(), models[1].clone(), models[2].clone())
@@ -116,7 +123,7 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
     // Reselecting the original account before a send keeps its conversation.
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            selected(this, "work");
+            selected(this, "work", cx);
             this.pick_model_choice(&home, cx);
             this.pick_model_choice(&other, cx);
         })
@@ -161,8 +168,7 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
     let (replacement, mut replaced) = Backend::record_dispatches();
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let server = test_support::fake_server(replacement.clone(), Default::default(), cx);
-            this.servers.insert(other.clone(), server);
+            this.add_server(&other, replacement.clone(), Default::default(), cx);
         })
     });
     for change in [
@@ -176,10 +182,9 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
     ] {
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                this.servers.activate(&key);
-                let server = this.servers.active_mut().unwrap();
-                server.backend = backend.clone();
-                server.status = tern_backend::ConnectionStatus::Connected;
+                this.activate(&key, cx);
+                this.answer_by(backend.clone());
+                this.set_status(&key, tern_backend::ConnectionStatus::Connected, cx);
                 setup(this, cx);
                 load(this, projection("home"), cx);
                 this.picker_jump(2, cx);
@@ -191,22 +196,17 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
             "{change}"
         );
         cx.update(|_, cx| {
-            workspace.update(cx, |this, cx| {
-                let server = this.servers.active_mut().unwrap();
-                match change {
-                    "server" => {
-                        this.servers.activate(&other);
-                    }
-                    "connection" => server.status = tern_backend::ConnectionStatus::Connecting,
-                    "backend" => server.backend = replacement.clone(),
-                    "target" => this.models[1].provider = "Replacement".into(),
-                    "conversation" => load(this, projection("other"), cx),
-                    "selection" => selected(this, "other"),
-                    "settings" => server
-                        .settings_revision
-                        .set(server.settings_revision.get() + 1),
-                    _ => unreachable!(),
+            workspace.update(cx, |this, cx| match change {
+                "server" => this.activate(&other, cx),
+                "connection" => {
+                    this.set_status(&key, tern_backend::ConnectionStatus::Connecting, cx)
                 }
+                "backend" => this.answer_by(replacement.clone()),
+                "target" => this.models[1].provider = "Replacement".into(),
+                "conversation" => load(this, projection("other"), cx),
+                "selection" => selected(this, "other", cx),
+                "settings" => settings_came_again(this, cx),
+                _ => unreachable!(),
             })
         });
         cx.simulate_keystrokes("enter");
@@ -234,8 +234,8 @@ fn codex_shadow_switch_in_scratch(cx: &mut TestAppContext) {
         tern_providers_view::model_picker::init(cx);
         crate::keymap::apply(cx);
         workspace.update(cx,|this,cx|{
-            this.servers.active_mut().unwrap().backend=backend;
-            selected(this,"codex");
+            this.answer_by(backend);
+            selected(this,"codex",cx);
             let providers=["codex",shadow,"managed"].map(|id|json!({
                 "instanceId":id,"displayName":id,"driver":"codex","enabled":true,"installed":true,
                 "status":"ready","models":[{"slug":"flash","name":"Model"}]
@@ -260,10 +260,7 @@ fn codex_shadow_switch_in_scratch(cx: &mut TestAppContext) {
         assert!(sent().is_empty());
         if action == "stale" {
             cx.update(|_, cx| {
-                workspace.update(cx, |this, _| {
-                    let revision = &this.servers.active().unwrap().settings_revision;
-                    revision.set(revision.get() + 1);
-                })
+                workspace.update(cx, settings_came_again);
             });
         }
         cx.simulate_keystrokes(if action == "cancel" {
@@ -276,7 +273,7 @@ fn codex_shadow_switch_in_scratch(cx: &mut TestAppContext) {
     }
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            selected(this, shadow);
+            selected(this, shadow, cx);
             this.pick_model_choice(&direct, cx);
         })
     });

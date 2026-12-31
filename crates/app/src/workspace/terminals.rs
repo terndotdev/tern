@@ -54,14 +54,12 @@ impl Workspace {
             && self
                 .selected
                 .as_ref()
-                .zip(self.servers.active())
-                .is_some_and(|(thread, server)| server.terminals.is_open(thread))
+                .zip(self.active_run())
+                .is_some_and(|(thread, run)| run.old.terminals.is_open(thread))
     }
 
     fn terminals_mut(&mut self) -> Option<&mut ServerTerminals> {
-        self.servers
-            .active_mut()
-            .map(|server| &mut server.terminals)
+        self.active_run_mut().map(|run| &mut run.old.terminals)
     }
 
     /// Shows the selected thread's terminals, starting one if it has none,
@@ -152,9 +150,8 @@ impl Workspace {
             Some(focused) => focused,
             None => {
                 let Some(id) = self
-                    .servers
-                    .active()
-                    .and_then(|server| server.terminals.sessions.active(&thread))
+                    .active_run()
+                    .and_then(|run| run.old.terminals.sessions.active(&thread))
                     .map(str::to_owned)
                 else {
                     return;
@@ -178,8 +175,8 @@ impl Workspace {
             return;
         };
         if let Some((id, Refocus::Panel)) = self.focused_terminal(window, cx) {
-            let next = self.servers.active().and_then(|server| {
-                let sessions = &server.terminals.sessions;
+            let next = self.active_run().and_then(|run| {
+                let sessions = &run.old.terminals.sessions;
                 sessions
                     .step_in_panel(&thread, &id, delta)
                     .map(str::to_owned)
@@ -219,17 +216,15 @@ impl Workspace {
         id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self.servers.get_mut(server) else {
+        let Some(run) = self.run_mut(server) else {
             return;
         };
-        let drawer_open = entry.terminals.is_open(thread);
-        entry.terminals.sessions.close(thread, id);
-        let drawer_closed = drawer_open && !entry.terminals.is_open(thread);
-        entry
-            .terminals
-            .views
-            .remove(&(thread.clone(), id.to_owned()));
-        tern_terminal::server::close(&entry.backend, thread.clone(), id.to_owned());
+        let terminals = &mut run.old.terminals;
+        let drawer_open = terminals.is_open(thread);
+        terminals.sessions.close(thread, id);
+        let drawer_closed = drawer_open && !terminals.is_open(thread);
+        terminals.views.remove(&(thread.clone(), id.to_owned()));
+        tern_terminal::server::close(&run.backend, thread.clone(), id.to_owned());
         if drawer_closed && self.selected.as_ref() == Some(thread) && self.servers.is_active(server)
         {
             self.remember_drawer_closed(cx);
@@ -261,16 +256,15 @@ impl Workspace {
     /// The selected thread's terminal with focus, and where it shows.
     pub(super) fn focused_terminal(&self, window: &Window, cx: &App) -> Option<(String, Refocus)> {
         let thread = self.selected.as_ref()?;
-        let server = self.servers.active()?;
-        let (_, id) = server
-            .terminals
+        let terminals = &self.active_run()?.old.terminals;
+        let (_, id) = terminals
             .views
             .iter()
             .find(|((owner, _), (view, _))| {
                 owner == thread && view.focus_handle(cx).contains_focused(window, cx)
             })
             .map(|(key, _)| key)?;
-        let place = if server.terminals.sessions.in_panel(thread, id) {
+        let place = if terminals.sessions.in_panel(thread, id) {
             Refocus::Panel
         } else {
             Refocus::Drawer
@@ -283,9 +277,8 @@ impl Workspace {
     pub(super) fn sync_panel_terminals(&mut self) {
         let panel = match (&self.selected, self.draft.is_none()) {
             (Some(thread), true) => self
-                .servers
-                .active()
-                .map(|server| server.terminals.sessions.panel(thread).to_vec())
+                .active_run()
+                .map(|run| run.old.terminals.sessions.panel(thread).to_vec())
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
@@ -411,7 +404,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
         let thread = self.selected.clone()?;
-        let sessions = &self.servers.active()?.terminals.sessions;
+        let sessions = &self.active_run()?.old.terminals.sessions;
         if !sessions.is_open(&thread) {
             return None;
         }
@@ -433,13 +426,13 @@ impl Workspace {
             .selected_thread()
             .and_then(|thread| thread.worktree_path.clone());
         let key = self.servers.active_key()?.clone();
-        let server = self.servers.active_mut()?;
-        server.terminals.sessions.tab(&thread, id)?;
+        let run = self.active_run_mut()?;
+        run.old.terminals.sessions.tab(&thread, id)?;
         let id = id.to_owned();
-        if let Some((view, _)) = server.terminals.views.get(&(thread.clone(), id.clone())) {
+        if let Some((view, _)) = run.old.terminals.views.get(&(thread.clone(), id.clone())) {
             return Some(view.clone());
         }
-        let backend = server.backend.clone();
+        let backend = run.backend.clone();
         let view = cx
             .new(|cx| TerminalView::new(thread.clone(), id.clone(), folder, worktree, backend, cx));
         let (closing_thread, closing_id) = (thread.clone(), id.clone());
@@ -449,9 +442,8 @@ impl Workspace {
                     this.servers.is_active(&key) && this.selected.as_ref() == Some(&closing_thread);
                 let in_drawer = thread_on_screen
                     && this
-                        .servers
-                        .active()
-                        .and_then(|server| server.terminals.sessions.active(&closing_thread))
+                        .active_run()
+                        .and_then(|run| run.old.terminals.sessions.active(&closing_thread))
                         == Some(closing_id.as_str());
                 let in_panel = thread_on_screen
                     && this
@@ -468,7 +460,8 @@ impl Workspace {
             }
             TerminalEvent::CommandRunning(_) => {}
         });
-        server
+        self.active_run_mut()?
+            .old
             .terminals
             .views
             .insert((thread, id), (view.clone(), events));
@@ -492,10 +485,10 @@ impl Workspace {
             view.update(cx, |view, cx| view.receive(event, cx));
             return;
         }
-        let Some(server) = self.servers.get(from) else {
+        let Some(run) = self.run(from) else {
             return;
         };
-        if let Some((view, _)) = server.terminals.views.get(&(thread, terminal)) {
+        if let Some((view, _)) = run.old.terminals.views.get(&(thread, terminal)) {
             view.update(cx, |view, cx| view.receive(event, cx));
         }
     }
@@ -508,23 +501,23 @@ impl Workspace {
         event: MetadataEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.servers.get_mut(from) else {
+        let Some(run) = self.run_mut(from) else {
             return;
         };
-        server.terminals.sessions.apply(&event);
+        let terminals = &mut run.old.terminals;
+        terminals.sessions.apply(&event);
         // A terminal the server ended elsewhere goes with its tab, and is
         // not followed again after a reconnect.
-        let sessions = &server.terminals.sessions;
-        let gone: Vec<(ThreadId, String)> = server
-            .terminals
+        let sessions = &terminals.sessions;
+        let gone: Vec<(ThreadId, String)> = terminals
             .views
             .keys()
             .filter(|(thread, id)| !sessions.tabs(thread).iter().any(|tab| &tab.id == id))
             .cloned()
             .collect();
         for (thread, id) in gone {
-            server.terminals.views.remove(&(thread.clone(), id.clone()));
-            tern_terminal::server::close(&server.backend, thread, id);
+            terminals.views.remove(&(thread.clone(), id.clone()));
+            tern_terminal::server::close(&run.backend, thread, id);
         }
         if self.servers.is_active(from) {
             self.ensure_terminal_view(cx);
@@ -575,7 +568,7 @@ impl Workspace {
             return None;
         }
         let view = self.ensure_terminal_view(cx)?;
-        let sessions = &self.servers.active()?.terminals.sessions;
+        let sessions = &self.active_run()?.old.terminals.sessions;
         let tabs: Vec<_> = sessions.drawer_tabs(&thread).into_iter().cloned().collect();
         let active = sessions.active(&thread).map(str::to_owned);
         let tools = side(prefs::get(cx).panels.tools.dock);
@@ -595,8 +588,8 @@ impl Workspace {
         let label = self
             .selected
             .as_ref()
-            .zip(self.servers.active())
-            .and_then(|(thread, server)| server.terminals.sessions.tab(thread, id))
+            .zip(self.active_run())
+            .and_then(|(thread, run)| run.old.terminals.sessions.tab(thread, id))
             .map(|tab| &tab.label);
         surfaces::label(label, cx)
     }

@@ -93,7 +93,7 @@ impl Workspace {
             .servers
             .active()
             .and_then(|server| server.config.as_ref());
-        let reports = self.servers.active().map(|server| &server.usage_reports);
+        let reports = self.active_run().map(|run| &run.old.usage_reports);
         self.usage_comparison(cx)
             .into_iter()
             .filter_map(|source| {
@@ -296,8 +296,7 @@ pub fn install_usage(cx: &mut App) {
             workspace(cx)
                 .and_then(|workspace| {
                     let workspace = workspace.read(cx);
-                    let server = workspace.servers.active()?;
-                    Some(server.limits_refresh.is_shown())
+                    Some(workspace.active_run()?.old.limits_refresh.is_shown())
                 })
                 .unwrap_or(false)
         },
@@ -341,7 +340,7 @@ fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
                 key: key.origin().to_owned(),
                 label,
                 link,
-                backend: (link == Link::Connected).then(|| server.backend.clone()),
+                backend: workspace.connected_backend(&key).cloned(),
             })
         })
         .collect()
@@ -359,7 +358,7 @@ fn price_targets(cx: &App) -> Vec<tern_usage_view::prices::Target> {
         .into_iter()
         .filter_map(|(key, label)| {
             let server = workspace.servers.get(&key)?;
-            let session = server.backend.session()?;
+            let session = workspace.run(&key)?.backend.session()?;
             let capabilities = &session.environment()?.capabilities;
             (server.status == ConnectionStatus::Connected
                 && capabilities.usage_price_overrides

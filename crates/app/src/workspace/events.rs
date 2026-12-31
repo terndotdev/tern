@@ -102,6 +102,9 @@ impl Workspace {
             // A server removed meanwhile.
             return;
         };
+        let Some(Run { old, .. }) = self.runs.of_mut(server) else {
+            return;
+        };
         let event = match event {
             Event::Status(ConnectionStatus::Unauthorized) => {
                 // The token will not work again: the server has to be paired anew.
@@ -152,18 +155,18 @@ impl Workspace {
                 }
                 if !connected {
                     alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
-                    server.usage_prompt = None;
-                    server.limits_timer = None;
-                    server.notifier.pause();
-                    server.workflow_notifier.threads_sent(false);
-                    server.notifier_timer = None;
+                    old.usage_prompt = None;
+                    old.limits_timer = None;
+                    old.notifier.pause();
+                    old.workflow_notifier.threads_sent(false);
+                    old.notifier_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
                 let usage_changed =
                     connection_changed || unencrypted || status == ConnectionStatus::Unauthorized;
-                server.workflows.status(&status);
-                server.coordination.status(&status);
+                old.workflows.status(&status);
+                old.coordination.status(&status);
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
@@ -200,7 +203,7 @@ impl Workspace {
                         | ShellStreamItem::ProjectRemoved { .. }
                 );
                 if matches!(item, ShellStreamItem::Synchronized) {
-                    server.workflow_notifier.threads_sent(true);
+                    old.workflow_notifier.threads_sent(true);
                 }
                 let changed = server.shell.apply(item);
                 if project_change {
@@ -283,11 +286,12 @@ impl Workspace {
             Event::Config(mut config) => {
                 #[cfg(debug_assertions)]
                 tern_providers::debug_limits::add(&mut config.providers);
-                server.remember_usage(&config.providers);
-                server.check_usage_prompt(&config.settings);
-                server.check_limits_prompt(&config.providers);
-                server.workflows.config(&config);
-                server.coordination.config(&config);
+                old.remember_usage(&config.providers);
+                server.note_settings();
+                old.check_usage_prompt(&config.settings);
+                old.check_limits_prompt(&config.providers);
+                old.workflows.config(&config);
+                old.coordination.config(&config);
                 server.config = Some(config);
                 server.name_no_project(self.state.locale());
                 self.tell_of_workflows(from, cx);
@@ -308,8 +312,8 @@ impl Workspace {
             Event::Providers(mut providers) => {
                 #[cfg(debug_assertions)]
                 tern_providers::debug_limits::add(&mut providers);
-                server.remember_usage(&providers);
-                server.check_limits_prompt(&providers);
+                old.remember_usage(&providers);
+                old.check_limits_prompt(&providers);
                 if let Some(config) = &mut server.config {
                     config.providers = providers;
                     self.limits_arrived(from, cx);
@@ -322,7 +326,8 @@ impl Workspace {
                 return;
             }
             Event::Settings(settings) => {
-                server.check_usage_prompt(&settings);
+                server.note_settings();
+                old.check_usage_prompt(&settings);
                 if let Some(config) = &mut server.config {
                     config.settings = settings.clone();
                 }
@@ -339,14 +344,14 @@ impl Workspace {
                 return;
             }
             Event::ScheduledTasks(list) => {
-                server.scheduled = ScheduledState::Loaded(list);
+                old.scheduled = ScheduledState::Loaded(list);
                 if active {
                     self.show_scheduled(cx);
                 }
                 return;
             }
             Event::Workflows(event) => {
-                server.workflows.receive(event);
+                old.workflows.receive(event);
                 self.recheck_workflows(from, cx);
                 // Any server's runs can notify, as the page shows one's.
                 self.tell_of_workflows(from, cx);
@@ -359,7 +364,7 @@ impl Workspace {
                 return;
             }
             Event::Coordination(event) => {
-                server.coordination.receive(event);
+                old.coordination.receive(event);
                 self.tell_of_workers(from, cx);
                 if active {
                     self.draw_workflows(cx);
@@ -375,7 +380,7 @@ impl Workspace {
                 return;
             }
             Event::ScheduledTasksUnavailable => {
-                server.scheduled = ScheduledState::Unavailable;
+                old.scheduled = ScheduledState::Unavailable;
                 if active {
                     self.show_scheduled(cx);
                 }

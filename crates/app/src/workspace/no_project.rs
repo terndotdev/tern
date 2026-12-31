@@ -72,7 +72,7 @@ fn ask(backend: &Backend) -> oneshot::Receiver<Result<ProjectId, Refusal>> {
     answer
 }
 
-impl Server {
+impl Said {
     /// The folder of its No project, on a server that starts threads without
     /// a project.
     fn no_project_folder(&self) -> Option<&str> {

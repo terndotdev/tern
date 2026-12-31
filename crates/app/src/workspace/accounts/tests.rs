@@ -25,7 +25,7 @@ use super::{
     switch_claude_account,
 };
 use crate::prefs;
-use crate::workspace::{Links, Server, Workspace, test_support};
+use crate::workspace::{Links, Workspace};
 
 /// The driver of Claude Code providers.
 const CLAUDE: &str = "claudeAgent";
@@ -67,23 +67,20 @@ fn config() -> ServerConfig {
     .unwrap()
 }
 
-fn fake_server(
+fn add_server(
+    this: &mut Workspace,
+    key: &ServerKey,
     threads: Vec<ThreadShell>,
     cx: &mut Context<Workspace>,
-) -> (Server, impl FnMut() -> Vec<Recorded> + use<>) {
+) -> impl FnMut() -> Vec<Recorded> + use<> {
     let (backend, received) = Backend::record_requests();
-    (
-        test_support::fake_server(
-            backend,
-            Shell {
-                threads,
-                synchronized: true,
-                ..Default::default()
-            },
-            cx,
-        ),
-        received,
-    )
+    let shell = Shell {
+        threads,
+        synchronized: true,
+        ..Default::default()
+    };
+    this.add_server(key, backend, shell, cx);
+    received
 }
 
 /// The commands among `recorded`.
@@ -247,7 +244,9 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             assert!(this.servers.is_empty());
             assert!(!prefs::get(cx).auto_switch_claude);
-            let (server, local_requests) = fake_server(
+            let local_requests = add_server(
+                this,
+                &local,
                 vec![
                     thread("paused", CLAUDE, "failed", limit),
                     thread("already-resumed", CLAUDE, "failed", limit),
@@ -259,14 +258,12 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
                 ],
                 cx,
             );
-            this.servers.insert(local.clone(), server);
             this.claude_runs_changed(&local, cx);
             // A shell can arrive before its provider config.
-            this.servers.get_mut(&local).unwrap().config = Some(config());
-            let (mut server, remote_requests) =
-                fake_server(vec![thread("remote", CLAUDE, "failed", limit)], cx);
-            server.config = Some(config());
-            this.servers.insert(remote.clone(), server);
+            this.set_config(&local, config(), cx);
+            let stopped = vec![thread("remote", CLAUDE, "failed", limit)];
+            let remote_requests = add_server(this, &remote, stopped, cx);
+            this.set_config(&remote, config(), cx);
             this.claude_runs_changed(&remote, cx);
             (local_requests, remote_requests)
         })
@@ -298,8 +295,8 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         switch_claude_account("after".into(), cx);
         workspace.update(cx, |this, cx| {
             assert!(this.claude.busy);
-            this.servers.get_mut(&local).unwrap().shell.threads[2] =
-                thread("during-switch", CLAUDE, "failed", limit);
+            let stopped = thread("during-switch", CLAUDE, "failed", limit);
+            this.change_shell_of(&local, |shell| shell.threads[2] = stopped, cx);
             this.claude_runs_changed(&local, cx);
         });
     });
@@ -327,11 +324,14 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
             // A look that began before the switch.
             this.claude_signed_in(Some("before".into()), None, jiff::Timestamp::MIN, cx);
             assert_eq!(this.claude.signed_in.as_deref(), Some("after"));
-            let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
-            rows[1].status = ShellThreadStatus::Running;
-            rows[1].latest_run_id = Some(RunId("resumed-run".into()));
-            rows[3] = thread("late-stop", CLAUDE, "failed", limit);
-            rows.push(thread("new-after-switch", CLAUDE, "failed", limit));
+            let change = |shell: &mut Shell| {
+                let rows = &mut shell.threads;
+                rows[1].status = ShellThreadStatus::Running;
+                rows[1].latest_run_id = Some(RunId("resumed-run".into()));
+                rows[3] = thread("late-stop", CLAUDE, "failed", limit);
+                rows.push(thread("new-after-switch", CLAUDE, "failed", limit));
+            };
+            this.change_shell_of(&local, change, cx);
             this.claude_runs_changed(&local, cx);
             this.claude_runs_changed(&local, cx);
         });
@@ -382,13 +382,9 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     // until it ends that account stays.
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
-            rows.push(thread("long", CLAUDE, "running", None));
-            let run = claude_run(
-                &local,
-                rows.last().unwrap().id.clone(),
-                RunId("run-long".into()),
-            );
+            let long = thread("long", CLAUDE, "running", None);
+            let run = claude_run(&local, long.id.clone(), RunId("run-long".into()));
+            this.change_shell_of(&local, |shell| shell.threads.push(long), cx);
             this.claude.switching.switched(
                 Why::AfterAdding,
                 Some("other"),
@@ -396,8 +392,9 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
                 jiff::Timestamp::now(),
             );
             assert!(this.claude_run_left_on("other"));
-            let rows = &mut this.servers.get_mut(&local).unwrap().shell.threads;
-            *rows.last_mut().unwrap() = thread("long", CLAUDE, "failed", limit);
+            let stopped = thread("long", CLAUDE, "failed", limit);
+            let change = |shell: &mut Shell| *shell.threads.last_mut().unwrap() = stopped;
+            this.change_shell_of(&local, change, cx);
             this.claude_runs_changed(&local, cx);
             assert!(!this.claude_run_left_on("other"));
         });
@@ -554,10 +551,9 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     let local = ServerKey("ws://127.0.0.1:3774".into());
     let mut requests = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let (mut server, requests) = fake_server(Vec::new(), cx);
-            server.config = Some(config());
-            this.servers.insert(local.clone(), server);
-            this.servers.activate(&local);
+            let requests = add_server(this, &local, Vec::new(), cx);
+            this.set_config(&local, config(), cx);
+            this.activate(&local, cx);
             requests
         })
     });
@@ -655,7 +651,7 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
                 }))
                 .unwrap(),
             );
-            this.servers.get_mut(&local).unwrap().config = Some(config);
+            this.set_config(&local, config, cx);
             this.claude_limits_arrived(&local, cx);
         });
     });
@@ -705,10 +701,9 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
     let local = ServerKey("ws://127.0.0.1:3774".into());
     let _requests = cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let (mut server, requests) = fake_server(Vec::new(), cx);
-            server.config = Some(config());
-            this.servers.insert(local.clone(), server);
-            this.servers.activate(&local);
+            let requests = add_server(this, &local, Vec::new(), cx);
+            this.set_config(&local, config(), cx);
+            this.activate(&local, cx);
             this.show_providers(cx);
             this.open_claude_accounts(window, cx);
             requests

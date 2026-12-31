@@ -48,8 +48,8 @@ fn open_on_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let server = this.servers.active_mut().unwrap();
-            server.shell.threads.extend(step_threads(Timestamp::now()));
+            let steps = step_threads(Timestamp::now());
+            this.change_shell(|shell| shell.threads.extend(steps), cx);
             this.sidebar_epoch += 1;
             receive_workflows(this, &ServerKey(SERVER.into()), cx);
         });
@@ -139,7 +139,7 @@ type Open = (Option<(String, Option<String>)>, Option<String>);
 
 fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Open {
     workspace.read_with(cx, |this, _| {
-        let run = this.servers.active().unwrap().workflows.open_run();
+        let run = this.active_run().unwrap().old.workflows.open_run();
         let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
         (run, this.selected.as_ref().map(|thread| thread.0.clone()))
     })

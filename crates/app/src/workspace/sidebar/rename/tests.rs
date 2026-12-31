@@ -43,7 +43,7 @@ fn open(
         window.activate_window();
         keymap::apply(cx);
         workspace.update(cx, |this, _| {
-            this.servers.active_mut().unwrap().backend = backend;
+            this.answer_by(backend);
         });
     });
     draw(cx);
@@ -332,8 +332,8 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
 
     // It was archived or deleted meanwhile.
     workspace.update(cx, |this, cx| {
-        let shell = &mut this.servers.active_mut().unwrap().shell;
-        shell.threads.retain(|row| row.id != ThreadId("a".into()));
+        let gone = ThreadId("a".into());
+        this.change_shell(|shell| shell.threads.retain(|row| row.id != gone), cx);
         this.sidebar_epoch += 1;
         cx.notify();
     });
@@ -375,7 +375,7 @@ fn run_in_scratch(cx: &mut TestAppContext) {
 
     let title = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
-            let sent = this.servers.active().unwrap().workflows.commands();
+            let sent = this.active_run().unwrap().old.workflows.commands();
             sent.iter().find_map(|sent| match sent.command() {
                 WorkflowCommand::Rename(input) => Some(input.title.clone()),
                 _ => None,

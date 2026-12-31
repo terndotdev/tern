@@ -28,7 +28,7 @@ struct Pending {
 
 impl Pending {
     fn valid(&self, this: &Workspace, cx: &App) -> bool {
-        this.servers.active().is_some_and(|s| s.backend.same_backend(&self.backend))
+        this.backend().is_some_and(|backend| backend.same_backend(&self.backend))
             // The recorder in workspace tests has no socket.
             && self.session.as_ref().map_or(cfg!(test), tern_backend::Session::is_connected)
             && matches!(this.account_switch(&self.checked.thread, &self.choice, cx), Ok(Some(current)) if current == self.checked)

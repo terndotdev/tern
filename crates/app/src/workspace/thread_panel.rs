@@ -199,7 +199,7 @@ impl Workspace {
     /// it stands. A click opens them in the settings.
     fn render_automations_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
-        let ScheduledState::Loaded(list) = &self.servers.active()?.scheduled else {
+        let ScheduledState::Loaded(list) = &self.active_run()?.old.scheduled else {
             return None;
         };
         tern_scheduled_view::thread_panel::automations_section(

@@ -58,7 +58,7 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.servers).cloned() else {
+        let Some(backend) = active_backend(&self.runs, &self.servers).cloned() else {
             return;
         };
         let busy = self
@@ -389,7 +389,7 @@ impl Workspace {
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> Option<CommandId> {
-        let backend = active_backend(&self.servers)?.clone();
+        let backend = active_backend(&self.runs, &self.servers)?.clone();
         if let Some(waiting) = self.state.awaited().repeated(&command) {
             return Some(waiting.clone());
         }
@@ -443,7 +443,7 @@ impl Workspace {
 
     /// Undoes the latest thread actions the notice names.
     pub(super) fn undo_thread_action(&mut self, cx: &mut Context<Self>) {
-        let Some(backend) = active_backend(&self.servers).cloned() else {
+        let Some(backend) = active_backend(&self.runs, &self.servers).cloned() else {
             return;
         };
         let Some(undo) = self
@@ -524,7 +524,7 @@ impl Workspace {
         project: ProjectId,
         cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.servers) else {
+        let Some(backend) = active_backend(&self.runs, &self.servers) else {
             return;
         };
         self.error = None;

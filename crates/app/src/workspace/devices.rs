@@ -43,12 +43,12 @@ impl Workspace {
     ) {
         match event {
             DeviceEvent::State(state) => {
-                let Some(server) = self.servers.get_mut(from) else {
+                let Some(Run { old, .. }) = self.run_mut(from) else {
                     return;
                 };
                 tern_devices_view::device_panel::forget_turned_off(&state.devices, cx);
-                server.device_state = state;
-                server.device_state_loaded = true;
+                old.device_state = state;
+                old.device_state_loaded = true;
                 self.device_sessions_changed(from, cx);
                 if active {
                     self.follow_devices(cx);
@@ -99,10 +99,10 @@ impl Workspace {
 
     /// The active server's devices, once it sent them.
     fn loaded_device_state(&self) -> Option<&DeviceServiceState> {
-        self.servers
-            .active()
-            .filter(|server| server.device_state_loaded)
-            .map(|server| &server.device_state)
+        self.active_run()
+            .map(|run| &run.old)
+            .filter(|old| old.device_state_loaded)
+            .map(|old| &old.device_state)
     }
 
     /// Shows the thread's device, or closes its tab, or the list's, when that
@@ -163,7 +163,10 @@ impl Workspace {
         let tabs = &mut self.panel.device_tabs;
         match &restarting {
             Some(card) => tabs.wait_for(device, card),
-            None => tabs.ask_for(device, false, &thread.id, active_devices(&self.servers)),
+            None => {
+                let state = active_devices(&self.runs, &self.servers);
+                tabs.ask_for(device, false, &thread.id, state)
+            }
         }
         self.follow_devices(cx);
         if !self.panel.tabs.activate(&device.tab()) {
@@ -256,7 +259,7 @@ impl Workspace {
         }
         // It may open after the user left the thread.
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, _| {
-            let state = active_devices(&this.servers);
+            let state = active_devices(&this.runs, &this.servers);
             let tabs = &mut this.panel.device_tabs;
             tabs.ask_for(device, true, thread, state);
         });

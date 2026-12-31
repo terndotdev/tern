@@ -29,12 +29,7 @@ fn draw(cx: &mut VisualTestContext) {
 fn reorder_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| {
-        this.servers
-            .active_mut()
-            .unwrap()
-            .shell
-            .threads
-            .push(thread("c"));
+        this.change_shell(|shell| shell.threads.push(thread("c")), cx);
         this.sidebar_epoch += 1;
         cx.notify();
     });

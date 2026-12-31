@@ -147,9 +147,9 @@ impl Workspace {
                 .iter()
                 .find(|provider| provider.instance_id == instance)
         });
-        let install = server
-            .provider_setup
-            .get(instance)
+        let setup = self.runs.of(server).map(|run| &run.old.provider_setup);
+        let install = setup
+            .and_then(|setup| setup.get(instance))
             .and_then(|setup| setup.install.as_ref());
         provider.map_or(TurnSdk::Ready, |provider| {
             provider_settings::turn_sdk(provider, install)
@@ -167,9 +167,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let version = self
-            .servers
-            .get(&server)
-            .and_then(|state| state.provider_setup.get(&instance))
+            .run(&server)
+            .and_then(|run| run.old.provider_setup.get(&instance))
             .and_then(|setup| setup.install.as_ref())
             .and_then(|install| provider_settings::version_label(install.version.as_deref()));
         let name = (!local_server::is_loopback(server.origin())).then(|| {
@@ -214,7 +213,7 @@ impl Workspace {
     /// Asks `server` to install the SDK for `instance`. The messages wait
     /// for its install state; one the server refuses gives them back.
     fn install_claude_sdk(&mut self, server: ServerKey, instance: String, cx: &mut Context<Self>) {
-        let Some(backend) = self.servers.get(&server).map(|state| state.backend.clone()) else {
+        let Some(backend) = self.run(&server).map(|run| run.backend.clone()) else {
             let reason = t(cx).not_connected.to_owned();
             self.drop_claude_sdk_waits(&server, reason, cx);
             return;
@@ -252,7 +251,8 @@ impl Workspace {
         let Some(install) = self
             .servers
             .get(server)
-            .and_then(|state| state.provider_setup.get(instance))
+            .and_then(|server| self.runs.of(server))
+            .and_then(|run| run.old.provider_setup.get(instance))
             .and_then(|setup| setup.install.as_ref())
         else {
             return;
@@ -291,16 +291,16 @@ impl Workspace {
 
     /// Sends a message that waited for the SDK, as it would have gone.
     fn send_after_claude_sdk(&mut self, key: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get(key) else {
+        let Some(run) = self.run(key) else {
             let reason = t(cx).not_connected.to_owned();
             self.send_refused(key, &wait.message, &wait.thread, reason, cx);
             return;
         };
         match wait.send {
             Held::Send(command, images, before) => {
-                server.backend.dispatch_after(before, *command, images)
+                run.backend.dispatch_after(before, *command, images)
             }
-            Held::Launch(launch, images) => threads::send_launch(&server.backend, *launch, images),
+            Held::Launch(launch, images) => threads::send_launch(&run.backend, *launch, images),
         }
     }
 }

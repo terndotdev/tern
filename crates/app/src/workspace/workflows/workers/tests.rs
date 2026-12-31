@@ -22,7 +22,7 @@ use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window, thread};
+use crate::workspace::test_support::{self, SERVER, open_window, thread};
 use crate::workspace::workflows::WorkspaceHost;
 
 const OTHER: &str = "wss://other.invalid";
@@ -147,8 +147,8 @@ fn page_in_scratch(cx: &mut TestAppContext) {
         // The page lets go of what was open on it.
         workspace.read_with(cx, |this, _| {
             assert_eq!(this.shown(), Shown::Thread);
-            let server = this.servers.active().unwrap();
-            assert!(server.coordination.open_graph().is_none());
+            let run = this.active_run().unwrap();
+            assert!(run.old.coordination.open_graph().is_none());
         });
     };
 
@@ -193,8 +193,7 @@ fn asks_in_scratch(cx: &mut TestAppContext) {
             synchronized: true,
             ..Shell::default()
         };
-        let other = fake_server(backend, shell, cx);
-        this.servers.insert(ServerKey(OTHER.into()), other);
+        this.add_server(&ServerKey(OTHER.into()), backend, shell, cx);
     });
     coordinate(&workspace, OTHER, cx);
     let key = "wss://other.invalid#part";

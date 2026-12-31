@@ -52,7 +52,7 @@ impl Workspace {
         let Some(source) = panel.source() else {
             return;
         };
-        let Some(server) = self.servers.get(&ServerKey(source.server.clone())) else {
+        let Some(run) = self.run(&ServerKey(source.server.clone())) else {
             return;
         };
         let line = panel.cursor_line(cx).or(panel.line);
@@ -66,7 +66,7 @@ impl Workspace {
         let input = open_in::launch_input(editor, &path, line, Some(&source.cwd));
         let name = panel.name().to_string();
         let answer: tokio::sync::oneshot::Receiver<Result<serde_json::Value, RpcError>> =
-            server.backend.call(OPEN_IN_EDITOR, input);
+            run.backend.call(OPEN_IN_EDITOR, input);
         // Upstream keeps the choice whether or not the editor opens.
         prefs::set_last_editor(editor.id, cx);
         cx.spawn(async move |this, cx| {

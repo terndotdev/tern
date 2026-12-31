@@ -120,16 +120,10 @@ Workspace._thread_view_changes
 Workspace._thread_view_follows
 Workspace._unseen_changes
 
-Server.token
-Server.backend
-Server.status
-Server.shell
 Server.notifier
 Server.notifier_timer
 Server.limited_runs
-Server.config
 Server.usage_prompt
-Server.settings_revision
 Server.usage_reports
 Server.device_state
 Server.device_state_loaded
@@ -146,7 +140,6 @@ Server.limits_refresh
 Server.limits_timer
 Server.reset_at
 Server._reset_timer
-Server._follow
 
 ThreadView.open
 ThreadView.side_pane

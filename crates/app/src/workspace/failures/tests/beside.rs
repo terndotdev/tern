@@ -25,9 +25,9 @@ fn tabs() -> [Tab; 2] {
 /// As [`open_with_pages`], on a server that lists `child` and `other` too.
 fn open_with_children(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open_with_pages(cx);
-    workspace.update(cx, |this, _| {
-        let threads = &mut this.servers.active_mut().unwrap().shell.threads;
-        threads.extend(["child", "other"].map(test_support::thread));
+    workspace.update(cx, |this, cx| {
+        let children = ["child", "other"].map(test_support::thread);
+        this.change_shell(|shell| shell.threads.extend(children), cx);
     });
     (workspace, cx)
 }
@@ -213,7 +213,7 @@ fn alone_in_scratch(cx: &mut TestAppContext) {
             prefs::update_panels(|panels| panels.tools.mode = PanelMode::Maximized, cx)
         }),
         ("beside a drawer that fills the rest", |this, _, cx| {
-            let terminals = &mut this.servers.active_mut().unwrap().terminals;
+            let terminals = &mut this.active_run_mut().unwrap().old.terminals;
             terminals.sessions.toggle(&id("a"));
             prefs::update_panels(|panels| panels.terminal.mode = PanelMode::Maximized, cx);
         }),
@@ -257,8 +257,8 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
             let [_, (_, open_side_chat)] = tabs();
             open_side_chat(this, cx);
-            let threads = &mut this.servers.active_mut().unwrap().shell.threads;
-            threads.retain(|thread| thread.id != id("child"));
+            let gone = id("child");
+            this.change_shell(|shell| shell.threads.retain(|row| row.id != gone), cx);
             refuse(this, Some("child"), Attempt::Action, cx);
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
         });

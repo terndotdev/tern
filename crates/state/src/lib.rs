@@ -16,12 +16,14 @@
 mod clock;
 mod for_window;
 mod on_screen;
+mod server;
 
 use std::time::Instant;
 
 pub use clock::Counts;
 use for_window::ForWindow;
 use on_screen::OnScreen;
+pub use server::ServerId;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};

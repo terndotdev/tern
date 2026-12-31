@@ -110,8 +110,7 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
     workspace.update(cx, |this, cx| {
         // The one of the case before, whose device this thread opens too.
         this.close_window(cx);
-        let server = this.servers.get_mut(&ServerKey(SERVER.into())).unwrap();
-        server.shell.threads.push(thread(id));
+        this.change_shell(|shell| shell.threads.push(thread(id)), cx);
     });
     select(workspace, id, cx);
     tell_devices(workspace, devices(&[], &["phone", "tablet"]), cx);
