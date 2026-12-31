@@ -1,4 +1,5 @@
 import { ConnectionError } from "./auth";
+import { Heartbeat } from "./heartbeat";
 import type {
 	ProtocolMethods,
 	shell$SubscribeShellInput,
@@ -101,7 +102,9 @@ export class RpcConnection {
 		for (const id of this.pending.keys()) this.finish(id, error);
 	}
 
+	/** Handles a frame and returns how many Pongs it held. */
 	receive(text: string) {
+		let pongs = 0;
 		const frame = JSON.parse(text);
 		for (const message of Array.isArray(frame) ? frame : [frame]) {
 			if (!message || typeof message !== "object")
@@ -154,10 +157,14 @@ export class RpcConnection {
 							this.finish(String(id), new RpcError("protocol"));
 					} else this.fail(new RpcError("protocol"));
 					break;
+				case "Pong":
+					pongs++;
+					break;
 				case "Defect":
 					throw new RpcError("protocol");
 			}
 		}
+		return pongs;
 	}
 
 	private finish(id: string, error: RpcError | null, value?: unknown) {
@@ -170,11 +177,27 @@ export class RpcConnection {
 type SocketState =
 	"connecting" | "offline" | "versionMismatch" | "expiredSession";
 
+/**
+ * The least time between two tries when the page wakes or the network returns, so a network
+ * that comes and goes stays below the server's limit of 120 tickets a minute.
+ */
+const wakeGap = 1000;
+
+/**
+ * Keeps a socket to the server open until `stop()`. It tries again after a growing wait, or at
+ * once when the page becomes visible or the network returns.
+ */
 export class ReconnectingRpc {
 	private readonly lifetime = new AbortController();
 	private socket?: WebSocket;
+	/** Set while the socket is open. */
+	private heartbeat?: Heartbeat;
+	/** Set while the next try waits. */
 	private retry?: ReturnType<typeof setTimeout>;
 	private attempt = 0;
+	private triedAt = 0;
+	/** The page was hidden, and maybe frozen, since the last try began. */
+	private slept = false;
 
 	constructor(
 		private readonly url: (signal: AbortSignal) => Promise<URL>,
@@ -186,6 +209,26 @@ export class ReconnectingRpc {
 		) => void,
 		private readonly open = (url: URL) => new WebSocket(url),
 	) {
+		const { signal } = this.lifetime;
+		window.addEventListener("online", () => this.wake(), { signal });
+		window.addEventListener(
+			"pageshow",
+			(event) => {
+				if (event.persisted) this.wake();
+			},
+			{ signal },
+		);
+		document.addEventListener(
+			"visibilitychange",
+			() => {
+				if (document.visibilityState === "visible") this.wake();
+				else {
+					this.slept = true;
+					this.heartbeat?.sleep();
+				}
+			},
+			{ signal },
+		);
 		void this.connect();
 	}
 
@@ -203,8 +246,25 @@ export class ReconnectingRpc {
 		void this.connect();
 	}
 
+	/**
+	 * Ends the wait for the next try, or asks an open socket whether it still answers. A try
+	 * that is under way goes on, so events that come together do no more than one.
+	 */
+	private wake() {
+		if (this.retry === undefined) {
+			this.heartbeat?.probe();
+			return;
+		}
+		const wait = this.triedAt + wakeGap - Date.now();
+		if (wait <= 0) this.retryNow();
+		// The clock may have been set back, so the gap is also the longest wait.
+		else this.retryAfter(Math.min(wait, wakeGap));
+	}
+
 	private async connect() {
 		const signal = this.lifetime.signal;
+		this.triedAt = Date.now();
+		this.slept = false;
 		this.state("connecting");
 		try {
 			const url = await this.url(signal);
@@ -222,18 +282,14 @@ export class ReconnectingRpc {
 	private watch(socket: WebSocket) {
 		this.socket = socket;
 		const rpc = new RpcConnection(socket);
-		let lastResponse = Date.now();
 		let closed = false;
 		const openTimeout = setTimeout(disconnect, 10000);
-		const heartbeat = setInterval(() => {
-			if (Date.now() - lastResponse > 35000) disconnect();
-			else if (socket.readyState === 1) socket.send('{"_tag":"Ping"}');
-		}, 10000);
 		const onClose = () => {
 			if (closed) return;
 			closed = true;
 			clearTimeout(openTimeout);
-			clearInterval(heartbeat);
+			this.heartbeat?.stop();
+			this.heartbeat = undefined;
 			this.lifetime.signal.removeEventListener("abort", onClose);
 			this.socket = undefined;
 			rpc.fail(new RpcError("closed"));
@@ -249,10 +305,12 @@ export class ReconnectingRpc {
 		socket.onopen = () => {
 			if (closed) return;
 			clearTimeout(openTimeout);
-			lastResponse = Date.now();
+			const heartbeat = new Heartbeat(socket, disconnect);
+			this.heartbeat = heartbeat;
 			try {
 				this.connected(rpc, disconnect, () => {
 					this.attempt = 0;
+					heartbeat.loaded = true;
 				});
 			} catch {
 				disconnect();
@@ -262,8 +320,8 @@ export class ReconnectingRpc {
 			if (closed) return;
 			try {
 				if (typeof event.data !== "string") throw new RpcError("protocol");
-				rpc.receive(event.data);
-				lastResponse = Date.now();
+				const pongs = rpc.receive(event.data);
+				this.heartbeat?.heard(pongs);
 			} catch {
 				disconnect();
 			}
@@ -271,11 +329,14 @@ export class ReconnectingRpc {
 	}
 
 	private reconnect() {
-		const delay = Math.min(15000, 500 * 2 ** this.attempt++);
-		this.retry = setTimeout(() => {
-			this.retry = undefined;
-			void this.connect();
-		}, delay);
+		this.retryAfter(Math.min(15000, 500 * 2 ** this.attempt++));
 		this.state("offline");
+		// The sleep alone may have cut the connection, and the person is back and waits for it.
+		if (this.slept && document.visibilityState === "visible") this.wake();
+	}
+
+	private retryAfter(delay: number) {
+		clearTimeout(this.retry);
+		this.retry = setTimeout(() => this.retryNow(), delay);
 	}
 }
