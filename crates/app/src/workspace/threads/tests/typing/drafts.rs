@@ -124,3 +124,45 @@ fn file_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     assert_eq!(desk.said_once().files, ["shot.png"]);
 }
+
+#[test]
+fn an_edit_that_the_server_refused_comes_back() {
+    run("drafts::refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| {
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    for away in [false, true] {
+        desk.type_in(&view, "Mine");
+        begin_edit(&mut desk, &view, "first");
+        desk.type_in(&view, "One, at length");
+        desk.press(&view, false);
+        assert_eq!(desk.shows(&view).0, "Mine");
+        let sent = (desk.sent)();
+        let Some(RecordedSaid::Dispatch { command, .. }) = sent.last() else {
+            panic!("the edit goes: {sent:?}");
+        };
+        let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
+        desk.update(|this, cx| {
+            if away {
+                this.switch_to(&server(OTHER), cx);
+            }
+            this.receive(&server(SERVER), refused, cx);
+            if away {
+                this.switch_to(&server(SERVER), cx);
+                this.select(Some(id("a")), cx);
+            }
+        });
+        assert_eq!(desk.shows(&view).0, "One, at length\n\nMine", "{away}");
+        if !away {
+            assert_eq!(desk.failure(&view).as_deref(), Some(REFUSED));
+        }
+    }
+}

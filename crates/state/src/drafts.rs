@@ -4,11 +4,11 @@
 
 use std::collections::HashMap;
 
-use tern_composer::drafts::{Draft, Drafts};
+use tern_composer::drafts::{Draft, Drafts, under};
 use tern_composer::queued_edit::{Overtaken, QueuedEdit};
 use tern_connections::servers::ServerProject;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{RunId, ThreadId};
+use tern_protocol::ids::{CommandId, RunId, ThreadId};
 
 use super::answers::File;
 use super::talk::Of;
@@ -53,8 +53,17 @@ pub(super) struct Composers {
     /// The queued messages that composers hold, each with where. The draft of that place is
     /// among the others meanwhile.
     edits: HashMap<Pane, (DraftPlace, QueuedEdit)>,
+    /// The edits that were saved, by the commands that the servers have not answered.
+    saved: HashMap<CommandId, Saved>,
     /// The main composer goes from the one place to the other with what it holds.
     carries: Option<(DraftPlace, DraftPlace)>,
+}
+
+/// An edit on its way, and where its text goes back to.
+struct Saved {
+    pane: Pane,
+    place: DraftPlace,
+    text: String,
 }
 
 impl Composers {
@@ -62,6 +71,7 @@ impl Composers {
         Self {
             drafts: Drafts::default(),
             edits: HashMap::new(),
+            saved: HashMap::new(),
             carries: None,
         }
     }
@@ -230,8 +240,29 @@ impl State {
             EditAsk::Save(text) => {
                 let (edit, draft) = composers.end_edit(pane)?;
                 out.effects.push(compose(pane, draft));
-                edit.save(thread.clone(), &talk.facts().queued, &text)
+                let edit = edit.save(thread.clone(), &talk.facts().queued, &text)?;
+                let saved = Saved { pane, place, text };
+                composers.saved.insert(edit.id().clone(), saved);
+                Some(edit)
             }
+        }
+    }
+
+    /// A server took `command` or refused it. The text of an edit that was refused goes back to
+    /// where it was typed, over what is there by now.
+    pub(super) fn edit_answered(&mut self, command: &CommandId, is_taken: bool, out: &mut Out) {
+        let saved = self.window.composers_mut().saved.remove(command);
+        let Some(Saved { pane, place, text }) = saved.filter(|_| !is_taken) else {
+            return;
+        };
+        let shows = self.draft_place(pane).as_ref() == Some(&place);
+        let composers = self.window.composers_mut();
+        if shows && composers.edit(pane, Some(&place)).is_none() {
+            out.effects.push(Effect::ComposeOver(pane, text));
+        } else {
+            let key = (pane, place);
+            let draft = composers.drafts.take(&key);
+            composers.drafts.put_away(key, under(text, draft));
         }
     }
 

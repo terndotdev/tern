@@ -134,6 +134,14 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Has the composer hold `text` over what it holds.
+    pub fn compose_over(&mut self, text: String, cx: &mut Context<Self>) {
+        self.held.end_browsing();
+        let held = self.held.draft(cx);
+        self.held.put_text(drafts::under(text, held).text);
+        cx.notify();
+    }
+
     /// Puts the text that waits for a window in the field, where one is at hand.
     pub fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.held.show_waiting(window, cx);
