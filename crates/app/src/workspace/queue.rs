@@ -534,6 +534,12 @@ impl Workspace {
                 self.take(Input::Talk(TalkChange::EditOvertaken { pane, text }), cx);
             }
             Effect::AnswerOn(pane) => self.go_on_from(pane, cx),
+            Effect::AnswerCarried(pane, question) => {
+                let text = self.stage.conversations.of(pane).read(cx).typed(cx);
+                let stream = self.state.talk(pane).stream;
+                let ask = TalkAsk::Answer(AnswerAsk::Holds { question, text });
+                self.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+            }
             Effect::AnswerRefused(pane) => {
                 let view = self.stage.conversations.of(pane);
                 view.update(cx, |view, cx| view.answer_refused(cx));

@@ -85,6 +85,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::DraftBack(_)
         | Effect::EditOvertaken(_)
         | Effect::AnswerOn(_)
+        | Effect::AnswerCarried(..)
         | Effect::AnswerRefused(_)) => panic!("{other:?}"),
     });
     went.collect()
