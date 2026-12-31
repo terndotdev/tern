@@ -6,6 +6,8 @@
 //! it from its menu once the question is answered, takes it off the fake
 //! server's archive. Esc, which goes back in the app, does nothing here.
 
+use std::sync::Arc;
+
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -81,7 +83,7 @@ impl Example {
 
 fn shown(projects: &[ProjectShell], archived: &ArchivedShellSnapshot) -> ShownArchive {
     ShownArchive {
-        projects: Some(archive::projects(archived, projects)),
+        projects: Some(Arc::new(archive::projects(archived, projects))),
         error: None,
         reads: false,
     }

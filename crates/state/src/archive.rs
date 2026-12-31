@@ -1,15 +1,20 @@
 //! The archived threads of the server on screen, for as long as the archive is open.
 
-use tern_core::{Answer, Asked, RpcError, Ticket, Unique};
-use tern_protocol::shell::ArchivedShellSnapshot;
-use tern_sidebar::archive::{self, ShownArchive};
+use std::sync::Arc;
+
+use tern_core::{Answer, Asked, Kept, RpcError, Ticket, Unique};
+use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell};
+use tern_sidebar::archive::{self, ArchivedProject, ShownArchive};
 
 use super::pages::OfServer;
 use super::{LayerId, Out, Request, State};
 
 pub(super) struct Archive {
     /// As it was read last, which stays while it is read again.
-    read: Option<ArchivedShellSnapshot>,
+    read: Kept<Option<ArchivedShellSnapshot>>,
+    /// What the page lists of it, which can be thousands of threads. So it is worked out
+    /// only when what was read or the rows of the server are others.
+    listed: Option<Listed>,
     /// Why the last read failed.
     error: Option<String>,
     asked: Option<Asked<ArchivedShellSnapshot>>,
@@ -18,10 +23,17 @@ pub(super) struct Archive {
     of_rows: Option<Unique>,
 }
 
+struct Listed {
+    read: Unique,
+    rows: Unique,
+    projects: Option<Arc<Vec<ArchivedProject>>>,
+}
+
 impl Archive {
     pub(super) fn new() -> Self {
         Self {
-            read: None,
+            read: Kept::new(None),
+            listed: None,
             error: None,
             asked: None,
             of_rows: None,
@@ -40,11 +52,26 @@ impl Archive {
         ticket
     }
 
+    /// Works out what the page lists, unless that is of the same read and the same `rows`.
+    fn list(&mut self, rows: Unique, projects: &[ProjectShell]) {
+        let read = self.read.revision();
+        let is_current = |listed: &Listed| (listed.read, listed.rows) == (read, rows);
+        if self.listed.as_ref().is_some_and(is_current) {
+            return;
+        }
+        let archived = self.read.get().as_ref();
+        self.listed = Some(Listed {
+            read,
+            rows,
+            projects: archived.map(|archived| Arc::new(archive::projects(archived, projects))),
+        });
+    }
+
     fn take(&mut self, answer: Answer<ArchivedShellSnapshot>) {
         let result = self.asked.as_ref().and_then(|asked| asked.open(answer));
         match result {
             Some(Ok(read)) => {
-                self.read = Some(read);
+                *self.read.change() = Some(read);
                 self.error = None;
             }
             Some(Err(reason)) => self.error = Some(reason),
@@ -56,7 +83,8 @@ impl Archive {
 }
 
 impl State {
-    /// Has the archive that is open read again with each change of the rows.
+    /// Has the archive that is open read again with each change of the rows, and lists what
+    /// was read.
     pub(super) fn follow_archive(&mut self, out: &mut Out) {
         let page = self.on_screen.page_mut().as_mut();
         let Some(archive) = page.and_then(OfServer::archive_mut) else {
@@ -67,6 +95,7 @@ impl State {
             return;
         };
         let rows = server.rows_revision();
+        archive.list(rows, &server.shell().projects);
         if archive.of_rows != Some(rows) {
             let (server, ticket) = (server.id(), archive.ask(rows));
             out.requests.push(Request::ReadArchive { server, ticket });
@@ -86,15 +115,14 @@ impl State {
             return None;
         };
         let Archive {
-            read,
+            read: _,
+            listed,
             error,
             asked,
             of_rows: _,
         } = archive;
-        let projects = self.servers.active().map(|server| &server.shell().projects);
-        let projects = projects.map_or(&[][..], Vec::as_slice);
         let shown = ShownArchive {
-            projects: read.as_ref().map(|read| archive::projects(read, projects)),
+            projects: listed.as_ref().and_then(|listed| listed.projects.clone()),
             error: error.clone(),
             reads: asked.is_some(),
         };

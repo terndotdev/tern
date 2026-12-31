@@ -1,5 +1,7 @@
 //! The archived threads, which the shell stream leaves out.
 
+use std::sync::Arc;
+
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell, ThreadShell};
 
@@ -23,7 +25,8 @@ pub fn threads<'a>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownArchive {
     /// The projects that have something in it, as it was read last. `None` before that.
-    pub projects: Option<Vec<ArchivedProject>>,
+    /// Shared, as there can be thousands of threads and it is compared again and again.
+    pub projects: Option<Arc<Vec<ArchivedProject>>>,
     /// Why the last read failed. What was read before stays.
     pub error: Option<String>,
     /// Whether it is being read.
