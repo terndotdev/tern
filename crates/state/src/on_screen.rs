@@ -11,6 +11,7 @@ use tern_sidebar::awaited::Origin;
 use super::Failure;
 use super::actions::Actions;
 use super::beside::Beside;
+use super::docker::DockerId;
 use super::files::FilesAsked;
 use super::git::{NewThread, Running, Stashes};
 use super::on_link::OnLink;
@@ -40,6 +41,8 @@ pub(super) struct OnScreen {
     /// The devices of the thread on screen that something draws, in the order they came.
     /// Only [`DevicesChange::Show`](super::DevicesChange::Show) changes them.
     devices: Vec<DeviceKey>,
+    /// `Some` while a panel has the Docker tab.
+    docker: Option<DockerId>,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -61,6 +64,7 @@ impl OnScreen {
             side_chats: SideChatsBeside::none(),
             files: FilesAsked::none(),
             devices: Vec::new(),
+            docker: None,
             on_link: None,
         }
     }
@@ -200,6 +204,14 @@ impl OnScreen {
 
     pub(super) fn devices_mut(&mut self) -> &mut Vec<DeviceKey> {
         &mut self.devices
+    }
+
+    pub(super) fn docker(&self) -> Option<DockerId> {
+        self.docker
+    }
+
+    pub(super) fn docker_mut(&mut self) -> &mut Option<DockerId> {
+        &mut self.docker
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

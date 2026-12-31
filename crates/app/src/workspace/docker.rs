@@ -1,11 +1,11 @@
 //! The Docker tab: shown only for a server on this Mac, whose containers the
-//! local `docker` CLI sees, with the thread's folders to put its own compose
-//! project first.
+//! local `docker` CLI sees. Which folders put their compose project first in it, the
+//! state says.
 
 use tern_core::panel::{PanelTab, ToolTab};
 
 use super::*;
-use crate::state::Slot;
+use crate::state::{DockerId, ShownDocker};
 use tern_docker_view::docker_panel::DockerPanel;
 
 #[cfg(test)]
@@ -23,17 +23,16 @@ impl Workspace {
         if !self.on_this_mac() {
             return;
         }
-        self.place_docker(self.panel().slot(), cx);
-        self.sync_docker(cx);
-        cx.notify();
+        self.open_tab(self.panel().slot(), tab, cx);
     }
 
-    /// Puts the Docker tab in the panel at `slot`, of a thread on a server on this Mac.
-    pub(super) fn place_docker(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if self.docker.is_none() {
-            self.docker = Some(cx.new(Self::new_docker_panel));
+    /// Keeps what draws the containers for as long as the state has them followed.
+    pub(super) fn keep_docker(&mut self, open: Option<DockerId>, cx: &mut Context<Self>) {
+        let docker = &mut self.stage.panels.docker;
+        docker.take_if(|(id, _)| Some(*id) != open);
+        if let Some(id) = open.filter(|_| docker.is_none()) {
+            *docker = Some((id, cx.new(Self::new_docker_panel)));
         }
-        self.open_tab(slot, PanelTab::Tool(ToolTab::Docker), cx);
     }
 
     /// What draws the containers of this computer's engine. In a test it is a fake one, so
@@ -45,46 +44,15 @@ impl Workspace {
         DockerPanel::on(None, tern_docker::testing::runtime(), cx)
     }
 
-    /// Tells the Docker tab, if a thread's panel has it, the folders of the
-    /// thread on screen, and closes it when the server on screen is not on this Mac.
-    pub(super) fn sync_docker(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.docker.clone() else {
-            return;
-        };
-        if !self.on_this_mac() {
-            self.close_panel_tab(&PanelTab::Tool(ToolTab::Docker), cx);
-            return;
-        }
-        let folders = self.docker_folders();
-        panel.update(cx, |panel, cx| panel.set_folders(folders, cx));
+    pub(super) fn docker_panel(&self) -> Option<&Entity<DockerPanel>> {
+        self.stage.panels.docker.as_ref().map(|(_, panel)| panel)
     }
 
-    /// The thread's worktree, then its project's folder, or the folder of
-    /// the project a new thread would start in.
-    fn docker_folders(&self) -> Vec<String> {
-        let project = self.state.draft().cloned().or_else(|| {
-            self.selected_thread()
-                .map(|thread| thread.project_id.clone())
-        });
-        let mut folders: Vec<String> = Vec::new();
-        if let Some(worktree) = self
-            .selected_thread()
-            .and_then(|thread| thread.worktree_path.clone())
-        {
-            folders.push(worktree);
+    /// Tells what draws the containers which folders put their compose project first.
+    pub(super) fn show_docker(&self, shown: Option<&ShownDocker>, cx: &mut Context<Self>) {
+        if let (Some(shown), Some(panel)) = (shown, self.docker_panel()) {
+            let folders = shown.folders.clone();
+            panel.update(cx, |panel, cx| panel.set_folders(folders, cx));
         }
-        if let Some(root) = project.and_then(|id| {
-            self.shell()
-                .projects
-                .iter()
-                .find(|project| project.id == id)
-                // Its folder holds those of its other threads.
-                .filter(|project| !self.is_no_project_here(project))
-                .map(|project| project.workspace_root.clone())
-        }) && !folders.contains(&root)
-        {
-            folders.push(root);
-        }
-        folders
     }
 }

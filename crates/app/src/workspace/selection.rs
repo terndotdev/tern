@@ -56,7 +56,6 @@ impl Workspace {
         self.leave_thread(cx);
         self.follow_devices(cx);
         self.sync_pull_request(cx);
-        self.sync_docker(cx);
         self.sync_project_search(cx);
     }
 

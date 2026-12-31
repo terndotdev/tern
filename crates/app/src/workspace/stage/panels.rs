@@ -10,6 +10,7 @@ use tern_conversation::file_save::SaveTarget;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_core::Unique;
 use tern_devices_view::device_list::DeviceList;
+use tern_docker_view::docker_panel::DockerPanel;
 use tern_git_view::changes_panel::ChangesPanel;
 use tern_git_view::pull_request_panel::PullRequestPanel;
 use tern_panel_view::launcher::Launcher;
@@ -18,7 +19,7 @@ use tern_preview_view::panel::PreviewPanel;
 use tern_search_view::search_panel::SearchPanel;
 use tokio::sync::oneshot;
 
-use crate::state::{FileId, OpenPanel, Slot};
+use crate::state::{DockerId, FileId, OpenPanel, Slot};
 use crate::workspace::files::Tree;
 
 pub(in crate::workspace) struct Panels {
@@ -37,6 +38,9 @@ pub(in crate::workspace) struct Panels {
     /// Set as another panel comes on screen, so focus the old one held goes to the
     /// workspace.
     pub(in crate::workspace) changed: bool,
+    /// What draws the containers of this computer, one for all panels, while one of them has
+    /// the Docker tab.
+    pub(in crate::workspace) docker: Option<(DockerId, Entity<DockerPanel>)>,
     /// Whether the edge of the Files tab's tree is being dragged.
     pub(in crate::workspace) files_pane_dragged: bool,
     /// Who waits for the write of a file that is under way, before it is read again. They
@@ -61,6 +65,7 @@ impl Panels {
             focus,
             file_focus,
             changed: false,
+            docker: None,
             files_pane_dragged: false,
             awaited_writes: HashMap::new(),
         }
@@ -136,9 +141,9 @@ impl Panels {
     }
 }
 
-/// What the tabs of one panel show, except the Docker engine and the mirrored Mac app
-/// window, which are one for the whole window, and the device, which follows the thread
-/// from the server.
+/// What the tabs of one panel show, except the Docker engine ([`Panels::docker`]) and the
+/// mirrored Mac app window, which are one for the whole window, and the device, which
+/// follows the thread from the server.
 pub(in crate::workspace) struct PanelViews {
     /// Where the strip of its tabs is scrolled to.
     pub(in crate::workspace) scroll: TabScroll,

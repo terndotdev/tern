@@ -4,8 +4,8 @@
 //! What the tabs show is in [`stage::Panels`], and what is not in the state yet of what
 //! goes with them is here.
 
+use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
-use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::Source;
 use tern_panel_view::placement::Surface;
 
@@ -166,20 +166,12 @@ impl Workspace {
         self.let_go_of_unused(cx);
     }
 
-    /// Lets go of what no panel shows any more: the Docker tab's CLI and the
-    /// mirrored Mac app window.
+    /// Lets go of the mirrored Mac app window once no panel, card or window shows it.
     pub(super) fn let_go_of_unused(&mut self, cx: &mut Context<Self>) {
-        let shown = |tab: PanelTab| {
-            let mut panels = self.state.panels();
-            panels.any(|(_, panel)| panel.tabs().contains(&tab))
-        };
-        let docker = shown(PanelTab::Tool(ToolTab::Docker));
-        let mac_app = shown(PanelTab::MacApp)
+        let mut panels = self.state.panels();
+        let mac_app = panels.any(|(_, panel)| panel.tabs().contains(&PanelTab::MacApp))
             || self.floating.players.floats_anywhere(&Source::MacApp)
             || self.in_window(&Source::MacApp);
-        if !docker {
-            self.docker = None;
-        }
         #[cfg(target_os = "macos")]
         if !mac_app && self.stage.devices.mac_app.take().is_some() {
             // Agents lose the window with the tab.

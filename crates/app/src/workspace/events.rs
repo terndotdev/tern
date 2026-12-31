@@ -500,7 +500,6 @@ impl Workspace {
             self.show_beside(cx);
             self.track_visit(cx);
             self.sync_pull_request(cx);
-            self.sync_docker(cx);
             self.sync_project_search(cx);
             // Rows that come before the conversation does, as after a connection that was
             // back at once, have the trees read again with it.

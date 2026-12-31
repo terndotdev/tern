@@ -289,8 +289,6 @@ pub struct Workspace {
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
     app_menu: Option<app_menu::Open>,
-    /// The Docker engine's containers, while their tab is open.
-    docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
     /// The screens the threads float over the conversation.
@@ -575,7 +573,6 @@ impl Workspace {
             dragged_sidebar_width: None,
             message_search: None,
             app_menu: None,
-            docker: None,
             text_panes: Default::default(),
             floating: Default::default(),
             _search_wait: None,
@@ -1014,7 +1011,6 @@ impl Workspace {
     fn enter_server(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
         self.show_scheduled(cx);
-        self.sync_docker(cx);
         self.sync_project_search(cx);
         self.search_messages(cx);
         if self.servers().is_empty() {
