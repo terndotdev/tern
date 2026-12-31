@@ -23,7 +23,7 @@ impl Workspace {
             attempt,
             thread,
             fork,
-            regeneration,
+            command,
         } = refused;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.
@@ -43,8 +43,8 @@ impl Workspace {
             // lost with the connection fails here too: if the server took it
             // all the same, the thread's row names it after the reconnect,
             // which keeps the item off until it ends.
-            if let Some(request) = &regeneration {
-                self.regenerating.retain(|asked| &asked.id != request);
+            if let Some(command) = &command {
+                self.regenerating.retain(|asked| &asked.id != command);
                 cx.notify();
             }
         }

@@ -126,7 +126,7 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             this.servers.active_mut().unwrap().backend = backend;
 
             let (request, _) = ask(this, &mut sent, cx);
-            receive(this, Event::RegenerationTaken(request.clone(), 2), cx);
+            receive(this, Event::CommandTaken(request.clone(), 2), cx);
             update(this, 1, |row| row.title = "Before".into(), cx);
             assert!(!offers(this, cx), "the row is from before the request");
             update(this, 2, |row| row.title_regeneration = names(&request), cx);
@@ -139,7 +139,7 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             let (request, _) = ask(this, &mut sent, cx);
             update(this, 5, |row| row.title = "Mine again".into(), cx);
             assert!(!offers(this, cx), "the server has not answered yet");
-            receive(this, Event::RegenerationTaken(request, 4), cx);
+            receive(this, Event::CommandTaken(request, 4), cx);
             assert!(offers(this, cx));
             assert!(!says(this));
         });

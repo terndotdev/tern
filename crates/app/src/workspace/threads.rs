@@ -71,14 +71,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes in that the server took `request` for a new title as the
-    /// shell's change with `sequence`.
-    pub(super) fn regeneration_taken(&mut self, request: &CommandId, sequence: u64) {
+    /// Takes in that the server on screen took `command`, as the shell's
+    /// change with `sequence`. [`Self::command_refused`] takes in that it did
+    /// not.
+    pub(super) fn command_taken(
+        &mut self,
+        command: &CommandId,
+        sequence: u64,
+        cx: &mut Context<Self>,
+    ) {
         let mut asked = self.regenerating.iter_mut();
-        if let Some(asked) = asked.find(|asked| &asked.id == request) {
+        if let Some(asked) = asked.find(|asked| &asked.id == command) {
             asked.taken_at = Some(sequence);
             // The rows may have come this far before the answer did.
             self.settle_regenerations();
+            cx.notify();
         }
     }
 
