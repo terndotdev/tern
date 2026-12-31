@@ -87,6 +87,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::WriteFile(_)
+        | Request::TellBrowsers { .. }
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
@@ -359,6 +360,7 @@ fn led(out: Out) -> Led {
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::TellBrowsers { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }

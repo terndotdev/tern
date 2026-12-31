@@ -340,6 +340,12 @@ impl Workspace {
                 }
             }
             Request::WriteFile(request) => self.write_file(request, cx),
+            Request::TellBrowsers { server, report } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    let told = tern_preview::automation::report(backend, report);
+                    cx.background_spawn(told).detach();
+                }
+            }
             Request::Stash(request) => self.ask_git_cli(request, cx),
         }
     }
@@ -423,7 +429,8 @@ impl Workspace {
         if around != self.state.panel_around() {
             self.take_quietly(Input::PanelAround(around), cx);
         }
-        if self.state.watches_lag() || self.state.panel_terminal_lags() {
+        let state = &self.state;
+        if state.watches_lag() || state.panel_terminal_lags() || state.browsers_lag() {
             self.take_quietly(Input::UpdateEnded, cx);
         }
         self.tell_going_back(cx);

@@ -49,6 +49,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::LoadAttachment { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::TellBrowsers { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. } => None,

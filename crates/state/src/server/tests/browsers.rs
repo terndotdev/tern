@@ -6,10 +6,11 @@ use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_preview::profiles::Profile;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::preview_automation::ReportInput;
 
 use super::super::super::{
-    BrowserChange, BrowserPage, BrowserRefusal, BrowserUse, OpenedBrowser, PanelChange, Reply,
-    Slot, TabChange,
+    AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser, PanelChange, Reply, Slot,
+    TabChange,
 };
 use super::*;
 
@@ -143,7 +144,7 @@ fn an_agent_in_a_window_that_closed_goes_on_in_its_tab() {
     let page = |window: &Window, wanted| window.state.browser_page_for(&a, None, wanted);
     assert_eq!(page(&window, BrowserUse::Act), Ok(popup));
     let refused = page(&window, BrowserUse::Lead);
-    assert_eq!(refused, Err(BrowserRefusal::InWindow));
+    assert_eq!(refused, Err(AgentRefusal::InWindow));
 
     window.change(slot, has(&[1]));
     assert_eq!(
@@ -161,10 +162,10 @@ fn a_page_goes_by_its_name_for_its_own_thread_alone() {
     let (a, b) = (id("a"), id("b"));
     let found = window.state.browser_page(&a, Some(&name));
     assert_eq!(found, Ok(Some(BrowserPage::of_tab(tab))));
-    let none = Err(BrowserRefusal::NoSuchTab(name.clone()));
+    let none = Err(AgentRefusal::NoSuchTab(name.clone()));
     assert_eq!(window.state.browser_page(&b, Some(&name)), none);
     let nothing = window.state.browser_page_for(&b, None, BrowserUse::Act);
-    assert_eq!(nothing, Err(BrowserRefusal::NoTab));
+    assert_eq!(nothing, Err(AgentRefusal::NoTab));
 
     window.close_browser(tab);
     assert_eq!(window.state.browser_page(&a, Some(&name)), none);
@@ -222,4 +223,91 @@ fn an_agent_opens_its_tabs_in_the_profile_the_user_named_last_until_that_tab_clo
     window.close_browser(last);
     let after = window.agent_opens(slot, None);
     assert_eq!(after.new_in, Some(Profile::Original));
+}
+
+/// What servers are told of the tabs as an update of the window ends, where that is due:
+/// for each the thread on screen and how many tabs there are.
+fn told(window: &mut Window) -> Vec<(ServerId, Option<ThreadId>, usize)> {
+    if !window.state.browsers_lag() {
+        return Vec::new();
+    }
+    let requests = window.take(Input::UpdateEnded).requests.into_iter();
+    assert!(!window.state.browsers_lag());
+    let told = requests.filter_map(|request| {
+        let Request::TellBrowsers { server, report } = request else {
+            return None;
+        };
+        assert!(report.active || report == ReportInput::default());
+        Some((server, report.thread_id, report.tabs.len()))
+    });
+    told.collect()
+}
+
+#[test]
+fn a_server_is_told_once_what_there_is_and_once_that_the_window_left() {
+    let mut window = window();
+    let home = window.server(HOME).id();
+    let away = window.follow(AWAY, "token");
+    assert_eq!(told(&mut window), [(home, Some(id("a")), 0)]);
+    let tab = window.opens(Profile::Original, false, true);
+    let slot = window.panel_slot();
+    window.change(
+        slot,
+        TabChange::Browser(BrowserChange::Windows {
+            tab,
+            windows: vec![1],
+        }),
+    );
+    // A new thread has no agent.
+    window.take(new_thread("project"));
+    window.opens(Profile::Original, false, true);
+    assert_eq!(told(&mut window), [(home, None, 2)]);
+    assert!(told(&mut window).is_empty());
+
+    // Only the server on screen hears of them, on each connection.
+    window.take(Input::BrowsersFollowed(away));
+    assert!(told(&mut window).is_empty());
+    window.take(Input::BrowsersFollowed(home));
+    assert_eq!(told(&mut window), [(home, None, 2)]);
+
+    // The window left it and came back before the update was over.
+    let go = |window: &mut Window, origin| {
+        window.take(Input::ServerLeft);
+        window.take(Input::ServerShown(key(origin)));
+    };
+    go(&mut window, AWAY);
+    go(&mut window, HOME);
+    assert_eq!(told(&mut window), [(home, None, 0)]);
+    window.opens(Profile::Original, false, true);
+    go(&mut window, AWAY);
+    assert_eq!(told(&mut window), [(home, None, 0), (away, None, 0)]);
+
+    // One that is not there any more hears nothing.
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerDropped(key(AWAY)));
+    assert_eq!(told(&mut window), [(home, None, 0)]);
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerDropped(key(HOME)));
+    assert!(told(&mut window).is_empty());
+}
+
+#[test]
+fn what_an_agent_asks_is_done_only_for_the_server_on_screen_and_in_time() {
+    let mut window = window();
+    let (home, now) = (window.server(HOME).id(), window.now);
+    let away = window.follow(AWAY, "token");
+    let soon = now + Duration::from_secs(1);
+    let refused = |window: &Window, server, now| window.state.refuses_agent(server, soon, now);
+    assert_eq!(refused(&window, home, now), None);
+    assert_eq!(refused(&window, home, soon), Some(AgentRefusal::TooLate));
+    assert_eq!(refused(&window, away, now), Some(AgentRefusal::OtherServer));
+
+    // Paired again, it is on screen with other tabs.
+    window.take(Input::ServerLeft);
+    let again = window.follow(HOME, "again");
+    window.take(Input::ServerShown(key(HOME)));
+    let anew = Some(AgentRefusal::NewConnection);
+    assert_eq!(refused(&window, home, now), anew);
+    assert_eq!(refused(&window, home, soon), anew);
+    assert_eq!(refused(&window, again, now), None);
 }

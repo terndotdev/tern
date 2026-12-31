@@ -97,24 +97,18 @@ impl Server {
     pub(super) fn asks(
         &self,
         workspace: &Entity<Workspace>,
-        (request, thread, tab): (&str, &str, Option<&str>),
+        named: (&str, &str, Option<&str>),
         operation: Operation,
         cx: &mut VisualTestContext,
     ) {
-        let request = Request {
-            request_id: request.into(),
-            thread_id: id(thread),
-            tab_id: tab.map(str::to_owned),
-            operation,
-            timeout_ms: PATIENCE,
-        };
-        self.sends(workspace, RequestItem::Request(request), cx);
+        self.sends(workspace, request(named, operation), cx);
     }
 
     fn sends(&self, workspace: &Entity<Workspace>, item: RequestItem, cx: &mut VisualTestContext) {
         workspace.update(cx, |this, cx| {
             let server = this.id_of(&key(self.origin));
-            this.take_in(server, Incoming::PreviewRequest(item), cx);
+            let came = cx.background_executor().now();
+            this.take_in(server, Incoming::PreviewRequest { item, came }, cx);
         });
         cx.run_until_parked();
     }
@@ -155,6 +149,19 @@ impl Server {
         self.asks(workspace, ("which", thread, None), Operation::Status, cx);
         self.answer("which").unwrap()["tabId"].clone()
     }
+}
+
+fn request(
+    (request, thread, tab): (&str, &str, Option<&str>),
+    operation: Operation,
+) -> RequestItem {
+    RequestItem::Request(Request {
+        request_id: request.into(),
+        thread_id: id(thread),
+        tab_id: tab.map(str::to_owned),
+        operation,
+        timeout_ms: PATIENCE,
+    })
 }
 
 fn navigate(url: &str) -> Operation {
@@ -511,6 +518,98 @@ fn served_in_scratch(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(server.answers().is_empty());
     assert_eq!(server.tab_of(&workspace, "a", cx), Value::Null);
+}
+
+/// A dialog of the system keeps the window from taking anything in while it is open.
+#[test]
+fn requests_that_waited_for_the_window_are_done_in_turn_and_those_too_old_not_at_all() {
+    run("agents::busy_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn busy_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, tabs_here, cx) = window(cx);
+    let began = cx.executor().now();
+    let late = Duration::from_millis(PATIENCE);
+    cx.executor().advance_clock(late);
+    let changes = PanelTab::Tool(tern_core::panel::ToolTab::Changes);
+    let open_changes = || Operation::OpenPanel {
+        panel: tern_protocol::preview_automation::PanelTarget::Changes,
+    };
+    // What came meanwhile is taken in at once, in the order it came.
+    workspace.update(cx, |this, cx| {
+        let from = this.id_of(&key(SERVER));
+        let old = [Operation::Close, Operation::Status, open_changes()];
+        let old = old.into_iter().map(|operation| ("old", operation, began));
+        let now = cx.background_executor().now();
+        let new = [
+            ("1", Operation::Close, now),
+            ("2", Operation::Status, now),
+            ("3", Operation::Close, now),
+            ("4", open_changes(), now),
+            ("5", snapshot(), now),
+        ];
+        for (id, operation, came) in old.chain(new) {
+            let item = request((id, "a", None), operation);
+            this.take_in(from, Incoming::PreviewRequest { item, came }, cx);
+        }
+    });
+    wait(cx);
+    let (old, new): (Vec<_>, Vec<_>) = server
+        .answers()
+        .into_iter()
+        .partition(|(request, _)| request == "old");
+    assert_eq!(old.len(), 3);
+    for (_, answer) in old {
+        let why = answer.unwrap_err();
+        assert!(why.contains("time for this was up"), "{why}");
+    }
+    let mut new: std::collections::BTreeMap<_, _> = new.into_iter().collect();
+    let mut answer = |request: &str| new.remove(request).unwrap();
+    for done in ["1", "2", "3", "4"] {
+        assert!(answer(done).is_ok(), "{done}");
+    }
+    // Those before it closed all there was, in turn.
+    assert!(answer("5").unwrap_err().contains("no browser tab open"));
+    assert!(new.is_empty());
+    for tab in tabs_here {
+        assert_eq!(Rc::strong_count(&tab.calls), 1, "its page is gone");
+    }
+    workspace.read_with(cx, |this, _| {
+        assert_eq!(this.panel().tabs().tabs(), [changes]);
+    });
+}
+
+/// The tab opened over the new connection, and the answer went to the one before.
+#[test]
+fn a_request_from_before_its_server_was_paired_again_opens_nothing() {
+    run("agents::paired_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn paired_again_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, _tabs, cx) = window(cx);
+    let path = "/project/report.html";
+    server.asks(&workspace, ("1", "a", None), open(Some(path), true), cx);
+    let served = server.asked_file();
+
+    let (backend, calls) = Backend::record_calls();
+    workspace.update(cx, |this, cx| {
+        let shell = this.shell().clone();
+        this.leave_server(cx);
+        this.add_server(&key(SERVER), backend, shell, cx);
+        this.switch_to(&key(SERVER), cx);
+    });
+    let mut again = Server::new(SERVER, calls);
+    select(&workspace, "a", cx);
+    served.answer(Ok(json!("http://server.invalid/api/assets/1/report.html")));
+    cx.run_until_parked();
+    let why = server.answer("1").unwrap_err();
+    assert!(why.contains("Try again"), "{why}");
+    assert!(again.answers().is_empty());
+    assert_eq!(again.tab_of(&workspace, "a", cx), Value::Null);
 }
 
 #[test]

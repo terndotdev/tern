@@ -122,6 +122,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::WriteFile(_)
+        | Request::TellBrowsers { .. }
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }

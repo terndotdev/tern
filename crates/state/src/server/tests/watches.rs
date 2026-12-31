@@ -60,8 +60,10 @@ impl Window {
             return Vec::new();
         }
         let requests = self.take(Input::UpdateEnded).requests.into_iter();
-        let asked = requests.map(|request| match request {
-            Request::Watch { server, id, watch } => (server, id, watch),
+        let asked = requests.filter_map(|request| match request {
+            Request::Watch { server, id, watch } => Some((server, id, watch)),
+            // The server on screen hears then as well that it has no browser tabs.
+            Request::TellBrowsers { .. } => None,
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
             | Request::CheckProvider { .. }

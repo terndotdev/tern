@@ -28,6 +28,7 @@ impl Window {
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::TellBrowsers { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
@@ -74,6 +75,7 @@ impl Window {
             | Request::Git { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::TellBrowsers { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. } => {

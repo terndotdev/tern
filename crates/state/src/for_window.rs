@@ -7,6 +7,7 @@ use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_l10n::Locale;
+use tern_protocol::preview_automation::ReportInput;
 #[cfg(test)]
 use tern_providers::claude_auto_switch::Rules;
 use tern_providers::claude_homes::Homes;
@@ -20,6 +21,7 @@ use super::file_saves::Writer;
 use super::files::FileNotice;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
+use super::server::ServerId;
 use super::subagents::Subagents;
 use super::watches::PanelAround;
 
@@ -121,6 +123,9 @@ pub(super) struct ForWindow {
     subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
     google_sign_in: SignInWatch,
+    /// Which browser tabs a server was last told of. It outlasts the stay on that server,
+    /// which has none once the window works on another.
+    browsers_told: Option<(ServerId, ReportInput)>,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -177,6 +182,7 @@ impl ForWindow {
             held_messages: HeldMessages::default(),
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
+            browsers_told: None,
         }
     }
 
@@ -361,6 +367,14 @@ impl ForWindow {
 
     pub(super) fn google_sign_in_mut(&mut self) -> &mut SignInWatch {
         &mut self.google_sign_in
+    }
+
+    pub(super) fn browsers_told(&self) -> &Option<(ServerId, ReportInput)> {
+        &self.browsers_told
+    }
+
+    pub(super) fn browsers_told_mut(&mut self) -> &mut Option<(ServerId, ReportInput)> {
+        &mut self.browsers_told
     }
 
     pub(super) fn clock(&self) -> &Clock {

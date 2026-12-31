@@ -29,7 +29,6 @@ Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
 Workspace.app_menu
 Workspace.docker
-Workspace.previews_reported
 Workspace.text_panes
 Workspace.device
 Workspace.device_setup

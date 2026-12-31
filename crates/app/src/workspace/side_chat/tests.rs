@@ -19,7 +19,7 @@ use tern_protocol::preview_automation::PanelTarget;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
 use crate::state::SideChatEnd;
-use crate::workspace::panel_agents::carry_out;
+use crate::workspace::panel_agents::finish;
 use crate::workspace::preview_agents::OTHER_SERVER;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
 use crate::workspace::{ServerKey, Workspace};
@@ -90,15 +90,20 @@ impl Desk<'_> {
     /// Has the agent of `thread` ask for a side chat.
     fn ask(&mut self, thread: &str) -> Answers {
         let answers = Answers::default();
-        let (this, told, thread) = (self.workspace.downgrade(), answers.clone(), id(thread));
+        let (told, thread) = (answers.clone(), id(thread));
         self.cx.update(|window, cx| {
-            let window = window.window_handle();
-            cx.spawn(async move |cx| {
-                let panel = PanelTarget::SideChat;
-                let answer = carry_out(this, window, thread, panel, 60_000, cx).await;
-                told.borrow_mut().push(answer);
-            })
-            .detach();
+            self.workspace.update(cx, |this, cx| {
+                let doing = this.open_agents_panel(&thread, PanelTarget::SideChat, window, cx);
+                let deadline = cx.background_executor().now() + Duration::from_secs(60);
+                cx.spawn(async move |this, cx| {
+                    let answer = match doing {
+                        Ok(doing) => finish(&this, &thread, doing, deadline, cx).await,
+                        Err(why) => Err(why),
+                    };
+                    told.borrow_mut().push(answer);
+                })
+                .detach();
+            });
         });
         self.cx.run_until_parked();
         answers
