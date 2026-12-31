@@ -375,8 +375,96 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 
 #[cfg(test)]
 mod tests {
-    use super::{View, shown};
+    use std::sync::Arc;
+
+    use gpui_kit::{SvgRenderer, SvgTextFont};
+    use tern_conversation::mermaid::{Palette, render};
     use tern_ui::code_block::is_closed;
+    use usvg::fontdb::Database;
+
+    use super::{View, shown};
+
+    /// The value of the attribute `name` in the tag `tag` starts with.
+    fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let tag = tag.split_once('>')?.0;
+        let (_, value) = tag.split_once(&format!(" {name}=\""))?;
+        Some(value.split_once('"')?.0)
+    }
+
+    // The estimate the layout goes by, against the renderer that draws it in
+    // the fonts of the computer the test runs on.
+    #[test]
+    fn a_label_on_a_line_fits_the_gap_left_for_it() {
+        let color = || "#101010".to_owned();
+        let palette = Palette {
+            dark: false,
+            text: color(),
+            line: color(),
+            background: color(),
+            fill: color(),
+            border: color(),
+            group: color(),
+        };
+        let labels = [
+            "있음",
+            "거절",
+            "결제 요청이 거절됨",
+            "HTTP 요청",
+            "200 OK 응답",
+            "HTTP",
+            "OK",
+        ];
+        let edges: String = labels
+            .iter()
+            .enumerate()
+            .map(|(at, label)| format!("  A{at} -->|{label}| B{at}\n"))
+            .collect();
+        let Some(svg) = render(&format!("flowchart LR\n{edges}"), &palette) else {
+            panic!("the flowchart draws");
+        };
+        let family = svg
+            .split_once("\ntext { font-family: ")
+            .and_then(|(_, rest)| Some(rest.split_once(';')?.0));
+        let Some(family) = family else {
+            panic!("the text has a font");
+        };
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let font = SvgTextFont {
+            family,
+            size: 16.,
+            weight: "normal",
+            style: "normal",
+        };
+        // Without any of the fonts, as on CI's Linux, another one draws Korean
+        // as it can, or as boxes for missing letters, which nothing is sized for.
+        let mut installed = Database::new();
+        installed.load_system_fonts();
+        let has_korean = family.split(", ").any(|name| {
+            let mut names = installed.faces().flat_map(|face| &face.families);
+            names.any(|(installed, _)| installed == name)
+        });
+        let mut seen = 0;
+        for tag in svg.split("<rect") {
+            if attribute(tag, "class") != Some("edge-label-bg") {
+                continue;
+            }
+            let gap = attribute(tag, "width").and_then(|width| width.parse::<f32>().ok());
+            let label = labels
+                .iter()
+                .find(|label| tag.contains(&format!(">{label}<")));
+            let (Some(gap), Some(label)) = (gap, label) else {
+                panic!("a gap has a width and a label: {tag}");
+            };
+            let Ok(drawn) = renderer.measure_text_width(label, &font) else {
+                panic!("{label} is measured");
+            };
+            if has_korean || label.is_ascii() {
+                assert!(drawn > 0. && drawn < gap, "{label}: {drawn} in {gap}");
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, labels.len());
+    }
 
     #[test]
     fn a_fence_with_no_closing_line_is_still_streaming_in() {

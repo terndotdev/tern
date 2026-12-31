@@ -1,6 +1,8 @@
 //! The finish the renderer's SVG gets, as draw.io draws a diagram: rounded
 //! boxes, outlines of one thin width, and small arrowheads.
 
+use super::text;
+
 /// The radius of a box's corners.
 const CORNER: &str = "6";
 
@@ -26,6 +28,13 @@ fn arrowhead(id: &str, ref_x: f64) -> String {
          markerHeight=\"8\" orient=\"auto-start-reverse\" markerUnits=\"userSpaceOnUse\">\
          <path d=\"M 0 0.5 L 9 4 L 0 7.5 L 2 4 z\" style=\"stroke: none\"/></marker>"
     )
+}
+
+/// `svg` with all its text in `families`. The renderer names a font for some
+/// of the text only, and what it leaves out would be in a serif one. Its rules
+/// for a class of text, which have the same families, go before this one.
+pub(super) fn font(svg: String, families: &str) -> String {
+    with_css(svg, &format!("text {{ font-family: {families}; }}"))
 }
 
 /// `svg`, a flowchart, with rounded boxes, outlines of one width and sharp
@@ -116,9 +125,79 @@ pub(super) fn on_background(mut svg: String, color: &str) -> String {
     svg
 }
 
+/// The size of the text on a flowchart's edges, and the room kept at each of
+/// its sides.
+const LABEL_SIZE: f64 = 16.;
+const LABEL_PADDING: f64 = 4.;
+
+/// How wide the box behind `line`, on an edge, has to be.
+pub(super) fn label_width(line: &str) -> f64 {
+    text::width(line, LABEL_SIZE) + 2. * LABEL_PADDING
+}
+
+/// `svg`, a flowchart, with the box behind each label on an edge at least as
+/// wide as the label. The box is what hides the edge there, and the renderer
+/// sizes it for smaller text than it draws, which only narrow letters fit in.
+pub(super) fn widen_labels(svg: &str) -> String {
+    replace_rects(svg, |tag, after| {
+        if !tag.contains("class=\"edge-label-bg\"") {
+            return None;
+        }
+        let (label, _) = after.split_once("</text>")?;
+        // Each line is the text of a tag of its own.
+        let widest = label
+            .split('<')
+            .filter_map(|tag| Some(label_width(&unescape(tag.split_once('>')?.1))))
+            .fold(0., f64::max);
+        let (x, width) = (number(tag, "x")?, number(tag, "width")?);
+        (widest > width).then(|| {
+            let tag = with_number(tag, "x", x - (widest - width) / 2.);
+            with_number(&tag, "width", widest)
+        })
+    })
+}
+
+/// The number in the attribute `name` of `tag`.
+fn number(tag: &str, name: &str) -> Option<f64> {
+    let (_, value) = tag.split_once(&format!(" {name}=\""))?;
+    value.split_once('"')?.0.parse().ok()
+}
+
+/// `tag` with `value` in its attribute `name`.
+fn with_number(tag: &str, name: &str, value: f64) -> String {
+    let name = format!(" {name}=\"");
+    let Some((before, after)) = tag.split_once(&name) else {
+        return tag.to_owned();
+    };
+    let after = after.split_once('"').map_or("", |(_, after)| after);
+    format!("{before}{name}{value}\"{after}")
+}
+
+/// The text the renderer wrote as `xml`.
+fn unescape(xml: &str) -> String {
+    xml.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 /// `svg` with each `<rect>` whose tag holds `marker`, and has no corners of
 /// its own, rounded.
 fn round_rects(svg: &str, marker: &str) -> String {
+    replace_rects(svg, |tag, _| {
+        (tag.contains(marker) && !tag.contains("rx=")).then(|| {
+            format!(
+                "<rect rx=\"{CORNER}\" ry=\"{CORNER}\" {}",
+                &tag["<rect ".len()..]
+            )
+        })
+    })
+}
+
+/// `svg` with the tag of each `<rect>` replaced by what `replace` makes of it
+/// and of the SVG after it, or left as it is on `None`.
+fn replace_rects(svg: &str, replace: impl Fn(&str, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut rest = svg;
     while let Some(at) = rest.find("<rect ") {
@@ -128,11 +207,9 @@ fn round_rects(svg: &str, marker: &str) -> String {
             .find('>')
             .map_or(tag_and_after.len(), |end| end + 1);
         let (tag, after) = tag_and_after.split_at(end);
-        if tag.contains(marker) && !tag.contains("rx=") {
-            out.push_str(&format!("<rect rx=\"{CORNER}\" ry=\"{CORNER}\" "));
-            out.push_str(&tag["<rect ".len()..]);
-        } else {
-            out.push_str(tag);
+        match replace(tag, after) {
+            Some(replaced) => out.push_str(&replaced),
+            None => out.push_str(tag),
         }
         rest = after;
     }
@@ -196,6 +273,50 @@ mod tests {
         assert!(svg.contains("<rect x=\"9\" class=\"other\"/>"));
         assert!(svg.contains("rect.actor { stroke-width: 1.5px; }"));
         assert!(svg.find("stroke-width: 1.5px") < svg.find("</style>"));
+    }
+
+    /// The boxes behind the labels of `svg`'s edges: their left and right.
+    fn gaps(svg: &str) -> Vec<(f64, f64)> {
+        svg.split("<rect ")
+            .filter(|tag| tag.contains("class=\"edge-label-bg\""))
+            .filter_map(|tag| {
+                let tag = format!("<rect {tag}");
+                let (x, width) = (number(&tag, "x")?, number(&tag, "width")?);
+                Some((x, x + width))
+            })
+            .collect()
+    }
+
+    /// The renderer's box for a label of two letters on an edge at 20, and the
+    /// label in it.
+    fn label(text: &str) -> String {
+        format!(
+            "<rect x=\"8.8\" y=\"1\" width=\"22.4\" height=\"22\" class=\"edge-label-bg\"/>\n\
+             <text x=\"20\" y=\"12\">{text}</text>"
+        )
+    }
+
+    // The line ran into "있음" and "거절": the box behind them was as wide as
+    // two Latin letters.
+    #[test]
+    fn a_line_stops_short_of_a_korean_label_on_it() {
+        assert_eq!(gaps(&widen_labels(&label("있음"))), [(0., 40.)]);
+        let lines = "<tspan x=\"20\" dy=\"-0.6em\">네</tspan><tspan x=\"20\">재고 &lt; 1</tspan>";
+        let both = widen_labels(&format!("{}{}", label(lines), label("없음")));
+        let widest = 2. * 16. + 4. * 9.6 + 8.;
+        let [(left, right), second] = gaps(&both)[..] else {
+            panic!("both labels keep a box: {both}");
+        };
+        assert!((right - left - widest).abs() < 0.01, "{left} to {right}");
+        assert!((left + right - 40.).abs() < 0.01, "it stays on the middle");
+        assert_eq!(second, (0., 40.));
+    }
+
+    #[test]
+    fn a_label_with_room_to_spare_keeps_its_box() {
+        for text in ["i", "&amp;", ""] {
+            assert_eq!(widen_labels(&label(text)), label(text));
+        }
     }
 
     #[test]

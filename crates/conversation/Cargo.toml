@@ -27,6 +27,7 @@ tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 unicode-segmentation.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 
 # Times following, reading and searching a conversation, with a `main` of its
