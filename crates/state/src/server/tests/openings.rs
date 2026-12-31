@@ -67,6 +67,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
+        | Effect::AskForSdk { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
@@ -111,6 +112,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -159,6 +161,7 @@ impl Window {
                 | Request::Stash(_)
                 | Request::WriteFile(_)
                 | Request::Answer { .. }
+                | Request::Send { .. }
                 | Request::TellBrowsers { .. }
                 | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }

@@ -437,6 +437,7 @@ impl Workspace {
                     self.run_job(Job(Box::pin(answered)), cx);
                 }
             }
+            Request::Send { server, send } => self.send_out(server, send),
             Request::Answer {
                 server,
                 command,
@@ -493,6 +494,9 @@ impl Workspace {
             Effect::SideChatEnded { fork, end } => self.side_chat_ended(fork, end, cx),
             Effect::SubagentNotStarted { message, why } => {
                 self.subagent_not_started(&message, why, cx);
+            }
+            Effect::AskForSdk { server, instance } => {
+                self.ask_for_claude_sdk(server, instance, cx);
             }
             Effect::TreesMoved => self.show_trees(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),

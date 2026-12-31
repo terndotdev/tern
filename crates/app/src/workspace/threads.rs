@@ -130,11 +130,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.new_thread_launch(text, !images.is_empty(), thread, message.clone(), cx) {
-            // The launch needs a server, so there is a backend.
             Ok(launch) => {
-                if let Some(backend) = self.backend() {
-                    send_launch(backend, launch, images)
-                }
+                let send = ToSend::Launch {
+                    launch: Box::new(launch),
+                    attachments: images,
+                };
+                self.take(Input::Talk(TalkChange::Goes(send)), cx);
             }
             Err(reason) => self.send_failed(Pane::Main, &message, reason, cx),
         }
@@ -142,7 +143,7 @@ impl Workspace {
 
     /// The new thread the draft on screen starts with `text`, as `thread`
     /// with its first message `message`, or why it cannot start.
-    pub(super) fn new_thread_launch(
+    fn new_thread_launch(
         &self,
         text: &str,
         has_images: bool,
@@ -276,12 +277,6 @@ impl Workspace {
         }
         cx.notify();
     }
-}
-
-/// Starts `launch` on `backend`'s server, with the files its first message
-/// carries.
-pub(super) fn send_launch(backend: &Backend, launch: LaunchThread, images: Vec<Outgoing>) {
-    backend.launch(launch, images)
 }
 
 #[cfg(test)]

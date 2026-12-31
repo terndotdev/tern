@@ -59,8 +59,8 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
-    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange, ServerId,
-    State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
+    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, SaveChange, ServerId, State,
+    SubagentChange, TalkAsk, TalkChange, TalkFailure, Target, ToSend,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -687,15 +687,13 @@ impl Workspace {
                 this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
             }
             ThreadViewEvent::Send(command, images) => {
-                let before = this.declines(command, cx);
-                if !this.hold_for_claude_sdk(event, &before, window, cx)
-                    && let Some(backend) = this.backend()
-                {
-                    backend.dispatch_after(before, command.clone(), images.clone());
-                }
+                let send = ToSend::Message {
+                    command: Box::new(command.clone()),
+                    attachments: images.clone(),
+                    before: Vec::new(),
+                };
+                this.take(Input::Talk(TalkChange::Goes(send)), cx);
             }
-            ThreadViewEvent::StartThread(..) | ThreadViewEvent::StartSubagent { .. }
-                if this.hold_for_claude_sdk(event, &[], window, cx) => {}
             ThreadViewEvent::StartThread(text, images, thread, message) => {
                 this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
             }
@@ -778,27 +776,6 @@ impl Workspace {
             ThreadViewEvent::SideChat(parent, message) => {
                 this.start_side_chat(parent.clone(), message.clone(), cx)
             }
-        }
-    }
-
-    /// What declines the approvals that wait in the thread that `message` goes to, which goes
-    /// before it.
-    fn declines(&mut self, message: &Command, cx: &mut Context<Self>) -> Vec<Command> {
-        let Command::MessageDispatch {
-            thread_id,
-            message_id,
-            ..
-        } = message
-        else {
-            return Vec::new();
-        };
-        let declines = TalkChange::Declines {
-            thread: thread_id.clone(),
-            message: message_id.clone(),
-        };
-        match self.take_for_reply(Input::Talk(declines), cx) {
-            Some(Reply::Declines(declines)) => declines,
-            _ => Vec::new(),
         }
     }
 

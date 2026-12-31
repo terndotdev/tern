@@ -59,6 +59,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -87,6 +88,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
+        | Effect::AskForSdk { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::DrawerClosed
         | Effect::Accounts(_)

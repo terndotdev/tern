@@ -1,29 +1,34 @@
 //! Where the messages on their way are, and what they held, until their server has them.
 
+use tern_composer::command::send_message;
 use tern_composer::composer_attachments::ComposerAttachments;
+use tern_composer::dispatch::DispatchMode;
 use tern_composer::drafts::Draft;
 use tern_conversation::outbox::Intent;
 use tern_core::command::new_id;
+use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ThreadId};
+use tern_providers::setup::Progress;
 
 use super::super::super::{
-    Compose, DraftPlace, File, Leaves, Pane, PictureId, Reply, SubagentChange, TalkChange,
+    ClaudeSetupChange, Compose, DraftPlace, File, HeldBack, Leaves, Pane, PictureId, Reply,
+    SubagentChange, TalkChange, ToSend,
 };
 use super::beside::{id, select, window};
 use super::drafts::{text, with_file};
 use super::*;
 
 /// A message that left its composer.
-struct Went {
+pub(super) struct Went {
     /// What it goes by, unless that starts a thread.
     command: Option<CommandId>,
     thread: ThreadId,
-    message: MessageId,
+    pub(super) message: MessageId,
 }
 
 impl Window {
     /// Has `held` leave the composer of `pane` as a message.
-    fn sends_held(&mut self, pane: Pane, held: Draft<File>) -> Went {
+    pub(super) fn sends_held(&mut self, pane: Pane, held: Draft<File>) -> Went {
         let place = self.state.talk(pane).place.unwrap();
         let (text, attachments) =
             ComposerAttachments::from_items(held.attachments.clone()).outgoing(&held.text);
@@ -202,6 +207,82 @@ fn a_new_thread_shows_its_message_until_it_opens_or_gives_it_back() {
     window.take(Input::Select(Some(went.thread.clone())));
     window.turned(MAIN, place, text(""));
     assert_eq!(window.on_its_way(MAIN), shown(&went));
+}
+
+/// The server says how far the install of the SDK is.
+fn sdk(window: &mut Window, server: ServerId, phase: Value) -> Out {
+    window.take(Input::ProviderSetup {
+        server,
+        instance: "codex".into(),
+        progress: Progress::Install(serde_json::from_value(phase).unwrap()),
+    })
+}
+
+/// A window whose server lacks the SDK of its one provider, which Claude has.
+fn window_without_sdk() -> (Window, ServerId) {
+    let (mut window, home) = window();
+    window.config(
+        home,
+        json!({ "providers": [{
+            "instanceId": "codex", "driver": "claudeAgent", "enabled": true, "installed": true,
+            "setup": { "canAuthenticate": true, "canInstall": true },
+            "status": "ready", "models": [{ "slug": "fake-model", "name": "Fake" }],
+        }] }),
+    );
+    sdk(&mut window, home, json!({ "phase": "idle" }));
+    (window, home)
+}
+
+/// Has the message that `went` from the composer of a thread go on.
+pub(super) fn goes(window: &mut Window, went: &Went) -> Out {
+    let mut command = send_message(went.thread.clone(), "Look", false, DispatchMode::Auto).unwrap();
+    let Command::MessageDispatch { message_id, .. } = &mut command else {
+        unreachable!("a message goes as a message dispatch");
+    };
+    *message_id = went.message.clone();
+    let send = ToSend::Message {
+        command: Box::new(command),
+        attachments: Vec::new(),
+        before: Vec::new(),
+    };
+    window.take(Input::Talk(TalkChange::Goes(send)))
+}
+
+#[test]
+fn a_message_that_waits_for_the_sdk_shows_and_goes_or_comes_back_once() {
+    let sends = |out: &Out| {
+        let requests = out.requests.iter();
+        requests
+            .filter(|request| matches!(request, Request::Send { .. }))
+            .count()
+    };
+    let (mut window, home) = window_without_sdk();
+    let held = with_file("Look", "shot.png");
+    let went = window.sends_held(MAIN, held.clone());
+    let out = goes(&mut window, &went);
+    assert_eq!(sends(&out), 0);
+    let asks = |effect: &Effect| matches!(effect, Effect::AskForSdk { .. });
+    assert!(out.effects.iter().any(asks));
+    assert_eq!(window.on_its_way(MAIN).len(), 1, "it shows as sent");
+
+    // Declined, it is back, and nothing of it goes later.
+    let declined = ClaudeSetupChange::DeclineSdk(key(HOME));
+    let out = window.take(Input::ClaudeSetup(declined));
+    let [Effect::HeldBack(HeldBack { messages, .. })] = &out.effects[..] else {
+        panic!("it is told of");
+    };
+    assert_eq!(messages[..], [(went.message.clone(), id("a"))]);
+    let back = window.refuses(&went.message, MAIN, true);
+    assert_eq!(back, Some(held.clone()));
+    let installed = json!({ "phase": "succeeded", "installedVersion": "0.3.321" });
+    assert_eq!(sends(&sdk(&mut window, home, installed.clone())), 0);
+
+    // It goes once it can.
+    sdk(&mut window, home, json!({ "phase": "idle" }));
+    let went = window.sends_held(MAIN, held);
+    goes(&mut window, &went);
+    assert_eq!(sends(&sdk(&mut window, home, installed)), 1);
+    assert_eq!(window.on_its_way(MAIN).len(), 1);
 }
 
 #[test]

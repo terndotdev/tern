@@ -22,12 +22,13 @@ use tern_sidebar::awaited::Origin;
 
 use super::answers::{AnswerAsk, File, ShownQuestion, To};
 use super::beside::Beside;
+use super::claude_setup::ToSend;
 use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
 use super::sending::Leaves;
-use super::{Effect, Out, Reply, Server, ServerId, State};
+use super::{Effect, Out, Server, ServerId, State};
 
 /// Which of the two conversations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,18 +97,14 @@ pub enum TalkChange {
     },
     /// The conversation says that this failed.
     Failed { pane: Pane, failure: TalkFailure },
-    /// This message goes to a thread, so the approvals that wait there are declined first
-    /// ([`Reply::Declines`](super::Reply::Declines)).
-    Declines {
-        thread: ThreadId,
-        message: MessageId,
-    },
     /// This message leaves its composer, which held what is `typed`.
     Sent {
         pane: Pane,
         typed: Draft<File>,
         message: Box<Leaves>,
     },
+    /// It goes now, after the approvals that wait in its thread are declined.
+    Goes(ToSend),
     /// The server's copies of these messages show.
     Echoed(Vec<MessageId>),
     /// The composer goes `from` where it was, with what it `held` there, to where the
@@ -334,6 +331,17 @@ impl Talks {
         }
     }
 
+    /// Declines the approvals that wait in `thread` and can be answered, as `message` goes to
+    /// it in their place.
+    pub(super) fn decline(&mut self, thread: &ThreadId, message: &MessageId) -> Vec<Command> {
+        let mut talks = self.both_mut().into_iter().map(|(_, talk)| talk);
+        let talk = talks.find(|talk| talk.thread() == Some(thread));
+        talk.map_or_else(Vec::new, |talk| {
+            let (answers, facts) = talk.on_stream.answers_mut();
+            answers.decline(facts, thread, message)
+        })
+    }
+
     pub(super) fn message_refused(&mut self, message: &MessageId) {
         for (_, talk) in self.both_mut() {
             talk.on_stream.answers_mut().0.message_refused(message);
@@ -464,20 +472,12 @@ impl State {
                 }
             }
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
-            TalkChange::Declines { thread, message } => {
-                let mut on = talks.both_mut().into_iter().map(|(_, talk)| talk);
-                let talk = on.find(|talk| talk.thread() == Some(&thread));
-                let declines = talk.map_or_else(Vec::new, |talk| {
-                    let (answers, facts) = talk.on_stream.answers_mut();
-                    answers.decline(facts, &thread, &message)
-                });
-                out.reply = Some(Reply::Declines(declines));
-            }
             TalkChange::Sent {
                 pane,
                 typed,
                 message,
             } => self.message_leaves(pane, typed, *message),
+            TalkChange::Goes(send) => self.message_goes(send, &mut out),
             TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
             TalkChange::GiveBack { pane, place, draft } => {

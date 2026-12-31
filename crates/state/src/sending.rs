@@ -1,5 +1,5 @@
 //! The messages on their way. Each is known here until its server has it or it is back where
-//! it was typed.
+//! it was typed, whether it goes at once or waits for the Claude Agent SDK.
 
 use std::sync::Arc;
 
@@ -8,13 +8,17 @@ use tern_composer::composer_attachments::{Kind, State as FileState};
 use tern_composer::drafts::Draft;
 use tern_conversation::outbox::{Intent, LocalAttachment, Outbox, Sent};
 use tern_core::outgoing::Outgoing;
+use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ThreadId};
+use tern_protocol::shell::ModelSelection;
+use tern_providers::provider_settings::TurnSdk;
 
 use super::answers::File;
+use super::claude_setup::{HeldMessage, ToSend};
 use super::drafts::DraftPlace;
 use super::pictures::PictureId;
 use super::talk::Pane;
-use super::{Out, State};
+use super::{Effect, Out, Request, State, Target};
 
 /// A message as it leaves its composer.
 #[derive(Clone)]
@@ -136,6 +140,67 @@ impl State {
         });
     }
 
+    /// Has the message of `send` go, which left its composer just now.
+    pub(super) fn message_goes(&mut self, mut send: ToSend, out: &mut Out) {
+        let (message, thread, model) = match &mut send {
+            ToSend::Message {
+                command, before, ..
+            } => {
+                let Command::MessageDispatch {
+                    message_id,
+                    thread_id,
+                    ..
+                } = &**command
+                else {
+                    unreachable!("a message goes as a message dispatch, not {command:?}");
+                };
+                let settings = self.settings_for(&Target::Thread(thread_id.clone()));
+                let model = settings.map(|(model, ..)| model);
+                *before = self.on_screen.talks_mut().decline(thread_id, message_id);
+                (message_id.clone(), thread_id.clone(), model)
+            }
+            ToSend::Launch { launch, .. } => (
+                launch.initial_message.message_id.clone(),
+                launch.thread_id.clone(),
+                Some(launch.model_selection.clone()),
+            ),
+        };
+        let instance = model.as_ref().and_then(instance_of);
+        self.set_off(message, thread, instance, send, out);
+    }
+
+    /// Has `message` go, or wait where the server has no SDK for its provider yet.
+    pub(super) fn set_off(
+        &mut self,
+        message: MessageId,
+        thread: ThreadId,
+        instance: Option<String>,
+        send: ToSend,
+        out: &mut Out,
+    ) {
+        let on_screen = self.servers.active_key().zip(self.servers.active());
+        let Some((key, server)) = on_screen.map(|(key, server)| (key.clone(), server.id())) else {
+            return;
+        };
+        let waits = instance.map(|instance| (self.turn_sdk(&key, &instance), instance));
+        let waits = waits.filter(|(sdk, _)| *sdk != TurnSdk::Ready);
+        let Some((sdk, instance)) = waits else {
+            out.requests.push(Request::Send { server, send });
+            return;
+        };
+        let held = HeldMessage {
+            message,
+            thread,
+            send,
+        };
+        let waiting = self.window.held_messages_mut();
+        waiting.hold(key.clone(), instance.clone(), sdk, held);
+        if sdk == TurnSdk::Missing {
+            let server = key;
+            out.effects.push(Effect::AskForSdk { server, instance });
+        }
+    }
+
     /// `message` did not go, for whichever reason, so what it held goes back to where it was
     /// typed. Gives the conversation to say so in: that of its composer, where that is still
     /// there. `None` for one that no composer sent.
@@ -203,4 +268,9 @@ fn sent_message(
     let attachments = attachments.collect();
     Sent::new(thread, message, text, attachments, intent, time.to_string())
         .with_context(context.collect())
+}
+
+/// The provider instance a model selection names.
+pub(super) fn instance_of(model: &ModelSelection) -> Option<String> {
+    model.0.get("instanceId")?.as_str().map(str::to_owned)
 }

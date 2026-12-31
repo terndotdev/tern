@@ -50,6 +50,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::Stash(_)
             | Request::WriteFile(_)
             | Request::Answer { .. }
+            | Request::Send { .. }
             | Request::TellBrowsers { .. }
             | Request::CloseDevice { .. }
             | Request::ReadFile { .. }

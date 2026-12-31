@@ -65,9 +65,7 @@ pub use accounts::{
 pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
-pub use claude_setup::{
-    ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
-};
+pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
@@ -450,8 +448,6 @@ pub enum Reply {
     DeviceClosed(ClosedDevice),
     /// What the composer of [`TalkChange::Turned`] holds now.
     Draft(tern_composer::drafts::Draft<File>),
-    /// What goes before the message of [`TalkChange::Declines`].
-    Declines(Vec<Command>),
     /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
     /// say so in, where that composer is still there.
     TakenBack(Option<Pane>),
@@ -596,6 +592,12 @@ pub enum Request {
         server: ServerId,
         request: ClaudeSetupRequest,
     },
+    /// To take a message. How that went comes as [`Input::CommandAnswered`],
+    /// [`Input::Launched`] or [`Input::MessageRefused`].
+    Send {
+        server: ServerId,
+        send: ToSend,
+    },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -679,6 +681,11 @@ pub enum Effect {
     SubagentNotStarted {
         message: MessageId,
         why: CannotStart,
+    },
+    /// A message waits for the SDK, which the user is asked to have installed.
+    AskForSdk {
+        server: ServerKey,
+        instance: String,
     },
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.

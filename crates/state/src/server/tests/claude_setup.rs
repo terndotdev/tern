@@ -8,9 +8,10 @@ use tern_providers::claude_install::{POSIX_COMMAND, Phase};
 use tern_providers::provider_settings::TurnSdk;
 use tern_providers::setup::Progress;
 
+use super::super::super::claude_setup::HeldMessage;
 use super::super::super::{
-    AccountRequest, ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend,
-    SetupSays, SetupTerminalId, Unsent,
+    AccountRequest, ClaudeSetupChange, ClaudeSetupRequest, HeldBack, SetupSays, SetupTerminalId,
+    ToSend, Unsent,
 };
 use super::*;
 
@@ -51,25 +52,24 @@ impl Window {
         for request in out.requests {
             if let Request::CloseTerminal { terminal, .. } = request {
                 did.closed.push(terminal);
+            } else if let Request::Send { server, send } = request {
+                let ToSend::Message { command, .. } = send else {
+                    panic!("nothing was to start a thread");
+                };
+                let Command::MessageDispatch {
+                    manual_continuation_of_run_id: Some(run),
+                    ..
+                } = *command
+                else {
+                    panic!("it is not one that waited");
+                };
+                did.sent.push((server, run.0));
             } else if let Request::ClaudeSetup { server, request } = request {
                 match request {
                     ClaudeSetupRequest::Look => did.looks.push(server),
                     ClaudeSetupRequest::InstallSdk { instance } => {
                         assert_eq!(instance, CLAUDE);
                         did.installs.push(server);
-                    }
-                    ClaudeSetupRequest::Send(HeldSend::Message { command, .. }) => {
-                        let Command::MessageDispatch {
-                            manual_continuation_of_run_id: Some(run),
-                            ..
-                        } = *command
-                        else {
-                            panic!("it is not one that waited");
-                        };
-                        did.sent.push((server, run.0));
-                    }
-                    ClaudeSetupRequest::Send(HeldSend::Launch { .. }) => {
-                        panic!("nothing was to start a thread");
                     }
                 }
             }
@@ -148,20 +148,19 @@ impl Window {
         let thread = ThreadId("thread".into());
         // What it does is not looked at, but for the run, which tells it from others.
         let command = continue_run(thread.clone(), RunId(message.into()));
-        let did = self.setup(ClaudeSetupChange::Hold {
-            server: key(origin),
-            instance: CLAUDE.into(),
-            message: Box::new(HeldMessage {
-                message: MessageId(message.into()),
-                thread,
-                send: HeldSend::Message {
-                    command: Box::new(command),
-                    attachments: Vec::new(),
-                    before: Vec::new(),
-                },
-            }),
-        });
-        assert_eq!(did, Did::default());
+        let server = key(origin);
+        let sdk = self.state.turn_sdk(&server, CLAUDE);
+        let message = HeldMessage {
+            message: MessageId(message.into()),
+            thread,
+            send: ToSend::Message {
+                command: Box::new(command),
+                attachments: Vec::new(),
+                before: Vec::new(),
+            },
+        };
+        let waits = self.state.window.held_messages_mut();
+        waits.hold(server, CLAUDE.into(), sdk, message);
     }
 }
 
