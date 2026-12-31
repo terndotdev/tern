@@ -94,6 +94,12 @@ impl ServerConfig {
             .is_some_and(|environment| environment.capabilities.project_thread_defaults)
     }
 
+    pub fn supports_project_folder_change(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.project_folder_change)
+    }
+
     pub fn supports_custom_skills(&self) -> bool {
         self.environment
             .as_ref()
@@ -182,6 +188,10 @@ pub struct EnvironmentCapabilities {
     pub new_thread_defaults: bool,
     #[serde(default)]
     pub project_thread_defaults: bool,
+    /// Whether it points a project at the folder it was moved to
+    /// (`crate::project::ProjectMutation::ChangeFolder`).
+    #[serde(default)]
+    pub project_folder_change: bool,
     #[serde(default)]
     pub usage_price_overrides: bool,
     #[serde(default)]

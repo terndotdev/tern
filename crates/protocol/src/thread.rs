@@ -782,6 +782,10 @@ pub enum NoticeLevel {
 pub struct ProviderFailure {
     pub class: String,
     pub message: String,
+    /// What failed, for the few failures tern offers a way out of, such as
+    /// `crate::project::PROJECT_FOLDER_MISSING`.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

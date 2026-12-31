@@ -1733,6 +1733,7 @@ async fn session(
                     let events = events.clone();
                     let attempt = match &mutation {
                         ProjectMutation::Rename { .. }
+                        | ProjectMutation::ChangeFolder { .. }
                         | ProjectMutation::UpdateThreadDefaults { .. } => Attempt::Change,
                         ProjectMutation::Create { .. } | ProjectMutation::Delete { .. } => {
                             Attempt::Action
