@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use tern_composer::command::Setting;
+use tern_composer::new_thread::Overrides;
 use tern_core::Unique;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
@@ -149,14 +151,24 @@ impl OnThread {
 pub(super) struct Draft {
     /// Where it would start.
     project: ProjectId,
+    /// What it starts on, where the user picked that.
+    chosen: Overrides,
 }
 
 impl Draft {
-    pub(super) fn new(project: ProjectId) -> Self {
-        Self { project }
+    pub(super) fn new(project: ProjectId, chosen: Overrides) -> Self {
+        Self { project, chosen }
     }
 
     pub(super) fn project(&self) -> &ProjectId {
         &self.project
+    }
+
+    pub(super) fn chosen(&self) -> &Overrides {
+        &self.chosen
+    }
+
+    pub(super) fn set(&mut self, setting: Setting) {
+        self.chosen.set(setting);
     }
 }

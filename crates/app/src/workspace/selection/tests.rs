@@ -1,9 +1,10 @@
 //! Which conversation a server is asked for, which of the two takes what it sends, and
 //! what goes with the thread on screen.
 
-use gpui_kit::{App, Context, Entity, TestAppContext};
+use gpui_kit::{App, Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, RecordedConversation};
+use tern_composer::command::Setting;
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_core::panel::{PanelTab, owners::Owner};
@@ -13,7 +14,7 @@ use tern_protocol::shell::ModelSelection;
 
 use crate::thread_view::{ThreadView, ThreadViewEvent};
 use crate::workspace::test_support::{self, SERVER, answer, open_window, snapshot, thread};
-use crate::workspace::{Target, Workspace};
+use crate::workspace::{Picker, Target, Workspace};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -260,9 +261,13 @@ fn model(slug: &str) -> ModelSelection {
 
 /// Has `target` run on another model and in other modes than the project's threads.
 fn choose(this: &mut Workspace, target: &Target, cx: &mut Context<Workspace>) {
-    this.set_model(target.clone(), model("other-model"), cx);
-    this.set_runtime_mode(target.clone(), "approval-required", cx);
-    this.set_interaction_mode(target.clone(), "plan", cx);
+    for setting in [
+        Setting::Model(model("other-model")),
+        Setting::RuntimeMode("approval-required".into()),
+        Setting::InteractionMode("plan".into()),
+    ] {
+        this.pick_setting(target.clone(), setting, cx);
+    }
 }
 
 #[test]
@@ -296,7 +301,7 @@ fn choices_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(this.state.failure(), None);
         assert_eq!(this.current_settings(&target), Some(chosen.clone()));
         // Another project's new threads take none of it, as a scheduled task's.
-        let task = this.draft_settings(&project(), &Default::default());
+        let task = this.state.settings_of_new(&project(), &Default::default());
         assert_eq!(task, Some(inherited.clone()));
         this.new_thread(project(), cx);
         assert_eq!(this.current_settings(&target), Some(inherited.clone()));
@@ -328,10 +333,82 @@ fn choices_in_scratch(cx: &mut TestAppContext) {
         );
         assert_eq!(this.current_settings(&target), Some(inherited.clone()));
         // What it has already is not sent.
-        this.set_model(target.clone(), inherited.0.clone(), cx);
-        this.set_runtime_mode(target.clone(), &inherited.1, cx);
-        this.set_interaction_mode(target, &inherited.2, cx);
+        let (model, runtime, interaction) = inherited.clone();
+        for setting in [
+            Setting::Model(model),
+            Setting::RuntimeMode(runtime),
+            Setting::InteractionMode(interaction),
+        ] {
+            this.pick_setting(target.clone(), setting, cx);
+        }
         assert!(sent().is_empty());
+    });
+}
+
+/// Picks the first of the modes that the open menu lists.
+fn pick_first_mode(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("down enter");
+    draw(cx);
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    cx.run_until_parked();
+}
+
+// A thread opens by itself as the first message of a new one has it, also while a menu of
+// that is open. A mode picked there then may let the agent do more than the user meant.
+#[test]
+fn a_mode_picked_in_the_menu_of_a_new_thread_goes_to_no_thread() {
+    run("open_menu_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn open_menu_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (backend, mut sent) = Backend::record_dispatches();
+    cx.update(|window, _| window.activate_window());
+    workspace.update(cx, |this, _| this.answer_by(backend));
+    let mode = |this: &Workspace| this.state.chosen().unwrap().runtime_mode.clone();
+    for leaves in [false, true] {
+        workspace.update(cx, |this, cx| this.new_thread(project(), cx));
+        draw(cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.toggle_picker(Picker::Mode, window, cx);
+            });
+        });
+        draw(cx);
+        if leaves {
+            workspace.update(cx, |this, cx| {
+                this.receive(&server(SERVER), Event::Launched(id("a")), cx);
+            });
+        }
+        draw(cx);
+        sent();
+        let open = |cx: &VisualTestContext| workspace.read_with(cx, |this, _| this.open_picker);
+        assert_eq!(open(cx), Some(Picker::Mode));
+        pick_first_mode(cx);
+        assert_eq!(open(cx), None);
+        assert_eq!(sent(), [], "left: {leaves}");
+        workspace.read_with(cx, |this, _| {
+            if leaves {
+                assert_eq!(this.state.selected(), Some(&id("a")));
+            } else {
+                assert_eq!(mode(this).as_deref(), Some("approval-required"));
+            }
+        });
+    }
+    // Nor to the new thread of another project that shows by then.
+    workspace.update(cx, |this, cx| {
+        this.new_thread(project(), cx);
+        let picked = Setting::RuntimeMode("approval-required".into());
+        this.pick_setting(Target::Draft(ProjectId("other".into())), picked, cx);
+        assert_eq!(mode(this), None);
     });
 }
 

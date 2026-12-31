@@ -24,6 +24,7 @@ mod on_screen;
 mod openings;
 mod place;
 mod server;
+mod settings;
 mod terminals;
 
 use std::time::Instant;
@@ -42,6 +43,8 @@ pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
+use tern_composer::command::Setting;
+use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_core::{Answer, Ticket, is_settled};
@@ -53,6 +56,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
@@ -69,6 +73,9 @@ pub enum Ask {
     ToggleSettle,
     TogglePin,
     RegenerateTitle,
+    /// To start on this model or in this mode, of a new thread. What a thread goes on
+    /// with names it ([`Input::Set`]).
+    StartOn(Setting),
     Terminals(TerminalAsk),
     Git(GitAsk),
 }
@@ -94,8 +101,21 @@ pub enum Input {
         thread: ThreadId,
         title: String,
     },
-    /// It goes to a new thread in this project of the server on screen.
-    Draft(ProjectId),
+    /// It goes to a new thread in this project of the server on screen, which starts on
+    /// what was `chosen` for the one whose place it takes, if that carries on.
+    Draft {
+        project: ProjectId,
+        chosen: Overrides,
+    },
+    /// The user picks this for a thread, which need not be the one on screen: it can be
+    /// that of the conversation beside it, or one that a dialog asked about.
+    Set {
+        thread: ThreadId,
+        setting: Setting,
+    },
+    /// The options that the user last chose for each model, as the preferences have them
+    /// now.
+    ModelOptions(RememberedOptions),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -439,9 +459,15 @@ pub struct State {
 
 impl State {
     /// `drawer_was_open` says whether the last quit left the terminal drawer open.
-    pub fn new(locale: Locale, active: bool, drawer_was_open: bool, now: Instant) -> Self {
+    pub fn new(
+        locale: Locale,
+        active: bool,
+        drawer_was_open: bool,
+        model_options: RememberedOptions,
+        now: Instant,
+    ) -> Self {
         Self {
-            window: ForWindow::new(locale, active, drawer_was_open, now),
+            window: ForWindow::new(locale, active, drawer_was_open, model_options, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
@@ -511,7 +537,11 @@ impl State {
                 }
                 return out;
             }
-            Input::Draft(project) => self.on_screen.go(Place::Draft(Draft::new(project))),
+            Input::Draft { project, chosen } => {
+                self.on_screen.go(Place::Draft(Draft::new(project, chosen)));
+            }
+            Input::Set { thread, setting } => return self.set_of(thread, setting),
+            Input::ModelOptions(options) => self.window.remember_options(options),
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
@@ -772,6 +802,7 @@ impl State {
                     return self.regenerate_title(thread, origin);
                 }
             }
+            Ask::StartOn(setting) => self.start_on(setting),
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
             Ask::Git(ask) => return self.ask_of_git(ask),
         }
@@ -948,6 +979,11 @@ impl State {
             .map(|(key, _)| key)
     }
 
+    /// The options the user last chose for each model.
+    pub fn model_options(&self) -> &RememberedOptions {
+        self.window.model_options()
+    }
+
     pub fn servers(&self) -> &Servers<Server> {
         &self.servers
     }
@@ -1116,7 +1152,10 @@ mod tests {
     /// A state, and when it began.
     fn state() -> (State, Instant) {
         let now = Instant::now();
-        (State::new(Locale::English, true, false, now), now)
+        (
+            State::new(Locale::English, true, false, Default::default(), now),
+            now,
+        )
     }
 
     #[test]
@@ -1137,7 +1176,7 @@ mod tests {
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
         let now = Instant::now();
-        let mut state = State::new(Locale::Korean, true, false, now);
+        let mut state = State::new(Locale::Korean, true, false, Default::default(), now);
         assert_eq!(state.locale(), Locale::Korean);
         state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
@@ -1146,7 +1185,7 @@ mod tests {
     #[test]
     fn the_window_is_active_as_it_was_last_told() {
         let now = Instant::now();
-        let mut state = State::new(Locale::English, false, false, now);
+        let mut state = State::new(Locale::English, false, false, Default::default(), now);
         assert!(!state.window_active());
         for active in [true, true, false] {
             state.apply(Input::Activated(active), now);

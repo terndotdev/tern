@@ -4,7 +4,7 @@
 use tern_core::Ticket;
 use tern_git::branches::{Choice, Refs, Workspace as Place};
 use tern_git::testing;
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::ThreadId;
 
 use super::super::super::{
     Ask, DraftAsk, DraftChange, GitAsk, GitChange, GitEffect, GitRequest, PlaceId,
@@ -58,7 +58,7 @@ fn read_once(out: Out, expected: &str) -> Ticket<Refs> {
 
 impl Window {
     fn draft(&mut self) -> Out {
-        self.take(Input::Draft(ProjectId("project".into())))
+        self.take(new_thread("project"))
     }
 
     fn ask_at(&mut self, place: PlaceId, ask: DraftAsk) -> Out {
