@@ -459,7 +459,7 @@ fn ask_aside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Refus
     });
     write(&view, QUESTION, cx);
     workspace.read_with(cx, |this, cx| {
-        assert!(this.side_chats.is_starting());
+        assert!(this.state.starting_side_chat().is_some());
         assert_eq!(this.stage.conversations.main.read(cx).typed(cx), "");
     });
     let sent = sent();
@@ -486,7 +486,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
                     this.open_page(Page::Archive, window, cx);
                 }
                 refuse_from(this, &server(SERVER), fork, cx);
-                assert!(!this.side_chats.is_starting());
+                assert!(this.state.starting_side_chat().is_none());
                 // Its question is back either way.
                 assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
                 let expected = if covered {

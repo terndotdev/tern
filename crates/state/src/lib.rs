@@ -37,6 +37,7 @@ mod place;
 mod server;
 mod settings;
 mod setup_terminals;
+mod side_chats;
 mod subagents;
 mod terminals;
 mod watches;
@@ -77,6 +78,7 @@ pub use server::{
     is_of_projects,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
+pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use subagents::{CannotStart, SubagentChange};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
@@ -84,6 +86,7 @@ use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_conversation::file_saves::{Newer, Refreshed};
+use tern_conversation::side_chat::Fork;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_core::{Answer, Ticket, Unique, is_settled};
@@ -334,6 +337,7 @@ pub enum Input {
     Terminals(TerminalChange),
     Panel(PanelChange),
     Subagents(SubagentChange),
+    SideChats(SideChatChange),
     /// How the press of the shortcut that closes the panel's tab goes on.
     CloseTabPress(Press),
     Git(GitChange),
@@ -408,6 +412,8 @@ pub enum Reply {
     Tree(Unique),
     /// Where the file of [`OpenFileChange::Read`] shows.
     Shows(Placed),
+    /// Whether that of [`SideChatChange::Start`] is on its way.
+    SideChat(Result<(), NoSideChat>),
 }
 
 impl Out {
@@ -577,6 +583,11 @@ pub enum Effect {
     },
     /// Another conversation, or none, shows beside the one on screen.
     BesideMoved,
+    /// The side chat on its way is not any more, which whoever asked for it hears.
+    SideChatEnded {
+        fork: Fork,
+        end: SideChatEnd,
+    },
     /// The first message of a new subagent did not go.
     SubagentNotStarted {
         message: MessageId,
@@ -607,8 +618,6 @@ pub enum Effect {
     TitleKept,
     /// The server made no title, with the reason if it said one.
     TitleFailed(Option<String>),
-    /// The server deleted this thread, so its side chat's tab closes.
-    ThreadDeleted(ThreadId),
     /// The server settled the thread on screen, which gives way to the next one.
     /// For now the window says which that is, as it goes by what the sidebar shows.
     OpenAfter(Box<Leaving>),
@@ -672,6 +681,8 @@ pub struct Wakes {
     finishing: Option<Instant>,
     /// As the notice that a file could not open goes.
     file_notice: Option<Instant>,
+    /// As a side chat that is not listed is given up.
+    side_chat: Option<Instant>,
 }
 
 impl Wakes {
@@ -687,6 +698,7 @@ impl Wakes {
             save,
             finishing,
             file_notice,
+            side_chat,
         } = self;
         let others = [
             news,
@@ -698,6 +710,7 @@ impl Wakes {
             save,
             finishing,
             file_notice,
+            side_chat,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -744,6 +757,7 @@ impl State {
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
         }
+        self.follow_side_chats(out);
         self.follow_git(out);
         self.follow_stashes();
         self.look_at_stashes(out);
@@ -871,6 +885,10 @@ impl State {
             }
             Input::CommandAnswered { command, taken } => {
                 let mut out = Out::nothing();
+                let deleted = self.awaited().deleted_by(&command).cloned();
+                if let Some(thread) = deleted.filter(|_| taken.is_some()) {
+                    self.on_screen.side_chats_mut().deleted(&thread);
+                }
                 let actions = self.on_screen.actions_mut();
                 match (taken, self.servers.active()) {
                     (Some(sequence), Some(server)) => {
@@ -907,6 +925,7 @@ impl State {
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();
                 self.stop_search_if(|_| true, &mut out);
+                self.end_side_chat(SideChatEnd::Left, &mut out);
                 self.show_beside(Beside::Nothing, &mut out);
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
@@ -1081,6 +1100,7 @@ impl State {
             Input::Terminals(change) => return self.change_terminals(change),
             Input::Panel(change) => return self.change_panels(change, now),
             Input::Subagents(change) => return self.change_subagents(change),
+            Input::SideChats(change) => return self.change_side_chats(change, now),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
@@ -1114,6 +1134,7 @@ impl State {
                 self.on_screen.git_mut().end_report(now);
                 self.save_paused(now, &mut out);
                 self.end_late_writes(now);
+                self.end_late_side_chat(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, followed)) = self.keyed_mut(server)
@@ -1464,6 +1485,7 @@ impl State {
             save: self.file_saves().writers().filter_map(Writer::due).min(),
             finishing: self.finishing_until(),
             file_notice: self.file_notice().map(FileNotice::until),
+            side_chat: self.on_screen.side_chats().until(),
         }
     }
 

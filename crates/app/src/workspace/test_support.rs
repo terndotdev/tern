@@ -8,6 +8,7 @@ use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
+use tern_conversation::side_chat::Fork;
 use tern_core::Shell;
 use tern_devices::DeviceKey;
 use tern_devices::server::DeviceEvent;
@@ -23,6 +24,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use super::Workspace;
 use super::events::Incoming;
 use super::run::Run;
+use super::stage::Asker;
 use crate::prefs;
 use crate::state::{Input, Link, OpenFileChange, PanelChange, ServerId, TabChange};
 
@@ -90,6 +92,16 @@ impl Workspace {
             thread: ThreadId(thread.into()),
         };
         self.change_panels(starts, cx);
+    }
+
+    /// Opens the side chat `side`, which the server lists, beside `parent` for an agent.
+    pub(super) fn open_side_chat(&mut self, parent: &str, side: &str, cx: &mut Context<Self>) {
+        let fork = Fork {
+            parent: ThreadId(parent.into()),
+            side: ThreadId(side.into()),
+        };
+        let asker = Asker::Agent(tokio::sync::oneshot::channel().0);
+        assert!(self.ask_for_side_chat(fork, asker, cx).is_ok());
     }
 
     pub(super) fn id_of(&self, key: &ServerKey) -> ServerId {

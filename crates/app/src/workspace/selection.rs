@@ -53,7 +53,6 @@ impl Workspace {
     pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
         self.open_conversation(cx);
         self.track_visit(cx);
-        self.sync_side_chats(cx);
         self.leave_thread(cx);
         self.follow_devices(cx);
         self.sync_pull_request(cx);

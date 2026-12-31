@@ -34,6 +34,7 @@ mod panels;
 mod providers;
 mod selection;
 mod settings;
+mod side_chats;
 mod stashes;
 mod subagents;
 mod switching;

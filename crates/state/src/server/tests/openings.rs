@@ -63,11 +63,11 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::PanelTaken { .. }
         | Effect::TreesMoved
         | Effect::BesideMoved
+        | Effect::SideChatEnded { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue
-        | Effect::ThreadDeleted(_)
         | Effect::OpenAfter(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)

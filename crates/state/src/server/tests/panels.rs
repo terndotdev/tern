@@ -285,29 +285,6 @@ fn a_tool_that_the_user_hid_opens_no_tab() {
 }
 
 #[test]
-fn a_thread_has_the_tab_of_one_side_chat() {
-    let (mut window, _) = window();
-    window.take(select("a"));
-    window.open_tab_of(file("one.rs"));
-    let side = |chat: &str| PanelTab::SideChat(id(chat));
-    let show = |window: &mut Window, chat: Option<&str>| {
-        window.change_tabs(window.slot(), TabChange::SideChat(chat.map(id)));
-    };
-    show(&mut window, Some("one"));
-    assert_eq!(window.tabs(), [file("one.rs"), side("one")]);
-    // It stays behind another tab.
-    let front = TabChange::Activate(file("one.rs"));
-    window.change_tabs(window.slot(), front);
-    show(&mut window, Some("one"));
-    assert!(window.state.panel().tabs().is_active(&file("one.rs")));
-    show(&mut window, Some("two"));
-    assert_eq!(window.tabs(), [file("one.rs"), side("two")]);
-    assert!(window.state.panel().tabs().is_active(&side("two")));
-    show(&mut window, None);
-    assert_eq!(window.tabs(), [file("one.rs")]);
-}
-
-#[test]
 fn the_panel_has_a_tab_for_each_terminal_that_its_thread_has_there() {
     let (mut window, _) = window();
     window.take(select("a"));

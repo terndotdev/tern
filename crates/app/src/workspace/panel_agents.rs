@@ -26,7 +26,7 @@ use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
 use super::*;
-use crate::state::{DeviceChange, Slot, TabChange, TerminalAct, TerminalChange};
+use crate::state::{DeviceChange, NoSideChat, Slot, TabChange, TerminalAct, TerminalChange};
 
 #[cfg(test)]
 mod tests;
@@ -431,12 +431,16 @@ impl Workspace {
             }
             .to_owned());
         }
-        if self.side_chats.is_starting() {
-            return Err("Another side chat is starting. Try again once it opened.".to_owned());
-        }
-        Ok(Doing::SideChat(
-            self.start_agents_side_chat(row.id.clone(), cx),
-        ))
+        let opening = self.start_agents_side_chat(row.id.clone(), cx);
+        opening.map(Doing::SideChat).map_err(|why| {
+            let why = match why {
+                NoSideChat::NotConnected => OTHER_SERVER,
+                NoSideChat::AnotherStarts => {
+                    "Another side chat is starting. Try again once it opened."
+                }
+            };
+            why.to_owned()
+        })
     }
 
     /// Brings the side chat open beside `thread` forward, if it has one.
@@ -445,7 +449,7 @@ impl Workspace {
         thread: &ThreadId,
         cx: &mut Context<Self>,
     ) -> Option<PanelOpened> {
-        let side = self.side_chats.shown(Some(thread))?.clone();
+        let side = self.state.side_chat_of(thread)?.clone();
         let tab = PanelTab::SideChat(side.clone());
         self.on_agents_panel(thread, cx, |this, slot, cx| {
             this.open_tab(slot, tab, cx);

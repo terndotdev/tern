@@ -1,7 +1,7 @@
 //! What the user does to threads, what of it can be undone, and what its answer
 //! leads to.
 
-use tern_core::command::{delete_thread, rename_thread};
+use tern_core::command::rename_thread;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_sidebar::awaited::Origin;
@@ -72,7 +72,6 @@ fn effects(out: Out) -> Vec<String> {
     let effects = out.effects.into_iter().map(|effect| match effect {
         Effect::Open(thread) => format!("open {}", thread.0),
         Effect::OpenAfter(_) => "open the next".into(),
-        Effect::ThreadDeleted(thread) => format!("deleted {}", thread.0),
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::OpenDraft { .. }
@@ -83,6 +82,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::PanelTaken { .. }
         | Effect::TreesMoved
         | Effect::BesideMoved
+        | Effect::SideChatEnded { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::VisitDue
         | Effect::DrawerClosed
@@ -201,17 +201,6 @@ fn an_answer_opens_nothing_once_the_user_or_the_window_went_elsewhere() {
             assert_eq!(out.refused, origin);
             assert!(effects(out).is_empty());
         }
-    }
-}
-
-#[test]
-fn a_deleted_thread_is_named_once_the_server_deleted_it() {
-    for taken in [true, false] {
-        let (mut window, _) = window();
-        let delete = window.act(delete_thread(id("b"))).swap_remove(0);
-        let named = effects(window.answer(delete.id(), taken));
-        let expected: &[&str] = if taken { &["deleted b"] } else { &[] };
-        assert_eq!(named, expected);
     }
 }
 
