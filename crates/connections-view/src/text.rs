@@ -152,9 +152,9 @@ static EN: Text = Text {
     loading_folders: "Loading folders…",
     setting_node: "Node path",
     setting_node_help: by_platform(
-        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta.",
-        "The node command tern's server runs the agents with. Leave it empty to look on PATH, where Node.js installs itself and in mise, nvm and Volta.",
-        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in /usr/local/bin and in mise, nvm and Volta.",
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm, Volta and fnm.",
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, where Node.js installs itself and in mise, nvm, Volta and fnm.",
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in /usr/local/bin and in mise, nvm, Volta and fnm.",
     ),
     setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
     node_found: |version, path| format!("Found Node {version} at {path}."),
@@ -267,9 +267,9 @@ static KO: Text = Text {
     loading_folders: "폴더를 불러오는 중…",
     setting_node: "Node 경로",
     setting_node_help: by_platform(
-        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요.",
-        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Node.js 기본 설치 위치, mise, nvm, Volta에서 찾아요.",
-        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 /usr/local/bin, mise, nvm, Volta에서 찾아요.",
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta, fnm에서 찾아요.",
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Node.js 기본 설치 위치, mise, nvm, Volta, fnm에서 찾아요.",
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 /usr/local/bin, mise, nvm, Volta, fnm에서 찾아요.",
     ),
     setting_node_keywords: "node nodejs 경로 명령 실행 파일 로컬 서버 tern-server 에이전트",
     node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
@@ -317,6 +317,9 @@ mod tests {
                 "Node.js",
                 "/usr/local/bin"
             )));
+            for manager in ["mise", "nvm", "Volta", "fnm"] {
+                assert!(t.setting_node_help.contains(manager), "{manager}");
+            }
         }
     }
 }

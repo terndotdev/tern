@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::{App, Global};
+use tern_connections::node;
 
 /// The server settings as the app last set them, and how to save a change.
 #[derive(Clone)]
@@ -31,7 +32,9 @@ pub fn set_local_dismissed(origin: &str, dismissed: bool, cx: &mut App) {
     save(origin, dismissed, cx);
 }
 
+/// Saves the Node path the user typed or chose, by a way that stays
+/// ([`node::path_to_save`]).
 pub fn set_node_path(path: Option<String>, cx: &mut App) {
     let save = cx.global::<Prefs>().save_node_path;
-    save(path, cx);
+    save(path.map(node::path_to_save), cx);
 }
