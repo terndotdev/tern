@@ -181,7 +181,7 @@ impl Workspace {
             self.docker = None;
         }
         #[cfg(target_os = "macos")]
-        if !mac_app && self.mac_app.take().is_some() {
+        if !mac_app && self.stage.devices.mac_app.take().is_some() {
             // Agents lose the window with the tab.
             self.share_mac_app(None, cx);
         }

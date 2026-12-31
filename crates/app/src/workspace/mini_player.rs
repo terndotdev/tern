@@ -49,7 +49,9 @@ impl Host for Workspace {
     }
 
     fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)> {
-        self.device
+        self.stage
+            .devices
+            .shown
             .iter()
             .map(|shown| (shown.device.clone(), shown.panel.clone()))
             .collect()
@@ -57,7 +59,7 @@ impl Host for Workspace {
 
     #[cfg(target_os = "macos")]
     fn mac_app(&self) -> Option<&Entity<tern_devices_view::mac_app_panel::MacAppPanel>> {
-        self.mac_app.as_ref()
+        self.stage.devices.mac_app.as_ref()
     }
 
     fn panel_source(&self) -> Option<Source> {
@@ -212,6 +214,8 @@ impl Workspace {
         let device = self.last_device().map(Source::Device);
         #[cfg(target_os = "macos")]
         let mac_app = self
+            .stage
+            .devices
             .mac_app
             .as_ref()
             .filter(|panel| panel.read(cx).aspect().is_some())

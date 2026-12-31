@@ -181,7 +181,7 @@ impl Workspace {
                 self.change_panels(PanelChange::CloseEverywhere(tab.clone()), cx);
                 #[cfg(target_os = "macos")]
                 {
-                    self.mac_app = None;
+                    self.stage.devices.mac_app = None;
                     // Agents lose the window with the tab.
                     self.share_mac_app(None, cx);
                 }
@@ -229,7 +229,7 @@ impl Workspace {
     ) -> Entity<tern_devices_view::mac_app_panel::MacAppPanel> {
         use tern_devices_view::mac_app_panel::{CloseMacApp, MacAppPanel};
         use tern_devices_view::place::{Float, OpenWindow};
-        let panel = match &self.mac_app {
+        let panel = match &self.stage.devices.mac_app {
             Some(panel) => panel.clone(),
             None => {
                 let panel = cx.new(MacAppPanel::new);
@@ -247,7 +247,7 @@ impl Workspace {
                 })
                 .detach();
                 self.watch_mac_app_share(&panel, cx);
-                self.mac_app = Some(panel.clone());
+                self.stage.devices.mac_app = Some(panel.clone());
                 panel
             }
         };
@@ -260,7 +260,7 @@ impl Workspace {
     /// Xcode project to build.
     #[cfg(target_os = "macos")]
     pub(super) fn sync_mac_app_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.mac_app.clone() else {
+        let Some(panel) = self.stage.devices.mac_app.clone() else {
             return;
         };
         let folder = self.thread_folder().map(std::path::PathBuf::from);
@@ -401,7 +401,12 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => {
                 self.sync_mac_app_folder(cx);
-                self.mac_app.as_ref()?.clone().into_any_element()
+                self.stage
+                    .devices
+                    .mac_app
+                    .as_ref()?
+                    .clone()
+                    .into_any_element()
             }
             PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
             PanelTab::Preview(_) => self
@@ -650,7 +655,7 @@ impl Workspace {
         let label: SharedString = match tab {
             PanelTab::File(path) => file.map_or_else(|| path.clone().into(), FilePanel::label),
             #[cfg(target_os = "macos")]
-            PanelTab::MacApp => self.mac_app.as_ref().map_or_else(
+            PanelTab::MacApp => self.stage.devices.mac_app.as_ref().map_or_else(
                 || tern_devices_view::text::t(cx).mac_app.tab.into(),
                 |panel| panel.read(cx).name(cx),
             ),

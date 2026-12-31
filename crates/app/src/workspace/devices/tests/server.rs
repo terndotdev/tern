@@ -236,7 +236,7 @@ fn setup_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_devices(window, cx)));
     draw(cx);
     let setup = workspace.read_with(cx, |this, _| {
-        let (_, setup) = this.device_setup.as_ref().unwrap();
+        let (_, setup) = this.stage.devices.setup.as_ref().unwrap();
         setup.upgrade().unwrap()
     });
     let told = Rc::new(Cell::new(0));

@@ -178,3 +178,49 @@ fn the_list_comes_back_for_the_device_the_user_opened_from_it() {
         assert_eq!(window.state.panel_owner(), &Owner::Thread(id("a")));
     }
 }
+
+#[test]
+fn a_device_is_drawn_from_one_thread_to_the_next_that_has_it() {
+    let (mut window, server) = window();
+    let show = |window: &mut Window, apart: &[&str]| {
+        let apart = apart.iter().map(|id| device(id)).collect();
+        window.take(Input::Devices(DevicesChange::Show { apart }));
+        window.state.open().devices
+    };
+    let has = [("a", "phone"), ("b", "phone"), ("b", "tablet")];
+    window.devices(server, &has);
+    window.follow_tabs(&["phone"]);
+    assert_eq!(show(&mut window, &[]), [device("phone")]);
+
+    // The panel of the next thread is there before its devices have their tabs in it.
+    window.take(select("b"));
+    assert!(window.tabs_now().is_empty());
+    assert_eq!(window.state.open().devices, [device("phone")]);
+    window.follow_tabs(&["phone"]);
+    // One can show apart from the panel, or both there and in it.
+    let shown = show(&mut window, &["phone", "tablet"]);
+    assert_eq!(shown, [device("phone"), device("tablet")]);
+
+    // One that is off keeps its last picture for as long as its place waits for it, and
+    // none comes for one that nothing drew.
+    window.devices(server, &[]);
+    assert_eq!(show(&mut window, &["tablet", "watch"]), shown);
+    window.follow_tabs(&[]);
+    assert_eq!(show(&mut window, &[]), []);
+
+    window.devices(server, &has);
+    assert_eq!(show(&mut window, &["phone"]), [device("phone")]);
+    window.take(Input::Select(None));
+    assert_eq!(show(&mut window, &["phone"]), []);
+}
+
+#[test]
+fn nothing_draws_a_device_of_a_server_that_was_left() {
+    let (mut window, server) = window();
+    window.devices(server, &[("a", "phone")]);
+    let apart = vec![device("phone")];
+    window.take(Input::Devices(DevicesChange::Show { apart }));
+    assert_eq!(window.state.open().devices, [device("phone")]);
+    window.take(Input::ServerLeft);
+    assert_eq!(window.state.open().devices, []);
+}

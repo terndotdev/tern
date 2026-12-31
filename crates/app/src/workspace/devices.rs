@@ -15,6 +15,7 @@ use tern_protocol::device::{DeviceCloseInput, DeviceSession};
 
 use tern_connections::servers::ServerThread;
 
+use super::stage::ShownDevice;
 use super::*;
 use crate::state::{
     ClosedDevice, DeviceChange, DevicesChange, PanelChange, Reply, Slot, TabChange,
@@ -25,14 +26,6 @@ use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
 
 #[cfg(test)]
 mod tests;
-
-/// A device the thread on screen shows, in the panel, on its card or in a
-/// window of its own, and what draws it there.
-pub(super) struct ShownDevice {
-    pub(super) device: DeviceKey,
-    pub(super) panel: Entity<DevicePanel>,
-    pub(super) _events: [Subscription; 6],
-}
 
 impl Workspace {
     /// What follows once the state has what the server at `from` says of its devices.
@@ -302,7 +295,8 @@ impl Workspace {
     /// Tells the setup what the server at `from` says of its devices, if it is that one's.
     /// The window may have gone to another server under it.
     fn sync_device_setup(&self, from: &ServerKey, cx: &mut Context<Self>) {
-        let (Some((of, setup)), Some(server)) = (&self.device_setup, self.servers().get(from))
+        let (Some((of, setup)), Some(server)) =
+            (&self.stage.devices.setup, self.servers().get(from))
         else {
             return;
         };
@@ -332,7 +326,7 @@ impl Workspace {
             }
         })
         .detach();
-        self.device_setup = Some((server, setup.downgrade()));
+        self.stage.devices.setup = Some((server, setup.downgrade()));
         tern_devices_view::device_setup::open_dialog(setup, window, cx);
     }
 
@@ -404,17 +398,14 @@ impl Workspace {
 
     /// What draws `device`, if the thread on screen shows it.
     pub(super) fn device_panel(&self, device: &DeviceKey) -> Option<&Entity<DevicePanel>> {
-        self.device
-            .iter()
-            .find(|shown| &shown.device == device)
-            .map(|shown| &shown.panel)
+        self.stage.devices.panel(device)
     }
 
     /// What draws the simulator with this UDID, if the thread on screen shows
     /// it.
     fn simulator_panel(&self, udid: &str) -> Option<Entity<DevicePanel>> {
-        self.device
-            .iter()
+        let mut shown = self.stage.devices.shown.iter();
+        shown
             .find(|shown| shown.device.device_id == udid)
             .map(|shown| shown.panel.clone())
     }
@@ -429,7 +420,7 @@ impl Workspace {
             self.take_quietly(Input::Panel(drawn), cx);
         }
         let in_panel = self.panel_source().filter(|_| panel);
-        for shown in &self.device {
+        for shown in &self.stage.devices.shown {
             let source = Source::Device(shown.device.clone());
             let on_card = conversation
                 && self.floats_now(&source)
@@ -443,13 +434,13 @@ impl Workspace {
 
     /// Shows the devices of the thread on screen where each is: in the panel,
     /// on the card or in the window. It follows them as the agent or the user
-    /// opens, closes or turns them.
+    /// opens, closes or turns them. Only this has another one drawn or one no
+    /// longer ([`DevicesChange::Show`]).
     pub(super) fn follow_devices(&mut self, cx: &mut Context<Self>) {
         let thread = self.thread_key();
-        let mut shown = Vec::new();
+        let mut apart = Vec::new();
         if let Some(thread) = &thread {
             self.follow_device_tabs(self.panel().slot(), thread, cx);
-            shown.extend(device_tabs::in_tabs(self.panel().tabs()));
             let card = match self.floating.players.get(thread).map(|card| &card.source) {
                 Some(Source::Device(device)) => Some(device),
                 Some(Source::MacApp) | None => None,
@@ -461,35 +452,38 @@ impl Workspace {
                     || devices::open_on(self.device_state(), &thread.id)
                         .any(|session| DeviceKey::of_session(session) == **device)
             });
-            for device in card.into_iter().chain(window) {
-                if !shown.contains(device) {
-                    shown.push(device.clone());
-                }
-            }
+            apart.extend(card.into_iter().chain(window).cloned());
         }
-        self.device.retain(|open| shown.contains(&open.device));
-        for device in shown {
+        self.take(Input::Devices(DevicesChange::Show { apart }), cx);
+        for shown in &self.stage.devices.shown {
             let waiting = thread
                 .as_ref()
-                .is_some_and(|thread| self.floating.is_waiting(thread, &device));
-            if let Some(panel) = self.device_panel(&device).cloned() {
-                panel.update(cx, |panel, cx| {
-                    panel.set_waiting(waiting, cx);
-                    // The backend can reconnect while the device stays open.
-                    panel.follow(cx);
-                });
-            } else if let Some(session) = thread.as_ref().and_then(|thread| {
-                devices::open_on(self.device_state(), &thread.id)
-                    .find(|session| DeviceKey::of_session(session) == device)
-                    .cloned()
-            }) {
-                let shown = self.shown_device(session, cx);
-                self.device.push(shown);
-            }
+                .is_some_and(|thread| self.floating.is_waiting(thread, &shown.device));
+            shown.panel.update(cx, |panel, cx| {
+                panel.set_waiting(waiting, cx);
+                // The backend can reconnect while the device stays open.
+                panel.follow(cx);
+            });
         }
         self.sync_devices(cx);
         self.sync_player(cx);
         cx.notify();
+    }
+
+    /// Keeps what draws each of `open`, the devices of the thread on screen, and nothing
+    /// for others.
+    pub(super) fn keep_devices(&mut self, open: Vec<DeviceKey>, cx: &mut Context<Self>) {
+        for device in self.stage.devices.keep(open) {
+            let thread = self.state.selected();
+            let session = thread.and_then(|thread| {
+                devices::open_on(self.device_state(), thread)
+                    .find(|session| DeviceKey::of_session(session) == device)
+            });
+            if let Some(session) = session.cloned() {
+                let shown = self.shown_device(session, cx);
+                self.stage.devices.shown.push(shown);
+            }
+        }
     }
 
     /// What draws the device of `session` and tells the workspace what the
@@ -668,7 +662,7 @@ impl Workspace {
 impl Workspace {
     /// Tells the device panels what the server now says of their hosts.
     fn update_host_diagnostics(&mut self, cx: &mut Context<Self>) {
-        for shown in &self.device {
+        for shown in &self.stage.devices.shown {
             let diagnostics = devices::host_diagnostics(self.device_state(), &shown.device.host_id);
             shown
                 .panel
