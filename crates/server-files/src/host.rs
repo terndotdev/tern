@@ -29,6 +29,12 @@ pub struct HostState {
 }
 
 pub fn answer(reads: &Reads, payload: &Value) -> Outcome {
+    answer_on(reads, payload, Instant::now)
+}
+
+/// [`answer`] with the time read from `clock`: once the cache is free, and again once a new
+/// sample is taken.
+fn answer_on(reads: &Reads, payload: &Value, clock: impl Fn() -> Instant) -> Outcome {
     // Upstream decodes `Schema.Struct({})`, which takes any object.
     if !payload.is_object() {
         return Outcome::Unanswered;
@@ -44,7 +50,7 @@ pub fn answer(reads: &Reads, payload: &Value) -> Outcome {
         return Outcome::Defect(HOST_FAILURE);
     }
     if let Some((at, value)) = cache.as_ref()
-        && at.elapsed() < TIME_TO_LIVE
+        && clock().saturating_duration_since(*at) < TIME_TO_LIVE
     {
         return Outcome::Value(value.clone());
     }
@@ -52,7 +58,7 @@ pub fn answer(reads: &Reads, payload: &Value) -> Outcome {
         Ok(value) => value,
         Err(message) => return Outcome::Defect(message),
     };
-    *cache = Some((Instant::now(), value.clone()));
+    *cache = Some((clock(), value.clone()));
     Outcome::Value(value)
 }
 
@@ -519,7 +525,7 @@ mod tests {
     fn cleanup_failure_discards_even_a_successful_disk_read() {
         let state = HostState::default();
         let pending = state.pending_statfs.clone();
-        let result = statfs_with(&state, "folder", STATFS_TIMEOUT, move |_| {
+        let result = statfs_with(&state, "folder", crate::PATIENCE, move |_| {
             poison(&pending);
             Some(Volume {
                 free: GIB,
@@ -545,8 +551,13 @@ mod tests {
             Ok(None)
         ));
         assert!(matches!(
-            statfs_with(&state, "other", STATFS_TIMEOUT, |_| None),
-            Ok(None)
+            statfs_with(&state, "other", crate::PATIENCE, |_| {
+                Some(Volume {
+                    free: GIB,
+                    total: 2.0 * GIB,
+                })
+            }),
+            Ok(Some(_))
         ));
         release.send(()).unwrap();
     }
@@ -555,10 +566,41 @@ mod tests {
     fn a_late_cleanup_failure_stops_cached_reads() {
         let reads = host_reads();
         let sample = json!({"sampledAt": 1});
-        *reads.host.cache.lock().unwrap() = Some((Instant::now(), sample.clone()));
-        assert_eq!(answer(&reads, &json!({})), Outcome::Value(sample));
+        let taken = Instant::now();
+        *reads.host.cache.lock().unwrap() = Some((taken, sample.clone()));
+        assert_eq!(
+            answer_on(&reads, &json!({}), || taken),
+            Outcome::Value(sample)
+        );
         poison(&reads.host.pending_statfs);
-        assert_eq!(answer(&reads, &json!({})), Outcome::Defect(HOST_FAILURE));
+        assert_eq!(
+            answer_on(&reads, &json!({}), || taken),
+            Outcome::Defect(HOST_FAILURE)
+        );
+    }
+
+    #[test]
+    fn a_sample_answers_until_its_time_is_up() {
+        let reads = host_reads();
+        let sample = json!({"sampledAt": 1});
+        let taken = Instant::now();
+        *reads.host.cache.lock().unwrap() = Some((taken, sample.clone()));
+        let over = taken + TIME_TO_LIVE;
+        let just_before = over - Duration::from_nanos(1);
+        assert_eq!(
+            answer_on(&reads, &json!({}), || just_before),
+            Outcome::Value(sample)
+        );
+        let Outcome::Value(renewed) = answer_on(&reads, &json!({}), || over) else {
+            panic!("a new sample");
+        };
+        assert_ne!(renewed["sampledAt"], 1);
+        // The new one answers for as long, from when it was taken.
+        let just_before = over + TIME_TO_LIVE - Duration::from_nanos(1);
+        assert_eq!(
+            answer_on(&reads, &json!({}), || just_before),
+            Outcome::Value(renewed)
+        );
     }
 
     #[test]

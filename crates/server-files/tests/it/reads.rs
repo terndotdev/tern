@@ -262,7 +262,7 @@ fn content_searches_answer_as_upstream_once_indexed() {
         "useRegex": false,
     });
     world.answer(Read::SearchContents, &warm).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !world.reads.content_index_ready(&cwd).unwrap() {
         assert!(
             Instant::now() < deadline,

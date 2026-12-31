@@ -26,6 +26,8 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const SEARCH_ENTRIES_MAX_LIMIT: i64 = 200;
 const SEARCH_CONTENTS_MAX_LIMIT: i64 = 500;
 const QUERY_MAX_LENGTH: usize = 256;
+/// How long the app's content search looks for more once it found something.
+pub const SEARCH_BUDGET: Duration = Duration::from_millis(250);
 
 type Key = (Variant, String);
 
@@ -435,7 +437,7 @@ pub fn search_contents(reads: &Reads, payload: &Value) -> Outcome {
     match reads
         .indexes
         .get(Variant::Content, &root)
-        .and_then(|index| contents::search(&index, &query))
+        .and_then(|index| contents::search(&index, &query, reads.search_budget))
     {
         Ok(value) => Outcome::Value(value),
         Err(failure) => error(index_failure(failure, &root)),

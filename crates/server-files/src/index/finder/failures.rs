@@ -77,14 +77,14 @@ fn worker_unwind_releases_all_readers_and_allows_retry() {
                 ready.send(()).unwrap();
                 let (done, timeout) = pending
                     .finished
-                    .wait_timeout_while(done, Duration::from_secs(3), |done| done.is_none())
+                    .wait_timeout_while(done, crate::PATIENCE, |done| done.is_none())
                     .unwrap();
                 assert!(!timeout.timed_out());
                 assert!(matches!(*done, Some(Err(IndexError::SearchFailed { .. }))));
             }));
         }
         for _ in 0..3 {
-            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            waiting.recv_timeout(crate::PATIENCE).unwrap();
         }
         assert!(
             scope
