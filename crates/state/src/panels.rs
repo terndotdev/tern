@@ -39,6 +39,8 @@ pub struct Panel {
     /// For a thread that the lists leave out, the one it was opened from, which it goes
     /// with.
     opened_from: Option<ThreadId>,
+    /// Which of the tabs that start a new subagent is open, as another can take its place.
+    new_subagent: Option<Unique>,
 }
 
 impl Keep for Panel {
@@ -51,6 +53,7 @@ impl Keep for Panel {
             files: OpenFiles::none(),
             device_tabs: DeviceTabs::default(),
             opened_from: None,
+            new_subagent: None,
         }
     }
 
@@ -108,6 +111,10 @@ impl Panel {
         self.opened_from.as_ref()
     }
 
+    pub(super) fn new_subagent(&self) -> Option<Unique> {
+        self.new_subagent
+    }
+
     pub(super) fn open_from(&mut self, parent: Option<ThreadId>) {
         self.opened_from = parent;
     }
@@ -161,6 +168,11 @@ impl Panel {
             TabChange::Device(change) => self.change_device(change, hidden),
             // The state does it, as the edits of files go with that.
             TabChange::Files(_) => {}
+        }
+        if !self.tabs.contains(&PanelTab::NewSubagent) {
+            self.new_subagent = None;
+        } else if self.new_subagent.is_none() {
+            self.new_subagent = Some(Unique::fresh());
         }
     }
 

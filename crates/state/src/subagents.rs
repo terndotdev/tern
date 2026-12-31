@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use tern_composer::command::Setting;
 use tern_composer::new_thread::{self, Overrides};
+use tern_core::Unique;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_protocol::command::{
@@ -12,7 +13,7 @@ use tern_protocol::command::{
 };
 use tern_protocol::ids::{CommandId, MessageId, ThreadId};
 
-use super::{Effect, Out, Request, Server, State, TabChange, Target};
+use super::{Effect, Out, Panel, Request, Server, State, TabChange, Target};
 
 /// What the window knows of them by the thread each starts from, whichever server that is
 /// on. Leaving a server or removing it ends none of it.
@@ -28,6 +29,8 @@ struct Starting {
     child: ThreadId,
     /// Its first message, by which a refusal is known.
     message: MessageId,
+    /// The tab it was started from, whose place it takes.
+    tab: Option<Unique>,
 }
 
 impl Subagents {
@@ -158,7 +161,9 @@ impl State {
     }
 
     fn await_subagent(&mut self, parent: ThreadId, command: &CommandId) {
+        let panel = self.panel_of(&Owner::Thread(parent.clone()));
         let starting = Starting {
+            tab: panel.and_then(Panel::new_subagent),
             child: started_subagent_thread(command),
             message: started_subagent_message(command),
             parent,
@@ -166,8 +171,8 @@ impl State {
         self.window.subagents_mut().starting.push(starting);
     }
 
-    /// Gives each subagent that the server on screen lists now the tab of the new one in its
-    /// thread's panel, on screen or not.
+    /// Gives each subagent that the server on screen lists now the tab that it was started
+    /// from, on screen or not. Where that is gone, another new one stays as it is.
     pub(super) fn subagents_listed(&mut self) {
         let Some(server) = self.servers.active() else {
             return;
@@ -180,15 +185,18 @@ impl State {
             })
             .collect();
         let hidden = self.window.panel_prefs().hidden;
-        for Starting { parent, child, .. } in listed {
-            self.window.subagents_mut().chosen.remove(&parent);
+        for started in listed {
             let panels = self.on_screen.panels_mut();
-            if let Some(panel) = panels.of_mut(&Owner::Thread(parent)) {
+            let panel = panels.of_mut(&Owner::Thread(started.parent.clone()));
+            let from =
+                panel.filter(|panel| started.tab.is_some() && panel.new_subagent() == started.tab);
+            if let Some(panel) = from {
                 let becomes = TabChange::Replace {
                     old: PanelTab::NewSubagent,
-                    new: PanelTab::Subagent(child),
+                    new: PanelTab::Subagent(started.child),
                 };
                 panel.change(becomes, &hidden);
+                self.window.subagents_mut().chosen.remove(&started.parent);
             }
         }
     }
