@@ -24,6 +24,7 @@ mod own_claude_accounts;
 mod own_context_links;
 mod own_delegation;
 mod own_device_hub;
+mod own_devices;
 mod own_documents;
 mod own_git_actions;
 mod own_global_skills;

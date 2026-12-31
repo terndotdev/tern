@@ -887,7 +887,7 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                     if assets::http::handles(path) {
                         return Ok::<_, Infallible>(http::asset(request, &own).await);
                     }
-                    if access::http::handles(path) {
+                    if access::http::handles(path) || access::admin::handles(path) {
                         return Ok::<_, Infallible>(
                             http::auth_route(request, own, peer.ip(), Reach::Local).await,
                         );

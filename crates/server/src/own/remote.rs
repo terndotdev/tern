@@ -119,7 +119,7 @@ async fn answer(
     if request.uri().path() == access::http::TOKEN_ROUTE {
         return pair(request, own, limits, source).await;
     }
-    let ticket = access::http::handles(request.uri().path());
+    let ticket = access::http::issues_tickets(request.uri().path());
     let response = route(request, own, peer).await;
     let limited = match response.status() {
         StatusCode::UNAUTHORIZED => limits.credential_failed(source, now_ms()),
