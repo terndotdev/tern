@@ -214,7 +214,7 @@ async fn shadow_checks_file_bytes_and_holds_the_release_across_processes() {
         .current_dir(temp.path())
         .env("TEST_SHADOW_RELEASE", "1")
         .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(10), child.output())
+    let out = tokio::time::timeout(crate::PATIENCE, child.output())
         .await
         .unwrap()
         .unwrap();

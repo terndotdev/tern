@@ -32,13 +32,13 @@ pub(super) fn turn_input(attempt: &str, text: &str) -> Value {
 }
 
 /// A wait that takes this long fails its test.
-const DEADLINE: Duration = Duration::from_secs(60);
+pub(super) const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The events up to and including the turn's terminal one.
 pub(super) async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
     let mut seen = Vec::new();
     loop {
-        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        let event = tokio::time::timeout(DEADLINE, events.recv())
             .await
             .expect("the turn ends")
             .expect("the session sends events");

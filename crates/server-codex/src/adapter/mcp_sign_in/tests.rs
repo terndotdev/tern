@@ -83,7 +83,7 @@ async fn completes_the_callback_only_for_the_thread_owning_the_flow() {
             .unwrap();
         flows.completed(&json!({"name": "example", "success": true}));
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+    let (result, ()) = tokio::time::timeout(crate::PATIENCE, async {
         tokio::join!(flows.complete("own-session", "example", &pasted), fake)
     })
     .await

@@ -20,7 +20,7 @@ async fn a_failed_download_leaves_no_active_record_and_can_retry() {
         assert_eq!(started.phase, Phase::Downloading);
         assert_eq!(started.operation_id.as_deref(), Some(expected));
         let ended = tokio::time::timeout(
-            Duration::from_secs(5),
+            crate::PATIENCE,
             updates.wait_for(|state| {
                 state.operation_id.as_deref() == Some(expected) && state.phase == Phase::Failed
             }),

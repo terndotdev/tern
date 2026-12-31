@@ -393,12 +393,10 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     use tokio::sync::Notify;
 
-    /// How long a test waits for what the other side does.
-    const DEADLINE: Duration = Duration::from_secs(5);
+    use crate::PATIENCE as DEADLINE;
 
     /// Echoes `echo`, and never answers `wait`.
     #[derive(Default)]

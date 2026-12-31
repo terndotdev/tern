@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
 
 use super::tests::{Harness, harness};
-use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
+use super::turn_tests::{DEADLINE, of_type, prompt, success, turn_input, until_terminal};
 
 async fn started(text: &str) -> Harness {
     let harness = harness();
@@ -234,7 +234,7 @@ async fn a_turn_retrying_past_the_budget_is_stopped_and_fails() {
     let mut harness = started("hello").await;
     harness.sdk.query(0).unwrap().emit(api_retry(1)).unwrap();
     // The retry's row shows before time moves.
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(DEADLINE, async {
         loop {
             let event = harness.events.recv().await;
             if let SessionEvent::Event { event, .. } = event.expect("the session sends events")

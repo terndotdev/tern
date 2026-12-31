@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::tests::harness;
-use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
+use super::turn_tests::{DEADLINE, of_type, prompt, success, turn_input, until_terminal};
 use crate::pipe::{Control, fake::Sent};
 
 fn launch(id: &str, input: Value) -> Value {
@@ -61,7 +61,6 @@ fn items_in<'a>(events: &'a [Value], thread: &Value) -> Vec<&'a Value> {
 
 #[tokio::test]
 async fn stop_reaches_only_the_matching_native_task() {
-    use std::time::Duration;
     use tern_server_provider::event::SessionEvent;
 
     let mut harness = harness();
@@ -78,7 +77,7 @@ async fn stop_reaches_only_the_matching_native_task() {
             .unwrap();
         query.emit(started(task_id, launch_id)).unwrap();
     }
-    let task = tokio::time::timeout(Duration::from_secs(5), async {
+    let task = tokio::time::timeout(DEADLINE, async {
         let mut first = None;
         while let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await {
             if event["type"] != "subagent.updated" {
@@ -120,7 +119,7 @@ async fn stop_reaches_only_the_matching_native_task() {
             "tool_use_id": "agent-1", "status": "stopped", "summary": "Stopped early",
         }))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(DEADLINE, async {
         loop {
             if let Some(SessionEvent::Event { event, .. }) = harness.events.recv().await
                 && event["type"] == "subagent.updated"

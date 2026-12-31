@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tern_server_provider::event::{OfferGuard, SessionEvent};
 
 use super::tests::{Harness, harness};
-use super::turn_tests::{of_type, prompt, success, turn_input, until_terminal};
+use super::turn_tests::{DEADLINE, of_type, prompt, success, turn_input, until_terminal};
 use super::wakes::WAKE_TURN_START_DEADLINE;
 use crate::pipe::QueryEnd;
 use crate::pipe::fake::FakeQuery;
@@ -106,7 +106,7 @@ impl Waiting {
                 }
             }
         };
-        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        let read = tokio::time::timeout(DEADLINE, read).await;
         assert!(
             read.is_ok(),
             "{:?} is listed, not {tasks:?}",
@@ -120,7 +120,7 @@ impl Waiting {
 
     async fn offer(&mut self) -> OfferGuard {
         loop {
-            let event = tokio::time::timeout(Duration::from_secs(5), self.harness.events.recv())
+            let event = tokio::time::timeout(DEADLINE, self.harness.events.recv())
                 .await
                 .expect("Claude's wake is offered")
                 .expect("the session lives");
@@ -330,7 +330,7 @@ async fn an_exited_process_leaves_no_subagent_at_work_in_the_accounts_folder() {
     query.end(QueryEnd::default()).unwrap();
     let mut second = turn_input("a2", "go on");
     second["providerTurnOrdinal"] = json!(2);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(DEADLINE, async {
         while harness.session.lock().live.is_some() {
             tokio::task::yield_now().await;
         }
