@@ -4,13 +4,16 @@
 use tern_git::cli::Located;
 
 mod chrome;
+mod pickers;
 mod terminals;
 
 pub(super) use chrome::Chrome;
+pub(super) use pickers::Pickers;
 pub(super) use terminals::Terminals;
 
 pub(super) struct Stage {
     pub(super) chrome: Chrome,
+    pub(super) pickers: Pickers,
     pub(super) terminals: Terminals,
     /// The `git` CLI of this computer. It is looked for on the disk as it is first
     /// needed, which the state does not do.

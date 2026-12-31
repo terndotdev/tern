@@ -26,6 +26,7 @@ use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
+use tern_git_view::branch_toolbar::BranchToolbar;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::present::DismissToasts;
 use tern_notifications_view::{notify, toast};
@@ -171,7 +172,7 @@ use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use run::{Run, Runs};
-use stage::{Chrome, Stage};
+use stage::{Chrome, Pickers, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -273,8 +274,6 @@ pub struct Workspace {
     /// keep them, for reading the new thread's model where there is no
     /// `App`.
     model_options: tern_providers::model_options::RememberedOptions,
-    /// The new thread's workspace and branch, and the branches to pick from.
-    git: git::DraftGit,
     /// The archive page while it shows in place of the conversation.
     archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
     /// Where focus was before the archive opened, to go back to.
@@ -481,6 +480,9 @@ impl Workspace {
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let catalog_workspace = workspace.clone();
+        let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
+        let branches =
+            cx.new(|cx| BranchToolbar::new(std::rc::Rc::new(workspace_opened), window, cx));
         thread_view.update(cx, |view, _| {
             view.set_composer_controls(std::rc::Rc::new(move |cx: &mut App| {
                 workspace
@@ -498,7 +500,6 @@ impl Workspace {
                     .unwrap_or_default()
             }));
         });
-        let git = git::DraftGit::new(window, cx);
         let model_picker = model_picker::new(Pane::Main, window, cx);
         let side_model_picker = model_picker::new(Pane::Beside, window, cx);
         let step_agent_picker = workflows::agent_picker::new(window, cx);
@@ -652,6 +653,7 @@ impl Workspace {
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
                 },
+                pickers: Pickers { branches },
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
             },
@@ -693,7 +695,6 @@ impl Workspace {
             models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
             model_options: prefs::get(cx).model_options,
-            git,
             thread_view,
             sidebar_hidden: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
@@ -980,11 +981,10 @@ impl Workspace {
         self.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
         });
-        self.git.relocalize(
-            tern_git_view::text::text(locale).search_branches,
-            window,
-            cx,
-        );
+        self.stage
+            .pickers
+            .branches
+            .update(cx, |branches, cx| branches.relocalize(window, cx));
         for picker in [
             &self.model_picker,
             &self.side_model_picker,
@@ -1140,7 +1140,6 @@ impl Workspace {
         self.side_chat_asked = None;
         self.select(None, cx);
         self.picked.clear();
-        self.git.reset();
         self.take(Input::ServerLeft, cx);
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1195,7 +1194,6 @@ impl Workspace {
             }
         }
         self.show_providers(cx);
-        self.apply_draft_workspace_default();
         self.sync_rewind(cx);
         // `/side` asks the server to fork a side chat, which not every
         // server can.

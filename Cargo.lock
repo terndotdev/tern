@@ -10525,6 +10525,7 @@ version = "1.20261231.1"
 dependencies = [
  "jiff",
  "serde_json",
+ "tern-composer",
  "tern-connections",
  "tern-core",
  "tern-git",

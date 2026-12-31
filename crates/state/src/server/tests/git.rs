@@ -66,7 +66,12 @@ fn reads(out: &Out) -> Vec<Read> {
             branch_alone: *branch_alone,
         }),
         Request::Git {
-            request: GitRequest::CheckBranch { .. } | GitRequest::Run(_),
+            request:
+                GitRequest::CheckBranch { .. }
+                | GitRequest::Run(_)
+                | GitRequest::ReadRefs { .. }
+                | GitRequest::CheckOut { .. }
+                | GitRequest::CreateBranch { .. },
             ..
         }
         | Request::Dispatch { .. }
@@ -313,7 +318,11 @@ fn led(out: Out) -> Led {
                 ..
             } => led.run = Some(*input),
             Request::Git {
-                request: GitRequest::ReadStatus { .. },
+                request:
+                    GitRequest::ReadStatus { .. }
+                    | GitRequest::ReadRefs { .. }
+                    | GitRequest::CheckOut { .. }
+                    | GitRequest::CreateBranch { .. },
                 ..
             }
             | Request::Dispatch { .. }

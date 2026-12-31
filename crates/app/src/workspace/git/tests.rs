@@ -239,16 +239,18 @@ impl Desk<'_> {
     }
 
     fn offers_git(&mut self) -> bool {
-        self.read(|this| this.draft_offers_git())
+        let workspace = self.workspace.clone();
+        workspace.read_with(self.cx, |this, cx| this.draft_offers_git(cx))
     }
 
     fn is_open(&mut self) -> bool {
-        self.read(|this| this.git.branch_open)
+        let branches = self.read(|this| this.stage.pickers.branches.clone());
+        branches.read_with(self.cx, |branches, _| branches.is_open())
     }
 }
 
 fn draft(this: &Workspace) -> &tern_git::draft::Draft {
-    &this.git.draft
+    this.state.new_thread()
 }
 
 fn on(workspace: Place, branch: &str) -> Choice {

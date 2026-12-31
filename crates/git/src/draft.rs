@@ -124,14 +124,14 @@ impl Draft {
     }
 
     /// Whether nothing is known of the folder's branches yet.
-    pub fn is_first_read(&self) -> bool {
+    fn is_first_read(&self) -> bool {
         self.read
             .as_ref()
             .is_some_and(|read| read.answer.is_none() && read.error.is_none())
     }
 
     /// Why the branches could not be read the last time.
-    pub fn read_error(&self) -> Option<&str> {
+    fn read_error(&self) -> Option<&str> {
         self.read.as_ref()?.error.as_deref()
     }
 
