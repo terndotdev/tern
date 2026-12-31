@@ -300,8 +300,10 @@ impl ThreadView {
     pub(super) fn move_draft(&mut self, cx: &mut Context<Self>) {
         let place = match (&self.open, &self.draft) {
             (Some(thread), _) => Some(Place::Thread(thread.clone())),
-            (None, Some(NewThread::InProject(project))) => Some(Place::New(project.clone())),
-            (None, Some(NewThread::WithoutProject)) => Some(Place::NewWithoutProject),
+            (
+                None,
+                Some(NewThread::InProject { project, .. } | NewThread::WithoutProject(project)),
+            ) => Some(Place::New(project.clone())),
             (None, Some(NewThread::Subagent { parent, .. })) => {
                 Some(Place::NewSubagent(parent.clone()))
             }
@@ -316,10 +318,7 @@ impl ThreadView {
     /// Takes what the composer holds for the new thread on screen, for
     /// another to take in.
     pub fn take_draft(&mut self, cx: &mut Context<Self>) -> Option<Carried> {
-        if !matches!(
-            self.held.place(),
-            Some(Place::New(_) | Place::NewWithoutProject)
-        ) {
+        if !matches!(self.held.place(), Some(Place::New(_))) {
             return None;
         }
         self.held.end_browsing();

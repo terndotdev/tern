@@ -129,11 +129,16 @@ impl Workspace {
         });
         self.follow_selection(cx);
         let mut projects = self.shell().projects.iter();
-        let project = projects.find(|project| Some(&project.id) == self.state.draft());
-        let project = project.filter(|project| !self.is_no_project_here(project));
-        let title = project.map(|project| project.title.clone().into());
+        let row = projects.find(|project| Some(&project.id) == self.state.draft());
+        let (Some(row), Some(server)) = (row, self.servers().active_key()) else {
+            return;
+        };
+        let title = (!self.is_no_project_here(row)).then(|| row.title.clone().into());
+        let of = ServerProject::new(server.clone(), row.id.clone());
         let talk = self.state.talk(Pane::Main);
-        view.update(cx, |view, cx| view.start_draft(talk, title, carried, cx));
+        view.update(cx, |view, cx| {
+            view.start_draft(talk, of, title, carried, cx)
+        });
     }
 
     /// Starts a thread from the draft on screen with its first message,
