@@ -2,7 +2,7 @@
 //! window reads and changes them. Each is named by its key, `ServerThread::key`
 //! or `ServerRun::key` in `tern-connections`, since ids repeat across servers.
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Context, Global, Subscription};
 use tern_notifications::mutes::{self, Mutes};
 use tern_notifications::present::DismissToasts;
 
@@ -14,6 +14,20 @@ impl Global for Muted {}
 /// Reads what was muted at the last launch.
 pub fn load(cx: &mut App) {
     cx.set_global(Muted(mutes::load()));
+}
+
+/// All that is muted.
+pub fn all(cx: &App) -> Mutes {
+    let muted = cx.try_global::<Muted>();
+    muted.map_or_else(Mutes::default, |muted| muted.0.clone())
+}
+
+/// Has `changed` run after each change of what is muted.
+pub fn observe<T: 'static>(
+    cx: &mut Context<T>,
+    changed: impl FnMut(&mut T, &mut Context<T>) + 'static,
+) -> Subscription {
+    cx.observe_global::<Muted>(changed)
 }
 
 /// Whether what has this key is muted, or the run that the need with this key

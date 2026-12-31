@@ -148,8 +148,8 @@ fn page_in_scratch(cx: &mut TestAppContext) {
         // The page lets go of what was open on it.
         workspace.read_with(cx, |this, _| {
             assert_eq!(this.shown(), Shown::Thread);
-            let run = this.active_run().unwrap();
-            assert!(run.old.coordination.open_graph().is_none());
+            let coordination = this.state.coordination().unwrap();
+            assert!(coordination.open_graph().is_none());
         });
     };
 

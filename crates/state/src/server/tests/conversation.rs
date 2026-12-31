@@ -44,7 +44,8 @@ impl Window {
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
-            | Request::ReadArchive { .. } => None,
+            | Request::ReadArchive { .. }
+            | Request::Workflows { .. } => None,
         });
         streamed.collect()
     }

@@ -182,11 +182,11 @@ impl Sample {
 
 /// Names what was read among all that was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReadId(u64);
+pub struct ReadId(u64);
 
 /// What the server is asked for a workflow.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Ask {
+pub enum Ask {
     Definition(WorkflowDefinitionRef),
     /// The plan of one of tern's own, with what a start could give it.
     Plan(Box<WorkflowTemplate>, Map<String, Value>),
@@ -194,7 +194,7 @@ pub(crate) enum Ask {
 
 /// What a workflow says.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Said {
+pub enum Said {
     Definition(Box<WorkflowDefinitionDetail>),
     Plan(WorkflowPlan),
 }
@@ -202,8 +202,8 @@ pub(crate) enum Said {
 /// How the server answered an [`Ask`], for [`Workflows::take_read`].
 #[derive(Debug)]
 pub struct Reading {
-    pub(crate) id: ReadId,
-    pub(crate) result: Result<Said, Failure>,
+    pub id: ReadId,
+    pub result: Result<Said, Failure>,
 }
 
 /// How far the reading of the open workflow is.
@@ -504,7 +504,7 @@ impl Workflows {
     }
 
     /// Takes in what the user does in the library.
-    pub(crate) fn browse(&mut self, browsing: Browsing) {
+    pub fn browse(&mut self, browsing: Browsing) {
         let Some(library) = &mut self.library else {
             return;
         };

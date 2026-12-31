@@ -38,7 +38,7 @@ impl Workspace {
     /// Workflows page: a click on a run leaves it there. In the sidebar the open
     /// run shows as the selected one, as an open thread does.
     fn selected_for_rename(&self, window: &Window, cx: &App) -> Option<Selected<'_>> {
-        let workflows = &self.active_run()?.old.workflows;
+        let workflows = self.state.workflows()?;
         let page = self.open_workflows_page();
         let page = page.filter(|_| self.shown() == Shown::Workflows);
         if !self.sidebar_focus.is_focused(window) {

@@ -39,14 +39,14 @@ pub struct Older {
 
 /// Names a page among those asked of its server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PageId(u64);
+pub struct PageId(u64);
 
 /// How the server answered for a page, for
 /// [`Workflows::take_older`](super::state::Workflows::take_older).
 #[derive(Debug)]
 pub struct OlderPage {
-    pub(crate) id: PageId,
-    pub(crate) result: Result<WorkflowHistoryPage, RpcError>,
+    pub id: PageId,
+    pub result: Result<WorkflowHistoryPage, RpcError>,
 }
 
 impl Older {

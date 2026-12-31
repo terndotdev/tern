@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use tern_core::dirs;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Mutes(HashSet<String>);
 
 fn path() -> Option<PathBuf> {
@@ -34,6 +34,12 @@ fn save(mutes: &Mutes) -> std::io::Result<()> {
     let mut keys: Vec<&String> = mutes.0.iter().collect();
     keys.sort();
     fs::write(path, serde_json::to_string(&keys)?)
+}
+
+impl FromIterator<String> for Mutes {
+    fn from_iter<T: IntoIterator<Item = String>>(keys: T) -> Self {
+        Self(keys.into_iter().collect())
+    }
 }
 
 impl Mutes {
@@ -62,7 +68,7 @@ mod tests {
     #[test]
     fn a_muted_run_mutes_all_it_needs_and_no_other() {
         let run = "ws://host:3000#workflow#run-1";
-        let mutes = Mutes(HashSet::from([run.to_owned()]));
+        let mutes = Mutes::from_iter([run.to_owned()]);
         for muted in ["", "#question:1", "#paused:2026-12-28T09:00:00Z"] {
             assert!(mutes.contains(&format!("{run}{muted}")), "{muted}");
         }

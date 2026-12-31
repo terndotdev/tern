@@ -8,6 +8,7 @@ use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
+use tern_notifications::mutes::Mutes;
 use tern_protocol::preview_automation::ReportInput;
 #[cfg(test)]
 use tern_providers::claude_auto_switch::Rules;
@@ -44,6 +45,7 @@ pub struct Launch {
     /// the default account.
     pub claude_homes: Homes,
     pub accounts: AccountPrefs,
+    pub muted: Mutes,
 }
 
 #[cfg(test)]
@@ -75,6 +77,7 @@ impl Launch {
                 },
                 own_server: "ws://127.0.0.1:3773".to_owned(),
             },
+            muted: Mutes::default(),
         }
     }
 }
@@ -133,6 +136,8 @@ pub(super) struct ForWindow {
     /// which has none once the window works on another.
     browsers_told: Option<(ServerId, ReportInput)>,
     pages: OverServers,
+    /// The threads and the runs whose alerts the user muted, by their keys.
+    muted: Mutes,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -165,6 +170,7 @@ impl ForWindow {
             model_options,
             claude_homes,
             accounts,
+            muted,
         } = launch;
         Self {
             locale,
@@ -192,6 +198,7 @@ impl ForWindow {
             user_devices: UserDevices::default(),
             browsers_told: None,
             pages: OverServers::none(),
+            muted,
         }
     }
 
@@ -397,6 +404,14 @@ impl ForWindow {
     /// The pages that stay open as the window goes to another server.
     pub(super) fn pages(&self) -> &OverServers {
         &self.pages
+    }
+
+    pub(super) fn muted(&self) -> &Mutes {
+        &self.muted
+    }
+
+    pub(super) fn mute(&mut self, muted: Mutes) {
+        self.muted = muted;
     }
 
     pub(super) fn pages_mut(&mut self) -> &mut OverServers {

@@ -54,7 +54,8 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
-            | Request::ReadArchive { .. } => None,
+            | Request::ReadArchive { .. }
+            | Request::Workflows { .. } => None,
         });
     requests.collect()
 }

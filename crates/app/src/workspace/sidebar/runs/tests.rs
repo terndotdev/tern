@@ -139,7 +139,7 @@ type Open = (Option<(String, Option<String>)>, Option<String>);
 
 fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Open {
     workspace.read_with(cx, |this, _| {
-        let run = this.active_run().unwrap().old.workflows.open_run();
+        let run = this.state.workflows().unwrap().open_run();
         let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
         (run, this.state.selected().map(|thread| thread.0.clone()))
     })

@@ -24,6 +24,7 @@
 
 use std::cmp::Ordering;
 
+pub use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};

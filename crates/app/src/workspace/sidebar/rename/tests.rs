@@ -375,7 +375,7 @@ fn run_in_scratch(cx: &mut TestAppContext) {
 
     let title = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
-            let sent = this.active_run().unwrap().old.workflows.commands();
+            let sent = this.state.workflows().unwrap().commands();
             sent.iter().find_map(|sent| match sent.command() {
                 WorkflowCommand::Rename(input) => Some(input.title.clone()),
                 _ => None,

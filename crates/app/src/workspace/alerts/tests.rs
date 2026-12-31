@@ -130,8 +130,8 @@ fn muted_in_scratch(cx: &mut TestAppContext) {
     receive(&workspace, asked(1), cx);
     assert!(!shows(cx));
     let needs = workspace.read_with(cx, |this, _| {
-        let run = this.run(&ServerKey(OTHER.into())).unwrap();
-        let listed = run.old.workflows.list(Filter::NeedsYou);
+        let server = this.servers().get(&ServerKey(OTHER.into())).unwrap();
+        let listed = server.workflows().list(Filter::NeedsYou);
         listed.iter().any(|row| row.run.run_id.as_str() == "run-1")
     });
     assert!(needs, "the list still says so");
