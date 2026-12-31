@@ -659,8 +659,7 @@ impl FilesPanel {
         }
         let t = t(cx);
         let text = if self.folder_missing {
-            let folder = self.folder().unwrap_or_default();
-            (t.folder_missing)(folder)
+            t.folder_missing.to_owned()
         } else {
             (t.retry)(&error)
         };

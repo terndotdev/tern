@@ -2264,13 +2264,13 @@ struct Failure {
     server: Option<SharedString>,
     /// The project whose folder it did not find, which is what it then says,
     /// with a button that changes the folder.
-    folder: Option<project_folder::Missing>,
+    without_folder: Option<ServerProject>,
 }
 
 impl Failure {
     fn says(&self, cx: &App) -> String {
-        let failed = match &self.folder {
-            Some(missing) => folder_change::missing(&missing.folder, cx),
+        let failed = match &self.without_folder {
+            Some(_) => folder_change::missing(cx).to_owned(),
             None => tern_composer_view::text::t(cx).failed(self.attempt, &self.reason),
         };
         match &self.server {
@@ -2287,7 +2287,7 @@ impl From<SharedString> for Failure {
             attempt: Attempt::Action,
             reason,
             server: None,
-            folder: None,
+            without_folder: None,
         }
     }
 }

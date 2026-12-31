@@ -152,7 +152,7 @@ impl Workspace {
             attempt,
             reason,
             server: server.map(Into::into),
-            folder: None,
+            without_folder: None,
         });
         cx.notify();
     }

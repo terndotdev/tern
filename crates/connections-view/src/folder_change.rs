@@ -30,10 +30,10 @@ pub struct Project {
     pub folder: SharedString,
 }
 
-/// Says that a project's folder is not at `folder`, for what did not find it, beside a button that
-/// changes the folder.
-pub fn missing(folder: &str, cx: &App) -> String {
-    (t(cx).missing)(folder)
+/// Says that a project's folder is not there, for what did not find it, beside a button that changes
+/// the folder. Each sentence is a line.
+pub fn missing(cx: &App) -> &'static str {
+    t(cx).missing
 }
 
 /// Asks where the project's folder is now and changes it.

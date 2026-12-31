@@ -76,13 +76,14 @@ fn moved_in_scratch(cx: &mut TestAppContext) {
     });
 }
 
-/// The folder that the composer says is not there, and the footer.
+/// The folder that the composer says is not there, and the project the footer says it of.
 fn said(this: &Workspace, cx: &App) -> (Option<String>, Option<String>) {
     let view = this.thread_view.read(cx);
-    let footer = this.error.as_ref().and_then(|error| error.folder.clone());
+    let footer = this.error.as_ref();
+    let footer = footer.and_then(|error| error.without_folder.clone());
     (
         view.missing_folder().map(ToString::to_string),
-        footer.map(|missing| missing.folder),
+        footer.map(|project| project.id.0),
     )
 }
 
@@ -113,10 +114,10 @@ fn missing_in_scratch(cx: &mut TestAppContext) {
             // The user left the new thread, so the sidebar says it, and still does when they put
             // the dialog away.
             refuse_start(this, cx);
-            assert_eq!(said(this, cx), (None, old.clone()));
+            assert_eq!(said(this, cx), (None, Some("moved".to_owned())));
             let project = ServerProject::new(ServerKey(SERVER.into()), ProjectId("moved".into()));
             this.change_project_folder(project, window, cx);
-            assert_eq!(said(this, cx), (None, old.clone()));
+            assert_eq!(said(this, cx), (None, Some("moved".to_owned())));
             update(this, 2, "/new/place", cx);
             assert_eq!(said(this, cx), (None, None));
 

@@ -889,7 +889,7 @@ impl Render for TerminalView {
                         .label(t.change_folder)
                         .on_click(move |event, window, cx| change(event, window, cx))
                 });
-                Some(((t.folder_missing)(&self.cwd).into(), button))
+                Some((t.folder_missing.into(), button))
             }
             Status::Starting | Status::Running => None,
         };

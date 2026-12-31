@@ -211,7 +211,8 @@ pub struct Composer<'a> {
 /// Something that failed, above the card.
 pub struct Failure {
     pub says: String,
-    /// What the user can do about it, after the text.
+    /// What the user can do about it, right after the text. The lines of the
+    /// text then go on one line where they fit.
     pub action: Option<AnyElement>,
 }
 
@@ -515,17 +516,26 @@ pub fn composer<V: Host>(
             )
         })
         .when_some(composer.command_error, |this, failure| {
-            this.child(
-                h_flex()
-                    .gap_1p5()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
-                    // A long reason wraps.
-                    .child(div().flex_1().min_w_0().child(failure.says))
-                    .children(failure.action),
-            )
+            let row = h_flex()
+                .gap_1p5()
+                .px_1()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none());
+            // A long reason wraps.
+            this.child(match failure.action {
+                None => row.child(div().flex_1().min_w_0().child(failure.says)),
+                Some(action) => {
+                    let lines = failure.says.lines().map(str::to_owned);
+                    let text = h_flex()
+                        .flex_wrap()
+                        .min_w_0()
+                        .gap_x_1()
+                        .children(lines.map(|line| div().min_w_0().child(line)));
+                    row.child(text)
+                        .child(div().flex_none().ml_0p5().child(action))
+                }
+            })
         })
         .child(card)
 }

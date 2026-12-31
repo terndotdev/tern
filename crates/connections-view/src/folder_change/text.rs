@@ -8,8 +8,8 @@ pub fn t(cx: &App) -> &'static Text {
 }
 
 pub struct Text {
-    /// The folder is not there, by its path.
-    pub missing: fn(&str) -> String,
+    /// The folder is not there, in a sentence a line.
+    pub missing: &'static str,
     pub heading: &'static str,
     /// What to do, by the project's title and its folder.
     pub help: fn(&str, &str) -> String,
@@ -50,9 +50,7 @@ fn left(change: &FolderChange, worktrees: &str, memory: impl Fn(&MemoryLeft) -> 
 }
 
 static EN: Text = Text {
-    missing: |folder| {
-        format!("The project's folder is not at {folder}.\nIf you moved it, pick where it is now.")
-    },
+    missing: "The project's folder is missing.\nIf you moved it, pick its new location.",
     heading: "Change folder",
     help: |title, folder| {
         format!(
@@ -131,9 +129,7 @@ static EN: Text = Text {
 };
 
 static KO: Text = Text {
-    missing: |folder| {
-        format!("프로젝트 폴더가 없어요: {folder}\n폴더를 옮겼다면 새 위치를 선택해 주세요.")
-    },
+    missing: "프로젝트 폴더가 없어요.\n폴더를 옮겼다면 새 위치를 선택해 주세요.",
     heading: "폴더 변경",
     help: |title, folder| {
         format!(

@@ -518,14 +518,14 @@ impl ThreadView {
     /// What failed, above the composer. A new thread that did not find its
     /// project's folder has the button that changes the folder.
     fn failure_notice(&self, cx: &mut Context<Self>) -> Option<card::Failure> {
-        if let Some(folder) = &self.conversation.not_started_from {
+        if self.conversation.not_started_from.is_some() {
             let change = Button::new("change-project-folder")
                 .outline()
                 .xsmall()
                 .label(t(cx).change_folder)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadViewEvent::ChangeProjectFolder)));
             return Some(card::Failure {
-                says: folder_change::missing(folder, cx),
+                says: folder_change::missing(cx).to_owned(),
                 action: Some(change.into_any_element()),
             });
         }

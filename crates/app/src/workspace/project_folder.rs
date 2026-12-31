@@ -13,14 +13,6 @@ use tern_core::paths;
 
 use super::*;
 
-/// A project whose folder something did not find.
-#[derive(Debug, Clone)]
-pub(super) struct Missing {
-    pub project: ServerProject,
-    /// Where the folder is not.
-    pub folder: String,
-}
-
 impl Workspace {
     /// Asks where the folder of `project` is now, once the update that asks is done.
     pub(super) fn change_project_folder(
@@ -30,7 +22,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // What says that the folder is missing stays until it is there.
-        self.error.take_if(|error| error.folder.is_none());
+        self.error.take_if(|error| error.without_folder.is_none());
         let Some(server) = self.servers.get(&project.server) else {
             return;
         };
@@ -109,7 +101,7 @@ impl Workspace {
             attempt: Attempt::Message,
             reason: SharedString::default(),
             server: server.map(Into::into),
-            folder: Some(Missing { project, folder }),
+            without_folder: Some(project),
         });
         cx.notify();
         true
@@ -138,7 +130,7 @@ impl Workspace {
         }
         for (id, old, new) in moved {
             self.error.take_if(|error| {
-                let said = error.folder.as_ref().map(|missing| &missing.project);
+                let said = error.without_folder.as_ref();
                 said.is_some_and(|project| &project.server == from && project.id == id)
             });
             prefs::move_project_folder(from.origin(), &old, &new, cx);
