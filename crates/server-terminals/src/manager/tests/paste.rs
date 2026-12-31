@@ -234,7 +234,7 @@ async fn cancelled_paste_start_still_owns_and_closes_its_paste() {
     manager.shutdown().await;
 }
 
-// ConPTY takes any input a program does not read, so no write waits on Windows.
+// Not on Windows: ConPTY takes any input a program does not read, so no write waits.
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_process_signals_pty_before_awaiting_paste_lock() {

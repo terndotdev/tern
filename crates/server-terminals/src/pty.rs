@@ -366,6 +366,7 @@ mod tests {
     use super::*;
 
     /// The Windows PowerShell that comes with Windows, as a shell of a terminal.
+    // Not on macOS, Linux: `shell_uses_the_requested_grid_and_environment` covers it.
     #[cfg(windows)]
     #[tokio::test]
     async fn powershell_uses_the_requested_grid_and_environment() {
@@ -411,6 +412,7 @@ mod tests {
         assert_eq!(exit_code, Some(7));
     }
 
+    // Not on macOS, Linux: the system's own terminal interrupts a program there.
     #[cfg(windows)]
     #[tokio::test]
     async fn ctrl_c_interrupts_a_conpty_command() {
@@ -472,6 +474,7 @@ mod tests {
         }
     }
 
+    // Not on Windows: `powershell_uses_the_requested_grid_and_environment` covers it.
     #[cfg(unix)]
     #[tokio::test]
     async fn shell_uses_the_requested_grid_and_environment() {
@@ -529,6 +532,7 @@ mod tests {
         assert!(buf.is_empty());
     }
 
+    // Not on Windows: ConPTY takes any input a program does not read, so no write waits.
     #[cfg(unix)]
     #[tokio::test]
     async fn write_bytes_does_not_block_current_thread_runtime() {
@@ -576,26 +580,33 @@ mod tests {
         blocked_write.abort();
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn cancellation_is_remembered_before_a_writer_subscribes() {
-        let cwd = std::env::current_dir().unwrap();
+        let env = tern_server_paths::programs::process_environment();
+        let (program, args) = if cfg!(windows) {
+            ("ping", ["-n", "600", "127.0.0.1"].as_slice())
+        } else {
+            ("sleep", ["600"].as_slice())
+        };
+        let program = tern_server_paths::programs::find(program, &env).unwrap();
+        let env: Vec<_> = env
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
         let (pty, _rx) = PtyHandle::spawn(
-            Path::new("/bin/sh"),
-            &["-c".into(), "sleep 10".into()],
-            &cwd,
-            &[("PATH".into(), "/usr/bin:/bin".into())],
+            &program,
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            &std::env::current_dir().unwrap(),
+            &env,
             Grid { cols: 80, rows: 24 },
         )
         .unwrap();
         pty.cancel_writes();
         assert!(pty.write_bytes(b"ignored".to_vec()).await.is_err());
-        let _ = nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(pty.pid as i32),
-            nix::sys::signal::Signal::SIGKILL,
-        );
+        pty.end("fixture", "cancelled").await;
     }
 
+    // Not on Windows: `powershell_uses_the_requested_grid_and_environment` covers it.
     #[cfg(unix)]
     #[tokio::test]
     async fn shell_defaults_term_when_omitted() {

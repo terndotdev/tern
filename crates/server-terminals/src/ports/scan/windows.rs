@@ -185,6 +185,7 @@ mod tests {
     use super::*;
     use crate::ports::{AgentOwner, TerminalOwner};
 
+    // Not on macOS, Linux: it asks Windows for the programs that listen.
     #[cfg(windows)]
     #[tokio::test]
     async fn the_system_says_what_listens_and_which_thread_started_it() {
@@ -211,7 +212,10 @@ mod tests {
         let agent = threads[&pid].as_ref().unwrap();
         assert_eq!(agent.thread_id, "t-1");
         assert!(agent.is_agent_cli);
-        assert!(threads[&here].is_none());
+        // The thread whose agent runs the tests, if one does.
+        let own = std::env::var(crate::process::AGENT_THREAD_ENV).ok();
+        let here = threads[&here].as_ref().map(|agent| &*agent.thread_id);
+        assert_eq!(here, own.as_deref());
         let names = names(vec![pid]).await;
         assert!(names[&pid].eq_ignore_ascii_case("ping"), "{names:?}");
     }

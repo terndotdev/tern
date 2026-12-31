@@ -16,6 +16,7 @@ mod attach;
 mod close;
 mod history;
 mod paste;
+// Not on macOS, Linux: PowerShell and how a console closes are Windows' own.
 #[cfg(windows)]
 mod windows;
 
