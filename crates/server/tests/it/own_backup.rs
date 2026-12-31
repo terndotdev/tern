@@ -128,11 +128,10 @@ async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestRes
             .map_err(|failure| failure.message)?;
         assert!(base.join(STAGED_IMPORT).is_file());
         // The app starts again while its old server is still ending.
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_tern-server"))
+        server(&bo, &[])?
             .arg("take-in-import")
             .arg(&base)
             .stdout(std::process::Stdio::piped())
-            .kill_on_drop(true)
             .spawn()?
     };
     // It waits up to ten seconds for the server before it. One that takes longer is killed.

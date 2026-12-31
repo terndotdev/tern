@@ -13,11 +13,8 @@ use tern_server::own::Own;
 use tern_server_wire::encoding::base64url;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 
-use crate::common::{PATIENCE, TestResult, connect, connect_with_status, serve_on_loopback};
-
-const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
+use crate::common::{self, PATIENCE, TestResult, connect, connect_with_status, serve_on_loopback};
 
 async fn start(dir: &Path) -> TestResult<(Arc<Own>, u16)> {
     let own = Own::open(dir, dir)?;
@@ -116,8 +113,7 @@ async fn a_minted_code_pairs_once_and_revocation_closes_the_socket() -> TestResu
     let (own, port) = start(dir.path()).await?;
 
     // Minted from another process while own mode holds the folder, as tern mints one.
-    let mut mint = Command::new(SERVER);
-    mint.kill_on_drop(true);
+    let mut mint = common::server(dir.path(), &[])?;
     mint.args(["auth", "pairing", "create", "--base-dir"])
         .arg(dir.path())
         .args(["--json", "--label", "tern", "--ttl", "2m"]);
@@ -187,14 +183,13 @@ async fn the_descriptor_names_the_folders_environment() -> TestResult {
 #[tokio::test]
 async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let mut child = Command::new(SERVER)
+    let mut child = common::server(dir.path(), &[])?
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(dir.path())
         .arg("--exit-with-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()?;
     let mut stdout = BufReader::new(child.stdout.take().ok_or("server stdout was not piped")?);
     let mut line = String::new();
@@ -218,7 +213,7 @@ async fn own_mode_keeps_a_runtime_file_while_it_listens() -> TestResult {
     if cfg!(windows) {
         drop(child.stdin.take());
     } else {
-        let mut terminate = Command::new("kill");
+        let mut terminate = tokio::process::Command::new("kill");
         terminate
             .args(["-TERM", &pid.to_string()])
             .kill_on_drop(true);

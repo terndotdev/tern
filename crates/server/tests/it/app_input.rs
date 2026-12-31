@@ -7,32 +7,23 @@ use std::process::Stdio;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
-use crate::common::{PATIENCE, Socket, TestResult, call, connect, git, repository, scratch};
+use crate::common::{self, PATIENCE, Socket, TestResult, call, connect, git, repository, scratch};
 
 /// The server on `base`, started as the app starts it, and the app's connection to it. Its input
 /// stays open as long as the child is held.
-async fn start(home: &Path, base: &Path) -> TestResult<(Child, Socket)> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
+pub async fn start(home: &Path, base: &Path) -> TestResult<(Child, Socket)> {
+    let git = common::git_folder()?;
+    let programs: Vec<&Path> = git.as_deref().into_iter().collect();
+    let mut command = common::server(home, &programs)?;
     command
         .args(["--listen", "127.0.0.1:0", "--own"])
         .arg(base)
         .args(["--exit-with-stdin", "--no-dev-session", "--app-session"])
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("TERN_KEYCHAIN", "off")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("CODEX_HOME")
-        .env_remove("TERN_NODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    if cfg!(unix) {
-        // It takes its PATH from a login shell, and looks there for the agents.
-        command.env("PATH", "/usr/bin:/bin").env("SHELL", "/bin/sh");
-    }
+        .stderr(Stdio::null());
     let mut server = command.spawn()?;
     let stdout = server.stdout.take().ok_or("missing server stdout")?;
     let mut lines = BufReader::new(stdout).lines();

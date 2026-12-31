@@ -10,20 +10,19 @@ use nix::sys::signal::{SigSet, Signal, kill, killpg};
 #[cfg(unix)]
 use nix::unistd::Pid;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::{Child, ChildStdout, Command};
 
-use crate::common::{PATIENCE, TestResult};
+use crate::common::{self, PATIENCE, TestResult};
 
 /// The server on a new base folder, with no provider bridge and no development session.
-fn server(base_dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
+fn server(base_dir: &Path) -> TestResult<Command> {
+    let mut command = common::server(base_dir, &[])?;
     command
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(base_dir)
-        .arg("--exit-with-stdin")
-        .env_remove("TERN_NODE")
-        .kill_on_drop(true);
-    command
+        .arg("--exit-with-stdin");
+    Ok(command)
 }
 
 /// Reads the line the server prints once it listens.
@@ -65,7 +64,7 @@ impl Drop for AppGroup {
 #[tokio::test]
 async fn it_stops_when_the_app_dies_and_takes_standard_error_with_it() -> TestResult {
     let scratch = tempfile::tempdir()?;
-    let mut server = server(scratch.path())
+    let mut server = server(scratch.path())?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -95,18 +94,51 @@ async fn it_stops_when_the_app_dies_and_takes_standard_error_with_it() -> TestRe
     Ok(())
 }
 
+/// A `claude --version` went on after a server that was killed, with the pipes it had got from it,
+/// so what waited for one of those never ended (#1830).
+#[tokio::test]
+async fn a_version_check_that_hangs_ends_with_a_server_that_is_killed() -> TestResult {
+    let (_scratch, scratch) = common::scratch()?;
+    let (bin, base) = (scratch.join("bin"), scratch.join("base"));
+    std::fs::create_dir_all(&bin)?;
+    // The CLI says that it runs by connecting, and the connection ends with it.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let script = format!(
+        "#!/usr/bin/env python3\nimport socket\nsocket.create_connection((\"127.0.0.1\", {port})).recv(1)\n"
+    );
+    tern_server_stand_ins::write(&bin, "claude", &script)?;
+    let mut server = common::server(&scratch, &[&bin])?
+        .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
+        .arg(&base)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let (mut claude, _) = tokio::time::timeout(PATIENCE, listener.accept())
+        .await
+        .map_err(|_| "the server did not check claude in time")??;
+    server.kill().await?;
+    // Windows resets the connection of a program it ends.
+    let _ended = tokio::time::timeout(PATIENCE, claude.read(&mut [0]))
+        .await
+        .map_err(|_| "claude --version outlived the server")?;
+    Ok(())
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn it_stops_when_the_app_is_ended_while_its_standard_input_stays_open() -> TestResult {
     let scratch = tempfile::tempdir()?;
     // The command prompt stands in for the app: it starts the server on a pipe
     // this test holds open.
-    let mut app = Command::new("cmd.exe")
+    let mut app = Command::new("cmd.exe");
+    common::in_clean_environment(&mut app, scratch.path(), &[])?;
+    let mut app = app
         .args(["/D", "/C", env!("CARGO_BIN_EXE_tern-server")])
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(scratch.path())
         .arg("--exit-with-stdin")
-        .env_remove("TERN_NODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -130,7 +162,9 @@ async fn it_stops_when_the_app_exits_while_its_standard_input_stays_open() -> Te
     let go = scratch.path().join("go");
     // The shell stands in for the app: it starts the server on a pipe this
     // test holds open, and exits once told to.
-    let mut app = Command::new("/bin/sh")
+    let mut app = Command::new("/bin/sh");
+    common::in_clean_environment(&mut app, scratch.path(), &[])?;
+    let mut app = app
         .arg("-c")
         .arg(
             r#"exec 3<&0
@@ -140,7 +174,6 @@ while [ ! -e "$2" ]; do sleep 0.05; done"#,
         .arg(env!("CARGO_BIN_EXE_tern-server"))
         .arg(scratch.path())
         .arg(&go)
-        .env_remove("TERN_NODE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -165,7 +198,7 @@ while [ ! -e "$2" ]; do sleep 0.05; done"#,
 #[tokio::test]
 async fn sigterm_stops_it_even_when_started_with_signals_blocked() -> TestResult {
     let scratch = tempfile::tempdir()?;
-    let base_dir = scratch.path().to_owned();
+    let mut command = server(scratch.path())?;
     let runtime = tokio::runtime::Handle::current();
     let (spawned, server_handle) = tokio::sync::oneshot::channel();
     // A GPUI background thread blocks SIGTERM, and a child it spawns
@@ -176,7 +209,7 @@ async fn sigterm_stops_it_even_when_started_with_signals_blocked() -> TestResult
             .thread_block()
             .map_err(std::io::Error::other)
             .and_then(|()| {
-                server(&base_dir)
+                command
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())

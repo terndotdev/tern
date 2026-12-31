@@ -95,6 +95,10 @@ The desktop app saves connection tokens in the current user's Windows Credential
 
 For isolated tests, use `TERN_KEYCHAIN=off` with scratch `HOME`, `USERPROFILE` and `LOCALAPPDATA` to use `tokens.json` alone.
 
+### Hiding installed programs from a test server
+
+`TERN_INSTALLED_PATH=off` keeps `tern-server` to the `PATH` it was started with. It then leaves out what the login shell adds, and on Windows the `PATH` in the registry and the folders installers use, through which it would find the agents' CLIs of the person who runs a test. Any other value does nothing. A server in a test is started through `common::server` (`crates/server/tests/it/common.rs`), which sets it.
+
 ## Servers on other computers
 
 tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `http://` and `ws://` go only to this computer: `localhost`, `127.0.0.0/8` and `::1`. Any other plain address is refused before anything is sent to it, on the local network too, since a session can run commands and write files.
