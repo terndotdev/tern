@@ -43,7 +43,8 @@ impl Window {
             | Request::CloseDevice { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
-            | Request::StopSearch { .. } => None,
+            | Request::StopSearch { .. }
+            | Request::ReadArchive { .. } => None,
         });
         streamed.collect()
     }

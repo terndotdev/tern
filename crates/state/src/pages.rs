@@ -7,6 +7,7 @@ use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::step_of;
 use tern_usage::limits::ResetStatus;
 
+use super::archive::Archive;
 use super::{Effect, Out, State};
 
 /// A page that lies over the conversation, in the order they lie over one another. The
@@ -55,6 +56,8 @@ pub enum PageChange {
     },
     /// The panel opens beside the listing, or is put away.
     ListingPanel(bool),
+    /// The user has the archive read again.
+    ReadArchive,
     /// The user redeems a reset credit of this provider instance on the page of the usage.
     ResetAsked {
         instance: String,
@@ -89,7 +92,7 @@ struct Usage {
 
 /// The page in the conversation's place that is of the server on screen.
 pub(super) enum OfServer {
-    Archive(LayerId),
+    Archive(LayerId, Archive),
     Listing(Listing),
 }
 
@@ -115,8 +118,15 @@ impl OverServers {
 impl OfServer {
     fn layer(&self) -> (Layer, LayerId) {
         match self {
-            Self::Archive(id) => (Layer::Archive, *id),
+            Self::Archive(id, _) => (Layer::Archive, *id),
             Self::Listing(listing) => (Layer::Listing(listing.kind), listing.id),
+        }
+    }
+
+    pub(super) fn archive_mut(&mut self) -> Option<&mut Archive> {
+        match self {
+            Self::Archive(_, archive) => Some(archive),
+            Self::Listing(_) => None,
         }
     }
 }
@@ -139,6 +149,12 @@ impl State {
             PageChange::ListingPanel(open) => {
                 if let Some(OfServer::Listing(listing)) = self.on_screen.page_mut() {
                     listing.panel_open = open;
+                }
+            }
+            PageChange::ReadArchive => {
+                let page = self.on_screen.page_mut().as_mut();
+                if let Some(archive) = page.and_then(OfServer::archive_mut) {
+                    archive.forget_read();
                 }
             }
             PageChange::ResetAsked { instance } => {
@@ -183,7 +199,7 @@ impl State {
             }
             Layer::Archive => {
                 self.make_room(out);
-                *self.on_screen.page_mut() = Some(OfServer::Archive(id));
+                *self.on_screen.page_mut() = Some(OfServer::Archive(id, Archive::new()));
             }
             Layer::Listing(kind) => {
                 self.make_room(out);
@@ -293,7 +309,7 @@ impl State {
     pub fn listing(&self) -> Option<ListingKind> {
         match self.on_screen.page()? {
             OfServer::Listing(listing) => Some(listing.kind),
-            OfServer::Archive(_) => None,
+            OfServer::Archive(..) => None,
         }
     }
 
