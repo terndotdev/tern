@@ -19,7 +19,7 @@ use tern_core::{RpcError, Unique, paths};
 use tern_protocol::project::{READ_FILE, ReadFileError, ReadFileInput, ReadFileResult};
 
 use super::*;
-use crate::state::SaveChange;
+use crate::state::{FileId, PanelChange, SaveChange};
 
 #[cfg(test)]
 mod tests;
@@ -203,6 +203,9 @@ impl Workspace {
         let target = was_editable.as_ref().or(editable.as_ref());
         let edits_it = |open: &FilePanel| target.is_some() && open.save_target() == target;
         let save = editable.clone().map(|target| (target, self.file_saver(cx)));
+        let shown = self.all_views().flat_map(|views| &views.files);
+        let shown = shown.filter(|(_, open)| open.refreshing() == Some(id) || edits_it(open));
+        let files: Vec<FileId> = shown.map(|(file, _)| *file).collect();
         let mut open: Vec<&mut FilePanel> = self
             .all_open_files_mut()
             .filter(|open| open.refreshing() == Some(id) || edits_it(open))
@@ -219,11 +222,11 @@ impl Workspace {
                 open.share_refreshed(first);
             }
         }
-        match (&editable, &was_editable) {
-            (Some(target), _) => self.mark_files(target),
-            // Read-only from now on.
-            (None, Some(target)) => self.forget_disk(target, cx),
-            (None, None) => {}
+        // Also when that is as it was: one of them may have been read while the file was
+        // still too large to edit.
+        self.change_panels(PanelChange::Editable(files, editable.clone()), cx);
+        if let Some(target) = &editable {
+            self.mark_files(target);
         }
         done
     }

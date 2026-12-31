@@ -80,6 +80,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Moved
         | Effect::PanelCame(_)
         | Effect::PanelTaken { .. }
+        | Effect::TreesMoved
         | Effect::VisitDue
         | Effect::DrawerClosed
         | Effect::Accounts(_)

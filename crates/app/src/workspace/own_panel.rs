@@ -124,15 +124,26 @@ impl Workspace {
         }
     }
 
+    /// The file in `tab` of the panel on screen.
+    pub(super) fn file_in_tab(&self, tab: &PanelTab) -> Option<&FilePanel> {
+        let file = self.panel().file(tab)?;
+        self.views()?.files.get(&file.id())
+    }
+
+    pub(super) fn file_in_tab_mut(&mut self, tab: &PanelTab) -> Option<&mut FilePanel> {
+        let file = self.panel().file(tab)?.id();
+        self.views_mut().files.get_mut(&file)
+    }
+
     /// The files every panel shows.
     pub(super) fn all_open_files(&self) -> impl Iterator<Item = &FilePanel> {
-        self.all_views().flat_map(PanelViews::open_files)
+        self.all_views().flat_map(|views| views.files.values())
     }
 
     /// [`Self::all_open_files`], to change them.
     pub(super) fn all_open_files_mut(&mut self) -> impl Iterator<Item = &mut FilePanel> {
         let views = self.stage.panels.all_mut(self.state.panel().slot());
-        views.flat_map(PanelViews::open_files_mut)
+        views.flat_map(|views| views.files.values_mut())
     }
 
     /// The thread the shell lists that the thread on screen belongs to,

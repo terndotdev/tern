@@ -223,7 +223,7 @@ fn the_tabs_that_show_one_kind_of_thing_share_a_size() {
     };
     let kinds = [
         (PanelTab::File("a.rs".into()), Files),
-        (PanelTab::Files(1), Files),
+        (PanelTab::Files(tern_core::Unique::fresh()), Files),
         (PanelTab::Tool(ToolTab::Explorer), Files),
         (PanelTab::Preview(1), Browser),
         (PanelTab::Tool(ToolTab::Changes), Changes),

@@ -308,8 +308,6 @@ pub struct Workspace {
     /// The number the last browser tab took.
     next_preview: u64,
     previews_reported: preview_agents::Reported,
-    /// The number the last Files tab took.
-    next_files: u64,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
     /// The devices the selected thread shows, in the panel or apart from it.
@@ -620,7 +618,6 @@ impl Workspace {
             docker: None,
             next_preview: 0,
             previews_reported: Default::default(),
-            next_files: 0,
             text_panes: Default::default(),
             device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
@@ -898,7 +895,7 @@ impl Workspace {
             .servers()
             .is_active(&ServerKey(endpoint.origin.clone()));
         let unsaved = if again {
-            self.unsaved_shown()
+            self.state.unsaved_shown()
         } else {
             Vec::new()
         };
@@ -1051,7 +1048,6 @@ impl Workspace {
         self.show_scheduled(cx);
         self.sync_docker(cx);
         self.sync_project_search(cx);
-        self.sync_files_tabs(cx);
         self.search_messages(cx);
         if self.servers().is_empty() {
             // The form that adds a server shows there.

@@ -28,6 +28,7 @@ mod google_sign_in;
 mod notice;
 mod on_link;
 mod on_screen;
+mod open_files;
 mod openings;
 mod panels;
 mod place;
@@ -61,6 +62,7 @@ pub use git::{
 use jiff::Timestamp;
 pub use notice::Notice;
 use on_screen::OnScreen;
+pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
 pub use openings::Made;
 pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use place::PlaceId;
@@ -393,6 +395,10 @@ pub enum Reply {
     /// The panel whose Search tab the lines of [`FileChange::Found`] are for, and its own
     /// number for the search.
     FoundFor { slot: Slot, ticket: u64 },
+    /// The Files tab of [`OpenFileChange::Tree`].
+    Tree(Unique),
+    /// Where the file of [`OpenFileChange::Read`] shows.
+    Shows(Placed),
 }
 
 impl Out {
@@ -437,7 +443,15 @@ pub struct Open {
     /// account resets that it waits for.
     pub awake: bool,
     /// The panels, each with a place for what its tabs show.
-    pub panels: Vec<Slot>,
+    pub panels: Vec<OpenPanel>,
+}
+
+/// What a panel shows of files.
+pub struct OpenPanel {
+    pub slot: Slot,
+    pub files: Vec<FileId>,
+    /// The Files tabs, each with its tree.
+    pub trees: Vec<Unique>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -544,6 +558,9 @@ pub enum Effect {
         project: ProjectId,
         thread: ThreadId,
     },
+    /// The Files tabs on screen show the tree of another folder. The trees are told before
+    /// anything else comes in, as one lets go of its file as it is.
+    TreesMoved,
     /// The server lists the thread it started for the user, so that opens.
     ///
     /// What opens by itself, and what is left, goes back to the state as if the user
@@ -601,6 +618,8 @@ pub struct Shown {
     pub installing: Option<(Phase, SetupTerminalId)>,
     /// The providers of the server on screen, which the settings read whole.
     pub providers: Option<ProvidersAsOf>,
+    /// What the trees of the Files tabs on screen show, if there are any.
+    pub trees: Option<Trees>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -684,12 +703,12 @@ impl State {
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
         let mut out = self.change(input, now);
         self.follow_link();
-        self.compare(&mut out);
+        self.compare(now, &mut out);
         out
     }
 
     /// Asks for what the state calls for now and was not asked for yet.
-    fn compare(&mut self, out: &mut Out) {
+    fn compare(&mut self, now: Instant, out: &mut Out) {
         let thread = self.selected().cloned();
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
@@ -699,6 +718,7 @@ impl State {
         self.follow_stashes();
         self.look_at_stashes(out);
         self.follow_panel_terminals();
+        self.follow_files(now, out);
         self.follow_draft(out);
     }
 
@@ -871,6 +891,10 @@ impl State {
                     self.on_screen.folder_changed(&project);
                 }
                 if self.servers.is_active(&key) {
+                    // Before the trees let go of the files of the folder that is gone.
+                    for moved in &out.moved {
+                        self.close_files_in(&moved.old);
+                    }
                     out.effects = self.follow_rows();
                     self.note_stashes_may_show();
                 }
@@ -1008,7 +1032,7 @@ impl State {
                 return out;
             }
             Input::Terminals(change) => return self.change_terminals(change),
-            Input::Panel(change) => return self.change_panels(change),
+            Input::Panel(change) => return self.change_panels(change, now),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
@@ -1338,7 +1362,14 @@ impl State {
                 .flat_map(|link| link.watches().ids())
                 .collect(),
             awake: self.window.claude().awaits_reset(),
-            panels: self.panels().map(|(_, panel)| panel.slot()).collect(),
+            panels: self
+                .panels()
+                .map(|(_, panel)| OpenPanel {
+                    slot: panel.slot(),
+                    files: panel.files().ids().collect(),
+                    trees: panel.files_tabs().iter().map(|tab| tab.id()).collect(),
+                })
+                .collect(),
         }
     }
 
@@ -1353,6 +1384,7 @@ impl State {
             adding: self.shown_adding(),
             installing: self.shown_install(),
             providers: self.servers.active().map(Server::providers_as_of),
+            trees: self.trees(),
         }
     }
 

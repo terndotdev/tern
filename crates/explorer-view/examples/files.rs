@@ -13,9 +13,6 @@ use tern_explorer_view::panel::{FilesEvent, FilesPanel};
 use tern_ui::resize::on_release;
 use tern_ui::text;
 
-/// The number of the example's one Files tab.
-const TAB: u64 = 1;
-
 struct Example {
     files: Entity<FilesPanel>,
     /// The file the tab shows beside its tree, by its path from the folder.
@@ -126,7 +123,6 @@ impl Example {
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = FilesTab {
-            id: TAB,
             tree: self.files.clone(),
             file: self.shown_file(cx),
             room: Some(window.bounds().size.width),

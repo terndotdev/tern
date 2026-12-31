@@ -33,8 +33,6 @@ pub struct ShownFile {
 
 /// What a Files tab shows.
 pub struct FilesTab {
-    /// The number the tab took.
-    pub id: u64,
     pub tree: Entity<FilesPanel>,
     /// The file beside the tree, if it shows one there.
     pub file: Option<ShownFile>,
@@ -48,7 +46,6 @@ pub struct FilesTab {
 /// to, or beside the file it shows.
 pub fn render(shown: FilesTab, cx: &mut App) -> AnyElement {
     let FilesTab {
-        id,
         tree: panel,
         file,
         room: available,
@@ -57,7 +54,7 @@ pub fn render(shown: FilesTab, cx: &mut App) -> AnyElement {
     let Some(file) = file else {
         let subheader = panel.update(cx, |panel, cx| panel.render_subheader(Vec::new(), cx));
         return v_flex()
-            .id(("files-tab", id))
+            .id(("files-tab", panel.entity_id()))
             .size_full()
             .children(subheader)
             .child(div().flex_1().min_h_0().child(panel))
@@ -97,7 +94,7 @@ pub fn render(shown: FilesTab, cx: &mut App) -> AnyElement {
             )
     });
     v_flex()
-        .id(("files-tab", id))
+        .id(("files-tab", panel.entity_id()))
         .size_full()
         .children(subheader)
         .children(file.notice)

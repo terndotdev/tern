@@ -325,7 +325,7 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
     show(path(), cx);
     edit(&workspace, "tab closed", cx);
     workspace.update(cx, |this, cx| {
-        let id = this.views().unwrap().files_tabs[0].id;
+        let id = this.panel().files_tabs()[0].id();
         this.close_panel_tab(&PanelTab::Files(id), cx);
     });
     assert_eq!(server.writes(cx), "tab closed");
@@ -339,7 +339,6 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
             shell.threads[0].worktree_path = Some("/worktree".into());
         };
         this.change_shell(elsewhere, cx);
-        this.sync_files_tabs(cx);
     });
     assert_eq!(server.writes(cx), "other folder");
 }

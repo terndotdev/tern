@@ -24,7 +24,7 @@ use super::Workspace;
 use super::events::Incoming;
 use super::run::Run;
 use crate::prefs;
-use crate::state::{Input, Link, PanelChange, ServerId, TabChange};
+use crate::state::{Input, Link, OpenFileChange, PanelChange, ServerId, TabChange};
 
 mod scratch;
 
@@ -72,10 +72,14 @@ impl Workspace {
 
     /// Has the Files tab that opened last wait for the file at `path`, as a click on its row
     /// does.
-    pub(super) fn await_file_here(&mut self, path: &str, _: &mut Context<Self>) {
+    pub(super) fn await_file_here(&mut self, path: &str, cx: &mut Context<Self>) {
         let (_, name) = path.rsplit_once('/').unwrap();
-        let tab = self.views_mut().files_tabs.last_mut().unwrap();
-        tab.pending = Some((path.to_owned(), name.to_owned()));
+        let awaits = OpenFileChange::Await {
+            tree: self.panel().files_tabs().last().unwrap().id(),
+            path: path.to_owned(),
+            relative: name.to_owned(),
+        };
+        self.change_tabs_here(TabChange::Files(awaits), cx);
     }
 
     /// Has the new thread of the project start as `thread`, which it becomes once that

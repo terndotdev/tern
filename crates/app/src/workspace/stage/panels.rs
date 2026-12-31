@@ -17,8 +17,8 @@ use tern_preview_view::panel::PreviewPanel;
 use tern_search_view::search_panel::SearchPanel;
 use tokio::sync::oneshot;
 
-use crate::state::Slot;
-use crate::workspace::files::FilesTab;
+use crate::state::{FileId, OpenPanel, Slot};
+use crate::workspace::files::Tree;
 use crate::workspace::preview_agents::AgentsPage;
 
 pub(in crate::workspace) struct Panels {
@@ -116,11 +116,15 @@ impl Panels {
         others.map(|(_, views)| views)
     }
 
-    /// Has a place for the views of each panel of `open`, and drops those of the others.
-    pub(in crate::workspace) fn keep(&mut self, open: &[Slot]) {
-        self.views.retain(|slot, _| open.contains(slot));
-        for slot in open {
-            self.views_mut(*slot);
+    /// Has a place for the views of each panel of `open`, and drops those of the others and
+    /// of the files and trees that no tab shows.
+    pub(in crate::workspace) fn keep(&mut self, open: &[OpenPanel]) {
+        self.views
+            .retain(|slot, _| open.iter().any(|panel| panel.slot == *slot));
+        for OpenPanel { slot, files, trees } in open {
+            let views = self.views_mut(*slot);
+            views.files.retain(|file, _| files.contains(file));
+            views.trees.retain(|tree| trees.contains(&tree.id));
         }
     }
 }
@@ -131,10 +135,10 @@ impl Panels {
 pub(in crate::workspace) struct PanelViews {
     /// Where the strip of its tabs is scrolled to.
     pub(in crate::workspace) scroll: TabScroll,
-    /// The open files, by the path the server read them at.
-    pub(in crate::workspace) files: HashMap<String, FilePanel>,
-    /// The Files tabs, in the order they opened.
-    pub(in crate::workspace) files_tabs: Vec<FilesTab>,
+    /// The open files, in tabs of their own and in Files tabs.
+    pub(in crate::workspace) files: HashMap<FileId, FilePanel>,
+    /// The trees of the Files tabs.
+    pub(in crate::workspace) trees: Vec<Tree>,
     /// What the thread's runs changed, while its tab is open.
     pub(in crate::workspace) changes: Option<(Entity<ChangesPanel>, Subscription)>,
     /// The thread's pull request, while its tab is open.
@@ -155,7 +159,7 @@ impl PanelViews {
         Self {
             scroll: TabScroll::default(),
             files: HashMap::new(),
-            files_tabs: Vec::new(),
+            trees: Vec::new(),
             changes: None,
             pull_request: None,
             previews: Vec::new(),
@@ -163,20 +167,5 @@ impl PanelViews {
             project_search: None,
             devices: None,
         }
-    }
-
-    /// The files it shows, in tabs of their own and in Files tabs.
-    pub(in crate::workspace) fn open_files(&self) -> impl Iterator<Item = &FilePanel> {
-        let previews = self.files_tabs.iter();
-        self.files
-            .values()
-            .chain(previews.filter_map(|tab| tab.preview.as_ref()))
-    }
-
-    pub(in crate::workspace) fn open_files_mut(&mut self) -> impl Iterator<Item = &mut FilePanel> {
-        let previews = self.files_tabs.iter_mut();
-        self.files
-            .values_mut()
-            .chain(previews.filter_map(|tab| tab.preview.as_mut()))
     }
 }

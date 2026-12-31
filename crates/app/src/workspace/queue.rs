@@ -48,7 +48,7 @@ impl Workspace {
             // For what is left of the old code of an event.
             changed: _,
             moved: _,
-            // Who needs it holds what it is about, and takes it from `apply`.
+            // Who needs it takes it by `take_for_reply`.
             reply: _,
         } = self.apply(input, cx);
         // Only a server refuses, and what it says comes in by `take_in`.
@@ -57,6 +57,17 @@ impl Workspace {
             self.carry_out(effect, cx);
         }
         cx.notify();
+    }
+
+    /// The same for what the window has something of, such as the text of a file: gives what
+    /// the state says to do with that.
+    pub(super) fn take_for_reply(&mut self, input: Input, cx: &mut Context<Self>) -> Option<Reply> {
+        let After { effects, reply, .. } = self.apply(input, cx);
+        for effect in effects {
+            self.carry_out(effect, cx);
+        }
+        cx.notify();
+        reply
     }
 
     /// Takes in what changes nothing on screen, so nothing is drawn again for it.
@@ -360,13 +371,14 @@ impl Workspace {
             Effect::Moved => self.follow_selection(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
+            Effect::TreesMoved => self.show_trees(cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
-            Effect::Save(effect) => self.follow_save(effect, cx),
+            Effect::Save(effect) => self.follow_save(effect),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),
@@ -419,6 +431,7 @@ impl Workspace {
                 adding,
                 installing,
                 providers,
+                trees,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -443,6 +456,9 @@ impl Workspace {
             }
             if *providers != self.shown.providers {
                 self.show_providers(cx);
+            }
+            if *trees != self.shown.trees {
+                self.show_trees(cx);
             }
             self.shown = shown;
         }

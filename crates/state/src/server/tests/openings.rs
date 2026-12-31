@@ -61,6 +61,7 @@ fn opens(out: Out) -> Vec<String> {
         other @ (Effect::Moved
         | Effect::PanelCame(_)
         | Effect::PanelTaken { .. }
+        | Effect::TreesMoved
         | Effect::TitleKept
         | Effect::TitleFailed(_)
         | Effect::VisitDue

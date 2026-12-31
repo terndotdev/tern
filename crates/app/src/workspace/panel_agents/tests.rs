@@ -177,7 +177,7 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
             let (search, _) = this.views().unwrap().project_search.as_ref().unwrap();
             assert_eq!(search.read(cx).folder(), Some(FOLDER));
             assert!(this.views().unwrap().changes.is_some());
-            assert_eq!(this.views().unwrap().files_tabs.len(), 1);
+            assert_eq!(this.views().unwrap().trees.len(), 1);
         });
     });
 }

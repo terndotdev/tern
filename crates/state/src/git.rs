@@ -259,7 +259,7 @@ impl State {
     }
 
     /// The folder that the thread on screen works in.
-    fn selected_folder(&self) -> Option<&str> {
+    pub(super) fn selected_folder(&self) -> Option<&str> {
         self.folder_of(self.selected()?)
     }
 

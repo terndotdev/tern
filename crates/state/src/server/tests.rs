@@ -27,6 +27,7 @@ mod git;
 mod limits;
 mod models;
 mod news;
+mod open_files;
 mod openings;
 mod panels;
 mod providers;

@@ -59,7 +59,6 @@ impl Workspace {
         self.sync_pull_request(cx);
         self.sync_docker(cx);
         self.sync_project_search(cx);
-        self.sync_files_tabs(cx);
     }
 
     /// Has the main view show the selected thread, whose items the state has the server

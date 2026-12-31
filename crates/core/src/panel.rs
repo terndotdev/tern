@@ -6,6 +6,8 @@
 //! something opened from the conversation, such as a file, and comes and
 //! goes. The tabs of both stay in the order they opened.
 
+use crate::Unique;
+
 pub mod close_key;
 pub mod launcher;
 pub mod owners;
@@ -65,9 +67,9 @@ impl ToolTab {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PanelTab {
     Tool(ToolTab),
-    /// A Files tab, [`ToolTab::Explorer`], by the number the window gave it
-    /// as it opened. Each has a tree and shows a file of its own.
-    Files(u64),
+    /// A Files tab, [`ToolTab::Explorer`], by the number it got as
+    /// it opened. Each has a tree and shows a file of its own.
+    Files(Unique),
     /// A file, by the path the server read it at.
     File(String),
     /// A device the thread has open, by the host it runs on and its id there,
@@ -664,16 +666,14 @@ mod tests {
 
     #[test]
     fn several_files_tabs_open_and_hiding_the_tool_closes_them() {
-        let mut tabs = tabs(&[PanelTab::Files(1), file("a.rs"), PanelTab::Files(2)]);
-        assert_eq!(
-            tabs.tabs(),
-            [PanelTab::Files(1), file("a.rs"), PanelTab::Files(2)]
-        );
+        let [one, two, three] = std::array::from_fn(|_| PanelTab::Files(Unique::fresh()));
+        let mut tabs = tabs(&[one.clone(), file("a.rs"), two.clone()]);
+        assert_eq!(tabs.tabs(), [one.clone(), file("a.rs"), two.clone()]);
         let mut layout = ToolLayout::default();
         layout.hide(ToolTab::Explorer);
         tabs.arrange(&layout);
         assert_eq!(tabs.tabs(), [file("a.rs")]);
-        assert!(!tabs.open(PanelTab::Files(3), &layout));
+        assert!(!tabs.open(three, &layout));
         assert_eq!(tabs.tabs(), [file("a.rs")]);
     }
 
