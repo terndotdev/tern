@@ -216,6 +216,37 @@ fn what_the_agent_of_a_step_asks_is_told_with_its_row_unless_its_run_is_muted() 
     }
 }
 
+// Only its thread shows what it asks, not the page.
+#[test]
+fn the_user_does_not_see_what_the_agent_of_a_step_asks_on_the_page_of_its_run() {
+    let (mut window, home, _) = window();
+    window.shell(home, rows("running"));
+    window.shell(home, json!({ "kind": "synchronized" }));
+    window.runs_came(home, runs(workflow_runs(window.time())));
+    window.take(Input::Activated(true));
+    window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
+    window.workflows(WorkflowsChange::User(Doing::OpenRun(Some(run("run-2")))));
+    assert_eq!(window.open_run(), Some("run-2"));
+    let time = window.time();
+    let mut row = |sequence, request| {
+        let item = updated(sequence, step_that_asks(&window, request));
+        let server = home;
+        tells(window.take(Input::Shell { server, item, time }))
+    };
+    assert_eq!(row(2, None), []);
+    let told = row(3, Some("one"));
+    let [
+        Tell {
+            news, on_screen, ..
+        },
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!(news.alerts[0].about, About::Thread(ThreadId("step".into())));
+    assert_eq!(*on_screen, []);
+}
+
 #[test]
 fn what_a_worker_asks_is_told_of_any_server() {
     let (mut window, _, away) = window();
