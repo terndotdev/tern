@@ -1,0 +1,82 @@
+//! What becomes of a character that an input method still composes as the composer lets go of
+//! its text or gets another.
+
+use gpui_kit::component::input::Enter;
+
+use super::*;
+
+/// Has an input method compose `text` after what `view` holds.
+fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
+    desk.draw();
+    desk.cx.update(|window, cx| {
+        let field = view.read(cx).field().clone();
+        field.focus_handle(cx).focus(window, cx);
+        field.update(cx, |field, cx| {
+            let end = field.value().len();
+            field.set_selected_range(end..end, cx);
+            field.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    });
+    desk.cx.run_until_parked();
+}
+
+/// Whether anything is marked in `view` as being composed.
+fn composes(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> bool {
+    desk.cx.update(|window, cx| {
+        let field = view.read(cx).field().clone();
+        field.update(cx, |field, cx| {
+            field.marked_text_range(window, cx).is_some()
+        })
+    })
+}
+
+#[test]
+fn a_syllable_stays_with_the_text_it_was_typed_in() {
+    run("composing::syllable_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn syllable_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+
+    // To another thread and back.
+    desk.type_in(&view, "한");
+    compose(&mut desk, &view, "글");
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    assert_eq!(desk.shows(&view).0, "");
+    assert!(!composes(&mut desk, &view));
+    compose(&mut desk, &view, "나");
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    assert_eq!(desk.shows(&view).0, "한글");
+    assert!(!composes(&mut desk, &view));
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    assert_eq!(desk.shows(&view).0, "나");
+    desk.type_in(&view, "");
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+
+    // Sent by a click, and by the key.
+    for key in [false, true] {
+        desk.type_in(&view, "한");
+        compose(&mut desk, &view, "글");
+        if key {
+            desk.cx.dispatch_action(Enter {
+                secondary: false,
+                shift: false,
+            });
+        } else {
+            desk.press(&view, false);
+        }
+        let said = desk.said_once();
+        assert_eq!(said.text, "한글", "by the key: {key}");
+        assert_eq!(desk.shows(&view).0, "");
+        assert!(!composes(&mut desk, &view));
+
+        // What is composed when it comes back was typed since, and stays.
+        compose(&mut desk, &view, "다");
+        desk.refuse(&said);
+        assert!(composes(&mut desk, &view));
+        assert_eq!(desk.shows(&view).0, "다");
+    }
+}

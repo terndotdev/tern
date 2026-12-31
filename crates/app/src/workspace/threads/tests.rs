@@ -1,6 +1,7 @@
 //! A thread's title can be asked for again once the last request ended,
 //! however it did. What the actions on the thread on screen do is in
-//! `leaving`, and what their notice says in `undo`.
+//! `leaving`, and what their notice says in `undo`. What becomes of what the user
+//! typed is in `typing`.
 
 use gpui_kit::{App, Context, TestAppContext};
 use tern_backend::{Backend, Event};
@@ -18,6 +19,7 @@ use crate::workspace::test_support::{self, SERVER, open_window};
 
 mod leaving;
 mod moving;
+mod typing;
 mod undo;
 
 fn run(test: &str) {
