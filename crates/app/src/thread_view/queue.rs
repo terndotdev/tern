@@ -37,7 +37,7 @@ impl ThreadView {
     /// Why queued messages cannot be edited now, if they cannot: an open
     /// question holds the composer.
     fn edit_blocked(&self, cx: &App) -> Option<&'static str> {
-        self.active_question()
+        self.question()
             .is_some()
             .then(|| t(cx).edit_blocked_by_question)
     }

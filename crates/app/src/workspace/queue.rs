@@ -11,7 +11,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Reply, Request, Shown,
+    Compose, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Reply,
+    Request, Shown,
 };
 
 #[cfg(test)]
@@ -353,6 +354,15 @@ impl Workspace {
                     backend.cancel_content_search();
                 }
             }
+            Request::Answer {
+                server,
+                command,
+                attached,
+            } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.answer(*command, attached);
+                }
+            }
             Request::WriteFile(request) => self.write_file(request, cx),
             Request::CloseDevice { server, input } => {
                 if let Some(backend) = self.runs.backend(server) {
@@ -411,6 +421,17 @@ impl Workspace {
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
             Effect::Save(effect) => self.follow_save(effect),
+            Effect::Compose(Compose { pane, text, files }) => {
+                let conversations = &self.stage.conversations;
+                let files = files.map(|files| conversations.pictures.take_back(files));
+                let view = conversations.of(pane);
+                view.update(cx, |view, cx| view.compose(text, files, cx));
+            }
+            Effect::AnswerOn(pane) => self.go_on_from(pane, cx),
+            Effect::AnswerRefused(pane) => {
+                let view = self.stage.conversations.of(pane);
+                view.update(cx, |view, cx| view.answer_refused(cx));
+            }
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),
@@ -431,6 +452,20 @@ impl Workspace {
                 }
             },
         }
+    }
+
+    /// Has the user go on from the question whose choice showed for long enough, once this
+    /// update is over: what the composer holds takes the window to read.
+    fn go_on_from(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        let advance = self.sending(
+            |pane| pane,
+            |this, pane, window, cx| {
+                let view = this.stage.conversations.of(pane);
+                view.update(cx, |view, cx| view.advance_question(window, cx));
+            },
+            cx,
+        );
+        advance.send(pane, cx);
     }
 
     /// Hands on what is new once the inputs are in, and waits for the next time
@@ -461,6 +496,10 @@ impl Workspace {
             self.take_quietly(Input::UpdateEnded(Timestamp::now()), cx);
         }
         self.tell_going_back(cx);
+        self.stage
+            .conversations
+            .pictures
+            .keep(&self.state.pictures());
         let shown = self.state.shown();
         if shown != self.shown {
             let Shown {

@@ -58,8 +58,9 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Launch, Link, OpeningFile, Pane, PanelChange, Picker, PlaceId,
-    ProjectMoved, SaveChange, ServerId, State, SubagentChange, TalkChange, TalkFailure, Target,
+    self, AnswerAsk, Ask, Failure, Input, Launch, Link, OpeningFile, Pane, PanelChange, Picker,
+    PlaceId, ProjectMoved, Reply, SaveChange, ServerId, State, SubagentChange, TalkAsk, TalkChange,
+    TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -515,6 +516,7 @@ impl Workspace {
                     main: thread_view,
                     beside: side_view,
                     askers: Default::default(),
+                    pictures: stage::Pictures::none(),
                     area: Default::default(),
                     _main_events: thread_view_events,
                     _beside_events: side_view_events,
@@ -710,16 +712,47 @@ impl Workspace {
             ThreadViewEvent::Ask(stream, ask) => {
                 let (stream, ask) = (*stream, ask.clone());
                 this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+                view.update(cx, |view, cx| view.settle(window, cx));
             }
-            ThreadViewEvent::Send(..)
-            | ThreadViewEvent::StartThread(..)
-            | ThreadViewEvent::StartSubagent { .. }
-                if this.hold_for_claude_sdk(event, window, cx) => {}
-            ThreadViewEvent::Send(command, images, before) => {
-                if let Some(backend) = this.backend() {
-                    backend.dispatch_after(before.clone(), command.clone(), images.clone());
+            ThreadViewEvent::LeaveQuestion {
+                stream,
+                question,
+                step,
+                files,
+            } => {
+                let files = this.stage.conversations.pictures.give(files.clone());
+                let leave = AnswerAsk::Step {
+                    question: question.clone(),
+                    step: *step,
+                    files,
+                };
+                let (stream, ask) = (*stream, TalkAsk::Answer(leave));
+                this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+                view.update(cx, |view, cx| view.settle(window, cx));
+            }
+            ThreadViewEvent::FileRead {
+                file,
+                result,
+                preview,
+            } => {
+                let pictures = &mut this.stage.conversations.pictures;
+                let read = TalkChange::FileRead {
+                    file: file.clone(),
+                    result: result.clone(),
+                    preview: preview.clone().map(|preview| pictures.hold(preview)),
+                };
+                this.take(Input::Talk(read), cx);
+            }
+            ThreadViewEvent::Send(command, images) => {
+                let before = this.declines(command, cx);
+                if !this.hold_for_claude_sdk(event, &before, window, cx)
+                    && let Some(backend) = this.backend()
+                {
+                    backend.dispatch_after(before, command.clone(), images.clone());
                 }
             }
+            ThreadViewEvent::StartThread(..) | ThreadViewEvent::StartSubagent { .. }
+                if this.hold_for_claude_sdk(event, &[], window, cx) => {}
             ThreadViewEvent::StartThread(text, images, thread, message) => {
                 this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
             }
@@ -736,11 +769,6 @@ impl Workspace {
                 this.take(Input::Subagents(start), cx);
             }
             ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
-            ThreadViewEvent::Answer(command, attached) => {
-                if let Some(backend) = this.backend() {
-                    backend.answer(command.clone(), attached.clone());
-                }
-            }
             ThreadViewEvent::LoadAttachment(id) => {
                 if let Some(backend) = this.backend() {
                     backend.load_attachment(id.clone());
@@ -807,6 +835,27 @@ impl Workspace {
             ThreadViewEvent::SideChat(parent, message) => {
                 this.start_side_chat(parent.clone(), message.clone(), cx)
             }
+        }
+    }
+
+    /// What declines the approvals that wait in the thread that `message` goes to, which goes
+    /// before it.
+    fn declines(&mut self, message: &Command, cx: &mut Context<Self>) -> Vec<Command> {
+        let Command::MessageDispatch {
+            thread_id,
+            message_id,
+            ..
+        } = message
+        else {
+            return Vec::new();
+        };
+        let declines = TalkChange::Declines {
+            thread: thread_id.clone(),
+            message: message_id.clone(),
+        };
+        match self.take_for_reply(Input::Talk(declines), cx) {
+            Some(Reply::Declines(declines)) => declines,
+            _ => Vec::new(),
         }
     }
 

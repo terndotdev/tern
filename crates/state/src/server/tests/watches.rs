@@ -80,6 +80,7 @@ impl Window {
             | Request::ClaudeSetup { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::Answer { .. }
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. } => panic!("only streams follow from it"),

@@ -1,0 +1,192 @@
+//! Answers to the questions and approvals that the provider waits on: each goes once, whole,
+//! and to what it was given for.
+
+use super::*;
+
+#[test]
+fn questions_are_answered_one_after_the_other_with_their_files() {
+    run("answers::questions_in_scratch");
+}
+
+/// A question by its id, with the names of the files that go with its answer.
+type Attached = (String, Vec<String>);
+
+/// The answers that went, with their files.
+fn answers(desk: &mut Desk<'_>) -> Vec<(Value, Vec<Attached>)> {
+    let sent = sent_answers(desk).into_iter();
+    sent.map(|(command, files)| (given(&command), files))
+        .collect()
+}
+
+/// The commands that answer, with the files of each question.
+fn sent_answers(desk: &mut Desk<'_>) -> Vec<(Command, Vec<Attached>)> {
+    desk.cx.run_until_parked();
+    let sent = (desk.sent)().into_iter();
+    let answers = sent.filter_map(|sent| match sent {
+        RecordedSaid::Answer { command, files } => Some((command, files)),
+        RecordedSaid::Dispatch { .. } | RecordedSaid::Launch { .. } => None,
+    });
+    answers.collect()
+}
+
+/// What `command` answers to each question.
+fn given(command: &Command) -> Value {
+    serde_json::to_value(command).unwrap()["answers"].clone()
+}
+
+/// The thread `a` as it waits for the answers to these questions.
+fn asks(names: &[&str]) -> Told {
+    let questions = names.iter().map(|name| question(name)).collect();
+    Told {
+        runs: vec![("run", "running", "Go")],
+        questions: vec![("request", questions)],
+        ..Told::default()
+    }
+}
+
+/// Presses the button back to the question before.
+fn go_back(desk: &mut Desk<'_>, view: &Entity<ThreadView>) {
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.previous_question(window, cx));
+    });
+}
+
+/// Chooses an option of the question shown.
+fn pick(desk: &mut Desk<'_>, view: &Entity<ThreadView>, value: &str) {
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.option_clicked(value.into(), window, cx));
+    });
+}
+
+/// Has the server refuse `command`.
+fn refuse(desk: &mut Desk<'_>, command: &Command) {
+    let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
+    desk.update(|this, cx| receive(this, refused, cx));
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn questions_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &asks(&["first", "second"]))]);
+
+    // `/side` goes past the question.
+    desk.type_in(&view, "/side Is it so?");
+    desk.press(&view, false);
+    let side = desk.update(|this, _| this.state.starting_side_chat().cloned());
+    assert!(side.is_some());
+    assert_eq!(answers(&mut desk), []);
+
+    desk.type_in(&view, "Because");
+    desk.attach(&view, "notes.md");
+    desk.press(&view, false);
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    desk.type_in(&view, "And so");
+    desk.attach(&view, "shot.png");
+    // Back to the first and on again: each has its own.
+    go_back(&mut desk, &view);
+    assert_eq!(desk.shows(&view), ("Because".into(), files(&["notes.md"])));
+    desk.press(&view, false);
+    assert_eq!(desk.shows(&view), ("And so".into(), files(&["shot.png"])));
+    assert_eq!(answers(&mut desk), []);
+    desk.press(&view, false);
+    let sent = sent_answers(&mut desk);
+    let [(answer, attached)] = &sent[..] else {
+        panic!("the answers go once: {sent:?}");
+    };
+    assert_eq!(
+        given(answer),
+        json!({ "first": "Because", "second": "And so" })
+    );
+    let named = |question: &str, file: &str| (question.to_owned(), vec![file.to_owned()]);
+    assert_eq!(
+        *attached,
+        [named("first", "notes.md"), named("second", "shot.png")]
+    );
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    // Nothing more goes while the server has not said.
+    desk.press(&view, false);
+    assert_eq!(answers(&mut desk), []);
+
+    // The answer was refused, so it is back where it was given.
+    refuse(&mut desk, answer);
+    assert_eq!(desk.shows(&view), ("And so".into(), files(&["shot.png"])));
+    desk.press(&view, false);
+    assert_eq!(answers(&mut desk).len(), 1);
+}
+
+#[test]
+fn a_single_choice_moves_on_after_a_moment_from_its_own_question_alone() {
+    run("answers::choice_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn choice_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let told = |request: &'static str| Told {
+        runs: vec![("run", "running", "Go")],
+        questions: vec![(request, vec![question("first"), question("second")])],
+        ..Told::default()
+    };
+    let wait = |desk: &mut Desk<'_>, millis: u64| {
+        let wait = std::time::Duration::from_millis(millis);
+        desk.cx.executor().advance_clock(wait);
+        desk.draw();
+    };
+    desk.hears("a", [snapshot("a", &told("one"))]);
+    desk.type_in(&view, "Never mind");
+    pick(&mut desk, &view, "yes");
+    assert_eq!(
+        desk.shows(&view).0,
+        "",
+        "a choice takes the place of the text"
+    );
+    wait(&mut desk, 200);
+    pick(&mut desk, &view, "no");
+    wait(&mut desk, 199);
+    assert_eq!(answers(&mut desk), []);
+    wait(&mut desk, 1);
+    let given = json!({ "first": "yes", "second": "no" });
+    assert_eq!(answers(&mut desk), [(given, Vec::new())]);
+
+    // Another request took its place meanwhile.
+    desk.hears("a", [snapshot("a", &told("two"))]);
+    pick(&mut desk, &view, "yes");
+    desk.hears("a", [snapshot("a", &told("three"))]);
+    desk.type_in(&view, "Mine");
+    wait(&mut desk, 200);
+    assert_eq!(desk.shows(&view).0, "Mine");
+    assert_eq!(answers(&mut desk), []);
+}
+
+#[test]
+fn no_picture_stays_once_nothing_holds_it_though_nothing_is_drawn() {
+    run("answers::pictures_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn pictures_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &asks(&["first", "second"]))]);
+    desk.type_in(&view, "Because");
+    desk.attach(&view, "shot.png");
+    let held = |desk: &mut Desk<'_>| {
+        let workspace = desk.workspace.clone();
+        workspace.read_with(desk.cx, |this, _| this.stage.conversations.pictures.count())
+    };
+    assert_eq!(held(&mut desk), 0, "the composer has it");
+    desk.press(&view, false);
+    assert_eq!(held(&mut desk), 1);
+
+    // As the thread is gone, in an update after which nothing is drawn: a window that is
+    // covered or minimized draws nothing either.
+    desk.workspace.update(desk.cx, |this, cx| {
+        this.select(Some(id("b")), cx);
+    });
+    assert_eq!(held(&mut desk), 0);
+}

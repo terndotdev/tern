@@ -79,6 +79,7 @@ impl Window {
                 Request::Git { request, .. } => statuses.push(request),
                 Request::Dispatch { .. }
                 | Request::WriteFile(_)
+                | Request::Answer { .. }
                 | Request::TellBrowsers { .. }
                 | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }

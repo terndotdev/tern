@@ -74,7 +74,10 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::HeldBack(_)
         | Effect::Refocus(_)
         | Effect::Git(_)
-        | Effect::Save(_)) => panic!("{other:?}"),
+        | Effect::Save(_)
+        | Effect::Compose(_)
+        | Effect::AnswerOn(_)
+        | Effect::AnswerRefused(_)) => panic!("{other:?}"),
     });
     effects.collect()
 }
@@ -100,6 +103,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::WriteFile(_)
+        | Request::Answer { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -140,6 +144,7 @@ impl Window {
                 | Request::Watch { .. }
                 | Request::Stash(_)
                 | Request::WriteFile(_)
+                | Request::Answer { .. }
                 | Request::TellBrowsers { .. }
                 | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }

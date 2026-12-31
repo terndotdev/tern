@@ -9,6 +9,7 @@ mod devices;
 mod modals;
 mod panels;
 mod pickers;
+mod pictures;
 mod terminals;
 
 pub(super) use chrome::Chrome;
@@ -17,6 +18,7 @@ pub(super) use devices::{Devices, ShownDevice};
 pub(super) use modals::Modals;
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
+pub(super) use pictures::Pictures;
 pub(super) use terminals::Terminals;
 
 pub(super) struct Stage {

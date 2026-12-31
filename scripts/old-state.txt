@@ -58,9 +58,6 @@ ThreadView.outbox
 ThreadView.launching
 ThreadView.rewind_supported
 ThreadView.offers_no_project
-ThreadView.responding
-ThreadView.answering
-ThreadView._question_advance
 ThreadView.question_focus
 ThreadView._composer_events
 ThreadView._scrolling

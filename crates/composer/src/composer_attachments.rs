@@ -87,6 +87,29 @@ impl<P> Staged<P> {
         )
     }
 
+    /// The same with its preview as `map` makes it, such as the number it goes by where
+    /// nothing is drawn.
+    pub fn with_preview<Q>(self, map: impl FnOnce(P) -> Option<Q>) -> Staged<Q> {
+        let Self {
+            id,
+            name,
+            kind,
+            state,
+            preview,
+            chipped,
+            fingerprint,
+        } = self;
+        Staged {
+            id,
+            name,
+            kind,
+            state,
+            preview: preview.and_then(map),
+            chipped,
+            fingerprint,
+        }
+    }
+
     /// Its size, once read.
     pub fn size_bytes(&self) -> Option<u64> {
         match &self.state {
@@ -215,6 +238,12 @@ impl<P> ComposerAttachments<P> {
         self.items.is_empty()
     }
 
+    /// Whether `id` is among them, or was until its chip was deleted.
+    pub fn holds(&self, id: &str) -> bool {
+        let retained = self.retained.values().map(|(_, item)| item);
+        self.items.iter().chain(retained).any(|item| item.id == id)
+    }
+
     /// Whether any is still on its way in, which holds sending back.
     pub fn preparing(&self) -> bool {
         self.items.iter().any(|item| item.state == State::Preparing)
@@ -225,6 +254,10 @@ impl<P> ComposerAttachments<P> {
         self.items
             .iter()
             .any(|item| matches!(item.state, State::Ready(_)))
+    }
+
+    pub fn into_items(self) -> Vec<Staged<P>> {
+        self.items
     }
 
     /// Takes them all, for a draft put away.

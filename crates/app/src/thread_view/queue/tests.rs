@@ -142,7 +142,6 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
                     ..
                 },
                 attached,
-                _,
             ) = event
             {
                 sent.borrow_mut()

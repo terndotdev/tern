@@ -22,6 +22,7 @@ use tern_sidebar_view::footer::Host as _;
 use super::*;
 use crate::thread_view::ThreadView;
 
+mod answers;
 mod composing;
 mod messages;
 mod streams;
