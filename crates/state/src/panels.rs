@@ -245,9 +245,6 @@ pub enum PanelChange {
     Wanted(Owner),
     /// The preferences say something else.
     Prefs(PanelPrefs),
-    /// The window left what the rows no longer have, so the panels of that go. For now
-    /// the window says so, until the state leaves a thread that is gone by itself.
-    RowsLeft,
     /// A refresh found that the user may edit these files, at this place, or no longer.
     Editable(Vec<FileId>, Option<SaveTarget>),
     /// This tab closes in every panel, as what it shows is one for the whole window.
@@ -390,11 +387,6 @@ impl State {
                 self.note_taken(came, owner, &mut out);
             }
             PanelChange::Prefs(prefs) => self.window.prefer_panel(prefs),
-            PanelChange::RowsLeft => {
-                self.drop_gone_panels();
-                let left: Vec<Slot> = self.panels().map(|(_, panel)| panel.slot).collect();
-                self.stop_search_if(|slot| !left.contains(&slot), &mut out);
-            }
             PanelChange::Editable(files, target) => self.set_editable(&files, target.as_ref()),
             PanelChange::CloseEverywhere(tab) => {
                 for (_, panel) in self.on_screen.panels_mut().iter_mut() {
@@ -452,7 +444,7 @@ impl State {
 
     /// Drops the panels put away whose thread or project the server on screen no longer
     /// has. Until its list is whole, one that is not on it may still be there.
-    fn drop_gone_panels(&mut self) {
+    pub(super) fn drop_gone_panels(&mut self, out: &mut Out) {
         let Some(server) = self.servers.active() else {
             return;
         };
@@ -470,6 +462,8 @@ impl State {
                 }
                 Owner::Draft(project) => shell.projects.iter().any(|row| row.id == *project),
             });
+        let left: Vec<Slot> = self.panels().map(|(_, panel)| panel.slot).collect();
+        self.stop_search_if(|slot| !left.contains(&slot), out);
     }
 
     /// The panel on screen.

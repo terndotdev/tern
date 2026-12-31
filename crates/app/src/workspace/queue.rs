@@ -21,7 +21,7 @@ use crate::state::{
 #[cfg(test)]
 mod tests;
 
-/// What is left of [`Out`] once the news in it is told.
+/// What is left of [`Out`] once what it asks is asked.
 pub(super) struct After {
     pub(super) effects: Vec<Effect>,
     pub(super) refused: Option<Origin>,
@@ -113,11 +113,9 @@ impl Workspace {
     }
 
     /// Changes the state by `input`, keeps the connections and the views there have
-    /// to be, tells what is new and asks what it calls for. The news comes before
-    /// what else follows, as whether it shows goes by what is on screen until then.
+    /// to be and asks what it calls for.
     pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> After {
         let Out {
-            news,
             requests,
             effects,
             refused,
@@ -144,9 +142,6 @@ impl Workspace {
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
-        for (server, news) in news {
-            self.tell_news(&server, &news, cx);
-        }
         for request in requests {
             self.ask(request, cx);
         }
@@ -431,9 +426,8 @@ impl Workspace {
 
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
-            Effect::Open(thread) => self.select(Some(thread), cx),
-            Effect::OpenDraft { project, carries } => self.open_draft(project, carries, cx),
-            Effect::LeaveGone => self.select(None, cx),
+            Effect::Tell(tell) => self.tell(&tell, cx),
+            Effect::DraftOpened { carries } => self.draft_opened(carries, cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
             Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {
@@ -448,7 +442,6 @@ impl Workspace {
                 self.subagent_not_started(&message, why, cx);
             }
             Effect::TreesMoved => self.show_trees(cx),
-            Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
@@ -510,8 +503,7 @@ impl Workspace {
         if shows != self.state.shows_resources() {
             self.take_quietly(Input::ShowsResources(shows), cx);
         }
-        let state = &self.state;
-        if state.watches_lag() || state.panel_terminal_lags() || state.browsers_lag() {
+        if self.state.lags() {
             self.take_quietly(Input::UpdateEnded, cx);
         }
         self.tell_going_back(cx);
@@ -534,6 +526,7 @@ impl Workspace {
                 workflows,
                 step_agent,
                 scheduled,
+                seen,
             } = &shown;
             if *workflows != self.shown.workflows {
                 self.show_workflows(workflows.clone(), cx);
@@ -584,6 +577,9 @@ impl Workspace {
             }
             if *step_agent != self.shown.step_agent {
                 self.show_step_agent(cx);
+            }
+            if *seen != self.shown.seen {
+                alerts::dismiss(seen, cx);
             }
             self.shown = shown;
         }

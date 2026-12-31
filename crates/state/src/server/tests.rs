@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tern_composer::new_thread::Overrides;
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_l10n::Locale;
+use tern_protocol::command::Command as ThreadCommand;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
@@ -12,7 +12,7 @@ use tern_scheduled::workflows::WorkflowEvent;
 
 use super::super::{
     AccountPrefs, Effect, Failure, Input, Launch, Layer, LimitsChange, ListingKind, Out,
-    PageChange, Request, State, WorkflowsChange,
+    PageChange, Request, State, Tell, WorkflowsChange,
 };
 use super::{Link, ProjectMoved, Server, ServerId};
 
@@ -38,6 +38,7 @@ mod openings;
 mod pages;
 mod panels;
 mod providers;
+mod seen;
 mod selection;
 mod settings;
 mod side_chats;
@@ -142,8 +143,42 @@ fn another_page() -> Input {
 fn new_thread(project: &str) -> Input {
     Input::Draft {
         project: ProjectId(project.into()),
-        chosen: Overrides::default(),
+        carries: false,
     }
+}
+
+/// What the servers have to tell by `out`, each as the state gives it.
+fn tells(out: Out) -> Vec<Tell> {
+    let effects = out.effects.into_iter();
+    let tells = effects.filter_map(|effect| {
+        let Effect::Tell(tell) = effect else {
+            return None;
+        };
+        Some(tell)
+    });
+    tells.collect()
+}
+
+/// The visit of the thread on screen that a server hears of by `out`: whether the user just
+/// opened it, and by which query.
+fn visit(out: &Out) -> Option<(bool, Option<String>)> {
+    let mut visits = out.requests.iter().filter_map(|request| {
+        let Request::Dispatch { command, .. } = request else {
+            return None;
+        };
+        let ThreadCommand::ThreadVisit {
+            opened,
+            search_query,
+            ..
+        } = &**command
+        else {
+            return None;
+        };
+        Some((*opened, search_query.clone()))
+    });
+    let visit = visits.next();
+    assert_eq!(visits.next(), None, "it hears once");
+    visit
 }
 
 /// The rows of a server with its No project, as the server calls it, and a thread

@@ -304,7 +304,7 @@ impl State {
 
     /// Whether a server knows of other browser tabs than there are, for which
     /// [`Input::UpdateEnded`](super::Input::UpdateEnded) is to come.
-    pub fn browsers_lag(&self) -> bool {
+    pub(super) fn browsers_lag(&self) -> bool {
         *self.window.browsers_told() != self.browser_report()
     }
 

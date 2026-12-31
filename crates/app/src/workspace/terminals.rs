@@ -142,7 +142,7 @@ impl Workspace {
         let act = TerminalAct::ForCommand;
         let act = TerminalChange::Act { thread, act };
         self.take(Input::Terminals(act), cx);
-        if let Some(view) = self.ensure_terminal_view(cx) {
+        if let Some(view) = self.drawer_terminal() {
             Self::remember_drawer_open(cx);
             view.update(cx, |view, cx| {
                 view.type_command(command, cx);
@@ -277,7 +277,7 @@ impl Workspace {
     /// Gives focus to the drawer's terminal on screen, or to the conversation
     /// while the drawer is closed.
     fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.ensure_terminal_view(cx) {
+        match self.drawer_terminal() {
             Some(view) => {
                 Self::remember_drawer_open(cx);
                 view.update(cx, |view, cx| view.focus(window, cx));
@@ -286,22 +286,11 @@ impl Workspace {
         }
     }
 
-    /// The view of the terminal the selected thread's drawer shows, made the
-    /// first time it shows.
-    pub(super) fn ensure_terminal_view(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<TerminalView>> {
+    /// The view of the terminal the selected thread's drawer shows.
+    pub(super) fn drawer_terminal(&self) -> Option<Entity<TerminalView>> {
         let thread = self.state.selected()?;
         let terminals = self.terminals().filter(|all| all.is_open(thread))?;
-        let id = terminals.active(thread)?.to_owned();
-        self.thread_folder()?;
-        if self.shown_terminal(&id).is_none() {
-            // It is drawn, or is about to be.
-            let shows = TerminalChange::Shows(id.clone());
-            self.take_quietly(Input::Terminals(shows), cx);
-        }
-        self.terminal_view(&id)
+        self.terminal_view(terminals.active(thread)?)
     }
 
     /// The view of the selected thread's terminal `id`, once it showed. None when the
@@ -469,12 +458,6 @@ impl Workspace {
         }
     }
 
-    /// What follows once the state has the terminals the server on screen runs,
-    /// those started before tern launched too.
-    pub(super) fn terminals_listed(&mut self, cx: &mut Context<Self>) {
-        self.ensure_terminal_view(cx);
-    }
-
     fn remember_drawer_open(cx: &mut App) {
         if prefs::get(cx).panels.terminal.mode == PanelMode::Collapsed {
             prefs::update_panels(
@@ -491,18 +474,9 @@ impl Workspace {
         );
     }
 
-    /// Opens the drawer of the thread on screen as the last quit left it, once
-    /// the server's list has a terminal for it.
-    pub(super) fn restore_terminal_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.state.restores_drawer() {
-            // The frame being drawn shows it.
-            self.take_quietly(Input::Terminals(TerminalChange::DrawerRestored), cx);
-        }
-    }
-
     /// The drawer of the selected thread, while it is open.
     pub(super) fn render_terminal_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.ensure_terminal_view(cx)?;
+        let view = self.drawer_terminal()?;
         let (thread, terminals) = self.state.selected().zip(self.terminals())?;
         let drawer = Drawer {
             view,

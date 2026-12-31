@@ -115,38 +115,24 @@ impl Workspace {
 
     /// Shows an empty thread in `project` that its first message starts.
     pub(super) fn new_thread(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        self.open_draft(project, false, cx);
+        let carries = false;
+        self.take(Input::Draft { project, carries }, cx);
     }
 
-    /// Shows an empty thread in `project`. When it `carries`, it takes the
-    /// place of the new thread on screen, with what was typed and chosen for
-    /// that one.
-    pub(super) fn open_draft(&mut self, project: ProjectId, carries: bool, cx: &mut Context<Self>) {
-        let mut projects = self.shell().projects.iter();
-        let Some((title, without_project)) = projects
-            .find(|candidate| candidate.id == project)
-            .map(|project| (project.title.clone(), self.is_no_project_here(project)))
-        else {
-            return;
-        };
-        let carried = if carries {
-            self.stage
-                .conversations
-                .main
-                .update(cx, |view, cx| view.take_draft(cx))
-        } else {
-            None
-        };
-        let chosen = self.state.chosen().filter(|_| carries).cloned();
-        let chosen = chosen.unwrap_or_default();
-        self.select(None, cx);
-        self.take(Input::Draft { project, chosen }, cx);
-        self.sync_project_search(cx);
-        self.stage.conversations.main.update(cx, |view, cx| {
-            let project = (!without_project).then(|| title.into());
-            view.start_draft(project, carried, cx)
+    /// Has the rest of the window follow to the new thread that the state went to. When it
+    /// `carries`, it takes in what was typed for the one whose place it took.
+    pub(super) fn draft_opened(&mut self, carries: bool, cx: &mut Context<Self>) {
+        let view = self.stage.conversations.main.clone();
+        // Before the view leaves it, which keeps it for that one.
+        let carried = view.update(cx, |view, cx| {
+            carries.then(|| view.take_draft(cx)).flatten()
         });
-        cx.notify();
+        self.follow_selection(cx);
+        let mut projects = self.shell().projects.iter();
+        let project = projects.find(|project| Some(&project.id) == self.state.draft());
+        let project = project.filter(|project| !self.is_no_project_here(project));
+        let title = project.map(|project| project.title.clone().into());
+        view.update(cx, |view, cx| view.start_draft(title, carried, cx));
     }
 
     /// Starts a thread from the draft on screen with its first message,

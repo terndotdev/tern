@@ -184,12 +184,21 @@ fn a_search_ends_with_its_tab_its_panel_and_its_server() {
 
     window.take(in_panel(TabChange::Open(search)));
     window.search(2);
-    window.take(Input::Select(None));
-    assert!(!window.stops(Input::Panel(PanelChange::RowsLeft)));
-    let mut without = rows("idle");
-    without["snapshot"]["threads"] = json!([]);
-    window.shell(home, without);
-    assert!(window.stops(Input::Panel(PanelChange::RowsLeft)));
+    let rows_of = |window: &mut Window, threads: Value| {
+        let mut rows = rows("idle");
+        if threads.is_array() {
+            rows["snapshot"]["threads"] = threads;
+        }
+        let (item, time) = (serde_json::from_value(rows).unwrap(), window.time());
+        window.stops(Input::Shell {
+            server: home,
+            item,
+            time,
+        })
+    };
+    assert!(!rows_of(&mut window, Value::Null));
+    // The thread that is gone is left, and its panel goes along.
+    assert!(rows_of(&mut window, json!([])));
 
     window.search(3);
     assert!(window.stops(Input::ServerLeft));

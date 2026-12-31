@@ -7,11 +7,6 @@ use super::*;
 mod tests;
 
 impl Workspace {
-    /// The thread and the project of the new thread on screen.
-    pub(super) fn whereabouts(&self) -> (Option<ThreadId>, Option<ProjectId>) {
-        (self.state.selected().cloned(), self.state.draft().cloned())
-    }
-
     /// Opens a thread of any server, making its server the active one.
     pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
         let ServerThread { server, id } = thread;
@@ -46,7 +41,6 @@ impl Workspace {
     /// which goes once the part follows from the state by itself.
     pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
         self.open_conversation(cx);
-        self.track_visit(cx);
         self.leave_thread(cx);
         self.follow_devices(cx);
         self.sync_pull_request(cx);
@@ -61,16 +55,5 @@ impl Workspace {
             view.open(thread, cx);
             view.set_folder(folder, cx);
         });
-    }
-
-    /// Records on the server that the user sees the selected thread, as its
-    /// row changes.
-    pub(super) fn track_visit(&mut self, cx: &mut Context<Self>) {
-        // A background shell update or a timer behind a page isn't a visit.
-        if !self.state.window_active() || !self.shows_conversation() {
-            return;
-        }
-        let query = self.visit_query.clone();
-        self.take_quietly(Input::Seen { query }, cx);
     }
 }

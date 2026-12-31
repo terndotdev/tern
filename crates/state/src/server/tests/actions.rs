@@ -75,12 +75,11 @@ fn sent(out: Out) -> Vec<Command> {
 /// What the window is to do, in words.
 fn effects(out: Out) -> Vec<String> {
     let effects = out.effects.into_iter().map(|effect| match effect {
-        Effect::Open(thread) => format!("open {}", thread.0),
         Effect::OpenAfter(_) => "open the next".into(),
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
-        Effect::OpenDraft { .. }
-        | Effect::LeaveGone
+        Effect::Tell(_)
+        | Effect::DraftOpened { .. }
         | Effect::NoProjectRefused(_)
         | Effect::Moved
         | Effect::PanelCame(_)
@@ -89,7 +88,6 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::SubagentNotStarted { .. }
-        | Effect::VisitDue
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
@@ -239,7 +237,7 @@ fn only_a_wake_ends_the_time_to_undo() {
     window.now = ends + SECOND / 2;
     let runs = Box::new(workflow_runs(window.time()));
     let quiet = [
-        Input::Seen { query: None },
+        Input::UpdateEnded,
         Input::Workflows(WorkflowsChange::Came {
             server,
             event: WorkflowEvent::Runs(runs),
@@ -291,12 +289,12 @@ fn undoing_brings_back_the_thread_that_was_on_screen() {
     assert_eq!(origin, Some(Origin::Sidebar));
     assert_eq!(window.state.undo_notice(), None);
     let listed = serde_json::from_value(listing(&["a", "b"])).unwrap();
-    let opens = window.take(Input::Shell {
+    window.take(Input::Shell {
         server,
         item: listed,
         time: Timestamp::UNIX_EPOCH,
     });
-    assert_eq!(effects(opens), ["open a"]);
+    assert_eq!(window.state.selected(), Some(&id("a")));
 
     // There is nothing left, and no failure is put away for that.
     window.take(Input::Failed("after".into()));

@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use tern_core::Unique;
 use tern_notifications::About;
 use tern_notifications::mutes::Mutes;
-use tern_notifications::workflows::{Need, News};
-use tern_protocol::command::Command as ThreadCommand;
+use tern_notifications::workflows::Need;
 use tern_protocol::coordination::{CoordinationItem, CoordinationThread};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{PendingRuntimeRequestSummary, ThreadShell};
@@ -145,13 +144,12 @@ fn heard(out: Out) -> Vec<(Unique, FormAnswer)> {
 }
 
 fn told(out: Out) -> Vec<(String, About)> {
-    let news = out.news.into_iter();
-    news.flat_map(|(server, News { alerts, .. })| {
-        alerts
-            .into_iter()
-            .map(move |alert| (server.0.clone(), alert.about))
-    })
-    .collect()
+    let tells = tells(out).into_iter();
+    let alerts = tells.flat_map(|Tell { server, news, .. }| {
+        let alerts = news.alerts.into_iter();
+        alerts.map(move |alert| (server.0.clone(), alert.about))
+    });
+    alerts.collect()
 }
 
 #[test]

@@ -251,9 +251,6 @@ pub struct Workspace {
     /// The open folder browser, which the server's listings go to.
     /// The open file picker, which the server's searches go to.
     file_picker: WeakEntity<FilePicker<Workspace>>,
-    /// The palette query that picked the thread being opened, for the visit
-    /// that tells the server it opened.
-    visit_query: Option<String>,
     /// Desktop delivery can finish after the shell update drew the sidebar. The other tells
     /// the state what the user muted.
     _unseen_changes: [Subscription; 2],
@@ -372,8 +369,7 @@ impl Workspace {
             let muted = mutes::all(cx);
             this.take(Input::Muted(muted), cx);
         });
-        let mut previous_route = Vec::new();
-        let update_ends = cx.observe_self(move |this, cx| {
+        let update_ends = cx.observe_self(|this, cx| {
             this.show(cx);
             // The conversation is drawn from its cache unless it changed, so a
             // device's frames, a terminal's output or any other view drawing
@@ -383,14 +379,6 @@ impl Workspace {
                 .conversations
                 .main
                 .update(cx, |_, cx| cx.notify());
-            let route = this.shown_alerts();
-            if route != previous_route {
-                if this.state.window_active() {
-                    this.track_visit(cx);
-                    alerts::dismiss(&route, cx);
-                }
-                previous_route = route;
-            }
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             let was_active = this.state.window_active();
@@ -410,10 +398,7 @@ impl Workspace {
                     // The user may have installed Node meanwhile.
                     tern_connections_view::front::look_again(this, cx);
                 }
-                // Coming back reveals only the destination on screen.
                 notify::refresh_permission(cx);
-                this.track_visit(cx);
-                alerts::dismiss(&this.shown_alerts(), cx);
                 // Work outside tern, such as a branch switched in a terminal, shows on
                 // return. The state has the status read again by itself.
                 if prefs::get(cx).sidebar.shows_branches() {
@@ -507,7 +492,6 @@ impl Workspace {
             floating: Default::default(),
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
-            visit_query: None,
             _unseen_changes: [unseen_changes, mute_changes],
         };
         for endpoint in saved.endpoints {
@@ -1334,11 +1318,8 @@ impl Render for Workspace {
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_performance(cx);
-        if show_workspace {
-            self.restore_terminal_drawer(cx);
-            if let Some(place) = self.stage.terminals.refocus.take() {
-                self.refocus_terminal(place, window, cx);
-            }
+        if show_workspace && let Some(place) = self.stage.terminals.refocus.take() {
+            self.refocus_terminal(place, window, cx);
         }
         let tools = self
             .tool_panel_has_room()

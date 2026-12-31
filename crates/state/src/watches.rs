@@ -125,7 +125,7 @@ impl State {
 
     /// Whether the server on screen streams something else than what shows, for which
     /// [`Input::UpdateEnded`](super::Input::UpdateEnded) is to come.
-    pub fn watches_lag(&self) -> bool {
+    pub(super) fn watches_lag(&self) -> bool {
         let link = self.on_screen.on_link().filter(|_| self.can_watch());
         link.is_some_and(|link| link.watches().lag(self.shows_resources_of()))
     }
