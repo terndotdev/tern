@@ -35,6 +35,7 @@ use super::decide::{Plan, Refusal};
 use super::thread::{self, iso};
 use super::{Answer, Threads, commit, insert_receipt, read_receipt, records};
 use crate::assets::claims;
+use crate::git;
 use crate::turns::intake::{self, Create, Message, WORKSPACE_PREPARATION_INPUT};
 use crate::unwind::unfinished;
 use tern_server_threads_model::threads::launch::{self as decided, Launched, ReleaseReads};
@@ -646,12 +647,8 @@ pub(super) fn current_branch(root: &str) -> Option<String> {
     if !intake::in_repository(root) {
         return None;
     }
-    let output = std::process::Command::new("git")
-        .args(["-C", root, "symbolic-ref", "--quiet", "HEAD"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+    let head = git::command(root, &["symbolic-ref", "--quiet", "HEAD"]);
+    let output = git::answer(head, git::PATIENCE).ok()?;
     if !output.status.success() {
         return None;
     }
