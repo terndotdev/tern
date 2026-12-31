@@ -360,9 +360,8 @@ fn dead_process(pid: i32) -> bool {
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
             == Err(nix::errno::Errno::ESRCH)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = pid;
-        false
+        u32::try_from(pid).is_ok_and(super::hub::gone)
     }
 }

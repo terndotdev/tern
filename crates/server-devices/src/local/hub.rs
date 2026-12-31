@@ -35,6 +35,8 @@ mod identity;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub(super) use windows::gone;
+#[cfg(windows)]
 use windows::reap;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
