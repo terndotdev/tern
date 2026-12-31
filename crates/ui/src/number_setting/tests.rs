@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::input::AnyInputState;
+use gpui_kit::component::input::{AnyInputState, Paste};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+    AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, IntoElement,
+    Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, point, px, size,
 };
 
 use super::{NumberSetting, WIDTH};
@@ -85,25 +86,30 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Presses in the row, `from_right` of its edge, where its field is.
-fn press(from_right: f32, cx: &mut VisualTestContext) {
-    let row = look::SETTING_ROW_HEIGHT;
-    cx.simulate_click(
-        point(px(600. - from_right), px(row / 2.)),
-        Modifiers::none(),
-    );
+/// Presses the field, at the right end of the row.
+fn press(cx: &mut VisualTestContext) {
+    let field = point(px(600. - WIDTH / 2.), px(look::SETTING_ROW_HEIGHT / 2.));
+    cx.simulate_click(field, Modifiers::none());
     draw(cx);
 }
 
-const MORE: f32 = 10.;
-const TEXT: f32 = WIDTH / 2.;
-const LESS: f32 = WIDTH - 10.;
+fn clear(cx: &mut VisualTestContext) {
+    press(cx);
+    cx.simulate_keystrokes("right right right backspace backspace backspace");
+    assert_eq!(shown(cx), "");
+}
 
 /// Puts `text` in place of what the field has, without entering it.
 fn write(text: &str, cx: &mut VisualTestContext) {
-    press(TEXT, cx);
-    cx.simulate_keystrokes("right right right backspace backspace backspace");
+    clear(cx);
     cx.simulate_input(text);
+    draw(cx);
+}
+
+/// Pastes `text`, from the test's own clipboard.
+fn paste(text: &str, cx: &mut VisualTestContext) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    cx.dispatch_action(Paste);
     draw(cx);
 }
 
@@ -155,14 +161,104 @@ fn a_typed_number_holds_once_entered_and_stays_in_the_range(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn nothing_but_digits_gets_into_the_field_typed_or_pasted(cx: &mut TestAppContext) {
+    let (page, cx) = page(2, cx);
+    for refused in [
+        "a", "ㅎ", "한", "-", "+", ".", ",", " ", "\t", "e", "%", "٣", "½",
+    ] {
+        write("1", cx);
+        cx.simulate_input(refused);
+        assert_eq!(shown(cx), "1", "{refused:?} typed");
+        paste(refused, cx);
+        assert_eq!(shown(cx), "1", "{refused:?} pasted");
+    }
+    // Digits do not come in with something else, nor is the number put together from them.
+    for refused in [
+        "-5", "1.5", "1e3", "1,000", " 7", "7 ", "7개", "0x10", "3\t4", "3\n4", "3\r\n4", "\t7",
+    ] {
+        clear(cx);
+        paste(refused, cx);
+        assert_eq!(shown(cx), "", "{refused:?} pasted");
+    }
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), "2");
+    assert_eq!(asked(&page, cx), [0; 0]);
+
+    // A copied line ends in a break.
+    for (pasted, holds) in [("12", 12), ("15\r\n", 15)] {
+        clear(cx);
+        paste(pasted, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asked(&page, cx).last(), Some(&holds));
+        saved(cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_syllable_an_input_method_composes_leaves_the_number(cx: &mut TestAppContext) {
+    let (page, cx) = page(7, cx);
+    press(cx);
+    cx.update(|window, cx| {
+        let Some(AnyInputState::Input(field)) = window.focused_input(cx) else {
+            panic!("the field has the focus");
+        };
+        field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "ㅎ", None, window, cx);
+            field.replace_and_mark_text_in_range(None, "하", None, window, cx);
+            field.replace_text_in_range(None, "한", window, cx);
+            field.unmark_text(window, cx);
+        });
+    });
+    assert_eq!(shown(cx), "7");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), "7");
+    assert_eq!(asked(&page, cx), [0; 0]);
+}
+
+#[gpui_kit::test]
+fn a_number_of_any_length_is_read_as_one(cx: &mut TestAppContext) {
+    let (page, cx) = page(2, cx);
+    let long = "9".repeat(400);
+    for (typed, holds) in [
+        ("007", 7),
+        // One more than a u32 holds, and one that would come round to 3.
+        ("4294967296", 20),
+        ("000", 1),
+        ("4294967299", 20),
+        ("00000000000000000005", 5),
+        (long.as_str(), 20),
+    ] {
+        clear(cx);
+        paste(typed, cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(shown(cx), holds.to_string());
+        saved(cx);
+        assert_eq!(asked(&page, cx).last(), Some(&holds), "{typed}");
+    }
+    // The number that holds, written longer, is no change.
+    let before = asked(&page, cx).len();
+    write("020", cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), "20");
+    assert_eq!(asked(&page, cx).len(), before);
+    // Nor does stepping from a number too long for a u32 go wrong.
+    clear(cx);
+    paste(&long, cx);
+    cx.simulate_keystrokes("up");
+    assert_eq!(shown(cx), "20");
+    cx.simulate_keystrokes("down");
+    assert_eq!(asked(&page, cx).last(), Some(&19));
+}
+
+#[gpui_kit::test]
 fn steps_hold_at_once_and_only_the_last_is_saved_after_one_under_way(cx: &mut TestAppContext) {
     let (page, cx) = page(18, cx);
-    press(MORE, cx);
+    press(cx);
+    cx.simulate_keystrokes("up");
     assert_eq!(shown(cx), "19");
     assert_eq!(asked(&page, cx), [19]);
     // Past the end of the range there is nothing to step to.
-    cx.simulate_keystrokes("up up down down");
-    press(LESS, cx);
+    cx.simulate_keystrokes("up up down down down");
     assert_eq!(shown(cx), "17");
     assert_eq!(asked(&page, cx), [19]);
     saved(cx);
@@ -179,14 +275,16 @@ fn steps_hold_at_once_and_only_the_last_is_saved_after_one_under_way(cx: &mut Te
 fn a_number_that_is_not_saved_gives_way_to_the_one_that_holds(cx: &mut TestAppContext) {
     let (page, cx) = page(2, cx);
     page.update(cx, |page, _| page.refuses = Some("The disk is full."));
-    press(MORE, cx);
+    press(cx);
+    cx.simulate_keystrokes("up");
     assert_eq!(shown(cx), "3");
     saved(cx);
     assert_eq!(shown(cx), "2");
     let says = |cx: &mut VisualTestContext| cx.debug_bounds("number-not-saved").is_some();
     assert!(says(cx));
     page.update(cx, |page, _| page.refuses = None);
-    press(MORE, cx);
+    cx.simulate_keystrokes("up");
+    draw(cx);
     assert!(!says(cx));
     saved(cx);
     assert_eq!(shown(cx), "3");
@@ -196,7 +294,7 @@ fn a_number_that_is_not_saved_gives_way_to_the_one_that_holds(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn what_changes_elsewhere_shows_and_esc_puts_back_what_holds(cx: &mut TestAppContext) {
     let (page, cx) = page(2, cx);
-    press(TEXT, cx);
+    press(cx);
     page.update(cx, |page, cx| {
         page.value = 9;
         cx.notify();
@@ -211,8 +309,8 @@ fn what_changes_elsewhere_shows_and_esc_puts_back_what_holds(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn a_step_is_saved_though_its_row_goes_away_before_the_last_one_is(cx: &mut TestAppContext) {
     let (page, cx) = page(2, cx);
-    press(MORE, cx);
-    press(MORE, cx);
+    press(cx);
+    cx.simulate_keystrokes("up up");
     page.update(cx, |page, cx| {
         page.shows = false;
         cx.notify();
