@@ -13,6 +13,7 @@ use tern_protocol::command::{
 use tern_protocol::ids::{CommandId, MessageId};
 
 use super::*;
+use crate::state::TabChange;
 
 #[cfg(test)]
 mod tests;
@@ -35,13 +36,11 @@ impl Workspace {
         let Some(parent) = self.state.selected().cloned() else {
             return;
         };
-        let opened = self
-            .panel_mut()
-            .tabs
-            .open(PanelTab::NewSubagent, &prefs::get(cx).panel_tools);
-        if opened {
+        let slot = self.panel().slot();
+        if !self.has_tab(slot, &PanelTab::NewSubagent) {
             self.subagent_overrides.remove(&parent);
         }
+        self.open_tab(slot, PanelTab::NewSubagent, cx);
         self.sync_beside_view(cx);
         self.side_view
             .update(cx, |view, cx| view.focus_composer(window, cx));
@@ -145,10 +144,12 @@ impl Workspace {
         for started in listed {
             self.subagent_overrides.remove(&started.parent);
             let child = PanelTab::Subagent(started.child);
-            self.on_panel_of(Owner::Thread(started.parent), cx, |this, slot, _| {
-                if let Some(panel) = this.panel_at_mut(slot) {
-                    panel.tabs.replace(&PanelTab::NewSubagent, child);
-                }
+            let listed = TabChange::Replace {
+                old: PanelTab::NewSubagent,
+                new: child,
+            };
+            self.on_panel_of(Owner::Thread(started.parent), cx, |this, slot, cx| {
+                this.change_tabs(slot, listed, cx);
             });
         }
         self.sync_beside_view(cx);

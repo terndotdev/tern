@@ -23,12 +23,12 @@ impl Workspace {
             Shown::Settings => Page::Settings,
         };
         let shells = self.servers().iter().map(|(_, server)| server.shell());
-        let panels = self.panels.iter().map(|(_, panel)| panel);
+        let panels = self.state.panels().map(|(_, panel)| panel);
         Screen {
             page,
             thread: self.state.selected().map(|thread| thread.0.clone()),
             threads: shells.map(|shell| shell.threads.len()).sum(),
-            tabs: panels.map(|panel| panel.tabs.tabs().len()).sum(),
+            tabs: panels.map(|panel| panel.tabs().tabs().len()).sum(),
         }
     }
 

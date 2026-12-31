@@ -26,7 +26,8 @@ use tern_terminal::Sessions;
 
 use super::*;
 use crate::state::{
-    Refocus, SetupSays, SetupTerminalId, TerminalAct, TerminalAsk, TerminalChange, TerminalId,
+    Refocus, SetupSays, SetupTerminalId, TabChange, TerminalAct, TerminalAsk, TerminalChange,
+    TerminalId,
 };
 use tern_terminal_view::surfaces::{
     self, Asks, CloseInDrawer, Drawer, HideDrawer, PanelTerminal, Select, Side, StartInDrawer,
@@ -73,7 +74,6 @@ impl Workspace {
         let waits = self.stage.terminals.refocus.take();
         self.take(input, cx);
         if let Some(keys) = self.stage.terminals.refocus.take() {
-            self.sync_panel_terminals();
             self.refocus_terminal(keys, window, cx);
         }
         self.stage.terminals.refocus = waits;
@@ -200,7 +200,6 @@ impl Workspace {
             terminal,
         };
         self.take(Input::Terminals(ended), cx);
-        self.sync_panel_terminals();
     }
 
     /// Gives focus to the terminal at `keys`, else to the conversation's composer.
@@ -213,7 +212,7 @@ impl Workspace {
         match keys {
             Refocus::Drawer => self.show_terminal(window, cx),
             Refocus::Tab(id) => self.show_panel_terminal(&id, window, cx),
-            Refocus::Panel => match self.panel().tabs.active().cloned() {
+            Refocus::Panel => match self.panel().tabs().active().cloned() {
                 Some(PanelTab::Terminal(id)) => self.show_panel_terminal(&id, window, cx),
                 _ => self
                     .stage
@@ -238,20 +237,6 @@ impl Workspace {
         shown.then(|| (id.clone(), place))
     }
 
-    /// Makes the panel's terminal tabs the selected thread's, as its
-    /// terminals in the panel come and go and as another thread shows.
-    pub(super) fn sync_panel_terminals(&mut self) {
-        let shown = self.state.selected().zip(self.terminals());
-        let panel = shown.map_or_else(Vec::new, |(thread, terminals)| {
-            terminals.panel(thread).to_vec()
-        });
-        let empty_launcher = self.panel().tabs.is_empty() && self.panel().tabs.is_shown();
-        self.panel_mut().tabs.show_terminals(&panel);
-        if empty_launcher && self.panel().tabs.is_empty() {
-            self.panel_mut().tabs.toggle_collapsed();
-        }
-    }
-
     /// Starts a terminal in the selected thread as a panel tab, as
     /// upstream's "Terminal" in the panel's launcher, and gives it focus.
     pub(super) fn open_terminal_in_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,10 +251,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.panel_mut()
-            .tabs
-            .activate(&PanelTab::Terminal(id.to_owned()));
-        if let Some(view) = self.terminal_view(id, cx) {
+        let front = TabChange::Activate(PanelTab::Terminal(id.to_owned()));
+        self.change_tabs(self.panel().slot(), front, cx);
+        if let Some(view) = self.terminal_view(id) {
             view.update(cx, |view, cx| view.focus(window, cx));
         }
         cx.notify();
@@ -284,7 +268,7 @@ impl Workspace {
             return;
         };
         let tab = PanelTab::Terminal(id.to_owned());
-        let shown = self.panel().tabs.is_active(&tab);
+        let shown = self.panel().tabs().is_active(&tab);
         self.end_terminal(server, thread, id.to_owned(), cx);
         if shown {
             self.stage.terminals.refocus = Some(Refocus::Panel);
@@ -312,23 +296,19 @@ impl Workspace {
         let thread = self.state.selected()?;
         let terminals = self.terminals().filter(|all| all.is_open(thread))?;
         let id = terminals.active(thread)?.to_owned();
-        self.terminal_view(&id, cx)
-    }
-
-    /// The view of the selected thread's terminal `id`, wherever it shows,
-    /// made the first time it shows. None when the thread has no such
-    /// terminal or no folder to start it in.
-    pub(super) fn terminal_view(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<TerminalView>> {
         self.thread_folder()?;
-        if self.shown_terminal(id).is_none() {
+        if self.shown_terminal(&id).is_none() {
             // It is drawn, or is about to be.
-            let shows = TerminalChange::Shows(id.to_owned());
+            let shows = TerminalChange::Shows(id.clone());
             self.take_quietly(Input::Terminals(shows), cx);
         }
+        self.terminal_view(&id)
+    }
+
+    /// The view of the selected thread's terminal `id`, once it showed. None when the
+    /// thread has no such terminal or no folder to start it in.
+    pub(super) fn terminal_view(&self, id: &str) -> Option<Entity<TerminalView>> {
+        self.thread_folder()?;
         let shown = self.shown_terminal(id)?;
         self.stage.terminals.view(shown).cloned()
     }
@@ -418,7 +398,7 @@ impl Workspace {
         let active = self.terminals().and_then(|all| all.active(&thread));
         let in_drawer = on_screen && active == Some(name.as_str());
         let tab = PanelTab::Terminal(name.clone());
-        let in_panel = on_screen && self.panel().tabs.is_active(&tab);
+        let in_panel = on_screen && self.panel().tabs().is_active(&tab);
         self.end_terminal(server, thread, name, cx);
         // The next frame moves focus on, to the next tab or the composer.
         if in_drawer {
@@ -494,7 +474,6 @@ impl Workspace {
     /// those started before tern launched too.
     pub(super) fn terminals_listed(&mut self, cx: &mut Context<Self>) {
         self.ensure_terminal_view(cx);
-        self.sync_panel_terminals();
     }
 
     fn remember_drawer_open(cx: &mut App) {
@@ -553,7 +532,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let terminal = PanelTerminal {
             id: id.to_owned(),
-            view: self.terminal_view(id, cx)?,
+            view: self.terminal_view(id)?,
             folder: self.thread_folder().unwrap_or_default(),
             drawer: side(prefs::get(cx).panels.terminal.dock),
         };

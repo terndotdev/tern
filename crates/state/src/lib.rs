@@ -57,7 +57,7 @@ use jiff::Timestamp;
 pub use notice::Notice;
 use on_screen::OnScreen;
 pub use openings::Made;
-pub use panels::Slot;
+pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
 pub use server::{
@@ -70,6 +70,7 @@ use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
+use tern_core::panel::close_key::Press;
 use tern_core::{Answer, Ticket, is_settled};
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
@@ -130,6 +131,9 @@ pub enum Input {
     SelectUnlisted {
         thread: ThreadId,
         title: String,
+        /// The thread it was opened from, whose panel its own goes with if the lists do
+        /// leave it out.
+        parent: Option<ThreadId>,
     },
     /// It goes to a new thread in this project of the server on screen, which starts on
     /// what was `chosen` for the one whose place it takes, if that carries on.
@@ -312,6 +316,9 @@ pub enum Input {
     /// that the user opens or an image that a conversation shows.
     AttachmentCame(String),
     Terminals(TerminalChange),
+    Panel(PanelChange),
+    /// How the press of the shortcut that closes the panel's tab goes on.
+    CloseTabPress(Press),
     Git(GitChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
@@ -328,9 +335,10 @@ pub enum Input {
         said: Said,
     },
     /// An update of the window is over, so what shows now stays. What a server streams only
-    /// while it shows follows here, and not with each input: a thread that the window passed
-    /// through is not asked about, and one that it came back to goes on. It comes where
-    /// [`State::watches_lag`].
+    /// while it shows follows here, and the terminal in front in the panel gets its view,
+    /// and not with each input: a thread that the window passed through is not asked about,
+    /// and one that it came back to goes on. It comes where [`State::watches_lag`] or
+    /// [`State::panel_terminal_lags`].
     UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
@@ -402,6 +410,8 @@ pub struct Open {
     /// Whether tern is kept awake, so that it also sees in the background when a Claude
     /// account resets that it waits for.
     pub awake: bool,
+    /// The panels, each with a place for what its tabs show.
+    pub panels: Vec<Slot>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -482,6 +492,13 @@ pub enum Effect {
     /// The window is on another thread, or on none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
+    /// Another panel is on screen now.
+    PanelCame(PanelCame),
+    /// The panel of the new thread in this project is the thread's now that it became.
+    PanelTaken {
+        project: ProjectId,
+        thread: ThreadId,
+    },
     /// The server lists the thread it started for the user, so that opens.
     ///
     /// What opens by itself, and what is left, goes back to the state as if the user
@@ -586,12 +603,16 @@ pub struct State {
 
 impl State {
     pub fn new(launch: Launch, now: Instant) -> Self {
-        Self {
+        let mut state = Self {
             window: ForWindow::new(launch, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
+        };
+        if state.window.panel_at_launch().is_some() {
+            state.open_empty_panel();
         }
+        state
     }
 
     /// Takes one input in. Nothing else changes the state.
@@ -615,6 +636,8 @@ impl State {
         }
         self.follow_git(out);
         self.follow_stashes();
+        self.look_at_stashes(out);
+        self.follow_panel_terminals();
         self.follow_draft(out);
     }
 
@@ -647,15 +670,24 @@ impl State {
                 self.selected_profiles.remove(&tab);
             }
             Input::Select(thread) => return self.select(thread),
-            Input::SelectUnlisted { thread, title } => {
+            Input::SelectUnlisted {
+                thread,
+                title,
+                parent,
+            } => {
                 let out = self.select(Some(thread));
                 if let Some(on) = self.on_screen.place_mut().thread_mut() {
                     on.call(title);
                 }
+                if self.selected_thread().is_none() {
+                    self.on_screen.panels_mut().shown_mut().open_from(parent);
+                }
                 return out;
             }
             Input::Draft { project, chosen } => {
-                self.on_screen.go(Place::Draft(Draft::new(project, chosen)));
+                let mut out = Out::nothing();
+                self.go(Place::Draft(Draft::new(project, chosen)), &mut out);
+                return out;
             }
             Input::Set { thread, setting } => return self.set_of(thread, setting),
             Input::ModelOptions(options) => self.window.remember_options(options),
@@ -740,8 +772,17 @@ impl State {
             }
             Input::ServerShown(key) => {
                 self.servers.activate(&key);
+                self.note_stashes_may_show();
             }
-            Input::ServerLeft => self.on_screen = OnScreen::new(),
+            Input::ServerLeft => {
+                // No thread showed yet.
+                let opens = self.window.panel_at_launch().is_some();
+                let opens = opens && self.panel().tabs().is_shown();
+                self.on_screen = OnScreen::new();
+                if opens {
+                    self.open_empty_panel();
+                }
+            }
             Input::Linked { server, link } => {
                 let server = self.server_mut(server);
                 return Out::of(server.is_some_and(|server| server.set_link(link)));
@@ -763,6 +804,7 @@ impl State {
                 }
                 if self.servers.is_active(&key) {
                     out.effects = self.follow_rows();
+                    self.note_stashes_may_show();
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
                 return out;
@@ -898,6 +940,8 @@ impl State {
                 return out;
             }
             Input::Terminals(change) => return self.change_terminals(change),
+            Input::Panel(change) => return self.change_panels(change),
+            Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
@@ -916,7 +960,10 @@ impl State {
                     link.watches_mut().take(id, said);
                 }
             }
-            Input::UpdateEnded => return self.follow_watches(),
+            Input::UpdateEnded => {
+                self.show_panel_terminal();
+                return self.follow_watches();
+            }
             Input::Woke(time) => {
                 let mut out = Out::nothing();
                 self.window.pass(now);
@@ -947,7 +994,7 @@ impl State {
         let mut out = Out::nothing();
         if !self.on_screen.place().is_at(thread.as_ref()) {
             let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
-            self.on_screen.go(on.unwrap_or(Place::Nothing));
+            self.go(on.unwrap_or(Place::Nothing), &mut out);
             out.effects.push(Effect::Moved);
         }
         out
@@ -1185,6 +1232,11 @@ impl State {
         self.window.panel_around()
     }
 
+    /// How the press of the shortcut that closes the panel's tab stands.
+    pub fn close_tab_press(&self) -> Press {
+        self.window.close_tab_press()
+    }
+
     /// How much of the subagents of the thread on screen the thread panel shows.
     pub fn agents_fold(&self) -> Option<&SubagentsFold> {
         self.on_screen.place().thread().map(OnThread::agents_fold)
@@ -1215,6 +1267,7 @@ impl State {
                 .flat_map(|link| link.watches().ids())
                 .collect(),
             awake: self.window.claude().awaits_reset(),
+            panels: self.panels().map(|(_, panel)| panel.slot()).collect(),
         }
     }
 

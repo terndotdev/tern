@@ -15,7 +15,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
 
 use super::on_link::OnLink;
-use super::{Effect, Out, Request, Server, State};
+use super::{Effect, Out, Request, Server, Slot, State};
 
 mod actions;
 mod draft;
@@ -127,6 +127,9 @@ pub enum GitEffect {
     /// could not be read.
     CheckoutChanged,
     Failed(Failed),
+    /// The Changes tab of this panel shows a stash of another folder than its thread works
+    /// in now, so it goes back to what the thread changed.
+    LeaveStash(Slot),
     /// The stashes were read. One whose changes show may be gone.
     StashesListed,
     /// The changes of the stash `oid` were read, or why they could not be.

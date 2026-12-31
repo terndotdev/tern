@@ -531,14 +531,14 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
                 desk.update(|this: &mut Workspace, _, cx| this.delete_side_chat(&id("side"), cx));
             }
             let [command] = desk.sent().try_into().expect("it goes once");
-            assert!(desk.update(|this, _, _| this.panel().tabs.is_active(&tab)));
+            assert!(desk.update(|this, _, _| this.panel().tabs().is_active(&tab)));
             command
         };
         let refused = delete(&mut desk);
         desk.refuse(&refused);
         // The tab says it, and not the conversation beside it.
         desk.update(|this, _, cx| {
-            assert!(this.panel().tabs.is_active(&tab));
+            assert!(this.panel().tabs().is_active(&tab));
             assert!(this.side_view.read(cx).failure().is_some());
             assert!(this.stage.conversations.main.read(cx).failure().is_none());
             assert!(this.state.failure().is_none());
@@ -550,12 +550,12 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         } else {
             desk.take(&taken);
         }
-        assert!(!desk.update(|this, _, _| this.panel().tabs.contains(&tab)));
+        assert!(!desk.update(|this, _, _| this.panel().tabs().contains(&tab)));
         if row_first {
             desk.take(&taken);
         } else {
             desk.remove("side");
         }
-        assert!(!desk.update(|this, _, _| this.panel().tabs.contains(&tab)));
+        assert!(!desk.update(|this, _, _| this.panel().tabs().contains(&tab)));
     }
 }

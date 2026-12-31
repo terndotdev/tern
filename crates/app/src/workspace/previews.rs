@@ -17,7 +17,7 @@ use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
 use tern_preview_view::settings::chosen;
 
 use super::*;
-use crate::state::Slot;
+use crate::state::{Slot, TabChange};
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +39,7 @@ impl Workspace {
     /// Opens a new browser tab and shows it, as upstream's "Browser" in the
     /// launcher does.
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let slot = self.panel().slot;
+        let slot = self.panel().slot();
         let tab = PanelTab::Preview(self.add_preview(slot, window, cx));
         self.show_preview(tab.clone(), window, cx);
         // The address bar takes the keys, as a new browser tab's does.
@@ -50,7 +50,7 @@ impl Workspace {
 
     /// Brings browser tab `tab` to the front of the panel, which opens for it.
     fn show_preview(&mut self, tab: PanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(self.panel().slot, tab, cx);
+        self.open_tab(self.panel().slot(), tab, cx);
         self.sync_previews(true, window, cx);
         cx.notify();
     }
@@ -116,8 +116,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let profile = picked.unwrap_or_else(|| opener.read(cx).profile());
-        let found = self.panels.iter().find_map(|(owner, panel)| {
-            let views = self.stage.panels.views(panel.slot)?;
+        let found = self.state.panels().find_map(|(owner, panel)| {
+            let views = self.stage.panels.views(panel.slot())?;
             let (id, ..) = views.previews.iter().find(|(_, tab, _)| tab == opener)?;
             Some((owner.clone(), PanelTab::Preview(*id)))
         });
@@ -125,7 +125,7 @@ impl Workspace {
         let Some((owner, opener)) = found else {
             return;
         };
-        let in_sight = *self.panels.on_screen() == owner && self.panel().tabs.is_active(&opener);
+        let in_sight = *self.state.panel_owner() == owner && self.panel().tabs().is_active(&opener);
         self.on_panel_of(owner, cx, |this, slot, cx| {
             let id = this.add_in_profile(slot, profile, window, cx);
             if picked.is_some() {
@@ -141,8 +141,8 @@ impl Workspace {
             let in_front = in_sight && !background;
             if in_front {
                 this.show_preview(tab.clone(), window, cx);
-            } else if let Some(panel) = this.panel_at_mut(slot) {
-                panel.tabs.open_behind(tab.clone());
+            } else {
+                this.change_tabs(slot, TabChange::OpenBehind(tab.clone()), cx);
             }
             if let Some(panel) = this.preview(slot, &tab) {
                 panel.update(cx, |panel, cx| match target {
@@ -167,7 +167,7 @@ impl Workspace {
         if !tern_preview_view::host::SUPPORTED {
             return;
         }
-        let slot = self.panel().slot;
+        let slot = self.panel().slot();
         let open = self.preview_with(slot, |panel| panel.reopens(&target), cx);
         let (tab, how) = open.unwrap_or_else(|| {
             let new = self.add_preview(slot, window, cx);
@@ -192,7 +192,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let on_screen = *self.panels.on_screen() == owner;
+        let on_screen = *self.state.panel_owner() == owner;
         self.on_panel_of(owner, cx, |this, slot, cx| {
             let open = this.preview_with(slot, |panel| panel.reopens_served(path), cx);
             let tab = match open {
@@ -231,8 +231,8 @@ impl Workspace {
         cx: &App,
     ) -> Option<(PanelTab, Reopen)> {
         let shows = |tab: &PanelTab| {
-            let panel = self.panel_at(slot);
-            panel.is_some_and(|panel| panel.tabs.is_active(tab))
+            let panel = self.state.panel_at(slot);
+            panel.is_some_and(|panel| panel.tabs().is_active(tab))
         };
         let views = self.stage.panels.views(slot)?;
         views
@@ -325,7 +325,7 @@ impl Workspace {
                     .context_stack()
                     .iter()
                     .any(|context| OVER_THE_WINDOW.iter().any(|over| context.contains(over))));
-        let active = self.panel().tabs.active().cloned();
+        let active = self.panel().tabs().active().cloned();
         let surroundings = self.preview_surroundings();
         let backend = self.backend().cloned();
         for (id, panel, _) in self.views().iter().flat_map(|views| &views.previews) {

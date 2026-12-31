@@ -13,6 +13,7 @@ use tern_core::paths;
 
 use super::files::FilesTab;
 use super::*;
+use crate::state::TabChange;
 
 impl Workspace {
     /// Asks where the folder of `project` is now, once the update that asks is done.
@@ -145,16 +146,17 @@ impl Workspace {
             .map(|file| file.path().to_string())
             .filter(|path| paths::is_inside(path, folder))
             .collect();
-        for (_, panel) in self.panels.iter_mut() {
-            let views = self.stage.panels.views_mut(panel.slot);
-            let is_edited = |path: &str| edited.iter().any(|edited| edited == path);
-            let gone = |path: &str| paths::is_inside(path, folder) && !is_edited(path);
-            panel.tabs.close_where(|tab| match tab {
-                PanelTab::File(path) => gone(path),
-                _ => false,
-            });
-            views.files.retain(|path, _| !gone(path));
+        let is_edited = |path: &str| edited.iter().any(|edited| edited == path);
+        let gone = |path: &str| paths::is_inside(path, folder) && !is_edited(path);
+        let mut changes = Vec::new();
+        for (_, panel) in self.state.panels() {
+            let slot = panel.slot();
+            let tabs = panel.tabs().tabs().iter();
+            let closed = tabs.filter(|tab| matches!(tab, PanelTab::File(path) if gone(path)));
+            changes.extend(closed.map(|tab| (slot, TabChange::Close(tab.clone()))));
 
+            let views = self.stage.panels.views_mut(slot);
+            views.files.retain(|path, _| !gone(path));
             let shows_edited = |tab: &mut FilesTab| {
                 let file = tab.preview.as_ref();
                 file.is_some_and(|file| is_edited(&file.path()))
@@ -162,11 +164,17 @@ impl Workspace {
             for tab in views.files_tabs.extract_if(.., shows_edited) {
                 let Some(file) = tab.preview else { continue };
                 let path = file.path().to_string();
-                let alone = PanelTab::File(path.clone());
-                panel.tabs.replace(&PanelTab::Files(tab.id), alone);
+                let alone = TabChange::Replace {
+                    old: PanelTab::Files(tab.id),
+                    new: PanelTab::File(path.clone()),
+                };
+                changes.push((slot, alone));
                 // One text whichever tab it is typed in, so the one already there will do.
                 views.files.entry(path).or_insert(file);
             }
+        }
+        for (slot, change) in changes {
+            self.change_tabs(slot, change, cx);
         }
         cx.notify();
     }

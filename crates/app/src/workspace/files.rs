@@ -15,7 +15,7 @@ use tern_protocol::project::{
 };
 
 use super::*;
-use crate::state::Slot;
+use crate::state::{Slot, TabChange};
 
 pub(super) use tern_explorer_view::files_tab::FilesPaneResize;
 
@@ -37,7 +37,7 @@ impl Workspace {
     /// tree comes forward; while every one shows a file, a new one opens, to
     /// pick another file in.
     pub(super) fn open_files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.place_files_tab(self.panel().slot, window, cx) else {
+        let Some(id) = self.place_files_tab(self.panel().slot(), window, cx) else {
             return;
         };
         self.sync_files_tabs(cx);
@@ -108,7 +108,7 @@ impl Workspace {
 
     /// The Files tab of the panel on screen that took the number `id`.
     pub(super) fn files_tab(&self, id: u64) -> Option<&FilesTab> {
-        let mut tabs = self.files_tabs(self.panel().slot).iter();
+        let mut tabs = self.files_tabs(self.panel().slot()).iter();
         tabs.find(|tab| tab.id == id)
     }
 
@@ -128,7 +128,7 @@ impl Workspace {
 
     /// The Files tab that shows.
     fn active_files_tab(&self) -> Option<&FilesTab> {
-        match self.panel().tabs.active()? {
+        match self.panel().tabs().active()? {
             PanelTab::Files(id) => self.files_tab(*id),
             _ => None,
         }
@@ -158,7 +158,7 @@ impl Workspace {
     /// Tells the Files tabs which folder to show: the thread's worktree or
     /// project folder, or the project a new thread starts in.
     pub(super) fn sync_files_tabs(&mut self, cx: &mut Context<Self>) {
-        let slot = self.panel().slot;
+        let slot = self.panel().slot();
         if self.files_tabs(slot).is_empty() {
             return;
         }
@@ -194,7 +194,7 @@ impl Workspace {
     /// if it is one. The folder changed under their files, so they are all
     /// the same tree now.
     fn close_spare_files_tabs(&mut self, cx: &mut Context<Self>) {
-        let slot = self.panel().slot;
+        let slot = self.panel().slot();
         let bare: Vec<u64> = self
             .files_tabs(slot)
             .iter()
@@ -203,12 +203,12 @@ impl Workspace {
             .collect();
         let keep = bare
             .iter()
-            .find(|id| self.panel().tabs.is_active(&PanelTab::Files(**id)))
+            .find(|id| self.panel().tabs().is_active(&PanelTab::Files(**id)))
             .or(bare.first())
             .copied();
         for id in bare.into_iter().filter(|id| Some(*id) != keep) {
             self.drop_files_tab(slot, id, cx);
-            self.panel_mut().tabs.close(&PanelTab::Files(id));
+            self.change_tabs(slot, TabChange::Close(PanelTab::Files(id)), cx);
         }
     }
 
@@ -293,9 +293,7 @@ impl Workspace {
         self.open_tab(slot, into, cx);
         if let Some(id) = spare {
             self.drop_files_tab(slot, id, cx);
-            if let Some(panel) = self.panel_at_mut(slot) {
-                panel.tabs.close(&PanelTab::Files(id));
-            }
+            self.change_tabs(slot, TabChange::Close(PanelTab::Files(id)), cx);
         }
         cx.notify();
     }
@@ -331,7 +329,7 @@ impl Workspace {
     /// Reads the trees again once the agent may have changed the files.
     pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
         let change = self.stage.conversations.main.read(cx).folder_change_key();
-        for tab in self.files_tabs(self.panel().slot) {
+        for tab in self.files_tabs(self.panel().slot()) {
             tab.panel
                 .update(cx, |panel, cx| panel.set_mutation(change.clone(), cx));
         }
@@ -529,7 +527,7 @@ mod tests {
                     workspace.files_tab_mut(id).unwrap().pending =
                         Some((path.clone(), name.to_owned()));
                     let file = read(&path);
-                    workspace.open_file(workspace.panel().slot, path, file, cx);
+                    workspace.open_file(workspace.panel().slot(), path, file, cx);
                 };
                 workspace.open_files_tab(window, cx);
                 pick(workspace, 1, "a.rs", cx);
@@ -538,31 +536,31 @@ mod tests {
                 workspace.open_files_tab(window, cx);
                 pick(workspace, 2, "b.rs", cx);
                 let two = [PanelTab::Files(1), PanelTab::Files(2)];
-                assert_eq!(workspace.panel().tabs.tabs(), two);
+                assert_eq!(workspace.panel().tabs().tabs(), two);
                 // A file open in the first comes forward there, and the tab
                 // it was picked in, which shows nothing, closes.
                 workspace.open_files_tab(window, cx);
                 pick(workspace, 3, "a.rs", cx);
-                assert_eq!(workspace.panel().tabs.tabs(), two);
-                assert!(workspace.panel().tabs.is_active(&two[0]));
+                assert_eq!(workspace.panel().tabs().tabs(), two);
+                assert!(workspace.panel().tabs().is_active(&two[0]));
                 // One that shows a file keeps it.
                 pick(workspace, 1, "b.rs", cx);
-                assert_eq!(workspace.panel().tabs.tabs(), two);
-                assert!(workspace.panel().tabs.is_active(&two[1]));
+                assert_eq!(workspace.panel().tabs().tabs(), two);
+                assert!(workspace.panel().tabs().is_active(&two[1]));
                 let kept = workspace.files_tab(1).unwrap().preview.as_ref().unwrap();
                 assert_eq!(kept.name().as_ref(), "a.rs");
                 // The file picker and links bring the same tab forward.
-                let slot = workspace.panel().slot;
+                let slot = workspace.panel().slot();
                 workspace.open_file(slot, "/project/a.rs".into(), read("/project/a.rs"), cx);
-                assert_eq!(workspace.panel().tabs.tabs(), two);
-                assert!(workspace.panel().tabs.is_active(&two[0]));
+                assert_eq!(workspace.panel().tabs().tabs(), two);
+                assert!(workspace.panel().tabs().is_active(&two[0]));
                 // A file in a tab of its own is found from a Files tab too.
                 let own = PanelTab::File("/project/c.rs".into());
                 workspace.open_file(slot, "/project/c.rs".into(), read("/project/c.rs"), cx);
                 pick(workspace, 1, "c.rs", cx);
-                assert_eq!(workspace.panel().tabs.tabs().last(), Some(&own));
-                assert_eq!(workspace.panel().tabs.tabs().len(), 3);
-                assert!(workspace.panel().tabs.is_active(&own));
+                assert_eq!(workspace.panel().tabs().tabs().last(), Some(&own));
+                assert_eq!(workspace.panel().tabs().tabs().len(), 3);
+                assert!(workspace.panel().tabs().is_active(&own));
             });
         });
     }

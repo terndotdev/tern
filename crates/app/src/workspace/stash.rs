@@ -45,14 +45,14 @@ impl Workspace {
         self.on_this_mac()
     }
 
-    fn change_stashes(&mut self, change: StashChange, cx: &mut Context<Self>) {
+    pub(super) fn change_stashes(&mut self, change: StashChange, cx: &mut Context<Self>) {
         self.take(Input::Git(GitChange::Stashes(change)), cx);
     }
 
     /// Shows the Source Control tab, or hides it when it shows.
     pub(super) fn toggle_source_control(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::SourceControl);
-        if self.panel().tabs.is_active(&tab) {
+        if self.panel().tabs().is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_source_control(cx);
@@ -61,11 +61,11 @@ impl Workspace {
 
     /// Shows the Source Control tab and reads the stashes again.
     pub(super) fn open_source_control(&mut self, cx: &mut Context<Self>) {
-        self.place_source_control(self.panel().slot, cx);
+        self.place_source_control(self.panel().slot(), cx);
         self.change_stashes(StashChange::Opened, cx);
     }
 
-    fn place_source_control(&mut self, slot: Slot, cx: &App) {
+    fn place_source_control(&mut self, slot: Slot, cx: &mut Context<Self>) {
         self.open_tab(slot, PanelTab::Tool(ToolTab::SourceControl), cx);
     }
 
@@ -76,28 +76,13 @@ impl Workspace {
         panel.shown_stash().map(str::to_owned)
     }
 
-    /// Goes back from a stash's changes to the thread's.
-    fn leave_stash(&self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.changes_panel() {
+    /// Has the Changes tab of the panel at `slot` go back from a stash's changes to the
+    /// thread's.
+    pub(super) fn leave_stash(&self, slot: Slot, cx: &mut Context<Self>) {
+        let views = self.stage.panels.views(slot);
+        if let Some((panel, _)) = views.and_then(|views| views.changes.as_ref()) {
             panel.update(cx, |panel, cx| panel.leave_stash(cx));
         }
-    }
-
-    /// Follows the thread's folder: a stash of another folder no longer shows, and the
-    /// state hears whether the stashes are looked at, by which it reads them.
-    pub(super) fn sync_stashes(&mut self, cx: &mut Context<Self>) {
-        // A thread that shows a stash keeps it until its folder changes.
-        let folder = &self.panel().stash_folder;
-        if folder.is_some() && *folder != self.thread_folder() {
-            self.panel_mut().stash_folder = None;
-            self.leave_stash(cx);
-        }
-        let tab = PanelTab::Tool(ToolTab::SourceControl);
-        let show = StashChange::Show {
-            tab: self.panel().tabs.contains(&tab),
-            changes: self.shown_stash(cx).is_some(),
-        };
-        self.take_quietly(Input::Git(GitChange::Stashes(show)), cx);
     }
 
     /// Does what the state asks this computer's `git`.
@@ -141,7 +126,7 @@ impl Workspace {
             && let Some(Ok(list)) = self.state.stashes().list()
             && !stash::still_listed(list, &shown)
         {
-            self.leave_stash(cx);
+            self.leave_stash(self.panel().slot(), cx);
         }
     }
 
@@ -191,7 +176,6 @@ impl Workspace {
         let Some(panel) = self.changes_panel().cloned() else {
             return;
         };
-        self.panel_mut().stash_folder = self.thread_folder();
         // They stay with the tab, wherever the window goes meanwhile.
         let wanted = picked.clone();
         let actions: StashActions = self.sending(

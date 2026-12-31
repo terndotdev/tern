@@ -78,7 +78,7 @@ fn a_device_picked_in_the_list_opens_in_its_tab() {
     let mut known = DeviceTabs::default();
     let mut tabs = panel(&[key("phone").tab(), LIST, file()]);
     // The answer can come before the state with its session.
-    known.ask_for(&key("tablet"), true, &thread(), &empty);
+    known.want(Known::of(&key("tablet"), &thread(), &empty), true);
     follow(&mut known, &mut tabs, &["phone"], true);
     assert!(tabs.contains(&LIST));
     follow(&mut known, &mut tabs, &["phone", "tablet"], true);
@@ -88,7 +88,7 @@ fn a_device_picked_in_the_list_opens_in_its_tab() {
 
     // One that has a tab keeps it, and the list goes.
     tabs.open(LIST, &ToolLayout::default());
-    known.ask_for(&key("phone"), true, &thread(), &empty);
+    known.want(Known::of(&key("phone"), &thread(), &empty), true);
     follow(&mut known, &mut tabs, &["phone", "tablet"], true);
     assert_eq!(tabs.tabs()[..2], tabs_of(&["phone", "tablet"]));
     assert!(tabs.is_active(&key("phone").tab()));
@@ -169,12 +169,8 @@ fn going_back_to_the_devices_goes_to_the_one_shown_last() {
 fn an_emulator_the_user_wants_in_the_panel_is_known_with_another_id() {
     let running = |id| state(DevicePlatform::Android, &[(id, "Pixel")], &[id]);
     let mut known = DeviceTabs::default();
-    known.ask_for(
-        &key("emulator-5554"),
-        false,
-        &thread(),
-        &running("emulator-5554"),
-    );
+    let emulator = Known::of(&key("emulator-5554"), &thread(), &running("emulator-5554"));
+    known.want(emulator, false);
     known.know_again(&thread(), &running("emulator-5556"));
     assert!(known.is_wanted(&key("emulator-5556")));
     assert!(!known.is_wanted(&key("emulator-5554")));

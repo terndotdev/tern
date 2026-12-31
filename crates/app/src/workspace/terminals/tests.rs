@@ -116,7 +116,7 @@ fn view(
     id: &str,
     cx: &mut VisualTestContext,
 ) -> Entity<TerminalView> {
-    let view = workspace.update(cx, |this, cx| this.terminal_view(id, cx));
+    let view = workspace.read_with(cx, |this, _| this.terminal_view(id));
     view.unwrap_or_else(|| panic!("{id} has a view"))
 }
 
@@ -407,7 +407,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     send(&to, removed("a", "term-1"));
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        assert!(this.panel().tabs.is_empty() && !this.panel().tabs.is_shown());
+        assert!(this.panel().tabs().is_empty() && !this.panel().tabs().is_shown());
         assert_eq!(views(this), []);
     });
 }
@@ -469,7 +469,7 @@ fn exited_in_scratch(cx: &mut TestAppContext) {
     send(&to, exited("a", "term-1"));
     draw(cx);
     assert!(composer_has_focus(&workspace, cx));
-    assert!(!workspace.read_with(cx, |this, _| this.panel().tabs.is_shown()));
+    assert!(!workspace.read_with(cx, |this, _| this.panel().tabs().is_shown()));
 }
 
 #[test]
@@ -751,7 +751,7 @@ fn a_panel_open_with_nothing_in_it_stays_as_terminals_come_and_go_elsewhere() {
 fn launcher_in_scratch(cx: &mut TestAppContext) {
     let (workspace, to, cx) = on_a_thread(cx);
     let shown = |cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |this, _| this.panel().tabs.is_shown())
+        workspace.read_with(cx, |this, _| this.panel().tabs().is_shown())
     };
     act(&workspace, cx, Workspace::toggle_right_panel);
     send(&to, listed(&[("a", "term-1")]));

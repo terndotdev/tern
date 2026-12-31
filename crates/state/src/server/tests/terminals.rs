@@ -366,6 +366,8 @@ impl Window {
                 | Effect::LeaveGone
                 | Effect::NoProjectRefused(_)
                 | Effect::Moved
+                | Effect::PanelCame(_)
+                | Effect::PanelTaken { .. }
                 | Effect::VisitDue
                 | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)

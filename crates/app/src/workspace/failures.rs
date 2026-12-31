@@ -186,9 +186,9 @@ impl Workspace {
             let tab = self.beside_shown(cx).filter(
                 |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),
             );
-            let on_screen = tab
-                .as_ref()
-                .is_some_and(|tab| self.tool_panel_has_room() && self.panel().tabs.is_active(tab));
+            let on_screen = tab.as_ref().is_some_and(|tab| {
+                self.tool_panel_has_room() && self.panel().tabs().is_active(tab)
+            });
             (tab.is_some(), on_screen)
         } else {
             // What `render_main` draws the conversation for.

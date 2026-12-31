@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
+use tern_core::panel::PanelMode;
+use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_l10n::Locale;
 #[cfg(test)]
@@ -14,6 +16,7 @@ use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
 use super::notice::Notice;
+use super::panels::PanelPrefs;
 use super::watches::PanelAround;
 
 /// How the window is as it opens.
@@ -24,6 +27,8 @@ pub struct Launch {
     /// Whether the last quit left the terminal drawer open.
     pub drawer_was_open: bool,
     pub thread_panel_open: bool,
+    /// How the last quit left the panels.
+    pub panel: PanelPrefs,
     /// The options the user last chose for each model.
     pub model_options: RememberedOptions,
     /// Where Claude's homes are on this computer, without the one that the user set for
@@ -41,6 +46,10 @@ impl Launch {
             active: true,
             drawer_was_open: false,
             thread_panel_open: false,
+            panel: PanelPrefs {
+                hidden: tern_core::panel::ToolLayout::default(),
+                mode: PanelMode::Collapsed,
+            },
             model_options: RememberedOptions::default(),
             // No test may come to the homes of whoever runs it.
             claude_homes: Homes {
@@ -77,6 +86,12 @@ pub(super) struct ForWindow {
     /// under the top bar's button. It stays as it is from thread to thread.
     thread_panel_open: bool,
     panel_around: PanelAround,
+    panel_prefs: PanelPrefs,
+    /// How the panel was at the last quit, if it was open, until the first thread shows.
+    panel_at_launch: Option<PanelMode>,
+    /// A press of the shortcut that closes the panel's tab, which waits for the key event
+    /// that says whether the key repeats.
+    close_tab_press: Press,
     /// The options the user last chose for each model, whichever server offers it, as the
     /// preferences keep them.
     model_options: RememberedOptions,
@@ -119,6 +134,7 @@ impl ForWindow {
             active,
             drawer_was_open,
             thread_panel_open,
+            panel,
             model_options,
             claude_homes,
             accounts,
@@ -131,6 +147,9 @@ impl ForWindow {
             restores_drawer: drawer_was_open,
             thread_panel_open,
             panel_around: PanelAround::UNTOLD,
+            panel_prefs: panel,
+            panel_at_launch: Some(panel.mode).filter(|mode| *mode != PanelMode::Collapsed),
+            close_tab_press: Press::default(),
             model_options,
             opening_files: HashMap::new(),
             open_picker: None,
@@ -197,6 +216,37 @@ impl ForWindow {
 
     pub(super) fn panel_around(&self) -> PanelAround {
         self.panel_around
+    }
+
+    pub(super) fn prefer_panel(&mut self, prefs: PanelPrefs) {
+        self.panel_prefs = prefs;
+    }
+
+    /// Takes in how much room the panel gets that came on screen, before the preferences
+    /// have it.
+    pub(super) fn set_panel_mode(&mut self, mode: PanelMode) {
+        self.panel_prefs.mode = mode;
+    }
+
+    pub(super) fn panel_prefs(&self) -> PanelPrefs {
+        self.panel_prefs
+    }
+
+    pub(super) fn panel_at_launch(&self) -> Option<PanelMode> {
+        self.panel_at_launch
+    }
+
+    /// A thread showed.
+    pub(super) fn panel_launched(&mut self) {
+        self.panel_at_launch = None;
+    }
+
+    pub(super) fn press_close_tab(&mut self, press: Press) {
+        self.close_tab_press = press;
+    }
+
+    pub(super) fn close_tab_press(&self) -> Press {
+        self.close_tab_press
     }
 
     pub(super) fn remember_options(&mut self, options: RememberedOptions) {

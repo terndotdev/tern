@@ -26,6 +26,7 @@ use tern_protocol::ids::ThreadId;
 
 use super::TextPane;
 use crate::prefs;
+use crate::state::TabChange;
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{self, FOLDER, SERVER, answer, open_window};
 use crate::workspace::{Links, Workspace, install_listings};
@@ -218,7 +219,7 @@ fn open_panes(dock: Dock, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         answer(this, "a", &answers, cx);
         let path = format!("{FOLDER}/notes.md");
         let file = FilePanel::new(path.clone(), None, lines("File", 1..=60), false);
-        this.open_file(this.panel().slot, path, file.show_rendered(true), cx);
+        this.open_file(this.panel().slot(), path, file.show_rendered(true), cx);
         prefs::update_panels(|panels| panels.move_to(Surface::Tools, dock), cx);
     });
     for _ in 0..3 {
@@ -497,7 +498,7 @@ fn a_pane_that_goes_in_scratch(cx: &mut TestAppContext) {
     };
     let put_away = |cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            this.panel_mut().tabs.toggle_collapsed();
+            this.change_tabs_here(TabChange::Toggle, cx);
             cx.notify();
         });
     };
