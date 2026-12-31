@@ -48,7 +48,6 @@ impl Usage {
 #[cfg(test)]
 mod tests {
     use std::task::{Context, Waker};
-    use std::time::Duration;
 
     use tokio::time::timeout;
 
@@ -89,7 +88,7 @@ mod tests {
         assert_eq!(send.receiver_count(), 3);
         // Model the detached task exiting before it publishes an answer.
         drop(send);
-        timeout(Duration::from_secs(5), async {
+        timeout(crate::PATIENCE, async {
             let expected = UsageReadError::new(READ_SCAN_FAILED, "The usage scan stopped.");
             assert_eq!(first.await.unwrap_err(), expected);
             assert_eq!(second.await.unwrap_err(), expected);
@@ -113,7 +112,7 @@ mod tests {
             assert!(waiter.as_mut().poll(&mut cx).is_pending());
             send.send_replace(answer);
             drop(send);
-            let result = timeout(Duration::from_secs(5), waiter).await.unwrap();
+            let result = timeout(crate::PATIENCE, waiter).await.unwrap();
             assert_eq!(result.unwrap_err(), expected);
         }
     }
@@ -145,7 +144,7 @@ mod tests {
         assert!(provisional.as_mut().poll(&mut cx).is_pending());
         assert_eq!(usage.inflight.0.try_lock().unwrap().len(), 2);
         drop(first);
-        timeout(Duration::from_secs(5), async {
+        timeout(crate::PATIENCE, async {
             second.await.unwrap();
             provisional.await.unwrap();
             assert!(usage.inflight.0.lock().await.is_empty());
