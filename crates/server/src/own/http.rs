@@ -67,7 +67,7 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn json(status: StatusCode, value: &Value) -> Response<Body> {
+pub(super) fn json(status: StatusCode, value: &Value) -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::from(value.to_string()))
             .map_err(|never| match never {})
@@ -109,7 +109,7 @@ pub fn descriptor(request: &Request<Incoming>, own: &Own, reach: Reach) -> Respo
     }
 }
 
-fn not_found() -> Response<Body> {
+pub(super) fn not_found() -> Response<Body> {
     error(
         StatusCode::NOT_FOUND,
         "EnvironmentResourceNotFoundError",
@@ -152,9 +152,17 @@ pub async fn asset(request: Request<Incoming>, own: &Own) -> Response<Body> {
     super::assets::http::answer(request, own.assets.clone(), live).await
 }
 
-/// The largest body an auth route reads, and how long it waits for one.
-const AUTH_BODY_LIMIT: usize = 64 * 1024;
-const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest body [`small_body`] reads, and how long it waits for one.
+const BODY_LIMIT: usize = 64 * 1024;
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The body of a request that needs no more than a few fields. `None` for one that is larger or
+/// does not come.
+pub(super) async fn small_body(body: Incoming) -> Option<Bytes> {
+    let body = http_body_util::Limited::new(body, BODY_LIMIT).collect();
+    let body = tokio::time::timeout(BODY_TIMEOUT, body).await;
+    Some(body.ok()?.ok()?.to_bytes())
+}
 
 /// The auth routes (`access::http`) and, on the listener for this computer, the ones that
 /// administer devices (`access::admin`).
@@ -165,10 +173,8 @@ pub async fn auth_route(
     reach: Reach,
 ) -> Response<Body> {
     let (parts, body) = request.into_parts();
-    let body = http_body_util::Limited::new(body, AUTH_BODY_LIMIT).collect();
-    let body = match tokio::time::timeout(AUTH_BODY_TIMEOUT, body).await {
-        Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(_)) | Err(_) => return schema_error(),
+    let Some(body) = small_body(body).await else {
+        return schema_error();
     };
     let access = own.access.clone();
     let answer = tokio::task::spawn_blocking(move || {
@@ -197,7 +203,7 @@ pub async fn auth_route(
 }
 
 /// An `Environment…Error` body.
-fn error(
+pub(super) fn error(
     status: StatusCode,
     tag: &str,
     code: &str,
@@ -216,7 +222,7 @@ fn error(
 }
 
 /// An input the endpoint's schemas refuse, as `HttpApi` answers it: 400 with no body.
-fn schema_error() -> Response<Body> {
+pub(super) fn schema_error() -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::new())
             .map_err(|never| match never {})
@@ -254,6 +260,37 @@ pub(super) fn scope_required(scope: &str) -> Response<Body> {
     respond(access::http::Answer::scope_required(scope))
 }
 
+/// Why the session a request authenticates may not do what needs `scope`, as the answer that says
+/// so. `None` when it may.
+pub(super) async fn refusal(
+    request: &Request<Incoming>,
+    own: &Own,
+    reach: Reach,
+    scope: &str,
+) -> Option<Response<Body>> {
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map_or(request.uri().path(), |path| path.as_str());
+    let upgrade = Upgrade::read(request.headers(), path_and_query);
+    let method = request.method().clone();
+    let access = own.access.clone();
+    let verdict = tokio::task::spawn_blocking(move || {
+        let (verified, _) =
+            awaited(|| access.authenticate_request(&upgrade, method.as_str(), now_ms()))?;
+        reach.admit(verified).map_err(access::Error::Refused)
+    })
+    .await;
+    match verdict {
+        Ok(Ok(verified)) if verified.scopes.iter().any(|held| held == scope) => None,
+        Ok(Ok(_)) => Some(scope_required(scope)),
+        Ok(Err(access::Error::Refused(why))) => Some(refused(request.headers(), &why)),
+        Ok(Err(access::Error::Store(_))) | Err(_) => {
+            Some(respond(access::http::internal("internal_error")))
+        }
+    }
+}
+
 pub async fn history(
     request: Request<Incoming>,
     own: Arc<Own>,
@@ -269,25 +306,8 @@ pub async fn history(
             None,
         );
     }
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map_or(request.uri().path(), |path| path.as_str())
-        .to_owned();
-    let upgrade = Upgrade::read(request.headers(), &path_and_query);
-    let access = own.access.clone();
-    let verdict = tokio::task::spawn_blocking(move || {
-        let (verified, _) = awaited(|| access.authenticate_request(&upgrade, "GET", now_ms()))?;
-        reach.admit(verified).map_err(access::Error::Refused)
-    })
-    .await;
-    match verdict {
-        Ok(Ok(verified)) if verified.scopes.iter().any(|scope| scope == READ_SCOPE) => {}
-        Ok(Ok(_)) => return scope_required(READ_SCOPE),
-        Ok(Err(access::Error::Refused(refusal))) => return refused(request.headers(), &refusal),
-        Ok(Err(access::Error::Store(_))) | Err(_) => {
-            return respond(access::http::internal("internal_error"));
-        }
+    if let Some(refused) = refusal(&request, &own, reach, READ_SCOPE).await {
+        return refused;
     }
     let protocol = PROTOCOL_HEADERS
         .iter()
