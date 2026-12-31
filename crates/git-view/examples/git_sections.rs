@@ -13,12 +13,15 @@ use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_git::git_actions::{Progress, Reason, Summary};
+use tern_git::git_actions::{Progress, Summary};
 use tern_git_view::pull_request_mark;
-use tern_git_view::thread_panel::{self, ActionRow, GitSection, Host};
-use tern_protocol::git::{ActionPhase, StackedAction};
+use tern_git_view::thread_panel::{
+    self, ActionRow, Asks, Explain, GitPanel, Offered, Run, ShowChanges, ShowPullRequest,
+    ShowStashes, StashChanges,
+};
+use tern_protocol::git::ActionPhase;
 use tern_protocol::vcs::VcsStatus;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// The window's content: the two sections, as the card shows them.
 struct Example {
@@ -29,10 +32,25 @@ struct Example {
     /// What the app would do for the last click.
     said: Option<SharedString>,
     _run: Option<Task<()>>,
+    asks: Asks,
+}
+
+/// What a row asks for, which `act` does to the example once its click is over.
+fn asks<T: 'static>(
+    act: fn(&mut Example, T, &mut Context<Example>),
+    window: &Window,
+    cx: &Context<Example>,
+) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |ask| (act, ask),
+        |this, (act, ask), _, cx| act(this, ask, cx),
+    )
 }
 
 impl Example {
-    fn new(recorded: bool) -> Self {
+    fn new(recorded: bool, window: &Window, cx: &Context<Self>) -> Self {
         Self {
             recorded,
             status: tern_git::testing::status(!recorded, !recorded),
@@ -40,6 +58,37 @@ impl Example {
             report: None,
             said: None,
             _run: None,
+            asks: Asks::new(
+                asks(
+                    |this, ShowPullRequest, cx| this.say("The app shows the pull request.", cx),
+                    window,
+                    cx,
+                ),
+                asks(
+                    |this, ShowChanges, cx| this.say("The app shows the changes.", cx),
+                    window,
+                    cx,
+                ),
+                asks(Self::run, window, cx),
+                asks(
+                    |this, Explain(reason), cx| {
+                        let said = tern_git_view::git_actions::reason_text(reason, cx);
+                        this.say(said, cx);
+                    },
+                    window,
+                    cx,
+                ),
+                asks(
+                    |this, StashChanges, cx| this.say("The app asks for the stash's message.", cx),
+                    window,
+                    cx,
+                ),
+                asks(
+                    |this, ShowStashes, cx| this.say("The app shows the stashes.", cx),
+                    window,
+                    cx,
+                ),
+            ),
         }
     }
 
@@ -47,24 +96,12 @@ impl Example {
         self.said = Some(said.into());
         cx.notify();
     }
-}
 
-impl Host for Example {
-    fn show_pull_request(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_pull_request(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.say("The app shows the pull request.", cx);
     }
 
-    fn show_changes(&mut self, cx: &mut Context<Self>) {
-        self.say("The app shows the changes.", cx);
-    }
-
-    fn start_git_action(
-        &mut self,
-        _: StackedAction,
-        label: &'static str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run(&mut self, Run { label, .. }: Run, cx: &mut Context<Self>) {
         self.said = Some(format!("Runs “{label}” in memory.").into());
         self.report = None;
         self.running = Some(Progress {
@@ -86,23 +123,6 @@ impl Host for Example {
         }));
         cx.notify();
     }
-
-    fn git_click_unsettled(&mut self, _: Reason, cx: &mut Context<Self>) {
-        self.say("The app reads the status again.", cx);
-    }
-
-    fn show_git_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
-        self.said = notice;
-        cx.notify();
-    }
-
-    fn stash_changes(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("The app asks for the stash's message.", cx);
-    }
-
-    fn show_stashes(&mut self, cx: &mut Context<Self>) {
-        self.say("The app shows the stashes.", cx);
-    }
 }
 
 impl Render for Example {
@@ -118,32 +138,29 @@ impl Render for Example {
             cx,
         )
         .unwrap_or_else(|| (div().into_any_element(), String::new()));
-        let actions = match &self.running {
-            Some(progress) => thread_panel::running_action_row(progress, cx),
-            None => thread_panel::action_row(
-                ActionRow {
-                    status: &self.status,
-                    busy: false,
-                    unsettled: None,
-                    stashes: Some(true),
-                    report: self.report.as_ref(),
-                },
-                cx,
-            ),
+        let action = match &self.running {
+            Some(progress) => ActionRow::Running(progress),
+            None => ActionRow::Offered(Offered {
+                status: &self.status,
+                busy: false,
+                unsettled: None,
+                stashes: Some(true),
+                report: self.report.as_ref(),
+            }),
         };
         let mark = tern_git::testing::pull_request()
-            .map(|link| pull_request_mark::mark(&link, Self::show_pull_request, cx));
-        let status = self.status.clone();
+            .map(|link| pull_request_mark::mark(&link, Self::open_pull_request, cx));
         let (git, standing) = thread_panel::git_section(
-            GitSection {
+            GitPanel {
                 branch: "feat/greeting".into(),
                 recorded: self
                     .recorded
                     .then(|| "The thread worked on feat/old".to_owned()),
-                status: Some(&status),
+                status: Some(&self.status),
                 pull_request: tern_git::testing::pull_request(),
-                actions: Some(actions),
+                action: Some(action),
             },
+            &self.asks,
             cx,
         );
         let theme = cx.theme();
@@ -210,7 +227,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                cx.new(|_| Example::new(recorded))
+                cx.new(|cx| Example::new(recorded, window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

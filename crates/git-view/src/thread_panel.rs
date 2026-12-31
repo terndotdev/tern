@@ -1,8 +1,8 @@
 //! The thread panel's work space and Git sections, as upstream's
 //! `ThreadDetailsPanel` shows them: the machine and folder the thread runs
 //! in, its branch, pull request and changes, and the row of its Git
-//! actions. The app reads the thread's state and passes it in, and
-//! [`Host`] runs what the rows ask for.
+//! actions. The app reads the thread's state and passes it in, and what the
+//! rows of the Git section ask goes by [`Asks`].
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -15,6 +15,7 @@ use tern_git::pull_request::DisplayState;
 use tern_protocol::git::StackedAction;
 use tern_protocol::pull_request::ThreadPullRequestLink;
 use tern_protocol::vcs::VcsStatus;
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
 
@@ -22,28 +23,51 @@ use crate::git_actions::{action_icon, action_label, menu_label, progress_label, 
 use crate::pull_request_panel::{state_icon, tone_color};
 use crate::text::t;
 
-/// What the Git section and its action row ask of the app.
-pub trait Host: Sized + 'static {
-    /// Shows the thread's pull request.
-    fn show_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Shows the changes in the thread's folder.
-    fn show_changes(&mut self, cx: &mut Context<Self>);
-    /// Starts `action`, which the row or its menu called `label`.
-    fn start_git_action(
-        &mut self,
-        action: StackedAction,
-        label: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-    /// A click on an action while the status shown may be out of date.
-    fn git_click_unsettled(&mut self, reason: Reason, cx: &mut Context<Self>);
-    /// Says why the row's action runs nothing, or clears what it said.
-    fn show_git_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>);
-    /// Asks for the message of a stash of the folder's changes.
-    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Shows the Source Control tab with the stashes.
-    fn show_stashes(&mut self, cx: &mut Context<Self>);
+/// To show the thread's pull request.
+pub struct ShowPullRequest;
+/// To show the changes in the thread's folder.
+pub struct ShowChanges;
+/// To run this action, which the row or its menu calls `label`.
+pub struct Run {
+    pub action: StackedAction,
+    pub label: &'static str,
+}
+/// Why the row's action runs nothing now.
+pub struct Explain(pub Reason);
+/// To stash the folder's changes.
+pub struct StashChanges;
+/// To show the stashes.
+pub struct ShowStashes;
+
+/// What the Git section can ask for.
+#[derive(Clone)]
+pub struct Asks {
+    show_pull_request: Sends<ShowPullRequest>,
+    show_changes: Sends<ShowChanges>,
+    run: Sends<Run>,
+    explain: Sends<Explain>,
+    stash_changes: Sends<StashChanges>,
+    show_stashes: Sends<ShowStashes>,
+}
+
+impl Asks {
+    pub fn new(
+        show_pull_request: Sends<ShowPullRequest>,
+        show_changes: Sends<ShowChanges>,
+        run: Sends<Run>,
+        explain: Sends<Explain>,
+        stash_changes: Sends<StashChanges>,
+        show_stashes: Sends<ShowStashes>,
+    ) -> Self {
+        Self {
+            show_pull_request,
+            show_changes,
+            run,
+            explain,
+            stash_changes,
+            show_stashes,
+        }
+    }
 }
 
 /// The machine the thread runs on and its folder, and the summary the
@@ -84,7 +108,7 @@ pub fn workspace_section(
 }
 
 /// What the Git section shows of the thread.
-pub struct GitSection<'a> {
+pub struct GitPanel<'a> {
     /// The branch, as the sidebar's hover card names it.
     pub branch: SharedString,
     /// Where the checkout differs from the branch the thread recorded.
@@ -92,22 +116,27 @@ pub struct GitSection<'a> {
     /// The folder's status, when it is a repository.
     pub status: Option<&'a VcsStatus>,
     pub pull_request: Option<ThreadPullRequestLink>,
-    /// The row of the Git actions, from [`action_row`] or
-    /// [`running_action_row`].
-    pub actions: Option<AnyElement>,
+    pub action: Option<ActionRow<'a>>,
+}
+
+/// The row of the Git actions.
+pub enum ActionRow<'a> {
+    /// One runs in the thread's folder, and is this far.
+    Running(&'a Progress),
+    Offered(Offered<'a>),
 }
 
 /// The branch, its pull request, the changes and the Git actions, and the
 /// summary the section's heading carries: how far the branch is from its
 /// upstream, or its name.
-pub fn git_section<H: Host>(section: GitSection<'_>, cx: &mut Context<H>) -> (AnyElement, String) {
-    let GitSection {
+pub fn git_section(panel: GitPanel<'_>, asks: &Asks, cx: &App) -> (AnyElement, String) {
+    let GitPanel {
         branch,
         recorded,
         status,
         pull_request,
-        actions,
-    } = section;
+        action,
+    } = panel;
     let t = t(cx);
     let theme = cx.theme();
     let (muted, success, danger, hover) = (
@@ -185,7 +214,10 @@ pub fn git_section<H: Host>(section: GitSection<'_>, cx: &mut Context<H>) -> (An
         .id("thread-panel-pull-request")
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .on_click(cx.listener(|this, _, window, cx| this.show_pull_request(window, cx)))
+        .on_click({
+            let show = asks.show_pull_request.clone();
+            move |_, _, cx| show.send(ShowPullRequest, cx)
+        })
     });
     let changes = status.map(|status| {
         let tree = &status.working_tree;
@@ -200,6 +232,7 @@ pub fn git_section<H: Host>(section: GitSection<'_>, cx: &mut Context<H>) -> (An
             cx,
         )
         .id("thread-panel-changes")
+        .debug_selector(|| "thread-panel-changes".into())
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .when(tree.insertions > 0 || tree.deletions > 0, |this| {
@@ -221,21 +254,27 @@ pub fn git_section<H: Host>(section: GitSection<'_>, cx: &mut Context<H>) -> (An
                     ),
             )
         })
-        .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)))
+        .on_click({
+            let show = asks.show_changes.clone();
+            move |_, _, cx| show.send(ShowChanges, cx)
+        })
     });
     let body = v_flex()
         .child(branch_row)
         .children(checkout_context)
         .children(pull_request)
         .children(changes)
-        .children(actions)
+        .children(action.map(|action| match action {
+            ActionRow::Running(progress) => running_action_row(progress, cx),
+            ActionRow::Offered(offered) => action_row(offered, asks, cx),
+        }))
         .into_any_element();
     (body, summary)
 }
 
 /// The Git action row while an action runs in the thread's folder: a
 /// spinner in the icon's place, saying what runs.
-pub fn running_action_row(progress: &Progress, cx: &App) -> AnyElement {
+fn running_action_row(progress: &Progress, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let label = progress_label(progress, cx);
     let tooltip = match &progress.output {
@@ -259,7 +298,7 @@ pub fn running_action_row(progress: &Progress, cx: &App) -> AnyElement {
 
 /// What the Git action row shows when no action runs in the thread's
 /// folder.
-pub struct ActionRow<'a> {
+pub struct Offered<'a> {
     pub status: &'a VcsStatus,
     /// Whether an action runs in another folder.
     pub busy: bool,
@@ -275,21 +314,20 @@ pub struct ActionRow<'a> {
 /// The Git control of the thread on screen, a row of the Git section: the
 /// action its folder's state suggests, with the others in its menu, and
 /// what the last one did under it.
-pub fn action_row<H: Host>(state: ActionRow<'_>, cx: &mut Context<H>) -> AnyElement {
-    let ActionRow {
+fn action_row(offered: Offered<'_>, asks: &Asks, cx: &App) -> AnyElement {
+    let Offered {
         status,
         busy,
         unsettled,
         stashes,
         report,
-    } = state;
+    } = offered;
     let t = t(cx);
     let theme = cx.theme();
     let (muted, hover) = (theme.muted_foreground, theme.accent);
     let (quick, items) = git_actions::offers(status, busy, unsettled);
     let label = action_label(quick.label, cx);
-    let reason = quick.reason.map(|reason| reason_text(reason, cx));
-    let host = cx.weak_entity();
+    let menu_asks = asks.clone();
     let more = Button::new("git-actions-menu")
         .ghost()
         .xsmall()
@@ -297,51 +335,47 @@ pub fn action_row<H: Host>(state: ActionRow<'_>, cx: &mut Context<H>) -> AnyElem
         .tooltip(t.git_more_actions)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             let menu = items.iter().fold(menu, |menu, (item, enabled)| {
-                let (item, host) = (*item, host.clone());
-                let label = menu_label(item, cx);
-                menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
-                    move |_, window, cx| {
-                        let _ = host.update(cx, |this, cx| {
-                            this.start_git_action(item.action(), label, window, cx)
-                        });
-                    },
-                ))
+                let (action, run) = (item.action(), menu_asks.run.clone());
+                let label = menu_label(*item, cx);
+                menu.item(
+                    PopupMenuItem::new(label)
+                        .disabled(!enabled)
+                        .on_click(move |_, _, cx| run.send(Run { action, label }, cx)),
+                )
             });
             let Some(can_stash) = stashes else {
                 return menu;
             };
             let t = crate::text::t(cx);
-            let (stash, show) = (host.clone(), host.clone());
+            let stash = menu_asks.stash_changes.clone();
+            let show = menu_asks.show_stashes.clone();
             menu.separator()
                 .item(
                     PopupMenuItem::new(t.stash_changes_ellipsis)
                         .disabled(!can_stash)
-                        .on_click(move |_, window, cx| {
-                            let _ = stash.update(cx, |this, cx| this.stash_changes(window, cx));
-                        }),
+                        .on_click(move |_, _, cx| stash.send(StashChanges, cx)),
                 )
                 .item(
-                    PopupMenuItem::new(t.show_stashes).on_click(move |_, _, cx| {
-                        let _ = show.update(cx, |this, cx| this.show_stashes(cx));
-                    }),
+                    PopupMenuItem::new(t.show_stashes)
+                        .on_click(move |_, _, cx| show.send(ShowStashes, cx)),
                 )
         });
     // The action as a row of the panel, with why it cannot run in its
     // tooltip and the other actions behind the chevron at its end.
-    let tip = reason;
+    let tip = quick.reason.map(|reason| reason_text(reason, cx));
+    let (run, explain) = (asks.run.clone(), asks.explain.clone());
     let line = look::thread_panel_icon_row(action_icon(quick.label).into(), label, cx)
         .id("git-action")
+        .debug_selector(|| "git-action".into())
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .when_some(tip, |this, reason| this.live_tooltip(reason))
-        .on_click(cx.listener(move |this, _, window, cx| match quick.action {
-            Some(action) => this.start_git_action(action, label, window, cx),
-            None if quick.reason == Some(Reason::ReadFailed) => {
-                this.git_click_unsettled(Reason::ReadFailed, cx)
-            }
+        .on_click(move |_, _, cx| match (quick.action, quick.reason) {
+            (Some(action), _) => run.send(Run { action, label }, cx),
             // Nothing to run says why, as upstream's hint does.
-            None => this.show_git_notice(reason.map(SharedString::from), cx),
-        }))
+            (None, Some(reason)) => explain.send(Explain(reason), cx),
+            (None, None) => {}
+        })
         .child(more);
     let report = report.map(|summary| {
         // Under the label, past the icon's column.
