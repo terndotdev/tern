@@ -21,7 +21,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_protocol::vcs::{VCS_REFRESH_STATUS, VcsStatus};
 
 use crate::prefs;
-use crate::state::{Ask, GitAsk, GitChange, Input};
+use crate::state::{Ask, GitAsk, Input};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window_with, snapshot, thread};
 
@@ -393,7 +393,7 @@ fn on_purpose_in_scratch(cx: &mut TestAppContext) {
         desk.reads_nothing();
     }
     // What is asked goes out also where nothing is drawn for it.
-    desk.update(|this, _, cx| this.take_quietly(Input::Git(GitChange::Reread), cx));
+    desk.update(|this, _, cx| this.take_quietly(Input::Activated(true), cx));
     desk.read_once(FOLDER);
 }
 

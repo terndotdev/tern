@@ -8,6 +8,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 use tern_sidebar::command;
 use tern_sidebar::visits::{Visit, VisitTracker};
+use tern_thread_panel::agents::{Fold, SubagentsFold};
 
 /// Where the window is on the server on screen. What lasts as long as that is in
 /// it, and goes with it as a whole once the window goes elsewhere.
@@ -89,6 +90,8 @@ pub(super) struct OnThread {
     /// When to look again whether the user sees it, for a visit the throttle held
     /// back.
     visit_due: Option<Instant>,
+    /// How much of its subagents the thread panel shows.
+    agents_fold: SubagentsFold,
 }
 
 impl OnThread {
@@ -98,6 +101,7 @@ impl OnThread {
             unlisted: None,
             visits: VisitTracker::default(),
             visit_due: None,
+            agents_fold: SubagentsFold::default(),
         }
     }
 
@@ -135,6 +139,14 @@ impl OnThread {
             // One that is held back still goes at its time.
             Visit::Nothing => None,
         }
+    }
+
+    pub(super) fn fold_agents(&mut self, fold: Fold) {
+        self.agents_fold.take(fold);
+    }
+
+    pub(super) fn agents_fold(&self) -> &SubagentsFold {
+        &self.agents_fold
     }
 
     pub(super) fn visit_due(&self) -> Option<Instant> {

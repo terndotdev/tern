@@ -42,7 +42,7 @@ impl Workspace {
 
     pub(super) fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
         PanelFlags {
-            open: self.thread_panel_open,
+            open: self.state.thread_panel_open(),
             pinned: prefs::get(cx).thread_panel_pinned,
             available: self.thread_panel_available(),
             room: self.room_for_pinned_card(),
@@ -57,23 +57,21 @@ impl Workspace {
     /// Whether the card shows in either form, for the clock that keeps its
     /// times current.
     pub(super) fn thread_panel_shows(&self) -> bool {
-        self.thread_panel_open && self.thread_panel_available()
+        self.state.thread_panel_open() && self.thread_panel_available()
     }
 
     /// Opens or closes the panel, as the top bar's button and Cmd-Shift-B
     /// do.
     pub(super) fn toggle_thread_panel(&mut self, cx: &mut Context<Self>) {
-        self.set_thread_panel_open(!self.thread_panel_open, cx);
+        self.set_thread_panel_open(!self.state.thread_panel_open(), cx);
     }
 
     fn set_thread_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.thread_panel_hover.cancel();
-        if open && !self.thread_panel_open {
+        if open && !self.state.thread_panel_open() {
             self.limits_shown(cx);
-            self.refresh_git(cx);
         }
-        self.thread_panel_open = open;
-        cx.notify();
+        self.take(Input::ThreadPanel { open }, cx);
     }
 
     /// Closes the panel while it is a popover, as an action in it opens a
@@ -86,9 +84,9 @@ impl Workspace {
 
     fn set_thread_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.thread_panel_hover.cancel();
-        self.thread_panel_open = self.thread_panel_flags(cx).pin(pinned).open;
+        let open = self.thread_panel_flags(cx).pin(pinned).open;
         prefs::set_thread_panel_pinned(pinned, cx);
-        cx.notify();
+        self.take(Input::ThreadPanel { open }, cx);
     }
 
     /// The top bar's button, upstream's `PanelLayoutControls` toggle.

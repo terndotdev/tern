@@ -10535,6 +10535,7 @@ dependencies = [
  "tern-providers",
  "tern-sidebar",
  "tern-terminal",
+ "tern-thread-panel",
 ]
 
 [[package]]

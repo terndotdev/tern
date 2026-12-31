@@ -30,10 +30,6 @@ pub use stashes::{StashChange, StashEnded, StashPlace, StashRequest};
 
 /// What becomes of it.
 pub enum GitChange {
-    /// The status of the thread on screen is about to be looked at, or something
-    /// other than a run may have changed its folder. For now the window says so of
-    /// the thread panel, until that is in the state.
-    Reread,
     /// The branch this thread is on is about to show.
     BranchShows(ThreadId),
     /// So are those of many threads.
@@ -147,7 +143,6 @@ impl State {
     pub(super) fn change_git(&mut self, change: GitChange, now: Instant) -> Out {
         let mut out = Out::nothing();
         match change {
-            GitChange::Reread => self.reread_git(),
             GitChange::BranchShows(thread) => {
                 let folder = self.folder_of(&thread).map(str::to_owned);
                 self.read_branches(folder, true, Reread::Stale, now, &mut out);

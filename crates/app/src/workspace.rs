@@ -58,7 +58,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId, State,
+    self, Ask, Failure, Input, Launch, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId,
+    State,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -325,13 +326,9 @@ pub struct Workspace {
     starting_subagents: Vec<new_subagent::Starting>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    /// Whether the thread panel is open, pinned beside the conversation or
-    /// as a popover under the top bar's button.
-    thread_panel_open: bool,
     thread_panel_hover: Hover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
-    subagents_fold: tern_thread_panel::agents::SubagentsFold,
     /// Where the conversation and the pinned card beside it were last laid
     /// out, in window coordinates, to tell whether the card fits.
     thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -609,13 +606,14 @@ impl Workspace {
                 window.focus(&this.stage.chrome.focus_handle, cx);
             }
         });
-        let state = State::new(
+        let launch = Launch {
             locale,
-            window.is_window_active(),
-            saved_panels.terminal.mode != PanelMode::Collapsed,
-            prefs::get(cx).model_options,
-            cx.background_executor().now(),
-        );
+            active: window.is_window_active(),
+            drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
+            thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            model_options: prefs::get(cx).model_options,
+        };
+        let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
             place: state.place(),
@@ -678,11 +676,9 @@ impl Workspace {
             focus_before_usage: None,
             usage_reset: None,
             sidebar_hidden: false,
-            thread_panel_open: prefs::get(cx).thread_panel_pinned,
             thread_panel_hover: Hover::new(cx),
             thread_resources: Default::default(),
             host_pressure: Default::default(),
-            subagents_fold: Default::default(),
             thread_panel_area: std::rc::Rc::default(),
             settings: None,
             focus_before_settings: None,

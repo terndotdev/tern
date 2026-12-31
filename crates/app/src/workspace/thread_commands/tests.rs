@@ -158,7 +158,7 @@ fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
                 this.panel.tabs.tabs(),
                 this.panel.tabs.is_shown(),
                 this.drawer_is_open(),
-                this.thread_panel_open,
+                this.state.thread_panel_open(),
                 (
                     this.state.open_picker(),
                     this.stage.pickers.model.read(cx).is_open(),

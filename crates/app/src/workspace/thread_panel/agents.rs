@@ -31,7 +31,10 @@ impl Workspace {
             && self.state.draft().is_none()
             && prefs::get(cx).thread_sections.is_visible(Section::Agents)
             && !prefs::get(cx).thread_sections.is_folded(Section::Agents)
-            && self.subagents_fold.is_open(true)
+            && self
+                .state
+                .agents_fold()
+                .is_some_and(|fold| fold.is_open(true))
             && self
                 .stage
                 .conversations
@@ -60,7 +63,7 @@ impl Workspace {
                 .map(|agent| (agent.driver, agent.name.into()))
                 .collect(),
             providers,
-            fold: &self.subagents_fold,
+            fold: self.state.agents_fold()?,
             mark: provider_icon,
         };
         agents::section(agents, &self.agents_asks(cx), folded, cx)
@@ -68,12 +71,11 @@ impl Workspace {
 
     /// What the section asks by, of the thread it is drawn for.
     fn agents_asks(&self, cx: &Context<Self>) -> Asks {
+        let place = self.state.place();
         Asks::new(
-            self.on_click(
-                |this, fold, _, cx| {
-                    this.subagents_fold.take(fold);
-                    cx.notify();
-                },
+            self.sending(
+                move |fold| Input::At(place, Ask::FoldAgents(fold)),
+                |this, input, _, cx| this.take(input, cx),
                 cx,
             ),
             self.on_click(
