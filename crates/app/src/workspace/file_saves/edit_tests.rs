@@ -310,8 +310,7 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
     // Has the Files tab on screen show the file at `path`.
     let show = |path: String, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            let tab = &mut this.views_mut().files_tabs[0];
-            tab.pending = Some((path.clone(), "one.rs".into()));
+            this.await_file_here(&path, cx);
             open(this, &path, "before", cx);
         });
         draw(cx);

@@ -485,6 +485,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod tab_tests;
 
 #[cfg(test)]
 mod tests {

@@ -43,8 +43,7 @@ fn open(
         workspace.update(cx, |this, cx| {
             if in_files_tab {
                 this.open_files_tab(window, cx);
-                let tab = this.views_mut().files_tabs.last_mut().unwrap();
-                tab.pending = Some((path.clone(), name.to_owned()));
+                this.await_file_here(&path, cx);
             }
             this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
             let read = Event::FileRead {
