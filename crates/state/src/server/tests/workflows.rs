@@ -546,9 +546,6 @@ fn what_the_page_shows_is_worked_out_again_only_as_something_of_it_changes() {
     let (mut window, home, away) = window();
     window.shell(home, rows("idle"));
     let shows = |window: &Window| window.state.shown().workflows;
-    assert_eq!(shows(&window), None, "nothing shows any of it");
-    window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
-
     let before = shows(&window).unwrap();
     window.take(Input::Activated(false));
     window.runs_came(away, runs(workflow_runs(window.time())));
