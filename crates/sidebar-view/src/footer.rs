@@ -193,8 +193,8 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
                     true => this.child(
                         h_flex()
                             .w_full()
-                            .gap_1()
-                            .justify_between()
+                            .gap_2()
+                            .justify_center()
                             .child(
                                 Button::new("change-folder")
                                     .outline()
