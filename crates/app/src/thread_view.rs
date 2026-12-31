@@ -570,7 +570,6 @@ impl ThreadView {
         // Find belongs to the thread it was opened in.
         self.conversation.drop_find();
         self.open = thread;
-        self.mention_menu.reset();
         self.leave_sent_images(cx);
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in

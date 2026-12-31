@@ -125,6 +125,8 @@ impl ThreadView {
     ) -> Option<(Option<DraftPlace>, Draft<Staged<attach::Preview>>)> {
         let left = self.held.leave(place, cx)?;
         self.attach_error = None;
+        // The files that it found are of the folder there.
+        self.mention_menu.reset();
         Some(left)
     }
 
