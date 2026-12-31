@@ -7,28 +7,30 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_protocol::ids::ThreadId;
 
 use crate::text::t;
 
-/// The view the dialog rewinds.
-pub trait Host: Sized + 'static {
-    /// Rewinds the thread to the turn count `turn_count`, its files too when
-    /// `restore_files`, giving the composer back `text`, the words of the
-    /// message rewound past.
-    fn rewind(
-        &mut self,
-        turn_count: u64,
-        restore_files: bool,
-        text: SharedString,
-        cx: &mut Context<Self>,
-    );
+/// What the user is asked about. Another thread can open while they are, which it is not
+/// about.
+#[derive(Clone)]
+pub struct Rewind {
+    pub thread: ThreadId,
+    /// The turn count it goes back to.
+    pub turn_count: u64,
+    /// The words of the message rewound past, which the composer gets back.
+    pub text: SharedString,
 }
 
-/// Asks how to rewind to `turn_count`, before the message that reads
-/// `text`. `files` is whether a snapshot of the files lets them go back too.
+/// The view the dialog rewinds.
+pub trait Host: Sized + 'static {
+    /// Does as the user chose, with the files of the thread too when `restore_files`.
+    fn rewind(&mut self, rewind: Rewind, restore_files: bool, cx: &mut Context<Self>);
+}
+
+/// Asks how to `rewind`. `files` is whether a snapshot of the files lets them go back too.
 pub fn ask<V: Host>(
-    turn_count: u64,
-    text: SharedString,
+    rewind: Rewind,
     files: bool,
     view: WeakEntity<V>,
     window: &mut Window,
@@ -37,13 +39,11 @@ pub fn ask<V: Host>(
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = t(cx);
         let choice = |id: &'static str, label: &'static str, restore_files: bool| {
-            let (view, text) = (view.clone(), text.clone());
+            let (view, rewind) = (view.clone(), rewind.clone());
             Button::new(id).label(label).on_click(move |_, window, cx| {
-                let text = text.clone();
+                let rewind = rewind.clone();
                 // The view outlives its dialogs.
-                let _ = view.update(cx, |view, cx| {
-                    view.rewind(turn_count, restore_files, text, cx)
-                });
+                let _ = view.update(cx, |view, cx| view.rewind(rewind, restore_files, cx));
                 window.close_dialog(cx);
             })
         };
