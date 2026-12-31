@@ -17,6 +17,9 @@ use tern_git_view::stash_list;
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// The stashes of the thread's folder, with the tasks that read and run them.
 #[derive(Default)]
 pub(super) struct ThreadStashes {
