@@ -52,39 +52,6 @@ impl Workspace {
         )
     }
 
-    /// A click on something that is not in the state yet. Like one that is, it does
-    /// nothing once the window is elsewhere than it was drawn for.
-    fn on_click<T: 'static>(
-        &self,
-        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
-        cx: &Context<Self>,
-    ) -> Sends<T> {
-        let place = self.state.place();
-        self.sending(
-            move |asked| (place, run, asked),
-            |this, (place, run, asked), window, cx| {
-                if place == this.state.place() {
-                    run(this, asked, window, cx);
-                }
-            },
-            cx,
-        )
-    }
-
-    fn sending<T: 'static, I: 'static>(
-        &self,
-        wrap: impl Fn(T) -> I + 'static,
-        take: fn(&mut Self, I, &mut Window, &mut Context<Self>),
-        cx: &Context<Self>,
-    ) -> Sends<T> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "it is used once the update that sends is over"
-        )]
-        let workspace = cx.weak_entity();
-        Sends::new(workspace, self.door.window(), wrap, take)
-    }
-
     /// Asks the user what an action waits for: a message to commit with, or whether to
     /// push the default branch.
     pub(super) fn confirm_git_action(&mut self, confirm: GitConfirm, cx: &mut Context<Self>) {

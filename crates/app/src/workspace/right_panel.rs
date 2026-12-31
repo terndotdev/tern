@@ -437,7 +437,7 @@ impl Workspace {
             }
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => return None,
-            PanelTab::Terminal(id) => self.render_panel_terminal(id, window, cx)?,
+            PanelTab::Terminal(id) => self.render_panel_terminal(id, cx)?,
             #[cfg(not(target_os = "macos"))]
             PanelTab::MacApp => return None,
         };

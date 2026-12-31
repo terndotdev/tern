@@ -1656,7 +1656,7 @@ impl Render for Workspace {
             .then(|| self.render_tool_panel(window, cx))
             .flatten();
         let drawer = (show_workspace && self.selected_thread().is_some())
-            .then(|| self.render_terminal_drawer(window, cx))
+            .then(|| self.render_terminal_drawer(cx))
             .flatten();
         self.sync_previews(tools.is_some(), window, cx);
         self.report_previews(window, cx);

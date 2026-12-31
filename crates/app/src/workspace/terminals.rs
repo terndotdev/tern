@@ -76,55 +76,27 @@ impl Workspace {
     }
 
     /// What the controls of the terminals ask by, of the thread they are drawn for.
-    fn terminal_asks(&self, window: &Window, cx: &Context<Self>) -> Asks {
+    fn terminal_asks(&self, cx: &Context<Self>) -> Asks {
         Asks::new(
-            self.sends(
-                |Select(id)| TerminalAsk::Act(TerminalAct::Select(id)),
-                window,
-                cx,
-            ),
-            self.sends(|CloseInDrawer(id)| TerminalAsk::Close(id), window, cx),
-            self.sends(
-                |StartInDrawer| TerminalAsk::Act(TerminalAct::New),
-                window,
-                cx,
-            ),
-            self.sends(
-                |HideDrawer| TerminalAsk::Act(TerminalAct::Toggle),
-                window,
-                cx,
-            ),
-            self.sends(
-                |ToPanel(id)| TerminalAsk::Act(to_panel(Some(id))),
-                window,
-                cx,
-            ),
-            self.sends(|StartInPanel| TerminalAsk::Act(to_panel(None)), window, cx),
+            self.sends(|Select(id)| TerminalAsk::Act(TerminalAct::Select(id)), cx),
+            self.sends(|CloseInDrawer(id)| TerminalAsk::Close(id), cx),
+            self.sends(|StartInDrawer| TerminalAsk::Act(TerminalAct::New), cx),
+            self.sends(|HideDrawer| TerminalAsk::Act(TerminalAct::Toggle), cx),
+            self.sends(|ToPanel(id)| TerminalAsk::Act(to_panel(Some(id))), cx),
+            self.sends(|StartInPanel| TerminalAsk::Act(to_panel(None)), cx),
             self.sends(
                 |ToDrawer(id)| TerminalAsk::Act(TerminalAct::ToDrawer(id)),
-                window,
                 cx,
             ),
         )
     }
 
-    fn sends<T: 'static>(
-        &self,
-        ask: fn(T) -> TerminalAsk,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Sends<T> {
+    fn sends<T: 'static>(&self, ask: fn(T) -> TerminalAsk, cx: &Context<Self>) -> Sends<T> {
         let place = self.state.place();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "it is used once the update that sends is over"
-        )]
-        let workspace = cx.weak_entity();
-        Sends::new(
-            workspace,
-            window.window_handle(),
+        self.sending(
             move |asked| Input::At(place, Ask::Terminals(ask(asked))),
             Self::take_terminal_ask,
+            cx,
         )
     }
 
@@ -498,11 +470,7 @@ impl Workspace {
     }
 
     /// The drawer of the selected thread, while it is open.
-    pub(super) fn render_terminal_drawer(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn render_terminal_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.ensure_terminal_view(cx)?;
         let (thread, terminals) = self.state.selected().zip(self.terminals())?;
         let drawer = Drawer {
@@ -512,7 +480,7 @@ impl Workspace {
             tools: side(prefs::get(cx).panels.tools.dock),
             dock_buttons: docks::layout_buttons(self, Surface::Terminal, cx).into_any_element(),
         };
-        let asks = self.terminal_asks(window, cx);
+        let asks = self.terminal_asks(cx);
         Some(surfaces::render_drawer(drawer, &asks, cx))
     }
 
@@ -528,7 +496,6 @@ impl Workspace {
     pub(super) fn render_panel_terminal(
         &mut self,
         id: &str,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let terminal = PanelTerminal {
@@ -537,7 +504,7 @@ impl Workspace {
             folder: self.thread_folder().unwrap_or_default(),
             drawer: side(prefs::get(cx).panels.terminal.dock),
         };
-        let asks = self.terminal_asks(window, cx);
+        let asks = self.terminal_asks(cx);
         let terminal = surfaces::render_panel(terminal, &asks, cx);
         let shown = Self::hear_terminal_commands(div().size_full(), cx).child(terminal);
         Some(shown.into_any_element())
