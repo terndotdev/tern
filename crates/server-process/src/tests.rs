@@ -1,10 +1,14 @@
 //! Every program here writes to a pipe the test reads: the pipe ends only once each program that
 //! holds it has, whoever started it.
 
+use std::os::windows::io::AsHandle;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdout;
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, DEBUG_ONLY_THIS_PROCESS, PROCESS_SYNCHRONIZE,
+};
 
 use super::*;
 
@@ -117,9 +121,94 @@ async fn what_is_released_can_still_be_ended() -> TestResult {
     ends(stdout).await
 }
 
+/// Set for the process that stands in for the server.
+const SERVER: &str = "TERN_PROCESS_TEST_SERVER";
+
+/// A server killed there left `claude --version` behind, suspended for good and holding the pipes
+/// it got (#1830).
+#[tokio::test]
+async fn a_server_killed_before_its_check_is_in_a_tree_leaves_nothing() -> TestResult {
+    let mut server = Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "tests::stands_in_for_a_server_killed_as_it_starts_a_check",
+        ])
+        .arg("--nocapture")
+        .env(SERVER, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = server.stdout.take().ok_or("no stdout")?;
+    let mut said = BufReader::new(stdout).lines();
+    let program = async {
+        while let Some(line) = said.next_line().await? {
+            if let Some(program) = line.strip_prefix(STARTED) {
+                return Ok(program.parse()?);
+            }
+        }
+        Err::<u32, Box<dyn std::error::Error>>("the server started nothing".into())
+    };
+    let program = tokio::time::timeout(PATIENCE, program)
+        .await
+        .map_err(|_| "the server did not start its program in time")??;
+    // Keeps the id the program's after its end.
+    let held = list::open(program, PROCESS_SYNCHRONIZE)?.ok_or("the program is gone")?;
+    server.kill().await?;
+    let ended = tokio::task::spawn_blocking(move || windows::exited(held.as_handle()));
+    if let Ok(ended) = tokio::time::timeout(PATIENCE, ended).await {
+        return Ok(ended??);
+    }
+    // It holds the pipes of whatever runs the tests, and the wait above goes on until it ends.
+    end_running(program)?;
+    Err("the program outlived the server".into())
+}
+
+/// What the stand-in for the server prints before the id of the program it started.
+const STARTED: &str = "started ";
+
+/// The other process of the test above, which kills it; alone it checks nothing.
+#[tokio::test]
+async fn stands_in_for_a_server_killed_as_it_starts_a_check() -> TestResult {
+    if std::env::var_os(SERVER).is_none() {
+        return Ok(());
+    }
+    let mut command = cmd(WAIT);
+    let (child, tie) = windows::create_tied(|flags| command.creation_flags(flags).spawn())?;
+    assert_eq!(tie, windows::Tie::Debugger);
+    println!("\n{STARTED}{}", child.id().ok_or("no process")?);
+    std::future::pending().await
+}
+
+/// A CLI that security software keeps from having a debugger is still there, and not "missing".
+#[test]
+fn a_check_is_started_again_only_when_it_was_refused() -> TestResult {
+    let refused = |kind: io::ErrorKind| {
+        let mut tried = Vec::new();
+        let created = windows::create_tied(|flags| {
+            tried.push(flags);
+            if tried.len() == 1 {
+                Err(kind.into())
+            } else {
+                Ok(())
+            }
+        });
+        (created.map_err(|error| error.kind()), tried)
+    };
+    let (created, tried) = refused(io::ErrorKind::PermissionDenied);
+    assert_eq!(created, Ok(((), windows::Tie::None)));
+    let tied = CREATE_SUSPENDED | DEBUG_ONLY_THIS_PROCESS;
+    assert_eq!(tried, [tied, CREATE_SUSPENDED]);
+    let missing = io::ErrorKind::NotFound;
+    assert_eq!(refused(missing), (Err(missing), vec![tied]));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_program_in_a_tree_runs_to_its_end() -> TestResult {
-    let output = tokio::time::timeout(PATIENCE, output(&mut cmd("echo done& exit 3"))).await??;
+    let output =
+        tokio::time::timeout(PATIENCE, check_output(&mut cmd("echo done& exit 3"))).await??;
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "done\r\n");
     Ok(())

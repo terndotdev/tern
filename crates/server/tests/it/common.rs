@@ -633,6 +633,49 @@ pub fn clean_environment(home: &Path, programs: &[&Path]) -> TestResult<Vec<(OsS
     Ok(environment)
 }
 
+/// `tern-server`, started by a person whose home is `home` and who has only `programs` and the
+/// system's own programs: it finds no CLI of whoever runs the tests, and none of their settings or
+/// accounts. It ends when its child is dropped.
+pub fn server(home: &Path, programs: &[&Path]) -> TestResult<tokio::process::Command> {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_tern-server"));
+    in_clean_environment(&mut command, home, programs)?;
+    command.kill_on_drop(true);
+    Ok(command)
+}
+
+/// The folder of the Git the tests run, for a [`server`] that has to find it on Windows. Elsewhere
+/// it is one of the system's own programs, and a folder such as Homebrew's holds other tools too.
+pub fn git_folder() -> TestResult<Option<PathBuf>> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let environment = tern_server_paths::programs::process_environment();
+    let git = tern_server_paths::programs::find("git", &environment).ok_or("install Git")?;
+    Ok(git.parent().map(Path::to_owned))
+}
+
+/// Gives `command`, which starts `tern-server`, the environment [`server`] describes.
+pub fn in_clean_environment(
+    command: &mut tokio::process::Command,
+    home: &Path,
+    programs: &[&Path],
+) -> TestResult {
+    command
+        .env_clear()
+        .envs(clean_environment(home, programs)?)
+        .env("APPDATA", home.join("AppData/Roaming"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        // Whatever the registry and the login shell say of `PATH`.
+        .env("TERN_INSTALLED_PATH", "off")
+        .env("TERN_KEYCHAIN", "off");
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        if let Some(folder) = std::env::var_os(name) {
+            command.env(name, folder);
+        }
+    }
+    Ok(())
+}
+
 /// The variable Windows' programs, Node among them, do not start without, for an otherwise empty
 /// environment. There is none elsewhere.
 pub fn system_root() -> Option<(OsString, OsString)> {

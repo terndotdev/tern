@@ -2,6 +2,7 @@
 //! upstream's `packages/shared/src/shell.ts` reads them on each OS.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 #[cfg(not(windows))]
@@ -83,9 +84,40 @@ pub fn installed_environment() -> HashMap<String, String> {
     with_installed(process_environment())
 }
 
-/// `environment` with those folders after the ones on its own `PATH`.
+/// `environment` with those folders after the ones on its own `PATH`, unless
+/// [`keeps_own_path`].
 pub fn with_installed(environment: HashMap<String, String>) -> HashMap<String, String> {
     #[cfg(windows)]
-    let environment = windows::with_installed(environment, &windows::installed_paths());
+    if !keeps_own_path() {
+        return windows::with_installed(environment, &windows::installed_paths());
+    }
     environment
+}
+
+/// Whether the server looks for programs only on the `PATH` it was started
+/// with, which `TERN_INSTALLED_PATH=off` asks for. A test cannot hide the
+/// programs of the person who runs it otherwise: the registry and the login
+/// shell name their folders whatever `PATH` and home the server is given.
+pub fn keeps_own_path() -> bool {
+    asks_for_own_path(std::env::var_os("TERN_INSTALLED_PATH").as_deref())
+}
+
+/// Any other value is as good as none.
+fn asks_for_own_path(installed_path: Option<&OsStr>) -> bool {
+    installed_path.is_some_and(|value| value == "off")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_off_keeps_the_path_the_server_was_given() {
+        let asks = |value: &str| asks_for_own_path(Some(OsStr::new(value)));
+        assert!(asks("off"));
+        for other in ["", "on", "0", "OFF"] {
+            assert!(!asks(other), "{other:?}");
+        }
+        assert!(!asks_for_own_path(None));
+    }
 }

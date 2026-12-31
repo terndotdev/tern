@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use tokio::process::{Child, Command};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED};
+use windows_sys::Win32::System::Diagnostics::Debug::DebugActiveProcessStop;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CREATE_TOOLHELP_SNAPSHOT_FLAGS, CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32,
     Thread32First, Thread32Next,
@@ -26,8 +27,9 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, INFINITE, OpenProcess, OpenThread, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
+    CREATE_SUSPENDED, DEBUG_ONLY_THIS_PROCESS, INFINITE, OpenProcess, OpenThread,
+    PROCESS_CREATION_FLAGS, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 
 /// A program and everything it started, which all ends once every clone of this is dropped or the
@@ -100,9 +102,61 @@ impl Tree {
 
 /// Starts `command` in a tree of its own. It runs nothing until it is in there, so it starts
 /// nothing outside.
+///
+/// A server killed between the two leaves the program behind, suspended for good and holding the
+/// pipes it got. [`spawn_check`] has no such moment.
 pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Tree)> {
-    let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
-    match start_in_tree(&child) {
+    let child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+    start(child, Tie::None)
+}
+
+/// As [`spawn`], for a program that ends with the server from the moment Windows makes it (#1830).
+pub(crate) fn spawn_check(command: &mut Command) -> io::Result<(Child, Tree)> {
+    let (child, tie) = create_tied(|flags| command.creation_flags(flags).spawn())?;
+    start(child, tie)
+}
+
+/// What ends a program with the server until it is in a tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Tie {
+    None,
+    /// The server is its debugger, which Windows ends a program with. It is one for the thread that
+    /// started the program alone, so that thread has to [untie](untie) it.
+    Debugger,
+}
+
+/// Has `create` start a program suspended and tied, with the creation flags it is given. The
+/// standard library cannot start one in a job yet (`windows_process_extensions_raw_attribute`).
+///
+/// Security software may refuse a program a debugger. The check matters more than the moment
+/// without a tie, so it is started without one then.
+pub(crate) fn create_tied<T>(
+    mut create: impl FnMut(PROCESS_CREATION_FLAGS) -> io::Result<T>,
+) -> io::Result<(T, Tie)> {
+    match create(CREATE_SUSPENDED | DEBUG_ONLY_THIS_PROCESS) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Ok((create(CREATE_SUSPENDED)?, Tie::None))
+        }
+        created => Ok((created?, Tie::Debugger)),
+    }
+}
+
+/// Lets go of a program before it has run anything, so it never sees a debugger.
+fn untie(pid: u32) -> io::Result<()> {
+    // SAFETY: it takes no pointer.
+    succeeded(unsafe { DebugActiveProcessStop(pid) })
+}
+
+/// Whether this program has a debugger.
+#[cfg(test)]
+pub(crate) fn debugged() -> bool {
+    // SAFETY: it takes nothing.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::IsDebuggerPresent() != 0 }
+}
+
+/// Puts a suspended program in a tree of its own and lets it run, or ends it.
+fn start(mut child: Child, tie: Tie) -> io::Result<(Child, Tree)> {
+    match start_in_tree(&child, tie) {
         Ok(tree) => Ok((child, tree)),
         Err(error) => {
             let _ = child.start_kill();
@@ -114,12 +168,17 @@ pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Tree)> {
     }
 }
 
-fn start_in_tree(child: &Child) -> io::Result<Tree> {
+fn start_in_tree(child: &Child, tie: Tie) -> io::Result<Tree> {
     let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
         return Err(io::Error::other("the program has no process"));
     };
     // SAFETY: `child` keeps its handle open, and outlives this.
-    let tree = Tree::of(unsafe { BorrowedHandle::borrow_raw(process) })?;
+    let tree = Tree::of(unsafe { BorrowedHandle::borrow_raw(process) });
+    // Without a tree as well: a program that is ended waits for its debugger first.
+    if tie == Tie::Debugger {
+        untie(pid)?;
+    }
+    let tree = tree?;
     resume(pid)?;
     Ok(tree)
 }

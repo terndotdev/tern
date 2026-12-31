@@ -344,10 +344,9 @@ pub(crate) async fn probe_usage(
             .args(["usage", "--json"])
             .env_clear()
             .envs(&env)
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = tern_server_process::spawn(&mut command).ok()?;
+        let mut child = tern_server_process::spawn_check(&mut command).ok()?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let (status, _, _) = tokio::join!(

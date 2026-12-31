@@ -4,35 +4,22 @@
 use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
-use crate::common::{PATIENCE, TestResult};
+use crate::common::{self, PATIENCE, TestResult};
 
 /// All that a server prints to standard output that is asked twice what its database did, and
 /// then stopped as its app stops it. `counting` is what the variable that turns it on says.
 async fn told(counting: Option<&str>) -> TestResult<Vec<String>> {
     let scratch = tempfile::tempdir()?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tern-server"));
+    let mut command = common::server(scratch.path(), &[])?;
     command
         .args(["--listen", "127.0.0.1:0", "--no-dev-session", "--own"])
         .arg(scratch.path().join("base"))
         .arg("--exit-with-stdin")
-        .env("HOME", scratch.path())
-        .env("USERPROFILE", scratch.path())
-        .env("TERN_KEYCHAIN", "off")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("CODEX_HOME")
-        .env_remove("TERN_NODE")
-        .env_remove("TERN_DATABASE_WORK")
         .envs(counting.map(|value| ("TERN_DATABASE_WORK", value)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    if cfg!(unix) {
-        // It takes its PATH from a login shell, and looks there for the agents.
-        command.env("PATH", "/usr/bin:/bin").env("SHELL", "/bin/sh");
-    }
+        .stderr(Stdio::null());
     let mut server = command.spawn()?;
     let mut stdin = server.stdin.take().ok_or("the server has no input")?;
     stdin.write_all(b"\n\n").await?;

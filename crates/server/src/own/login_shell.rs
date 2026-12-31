@@ -12,6 +12,8 @@
 //! the user's whole environment. What an installer adds later is in the registry, so own mode
 //! reads `PATH` there, at start and again as it reads the shell elsewhere
 //! (`programs::installed_environment`).
+//!
+//! With `TERN_INSTALLED_PATH=off` neither is read (`programs::keeps_own_path`).
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -53,6 +55,8 @@ pub fn hydrate() {
     let mut environment = programs::installed_environment();
     if cfg!(unix) {
         hydrate_home(&mut environment);
+    }
+    if cfg!(unix) && !programs::keeps_own_path() {
         hydrate_path(&mut environment, read_login_shell, read_launchctl_path);
     }
     keep(environment);
@@ -66,6 +70,9 @@ pub async fn reread() {
     let Some(before) = current() else {
         return;
     };
+    if programs::keeps_own_path() {
+        return;
+    }
     let read = tokio::task::spawn_blocking(move || {
         let mut environment = programs::installed_environment();
         let answered = cfg!(windows) || {

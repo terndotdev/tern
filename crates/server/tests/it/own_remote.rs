@@ -13,15 +13,13 @@ use tern_server::own::access::{GRANT_SCOPES, STANDARD_SCOPES};
 use tern_server::own::{self, Own};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::common::{
-    PATIENCE, Socket, TestResult, call, connect, connect_with_status, serve_on_loopback,
+    self, PATIENCE, Socket, TestResult, call, connect, connect_with_status, serve_on_loopback,
 };
 use crate::own_access::{http_with, pairing_form, session_id};
 
-const SERVER: &str = env!("CARGO_BIN_EXE_tern-server");
 /// The address a client dialed, which what ends TLS passes on.
 pub const HOST: &str = "home.example.ts.net";
 pub const PAGE: &str = "https://home.example.ts.net";
@@ -329,8 +327,8 @@ async fn a_device_connects_while_others_at_its_address_are_refused() -> TestResu
 
 /// Runs `tern-server` with `args` to its end.
 async fn run(args: &[&str], dir: &Path) -> TestResult<std::process::Output> {
-    let mut command = Command::new(SERVER);
-    command.args(args).arg(dir).kill_on_drop(true);
+    let mut command = common::server(dir, &[])?;
+    command.args(args).arg(dir);
     Ok(tokio::time::timeout(PATIENCE, command.output())
         .await
         .map_err(|_| "tern-server did not end in time")??)
@@ -354,7 +352,7 @@ async fn the_remote_listener_stays_on_this_computer() -> TestResult {
         "{error}"
     );
 
-    let mut child = Command::new(SERVER)
+    let mut child = common::server(dir.path(), &[])?
         .args([
             "--listen",
             "127.0.0.1:0",
@@ -368,7 +366,6 @@ async fn the_remote_listener_stays_on_this_computer() -> TestResult {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("stdout was not piped")?).lines();
     let mut line = async || -> TestResult<String> {

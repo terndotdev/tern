@@ -51,6 +51,7 @@ mod own_turn_panic;
 mod own_vcs;
 mod own_workflow_agents;
 mod own_workflows;
+mod personal_tools;
 mod project_thread_defaults;
 mod sessions;
 mod terminals;
