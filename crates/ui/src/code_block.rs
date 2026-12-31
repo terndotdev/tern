@@ -27,8 +27,12 @@ use crate::copy_feedback::CopyButton;
 use crate::look::{self, Lucide};
 use crate::text::pick;
 
+use body::Body;
+
 pub use preview::web_link;
 
+mod body;
+mod kept;
 mod preview;
 
 /// The name code blocks parse under.
@@ -263,19 +267,28 @@ fn draw(
     if !wrap {
         style = style.whitespace_nowrap();
     }
-    // Empty actions keep the text view from drawing the language in the
-    // code's corner; the header already shows it.
-    let body = match extras.drawn {
+    let source = fenced(fence);
+    let (kept, state) = match extras.drawn {
         Some(drawn) => {
             let key = SharedString::from(format!("{id}-drawn"));
-            TextView::new(&drawn(key, &fenced(fence), window, cx))
+            (None, drawn(key, &source, window, cx))
         }
-        None => TextView::markdown(ElementId::Name(id.clone()), fenced(fence)),
+        None => {
+            let kept = kept::kept(&id, &fence.code, source, window, cx);
+            let state = kept.state.clone();
+            (Some(kept), state)
+        }
     };
-    let body = body
+    // Empty actions keep the text view from drawing the language in the
+    // code's corner; the header already shows it.
+    let body = TextView::new(&state)
         .code_block_actions(|_, _, _| div())
         .selectable(true)
-        .style(gpui_kit::component::text::TextViewStyle::default().code_block(style));
+        .style(gpui_kit::component::text::TextViewStyle::default().code_block(style.clone()));
+    let body = match kept.filter(|kept| wrap && !kept.laid_out.get().uneven) {
+        Some(kept) => Body::new(kept, body, style).into_any_element(),
+        None => body.into_any_element(),
+    };
 
     frame
         .child(header)

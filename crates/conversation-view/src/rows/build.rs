@@ -1,6 +1,7 @@
 //! Reads the conversation's rows from its work log. A row that did not
 //! change shares its texts with the row it takes the place of.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -19,12 +20,13 @@ use tern_l10n::Locale;
 use tern_protocol::ids::TurnItemId;
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::CommandOutputFrame;
+use tern_ui::long_text::LongText;
 
 use super::{Changes, Row};
 use crate::chip_text;
 use crate::images::SentImageRef;
 use crate::steps::{
-    CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
+    CommandLine, CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
 use crate::text::text;
 
@@ -60,7 +62,7 @@ impl LiveOutput {
     pub fn apply(&mut self, item: TurnItemId, frame: &CommandOutputFrame) {
         let (output, text) = self.0.entry(item).or_default();
         output.apply(frame);
-        *text = CommandText::new(SharedString::default(), output);
+        *text = CommandText::new(SharedString::default(), output, Some(text));
     }
 
     pub fn clear(&mut self) {
@@ -179,7 +181,7 @@ fn with_live_output(row: Row, live: &LiveOutput) -> Row {
                         output: None,
                     }),
                     Some(output),
-                ) if !output.text.is_empty() => Step {
+                ) if !output.text.as_str().is_empty() => Step {
                     detail: Some(StepDetail::Command {
                         input: input.clone(),
                         output: Some(output.clone()),
@@ -378,19 +380,27 @@ fn step(
 ) -> Step {
     let old = old.filter(|old| old.id.as_ref() == work.id.as_str());
     let old_detail = old.and_then(|old| match &old.detail {
-        Some(
-            StepDetail::Text(text)
-            | StepDetail::Code(text)
-            | StepDetail::Diff(text)
-            | StepDetail::Lines(text)
-            | StepDetail::Command { input: text, .. },
-        ) => Some(text),
-        Some(StepDetail::Tool { .. }) | None => None,
-    });
-    let old_output = old.and_then(|old| match &old.detail {
-        Some(StepDetail::Command { output, .. }) => output.as_ref(),
+        Some(StepDetail::Text(text)) => Some(text),
         _ => None,
     });
+    let old_long = old.and_then(|old| match &old.detail {
+        Some(StepDetail::Code(text) | StepDetail::Diff(text) | StepDetail::Lines(text)) => {
+            Some(text)
+        }
+        Some(StepDetail::Tool { output, .. }) => output.as_ref(),
+        _ => None,
+    });
+    let old_tool_input = old.and_then(|old| match &old.detail {
+        Some(StepDetail::Tool {
+            input: StepInput::Text(text),
+            ..
+        }) => Some(text),
+        _ => None,
+    });
+    let (old_input, old_output) = match old.and_then(|old| old.detail.as_ref()) {
+        Some(StepDetail::Command { input, output }) => (Some(input), output.as_ref()),
+        _ => (None, None),
+    };
     Step {
         id: share(old.map(|old| &old.id), work.id.as_str()),
         label: share(old.map(|old| &old.label), &work.label),
@@ -398,10 +408,10 @@ fn step(
         failed: work.failed,
         detail: work.detail.clone().map(|detail| match detail {
             Detail::Text(text) => StepDetail::Text(share(old_detail, text)),
-            Detail::Code(text) => StepDetail::Code(share(old_detail, text)),
-            Detail::Diff(text) => StepDetail::Diff(share(old_detail, text)),
+            Detail::Code(text) => StepDetail::Code(LongText::shared(old_long, text)),
+            Detail::Diff(text) => StepDetail::Diff(LongText::shared(old_long, &whole_lines(text))),
             Detail::Command { input, output } => StepDetail::Command {
-                input: share(old_detail, input),
+                input: CommandLine::shared(old_input, input),
                 output: debug_output()
                     .or(output)
                     .map(|output| CommandText::finished(old_output, output)),
@@ -409,7 +419,9 @@ fn step(
             Detail::Tool { input, output, app } => StepDetail::Tool {
                 input: match input {
                     ToolInput::None => StepInput::None,
-                    ToolInput::Text(text) => StepInput::Text(text.into()),
+                    ToolInput::Text(text) => {
+                        StepInput::Text(LongText::shared(old_tool_input, &text))
+                    }
                     ToolInput::Fields(fields) => StepInput::Fields(
                         fields
                             .into_iter()
@@ -417,10 +429,10 @@ fn step(
                             .collect(),
                     ),
                 },
-                output: output.map(SharedString::from),
+                output: output.map(|output| LongText::shared(old_long, &output)),
                 app,
             },
-            Detail::Lines(lines) => StepDetail::Lines(share(old_detail, &lines)),
+            Detail::Lines(lines) => StepDetail::Lines(LongText::shared(old_long, &lines)),
         }),
         fetch: work.fetch,
         status: work.status,
@@ -445,6 +457,15 @@ fn step(
             .filter(|(notice, _)| notice == work.id)
             .map(|(_, retry)| retry.clone()),
     }
+}
+
+/// `text` without what ends its lines but a line feed between them, so a line
+/// feed at its end makes no empty line.
+fn whole_lines(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        return Cow::Owned(text.lines().collect::<Vec<_>>().join("\n"));
+    }
+    Cow::Borrowed(text.strip_suffix('\n').unwrap_or(text))
 }
 
 /// `text` as a shared string, reusing `old` when it already holds the same text.
@@ -472,4 +493,22 @@ fn debug_output() -> Option<&'static str> {
 #[cfg(not(debug_assertions))]
 fn debug_output() -> Option<&'static str> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::whole_lines;
+
+    #[test]
+    fn a_change_has_no_line_after_its_last_and_no_carriage_returns() {
+        for (change, lines) in [
+            ("-one\n+two", "-one\n+two"),
+            ("-one\n+two\n", "-one\n+two"),
+            ("-one\r\n+two\r\n", "-one\n+two"),
+            ("+one\n\n", "+one\n"),
+            ("", ""),
+        ] {
+            assert_eq!(whole_lines(change), lines, "{change:?}");
+        }
+    }
 }

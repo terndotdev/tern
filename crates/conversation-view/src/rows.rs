@@ -265,6 +265,9 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
     let state = scroller.clone();
     let estimates = rows.clone();
     let open = expanded.clone();
+    let texts = rows.clone();
+    // Find marks a row, and scrolls to its selected match, as it is laid out.
+    let finds = find.is_some();
     Scroller::new("conversation", scroller, move |index, window, cx| {
         // The selected match scrolls into its row once the list has
         // brought the row into view.
@@ -302,6 +305,26 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         .into_any_element()
     })
     .estimate_heights(move |index| estimate_height(&estimates[index], width, &open))
+    .ready_ahead(move |index| !finds && is_long(&texts[index]))
+}
+
+/// How long an answer or a plan is, in bytes, whose layout alone takes a good
+/// part of a frame.
+const LONG: usize = 1024;
+
+/// Whether `row` is a long text that keeps its layout ([`Texts`]). One that
+/// still streams in is laid out anew with every word.
+fn is_long(row: &Row) -> bool {
+    match row {
+        Row::Message {
+            author: Author::Assistant,
+            streaming: false,
+            text,
+            ..
+        }
+        | Row::Plan { markdown: text, .. } => text.len() > LONG,
+        _ => false,
+    }
 }
 
 // The drag needs relative distances, not a second layout of the transcript.

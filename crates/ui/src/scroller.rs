@@ -12,6 +12,7 @@
 //! `MessageScroller`: the same state, the same rows, the same jump button
 //! and the kit's scrollbar over the list.
 
+pub(crate) mod ahead;
 mod bottom_anchored;
 mod drag;
 mod paging;
@@ -31,6 +32,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, StyledEx
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use ahead::{Ahead, Lasts};
 use scrollbar::ScrollbarMoves;
 use travel::{Anchor, Travel};
 
@@ -65,6 +67,8 @@ pub struct ScrollerState {
     anchor: Option<Anchor>,
     /// Set when the list took a wheel event.
     wheeled: Rc<Cell<bool>>,
+    /// The rows to lay out before they come into view.
+    ahead: Ahead,
 }
 
 impl ScrollerState {
@@ -104,6 +108,7 @@ impl ScrollerState {
             travel: None,
             anchor: None,
             wheeled,
+            ahead: Ahead::default(),
         }
     }
 
@@ -212,6 +217,7 @@ impl ScrollerState {
         }
         self.rows_changed();
         self.splice_travel(&old_range, count);
+        self.ahead.splice(&old_range, count);
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
         self.list_state.splice(old_range.clone(), count);
@@ -485,6 +491,7 @@ pub struct Scroller {
     state: Entity<ScrollerState>,
     renderer: RowRenderer,
     estimate: Option<Box<RowEstimate>>,
+    lasts: Box<Lasts>,
     gutter: Rems,
     beside: Pixels,
     style: StyleRefinement,
@@ -501,6 +508,7 @@ impl Scroller {
             id: id.into(),
             state,
             estimate: None,
+            lasts: Box::new(|_| false),
             gutter: rems(0.75),
             beside: px(0.),
             renderer: Box::new(move |index, window, cx| {
@@ -518,6 +526,15 @@ impl Scroller {
     /// gives is asked at every new width, so it has to be quick.
     pub fn estimate_heights(mut self, estimate: impl Fn(usize) -> HeightAt + 'static) -> Self {
         self.estimate = Some(Box::new(estimate));
+        self
+    }
+
+    /// Lays the rows for which `lasts` holds out in full once they are close to
+    /// the view, a row a frame, so they need not be as they come in. That is
+    /// for long rows of text views whose states outlast the frame, since those
+    /// keep what they laid out: any other row would only be laid out once more.
+    pub fn ready_ahead(mut self, lasts: impl Fn(usize) -> bool + 'static) -> Self {
+        self.lasts = Box::new(lasts);
         self
     }
 
@@ -584,6 +601,7 @@ impl RenderOnce for Scroller {
         let list = bottom_anchored::bottom_anchored_list(
             self.state.clone(),
             self.estimate,
+            self.lasts,
             gutter,
             self.beside,
             move |index, window, cx| {

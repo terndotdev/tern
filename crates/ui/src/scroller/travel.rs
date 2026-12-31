@@ -46,7 +46,7 @@ enum Keeps {
 
 /// Where `at` is once `count` rows took the place of `old`, or `None` in a row
 /// that is gone.
-fn after_splice(at: ListOffset, old: &Range<usize>, count: usize) -> Option<ListOffset> {
+pub(super) fn after_splice(at: ListOffset, old: &Range<usize>, count: usize) -> Option<ListOffset> {
     let item_ix = if at.item_ix < old.start {
         at.item_ix
     } else if at.item_ix >= old.end {
