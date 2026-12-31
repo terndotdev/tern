@@ -308,6 +308,42 @@ fn questions_keep_what_was_given_for_each_until_all_go() {
 }
 
 #[test]
+fn an_answer_waits_for_the_files_that_are_still_read() {
+    let (mut window, _) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, questions("request", &["first", "second"]));
+    window.types(key("request", 0), "See the notes");
+    let read = file("notes.md", false);
+    let id = read.id.clone();
+    let stays = window.step(key("request", 0), AnswerStep::Next, vec![read.clone()]);
+    assert!(stays.effects.is_empty());
+
+    // It can also have been left by going back.
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    window.types(key("request", 1), "And these");
+    window.step(key("request", 1), AnswerStep::Previous, vec![read]);
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    let last = vec![file("other.md", true)];
+    // Now the first keeps one that is read, as the window has it.
+    let first = file("late.md", false);
+    let late = first.id.clone();
+    window.step(key("request", 1), AnswerStep::Previous, last.clone());
+    let kept = window.step(key("request", 0), AnswerStep::Previous, vec![first]);
+    assert!(kept.effects.is_empty(), "there is none before the first");
+    for file in [id, late] {
+        let result = tern_composer::attachments::attach("notes.md", b"# Notes".to_vec());
+        window.take(Input::Talk(TalkChange::FileRead {
+            file,
+            result,
+            preview: None,
+        }));
+    }
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    let out = window.step(key("request", 1), AnswerStep::Next, last);
+    assert!(sent(&out).is_some());
+}
+
+#[test]
 fn a_single_choice_moves_on_by_itself_while_its_question_shows() {
     let (mut window, _) = window_of_two();
     let stream = window.stream(Pane::Main);

@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use tern_composer::composer_attachments::{ComposerAttachments, Staged};
+use tern_composer::composer_attachments::{ComposerAttachments, Staged, State as FileState};
 use tern_conversation::PendingQuestions;
 use tern_conversation::facts::Facts;
 use tern_conversation::questions::{ActiveQuestion, Advance, Answering, Draft};
@@ -140,7 +140,8 @@ impl Answers {
         let pending = pending(facts);
         let active = self.questions.active(&pending)?;
         let responding = self.responses.contains_key(&active.request);
-        let can = active.can_respond && !responding;
+        let is_last = active.index + 1 == active.count;
+        let can = active.can_respond && !responding && !(is_last && self.reads_files(&active));
         Some(ShownQuestion {
             folded: self.questions.is_folded(&active),
             draft: self.questions.draft(&active).cloned(),
@@ -149,6 +150,12 @@ impl Answers {
             responding,
             active,
         })
+    }
+
+    /// Whether a file kept with an answer to the same request is still read.
+    fn reads_files(&self, active: &ActiveQuestion) -> bool {
+        let mut kept = self.questions.attached_to(&active.request);
+        kept.any(|file| file.state == FileState::Preparing)
     }
 
     /// The file `id` that is kept with an answer, to finish it.
@@ -262,6 +269,8 @@ impl Answers {
                         self.moves_on = None;
                         active.index.checked_sub(1)?
                     }
+                    // Its answer waits for the files, as a message does.
+                    Step::Next if files.preparing() => return None,
                     Step::Next => match self.questions.advance(&pending) {
                         Advance::Stay => return None,
                         Advance::Next(index) => index,
@@ -311,6 +320,9 @@ impl Answers {
         to: To<'_>,
         out: &mut Out,
     ) {
+        if self.reads_files(active) {
+            return;
+        }
         let request = &active.request;
         let Some(answers) = self.questions.answers(pending, request) else {
             return;

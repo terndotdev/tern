@@ -163,6 +163,44 @@ fn choice_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn an_answer_waits_for_its_files_to_be_read() {
+    run("answers::read_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn read_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &asks(&["first", "second"]))]);
+    desk.type_in(&view, "Because");
+    desk.press(&view, false);
+    desk.type_in(&view, "See the picture");
+    // That of this process alone.
+    let path = std::env::current_dir().unwrap().join("shot.png");
+    std::fs::write(&path, png()).unwrap();
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let paths = gpui_kit::ExternalPaths(vec![path].into());
+            intake::drop_files(view, &paths, window, cx);
+            view.advance_question(window, cx);
+        });
+        // It is still read as the question before shows.
+        view.update(cx, |view, cx| view.previous_question(window, cx));
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(answers(&mut desk), []);
+    assert_eq!(desk.shows(&view), ("Because".into(), files(&[])));
+    desk.press(&view, false);
+    let second = ("See the picture".to_owned(), files(&["shot.png"]));
+    assert_eq!(desk.shows(&view), second);
+    desk.press(&view, false);
+    let given = json!({ "first": "Because", "second": "See the picture" });
+    let attached = ("second".to_owned(), vec!["shot.png".to_owned()]);
+    assert_eq!(answers(&mut desk), [(given, vec![attached])]);
+}
+
+#[test]
 fn a_refused_command_enables_only_the_buttons_that_it_was_about() {
     run("answers::refused_in_scratch");
 }
