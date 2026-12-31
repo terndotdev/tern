@@ -9,9 +9,10 @@ folder holds it.
            clippy on the changed crates, and once more for the app with
            tern-state built as a module of it (docs/ci.md, "The app's second
            check"). So a change to tern-state is one to the app too.
-  Stage 1  the changed crates' tests, on a scratch HOME with TERN_KEYCHAIN=off
-           and without the variables that lead to a person's own accounts. They
-           run with cargo-nextest, or with `cargo test` when it is missing.
+  Stage 1  the changed crates' tests, on a scratch HOME (on Windows a scratch
+           profile) with TERN_KEYCHAIN=off and without the variables that lead
+           to a person's own accounts. They run with cargo-nextest, or with
+           `cargo test` when it is missing.
   Stage 2  cargo check on the crates that use a changed crate, directly or
            through another, only when the change touches a `pub` item, a
            `src/lib.rs` or a crate's Cargo.toml.
@@ -20,7 +21,9 @@ Each cargo command that builds waits for one of the machine's build slots
 (scripts/cargo-slot).
 
 A stage that fails stops the ones after it. Files outside the crates run
-nothing here: it names the CI jobs that check them.
+nothing here: it names the CI jobs that check them. A file under crates/ that
+no crate's folder holds fails the run, since nothing checks it, unless the
+change deletes it.
 
 usage: scripts/verify [--base <ref>] [--json]
 """
@@ -65,6 +68,9 @@ PRIVATE = {
     "GH_HOST",
     "GH_TOKEN",
     "GITHUB_TOKEN",
+    # Windows' older way to name the person's profile.
+    "HOMEDRIVE",
+    "HOMEPATH",
     "SSH_AUTH_SOCK",
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
@@ -129,7 +135,7 @@ def new_source(path):
 
 # Changes when what `workspace_crates.read_crates` records does, so a kept
 # graph of another shape is read again.
-CRATES_FORMAT = "2"
+CRATES_FORMAT = "3"
 
 
 def manifests_key():
@@ -333,18 +339,31 @@ def build(command, env=None):
         return run(command, env={**(os.environ if env is None else env), **variables})[0]
 
 
-def test_environment(home, env=None):
-    """This environment with a scratch HOME, and cargo and rustup still where they are."""
+def test_environment(home, env=None, windows=sys.platform == "win32"):
+    """This environment with a scratch HOME, and cargo and rustup still where they are.
+
+    On Windows most programs never read HOME: they look for a person's files in
+    USERPROFILE, APPDATA and LOCALAPPDATA, so those lead to `home` as well. It
+    makes the last two, since Windows does not tell a program of one that is missing.
+    TEMP and TMP stay, as TMPDIR does elsewhere.
+    """
     env = os.environ if env is None else env
     kept = {
         name: value
         for name, value in env.items()
         if name in KEPT or not (name in PRIVATE or name.startswith(PRIVATE_PREFIXES))
     }
-    if env.get("HOME"):
-        kept.setdefault("CARGO_HOME", os.path.join(env["HOME"], ".cargo"))
-        kept.setdefault("RUSTUP_HOME", os.path.join(env["HOME"], ".rustup"))
+    # Where cargo and rustup look for their folders: on Windows, never in HOME.
+    person = env.get("USERPROFILE" if windows else "HOME")
+    if person:
+        kept.setdefault("CARGO_HOME", os.path.join(person, ".cargo"))
+        kept.setdefault("RUSTUP_HOME", os.path.join(person, ".rustup"))
     kept.update(HOME=home, TERN_KEYCHAIN="off")
+    if windows:
+        kept["USERPROFILE"] = home
+        for name, folder in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            kept[name] = os.path.join(home, "AppData", folder)
+            os.makedirs(kept[name], exist_ok=True)
     return kept
 
 
@@ -362,12 +381,22 @@ def packages(names):
     return [part for name in names for part in ("-p", name)]
 
 
+def in_repository(path):
+    """A path rustfmt printed, as seen from the repository. On Windows it starts
+    with `\\\\?\\`, and a mapped drive's has another root, so that one stays whole."""
+    path = path.removeprefix("\\\\?\\")
+    try:
+        return os.path.relpath(path, ROOT)
+    except ValueError:
+        return path
+
+
 def lint(files, changed, notes):
     if files:
         # `-l` names the files it changed.
         passed, formatted = run(["rustfmt", "--edition", EDITION, "-l", *files], capture=True)
         for path in formatted.splitlines():
-            notes.append(f"rustfmt changed {os.path.relpath(path, ROOT)}; commit it")
+            notes.append(f"rustfmt changed {in_repository(path)}; commit it")
         if not passed:
             return False
     command = [cargo(), "clippy", *packages(changed)]
@@ -456,6 +485,11 @@ def print_report(report):
     for stage in report["stages"]:
         reason = f" ({stage['reason']})" if "reason" in stage else ""
         print(f"  {stage['result']:<8}{stage['seconds']:>7.1f}s  {stage['stage']}{reason}")
+    for path in report["unowned"]:
+        print(
+            f"failed: nothing checked {path}, which is in no crate's folder. Move it into one, add "
+            "its crate's Cargo.toml, or, if no build reads it, say so in RULES in scripts/ci-changes.py"
+        )
     for note in report["notes"]:
         print(f"note: {note}")
     for item in report["skipped"]:
@@ -500,7 +534,16 @@ def verify(base_ref):
     # Stage 0 already compiles the changed crates.
     users = [name for name in workspace_crates.users_of(public, crates) if name not in changed]
 
+    # What a crate should hold and none does. A deleted file is left to CI, as
+    # when its crate is removed: a crate that still used that one would have kept
+    # cargo from reading the workspace.
+    outside = [path for path in others if ci_changes.CRATE in ci_changes.needs_of(path)]
+    unowned = [path for path in outside if os.path.lexists(os.path.join(ROOT, path))]
+    deleted = [path for path in outside if path not in unowned]
+
     notes = []
+    if deleted:
+        notes.append(f"deleted and in no crate's folder, so nothing ran for: {', '.join(deleted)}")
     nextest = bool(changed) and has_nextest()
     if changed and not nextest:
         notes.append(
@@ -522,11 +565,12 @@ def verify(base_ref):
     )
     return {
         "base": base,
-        "passed": all(stage["result"] != "failed" for stage in stages),
+        "passed": not unowned and all(stage["result"] != "failed" for stage in stages),
         "crates": changed,
         "public": public,
         "users": users,
         "stages": stages,
+        "unowned": unowned,
         "notes": notes,
         "skipped": left_to_ci(owned, others, changed, nextest, crates),
     }

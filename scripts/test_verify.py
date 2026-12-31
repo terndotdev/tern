@@ -125,19 +125,88 @@ class TestEnvironment(unittest.TestCase):
                 "TERN_TOKEN": "token",
                 "XDG_CONFIG_HOME": "/home/me/.config",
             },
+            windows=False,
         )
         self.assertEqual(
             env,
             {
                 "HOME": "/scratch",
                 "PATH": "/bin",
-                "CARGO_HOME": "/home/me/.cargo",
+                "CARGO_HOME": os.path.join("/home/me", ".cargo"),
                 "CARGO_TARGET_DIR": "/target",
-                "RUSTUP_HOME": "/home/me/.rustup",
+                "RUSTUP_HOME": os.path.join("/home/me", ".rustup"),
                 "TERN_KEYCHAIN": "off",
                 "TERN_NODE": "/node",
             },
         )
+
+    def test_on_windows_the_whole_profile_is_a_scratch_one(self):
+        # With HOME alone, the tests still found the person's own accounts in USERPROFILE.
+        person = "C:\\Users\\Jo"
+        temporary = f"{person}\\AppData\\Local\\Temp"
+        with tempfile.TemporaryDirectory() as home:
+            env = verify.test_environment(
+                home,
+                {
+                    # Git Bash sets one, which cargo and rustup do not read.
+                    "HOME": "D:\\msys\\Jo",
+                    "HOMEDRIVE": "C:",
+                    "HOMEPATH": "\\Users\\Jo",
+                    "USERPROFILE": person,
+                    "APPDATA": f"{person}\\AppData\\Roaming",
+                    "LOCALAPPDATA": f"{person}\\AppData\\Local",
+                    "TEMP": temporary,
+                    "TMP": temporary,
+                    "SYSTEMROOT": "C:\\Windows",
+                },
+                windows=True,
+            )
+            self.assertEqual(
+                env,
+                {
+                    "HOME": home,
+                    "USERPROFILE": home,
+                    "APPDATA": os.path.join(home, "AppData", "Roaming"),
+                    "LOCALAPPDATA": os.path.join(home, "AppData", "Local"),
+                    "CARGO_HOME": os.path.join(person, ".cargo"),
+                    "RUSTUP_HOME": os.path.join(person, ".rustup"),
+                    "TEMP": temporary,
+                    "TMP": temporary,
+                    "SYSTEMROOT": "C:\\Windows",
+                    "TERN_KEYCHAIN": "off",
+                },
+            )
+            for name in ("APPDATA", "LOCALAPPDATA"):
+                self.assertTrue(os.path.isdir(env[name]))
+
+    def test_cargo_stays_where_its_own_variables_say(self):
+        with tempfile.TemporaryDirectory() as home:
+            for windows in (False, True):
+                own = {"CARGO_HOME": "/cargo", "RUSTUP_HOME": "/rustup"}
+                person = {"HOME": "/home/me", "USERPROFILE": "/home/me"}
+                env = verify.test_environment(home, {**own, **person}, windows=windows)
+                self.assertEqual({name: env[name] for name in own}, own)
+
+
+class RustfmtNotes(unittest.TestCase):
+    def notes(self, printed):
+        notes = []
+        with mock.patch.object(verify, "run", return_value=(True, printed)), mock.patch.object(
+            verify, "build", return_value=True
+        ):
+            self.assertTrue(verify.lint(["crates/leaf/src/a.rs"], ["tern-leaf"], notes))
+        return notes
+
+    def test_a_file_rustfmt_changed_is_named_from_the_repository(self):
+        path = os.path.join("crates", "leaf", "src", "a.rs")
+        whole = os.path.join(verify.ROOT, path)
+        # On Windows rustfmt prints `\\?\C:\...`, which stopped the run before clippy.
+        for printed in (whole, "\\\\?\\" + whole):
+            self.assertEqual(self.notes(printed + "\n"), [f"rustfmt changed {path}; commit it"])
+
+    def test_a_file_on_another_drive_keeps_its_whole_path(self):
+        with mock.patch.object(verify.os.path, "relpath", side_effect=ValueError):
+            self.assertEqual(self.notes("/share/a.rs"), ["rustfmt changed /share/a.rs; commit it"])
 
 
 class Verify(unittest.TestCase):
@@ -285,6 +354,34 @@ class Verify(unittest.TestCase):
             ],
         )
 
+    def test_a_file_under_crates_that_no_crate_holds_fails_the_run(self):
+        self.write("crates/new/src/lib.rs", "")
+        self.write("crates/notes.txt", "")
+        self.write("crates/README.md", "")
+        self.write("crates/leaf/src/a.rs", "")
+        report = verify.verify("main")
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["unowned"], ["crates/new/src/lib.rs", "crates/notes.txt"])
+        # What does belong to a crate is checked all the same.
+        self.assertEqual(self.results(report), ["passed", "passed", "skipped"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            verify.print_report(report)
+        self.assertIn("failed: nothing checked crates/new/src/lib.rs", output.getvalue())
+
+    def test_removing_a_crate_passes_and_names_its_files(self):
+        for path in ("crates/old/Cargo.toml", "crates/notes.txt"):
+            self.write(path, "")
+        self.commit()
+        self.git("branch", "-f", "main")
+        for path in ("crates/old/Cargo.toml", "crates/notes.txt"):
+            (self.root / path).unlink()
+        report = verify.verify("main")
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["unowned"], [])
+        (note,) = report["notes"]
+        self.assertIn("nothing ran for: crates/notes.txt, crates/old/Cargo.toml", note)
+
     def test_without_nextest_cargo_test_runs_and_the_report_says_so(self):
         self.nextest = False
         self.write("crates/leaf/src/a.rs", "")
@@ -351,6 +448,21 @@ class Cache(unittest.TestCase):
                 Path(folder, "target", "verify", "crates.json").write_text("{")
                 verify.read_workspace()
                 self.assertEqual(run.call_count, 3)
+
+    def test_crates_an_older_version_kept_are_read_again(self):
+        # Format 2 kept `crates\a` on Windows, which goes on hiding the crate.
+        metadata = json.dumps({"workspace_root": "/w", "packages": []})
+        asked = subprocess.CompletedProcess([], 0, stdout=metadata, stderr="")
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(
+            verify, "ROOT", folder
+        ), mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}):
+            with mock.patch.object(verify, "CRATES_FORMAT", "2"):
+                old = {"key": verify.manifests_key(), "crates": {"a": {"folder": "crates\\a"}}}
+            kept = Path(folder, "verify", "crates.json")
+            kept.parent.mkdir()
+            kept.write_text(json.dumps(old))
+            with mock.patch.object(verify.subprocess, "run", return_value=asked):
+                self.assertEqual(verify.read_workspace(), {})
 
 
 if __name__ == "__main__":

@@ -130,7 +130,8 @@ def isolated(scratch):
     }
     for name, parts in folders.items():
         env[name] = os.path.join(scratch, *parts)
-        os.makedirs(env[name], mode=0o700)
+        # On Windows, test_environment made some of them.
+        os.makedirs(env[name], mode=0o700, exist_ok=True)
     # So that nothing is left of one that was stopped.
     temporary = os.path.join(scratch, "tmp")
     os.mkdir(temporary, mode=0o700)
