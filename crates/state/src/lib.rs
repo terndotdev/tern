@@ -14,9 +14,14 @@
 )]
 
 mod for_window;
+mod on_screen;
 
 use for_window::ForWindow;
+use on_screen::OnScreen;
 use tern_l10n::Locale;
+use tern_protocol::command::Command;
+use tern_protocol::ids::CommandId;
+use tern_sidebar::awaited::{Awaited, Leaving};
 
 /// What reaches the window and changes what it knows.
 pub enum Input {
@@ -29,11 +34,26 @@ pub enum Input {
         siblings: Vec<u64>,
     },
     BrowserClosed(u64),
+    /// A command goes to the server on screen.
+    CommandSent(Box<Command>),
+    /// The thread on screen is among those being settled, and gives way to the
+    /// next once the server settled it.
+    SettlingOpen(Box<Leaving>),
+    /// The server on screen took a command, or refused it.
+    CommandAnswered {
+        command: CommandId,
+        taken: bool,
+    },
+    /// The user opened another thread, or a page over it.
+    WentElsewhere,
+    /// The window lets go of the server on screen.
+    ServerLeft,
 }
 
 /// What the window knows, grouped by how long it lasts.
 pub struct State {
     window: ForWindow,
+    on_screen: OnScreen,
     selected_profiles: std::collections::HashSet<u64>,
 }
 
@@ -41,6 +61,7 @@ impl State {
     pub fn new(locale: Locale) -> Self {
         Self {
             window: ForWindow::new(locale),
+            on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
         }
     }
@@ -58,7 +79,17 @@ impl State {
             Input::BrowserClosed(tab) => {
                 self.selected_profiles.remove(&tab);
             }
+            Input::CommandSent(command) => self.on_screen.send(*command),
+            Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
+            Input::CommandAnswered { command, taken } => self.on_screen.answer(&command, taken),
+            Input::WentElsewhere => self.on_screen.stay(),
+            Input::ServerLeft => self.on_screen = OnScreen::new(),
         }
+    }
+
+    /// The actions on threads that wait for the server on screen to answer.
+    pub fn awaited(&self) -> &Awaited {
+        self.on_screen.awaited()
     }
 
     /// Whether this live tab supplies the profile for its thread's new agent tabs.

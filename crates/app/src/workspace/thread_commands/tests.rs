@@ -6,7 +6,8 @@ use gpui_kit::{
     Action, Context, Entity, KeyDownEvent, Keystroke, OwnedMenuItem, PlatformInput, TestAppContext,
     VisualTestContext, Window, px, size,
 };
-use tern_backend::Backend;
+use tern_backend::{Backend, Event};
+use tern_connections::servers::ServerKey;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
@@ -21,7 +22,7 @@ use tern_terminal_view::{
 use crate::keymap::{self, primary_key};
 use crate::workspace::app_menu;
 use crate::workspace::listings::ListingKind;
-use crate::workspace::test_support::{self, open_window, turn_workflows};
+use crate::workspace::test_support::{self, SERVER, open_window, turn_workflows};
 use crate::workspace::{Links, Workspace, install_listings};
 // Not a glob: gpui's own `test` would stand in for the standard one.
 use crate::{
@@ -207,10 +208,14 @@ fn rest_in_scratch(cx: &mut TestAppContext) {
         }
         cx.simulate_keystrokes(primary_key!("shift-p"));
         let asked = sent();
-        assert!(
-            matches!(asked.as_slice(), [Command::ThreadPin { .. }]),
-            "{asked:?} after {name}"
-        );
+        let [pin @ Command::ThreadPin { .. }] = asked.as_slice() else {
+            panic!("{asked:?} after {name}");
+        };
+        // While it waits for the answer, the next one would not go.
+        workspace.update(cx, |this, cx| {
+            let taken = Event::CommandTaken(pin.id().clone(), 1);
+            this.receive(&ServerKey(SERVER.into()), taken, cx);
+        });
         cx.simulate_keystrokes(primary_key!("shift-b"));
         assert_ne!(state(&workspace, cx), before, "after {name}");
         cx.simulate_keystrokes(primary_key!("shift-b"));

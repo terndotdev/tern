@@ -5,6 +5,7 @@ use tern_git::branches;
 use tern_connections_view::folder_browser;
 
 use tern_protocol::command::LaunchThread;
+use tern_sidebar::awaited::Leaving;
 
 use super::*;
 
@@ -87,6 +88,42 @@ impl Workspace {
             self.settle_regenerations();
             cx.notify();
         }
+        let awaited = self.state.awaited();
+        let deleted = awaited.deleted_by(command).cloned();
+        let leaving = awaited.leaving_with(command).cloned();
+        self.state.apply(Input::CommandAnswered {
+            command: command.clone(),
+            taken: true,
+        });
+        if let Some(deleted) = deleted
+            && self.side_chats.parent_of(&deleted).is_some()
+        {
+            self.side_chats.deleted(&deleted);
+            self.sync_side_chats(cx);
+            cx.notify();
+        }
+        if let Some(leaving) = leaving {
+            self.open_after(&leaving, cx);
+        }
+    }
+
+    /// Opens the thread after the one on screen, which the server settled, or
+    /// a new thread in its project when no other is open.
+    fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
+        let prefs = prefs::get(cx);
+        let query = self.search.read(cx).value();
+        let view = tern_sidebar::View {
+            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            settings: &prefs.sidebar,
+            query: &query,
+            shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
+            collapsed: &prefs.collapsed_groups,
+            now: Timestamp::now(),
+        };
+        match settled.next(self.shell(), &view) {
+            Some(next) => self.select(Some(next), cx),
+            None => self.new_thread(settled.project().clone(), cx),
+        }
     }
 
     /// Tells how the title generations that ended went.
@@ -146,42 +183,32 @@ impl Workspace {
         }
     }
 
-    /// Settles `thread`. When it is on screen, opens the next thread still
-    /// open, or a new thread in its project when there is none.
+    /// Settles `thread`, as [`Self::settle_all`] does several.
     pub(super) fn settle(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
         self.settle_all(vec![thread], cx);
     }
 
-    /// Settles `threads`. When the open thread is one of them, the next
-    /// thread still open takes its place.
+    /// Settles `threads`. When the thread on screen is one of them, the next
+    /// one takes its place once the server settled it
+    /// ([`Self::command_taken`]). One that the server refuses to settle stays,
+    /// and its conversation says why.
     pub(super) fn settle_all(&mut self, threads: Vec<ThreadId>, cx: &mut Context<Self>) {
         if self.backend().is_none() {
             return;
         }
         self.error = None;
-        for thread in &threads {
-            self.send(sidebar_command::settle_thread(thread.clone()), cx);
-        }
-        if let Some(open) = self.selected.clone().filter(|open| threads.contains(open)) {
-            let prefs = prefs::get(cx);
-            let query = self.search.read(cx).value();
-            let view = tern_sidebar::View {
-                origin: self.servers.active_key().map_or("", ServerKey::origin),
-                settings: &prefs.sidebar,
-                query: &query,
-                shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
-                collapsed: &prefs.collapsed_groups,
-                now: Timestamp::now(),
-            };
-            let project = self.selected_thread().map(|row| row.project_id.clone());
-            match self.shell().after_settling_in(&open, &threads, &view) {
-                Some(next) => self.select(Some(next), cx),
-                None => {
-                    if let Some(project) = project {
-                        self.new_thread(project, cx);
-                    }
-                }
-            }
+        let settles: Vec<(CommandId, ThreadId)> = threads
+            .into_iter()
+            .filter_map(|thread| {
+                let command = self.send(sidebar_command::settle_thread(thread.clone()), cx)?;
+                Some((command, thread))
+            })
+            .collect();
+        let leaving = self
+            .selected_thread()
+            .and_then(|open| Leaving::new(open, settles));
+        if let Some(leaving) = leaving {
+            self.state.apply(Input::SettlingOpen(Box::new(leaving)));
         }
         cx.notify();
     }
@@ -357,22 +384,29 @@ impl Workspace {
         }
     }
 
-    /// Sends `command`, noting it first for undo.
-    pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        let Some(backend) = active_backend(&self.servers) else {
-            return;
-        };
+    /// Sends `command`, noting it first for undo. While an action on a thread
+    /// waits for its answer, the same one again is not sent. Returns the id of
+    /// the command whose answer says how it went, or `None` without a server.
+    pub(super) fn send(&mut self, command: Command, cx: &mut Context<Self>) -> Option<CommandId> {
+        let backend = active_backend(&self.servers)?;
+        if let Some(waiting) = self.state.awaited().repeated(&command) {
+            return Some(waiting.clone());
+        }
         let joined = self.undos.record(
             &command,
             active_shell(&self.servers),
             self.selected.as_ref(),
             cx.background_executor().now(),
         );
+        let id = command.id().clone();
+        self.state
+            .apply(Input::CommandSent(Box::new(command.clone())));
         backend.dispatch(command);
         if joined {
             self.time_undo_notice(cx);
         }
         cx.notify();
+        Some(id)
     }
 
     /// Takes in that the server refused `command`, which the notice may say
@@ -420,6 +454,8 @@ impl Workspace {
         };
         self.error = None;
         for command in undo.commands {
+            self.state
+                .apply(Input::CommandSent(Box::new(command.clone())));
             backend.dispatch(command);
         }
         if undo.reopen.is_some() {

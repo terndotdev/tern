@@ -46,6 +46,10 @@ impl Workspace {
             if let Some(command) = &command {
                 self.regenerating.retain(|asked| &asked.id != command);
                 self.undo_refused(command, cx);
+                self.state.apply(Input::CommandAnswered {
+                    command: command.clone(),
+                    taken: false,
+                });
                 cx.notify();
             }
         }

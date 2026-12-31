@@ -9,12 +9,14 @@
 //! threads found by their messages, into the rows the sidebar draws.
 //!
 //! The crate also holds what the sidebar does to threads: pins and their
-//! order, snoozes, settles and their undo, the archive, the threads picked
-//! together, title regeneration, which threads the user saw, what a thread's
-//! hover card lists, which project is the No project, and the search of the
-//! threads' messages. It knows nothing about the UI.
+//! order, snoozes, settles and their undo, which of these still wait for the
+//! server's answer, the archive, the threads picked together, title
+//! regeneration, which threads the user saw, what a thread's hover card lists,
+//! which project is the No project, and the search of the threads' messages. It
+//! knows nothing about the UI.
 
 pub mod archive;
+pub mod awaited;
 pub mod badge;
 pub mod command;
 pub mod groups;
@@ -146,7 +148,7 @@ pub trait ShellSidebar {
     /// [`Shell`]'s implementation.
     fn after_settling_in(
         &self,
-        current: &ThreadId,
+        current: &ThreadShell,
         also: &[ThreadId],
         view: &View,
     ) -> Option<ThreadId>;
@@ -299,19 +301,23 @@ impl ShellSidebar for Shell {
     /// The thread to open once `current` and `also` are settled: the next
     /// one the sidebar lists that is neither settled nor snoozed, wrapping
     /// round to the top. `None` when there is none, or `current` is not
-    /// listed.
+    /// listed. `current` is the thread's row from before it was settled, which
+    /// says where it was in the list, as its row here may be settled already.
     ///
     /// Ported from `planForwardNavigation` in
     /// `upstream/apps/web/src/components/Sidebar.tsx`.
     fn after_settling_in(
         &self,
-        current: &ThreadId,
+        current: &ThreadShell,
         also: &[ThreadId],
         view: &View,
     ) -> Option<ThreadId> {
-        let listing = self.sidebar(view);
+        let mut before = self.clone();
+        let row = before.threads.iter_mut().find(|row| row.id == current.id)?;
+        row.clone_from(current);
+        let listing = before.sidebar(view);
         let order: Vec<&ThreadId> = listing.threads().collect();
-        let index = order.iter().position(|thread| *thread == current)?;
+        let index = order.iter().position(|thread| *thread == &current.id)?;
         order[index + 1..]
             .iter()
             .chain(&order[..index])

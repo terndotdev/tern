@@ -943,7 +943,9 @@ impl Workspace {
             this.panels.start(project.clone(), thread.clone());
         }
         match event {
-            ThreadViewEvent::Dispatch(command) => this.send(command.clone(), cx),
+            ThreadViewEvent::Dispatch(command) => {
+                this.send(command.clone(), cx);
+            }
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
             | ThreadViewEvent::StartSubagent { .. }
@@ -1232,6 +1234,7 @@ impl Workspace {
         self.no_project = None;
         self.moving_from = None;
         self.undos.clear();
+        self.state.apply(Input::ServerLeft);
         self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
@@ -1384,6 +1387,7 @@ impl Workspace {
         if self.selected == thread && self.draft.is_none() {
             return;
         }
+        self.state.apply(Input::WentElsewhere);
         self.draft = None;
         self.selected = thread.clone();
         self.show_own_panel(cx);

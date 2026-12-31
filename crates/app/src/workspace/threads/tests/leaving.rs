@@ -1,0 +1,406 @@
+//! The thread on screen gives way once the server settled, archived or deleted
+//! it. One that the server refused stays, as does the user who went elsewhere
+//! before the answer (#1784).
+
+use gpui_kit::{Entity, VisualTestContext, Window};
+use tern_conversation_view::side_chat::Host as _;
+use tern_core::command::delete_thread;
+use tern_core::panel::PanelTab;
+use tern_protocol::shell::SettledOverride;
+use tern_sidebar::command as sidebar_command;
+use tern_sidebar::undo::Action;
+use tern_sidebar_view::footer::{Host as _, Page};
+use tern_sidebar_view::menus::PickedAction;
+
+use super::*;
+use crate::workspace::test_support::thread;
+
+const REFUSED: &str = "still running background agents";
+
+fn id(id: &str) -> ThreadId {
+    ThreadId(id.into())
+}
+
+/// The window with what its server was sent.
+struct Desk<'a, F> {
+    workspace: Entity<Workspace>,
+    sent: F,
+    cx: &'a mut VisualTestContext,
+}
+
+/// Opens `a` on a server that lists `a`, `b` and `c`, in the sidebar's order.
+fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
+    let (workspace, cx) = open_window(cx);
+    let (backend, sent) = Backend::record_dispatches();
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let server = this.servers.active_mut().unwrap();
+            server.backend = backend;
+            server.shell.threads = ["a", "b", "c"].map(thread).into();
+            this.select(Some(id("a")), cx);
+            let listing = this.listing(cx);
+            assert_eq!(
+                listing.threads().cloned().collect::<Vec<_>>(),
+                ["a", "b", "c"].map(id)
+            );
+        });
+    });
+    Desk {
+        workspace,
+        sent,
+        cx,
+    }
+}
+
+impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
+    fn update<R>(
+        &mut self,
+        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        let workspace = self.workspace.clone();
+        let done = self
+            .cx
+            .update(|window, cx| workspace.update(cx, |this, cx| update(this, window, cx)));
+        self.cx.run_until_parked();
+        done
+    }
+
+    /// The commands that changed a thread, without the visits of those opened.
+    fn sent(&mut self) -> Vec<Command> {
+        let mut sent = (self.sent)();
+        sent.retain(|command| !matches!(command, Command::ThreadVisit { .. }));
+        sent
+    }
+
+    /// Settles `threads` together, and gives the commands that went.
+    fn settle(&mut self, threads: &[&str]) -> Vec<Command> {
+        let threads = threads.iter().map(|thread| id(thread)).collect();
+        self.update(|this, _, cx| this.settle_all(threads, cx));
+        self.sent()
+    }
+
+    fn take(&mut self, command: &Command) {
+        let taken = Event::CommandTaken(command.id().clone(), 9);
+        self.update(|this, _, cx| receive(this, taken, cx));
+    }
+
+    fn refuse(&mut self, command: &Command) {
+        let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
+        self.update(|this, _, cx| receive(this, refused, cx));
+    }
+
+    /// Has the server send the shell's next change, by its sequence.
+    fn change(&mut self, change: impl FnOnce(u64) -> ShellStreamItem) {
+        self.update(|this, _, cx| {
+            let item = change(this.shell().sequence + 1);
+            receive(this, Event::Shell(item), cx)
+        });
+    }
+
+    /// Has the server send the row of the thread `name` as settled.
+    fn send_settled(&mut self, name: &str) {
+        let mut row = thread(name);
+        row.settled_override = Some(SettledOverride::Settled);
+        self.change(|sequence| ShellStreamItem::ThreadUpdated {
+            sequence,
+            location: ThreadLocation::Active,
+            thread: Box::new(row),
+        });
+    }
+
+    /// Has the server send that `thread` is no longer listed.
+    fn remove(&mut self, thread: &str) {
+        self.change(|sequence| ShellStreamItem::ThreadRemoved {
+            sequence,
+            location: ThreadLocation::Active,
+            thread_id: id(thread),
+        });
+    }
+
+    fn open(&mut self) -> Option<String> {
+        self.update(|this, _, _| this.selected.clone().map(|thread| thread.0))
+    }
+
+    /// Whether the conversation says that something failed, and whether the
+    /// footer does.
+    fn says(&mut self) -> (bool, bool) {
+        self.update(|this, _, cx| {
+            let conversation = this.thread_view.read(cx).failure().is_some();
+            (conversation, this.error.is_some())
+        })
+    }
+
+    fn notice(&mut self) -> Option<(Action, usize)> {
+        self.update(|this, _, _| this.undos.notice())
+    }
+}
+
+#[test]
+fn the_next_thread_opens_once_the_server_settled_the_one_on_screen() {
+    run("leaving::settled_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn settled_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let settles = desk.settle(&["a"]);
+    assert_eq!(settles.len(), 1);
+    // The notice comes at once, and the thread waits for the answer.
+    assert_eq!(desk.notice(), Some((Action::Settled, 1)));
+    assert_eq!(desk.open().as_deref(), Some("a"));
+    // The shortcut again meanwhile settles it once all the same.
+    desk.update(|this, _, cx| this.toggle_settle(cx));
+    assert!(desk.sent().is_empty());
+    desk.take(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("b"));
+    assert_eq!(desk.says(), (false, false));
+
+    // Its row can come settled before the answer, out of the list's sight.
+    let settles = desk.settle(&["b"]);
+    desk.send_settled("a");
+    desk.send_settled("b");
+    assert_eq!(desk.open().as_deref(), Some("b"));
+    desk.take(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("c"));
+
+    // With none left, a new thread in its project does.
+    let settles = desk.settle(&["c"]);
+    desk.take(&settles[0]);
+    assert_eq!(desk.open(), None);
+    let draft = desk.update(|this, _, _| this.draft.clone());
+    assert_eq!(draft.unwrap().0, "project");
+}
+
+#[test]
+fn a_thread_that_was_not_settled_stays_and_says_why() {
+    run("leaving::refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.update(|this, window, cx| {
+        this.thread_view.update(cx, |view, cx| {
+            view.fill_draft("Half a thought".into(), window, cx)
+        });
+    });
+    let settles = desk.settle(&["a"]);
+    desk.refuse(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("a"));
+    assert_eq!(desk.says(), (true, false));
+    assert_eq!(desk.notice(), None);
+    let typed = desk.update(|this, _, cx| this.thread_view.read(cx).typed(cx));
+    assert_eq!(typed, "Half a thought");
+
+    // It can be settled again.
+    let settles = desk.settle(&["a"]);
+    desk.take(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("b"));
+}
+
+#[test]
+fn of_several_settled_together_the_one_on_screen_decides() {
+    run("leaving::several_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn several_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let settles = desk.settle(&["a", "b", "c"]);
+    assert_eq!(desk.notice(), Some((Action::Settled, 3)));
+    desk.take(&settles[1]);
+    desk.take(&settles[2]);
+    desk.refuse(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("a"));
+    assert_eq!(desk.says(), (true, false));
+    // The notice counts those that were settled, and undoes them alone.
+    assert_eq!(desk.notice(), Some((Action::Settled, 2)));
+    desk.update(|this, _, cx| this.undo_thread_action(cx));
+    let undone: Vec<_> = desk
+        .sent()
+        .iter()
+        .filter_map(|command| match command {
+            Command::ThreadUnsettle { thread_id, .. } => Some(thread_id.0.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(undone, ["b", "c"]);
+
+    // Another that was refused is still open, so it comes next. What the
+    // server has not answered yet is passed over.
+    let settles = desk.settle(&["a", "b", "c"]);
+    desk.refuse(&settles[2]);
+    assert_eq!(desk.says(), (true, true));
+    desk.take(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("c"));
+}
+
+#[test]
+fn a_user_who_went_elsewhere_before_the_answer_stays_there() {
+    run("leaving::elsewhere_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn elsewhere_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    for refused in [false, true] {
+        let settles = desk.settle(&["a"]);
+        desk.update(|this, _, cx| this.select(Some(id("c")), cx));
+        if refused {
+            desk.refuse(&settles[0]);
+            // The conversation on screen is another's.
+            assert_eq!(desk.says(), (false, true));
+        } else {
+            desk.take(&settles[0]);
+        }
+        assert_eq!(desk.open().as_deref(), Some("c"));
+
+        // Back on it, too.
+        desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+        let settles = desk.settle(&["a"]);
+        desk.update(|this, _, cx| this.select(Some(id("c")), cx));
+        desk.update(|this, _, cx| this.select(Some(id("a")), cx));
+        desk.take(&settles[0]);
+        assert_eq!(desk.open().as_deref(), Some("a"));
+    }
+
+    let settles = desk.settle(&["a"]);
+    desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
+    desk.take(&settles[0]);
+    assert!(desk.update(|this, _, _| this.archive.is_some()));
+    assert_eq!(desk.open().as_deref(), Some("a"));
+}
+
+#[test]
+fn undoing_a_settle_before_its_answer_keeps_the_thread_on_screen() {
+    run("leaving::undone_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn undone_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let settles = desk.settle(&["a"]);
+    desk.update(|this, _, cx| this.undo_thread_action(cx));
+    desk.take(&settles[0]);
+    assert_eq!(desk.open().as_deref(), Some("a"));
+}
+
+#[test]
+fn archiving_snoozing_and_deleting_leave_the_thread_only_once_done() {
+    run("leaving::other_actions_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_actions_in_scratch(cx: &mut TestAppContext) {
+    type Make = fn() -> Command;
+    // With whether the thread stays on screen once it is done.
+    let actions: [(Make, bool); 4] = [
+        (|| sidebar_command::archive_thread(id("a")), false),
+        (|| delete_thread(id("a")), false),
+        (
+            || sidebar_command::snooze_thread(id("a"), "2100-01-01T00:00:00Z".into()),
+            true,
+        ),
+        (|| sidebar_command::pin_thread(id("a"), None), true),
+    ];
+    let mut desk = desk(cx);
+    for (make, stays) in actions {
+        desk.update(|this, _, cx| {
+            this.servers.active_mut().unwrap().shell.threads = ["a", "b"].map(thread).into();
+            this.select(Some(id("a")), cx);
+        });
+        desk.sent();
+        for refused in [true, false] {
+            // As a menu's item, twice.
+            for _ in 0..2 {
+                desk.update(|this, _, cx| this.dispatch(make(), cx));
+            }
+            let [command] = desk.sent().try_into().expect("it goes once");
+            assert_eq!(desk.open().as_deref(), Some("a"));
+            if refused {
+                desk.refuse(&command);
+                assert_eq!(desk.says(), (true, false), "{command:?}");
+                assert_eq!(desk.notice(), None, "{command:?}");
+            } else {
+                desk.take(&command);
+                if !stays {
+                    desk.remove("a");
+                }
+            }
+            let open = (refused || stays).then_some("a");
+            assert_eq!(desk.open().as_deref(), open, "{command:?}");
+        }
+        desk.update(|this, _, _| this.undos.clear());
+    }
+
+    // The menu of picked threads archives through the same way.
+    desk.update(|this, _, cx| {
+        this.servers.active_mut().unwrap().shell.threads = ["a", "b"].map(thread).into();
+        this.select(Some(id("a")), cx);
+        this.picked.toggle(&id("b"), Some(&id("a")));
+        this.act_on_picked(PickedAction::Archive, cx);
+    });
+    let archives = desk.sent();
+    assert_eq!(desk.notice(), Some((Action::Archived, 2)));
+    for archive in &archives {
+        desk.refuse(archive);
+    }
+    assert_eq!(desk.notice(), None);
+    assert_eq!(desk.open().as_deref(), Some("a"));
+}
+
+#[test]
+fn a_side_chat_closes_once_the_server_deleted_it() {
+    run("leaving::side_chat_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn side_chat_in_scratch(cx: &mut TestAppContext) {
+    let tab = PanelTab::SideChat(id("side"));
+    let mut desk = desk(cx);
+    // The answer and the row's end come in either order.
+    for row_first in [false, true] {
+        desk.update(|this, _, cx| {
+            let threads = &mut this.servers.active_mut().unwrap().shell.threads;
+            threads.push(thread("side"));
+            assert!(this.side_chats.begin(id("a"), id("side"), None));
+            this.sync_side_chats(cx);
+        });
+        desk.sent();
+        let delete = |desk: &mut Desk<'_, _>| {
+            for _ in 0..2 {
+                desk.update(|this: &mut Workspace, _, cx| this.delete_side_chat(&id("side"), cx));
+            }
+            let [command] = desk.sent().try_into().expect("it goes once");
+            assert!(desk.update(|this, _, _| this.panel.tabs.is_active(&tab)));
+            command
+        };
+        let refused = delete(&mut desk);
+        desk.refuse(&refused);
+        desk.update(|this, _, cx| {
+            assert!(this.panel.tabs.is_active(&tab));
+            assert!(this.side_view.read(cx).failure().is_some());
+        });
+
+        let taken = delete(&mut desk);
+        if row_first {
+            desk.remove("side");
+        } else {
+            desk.take(&taken);
+        }
+        assert!(!desk.update(|this, _, _| this.panel.tabs.contains(&tab)));
+        if row_first {
+            desk.take(&taken);
+        } else {
+            desk.remove("side");
+        }
+        assert!(!desk.update(|this, _, _| this.panel.tabs.contains(&tab)));
+    }
+}

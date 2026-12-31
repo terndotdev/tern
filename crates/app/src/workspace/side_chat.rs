@@ -161,6 +161,13 @@ impl Workspace {
         // be there.
         if shell.synchronized {
             self.side_chats.prune(&shell.threads);
+            // One deleted here closes, and does not say that it is gone, when
+            // its row goes before the server's answer comes.
+            for deleting in self.state.awaited().deleting() {
+                if !shell.threads.iter().any(|row| &row.id == deleting) {
+                    self.side_chats.deleted(deleting);
+                }
+            }
         }
         let shown = self.side_chats.shown(self.selected.as_ref()).cloned();
         self.panel.tabs.close_where(
@@ -220,14 +227,9 @@ impl side_chat_view::Host for Workspace {
         cx.notify();
     }
 
-    /// Deletes the side chat `side` and closes its tab.
+    /// Deletes the side chat `side`. Its tab closes once the server deleted it
+    /// ([`Workspace::command_taken`]), and says why when it did not.
     fn delete_side_chat(&mut self, side: &ThreadId, cx: &mut Context<Self>) {
-        if let Some(backend) = self.backend() {
-            backend.dispatch(command::delete_thread(side.clone()));
-        }
-        self.side_chats.deleted(side);
-        self.panel.tabs.close(&PanelTab::SideChat(side.clone()));
-        self.sync_side_chats(cx);
-        cx.notify();
+        self.send(command::delete_thread(side.clone()), cx);
     }
 }

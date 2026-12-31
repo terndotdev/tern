@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 use tern_protocol::ids::RuntimeRequestId;
-use tern_protocol::shell::{PendingRuntimeRequestSummary, ProjectShell, ShellThreadStatus};
+use tern_protocol::shell::{
+    PendingRuntimeRequestSummary, ProjectShell, SettledOverride, ShellThreadStatus,
+};
 
 use super::settings::{Grouping, ProjectSort, ThreadSort};
 use super::status::{Status, is_working, working_since};
@@ -440,19 +442,29 @@ fn stepping_and_settling_follow_the_listed_order() {
     assert_eq!(listing.step(Some(&id("first")), 1), Some(id("first")));
     assert_eq!(listing.step(Some(&id("third")), -1), Some(id("third")));
 
-    assert_eq!(
-        shell.after_settling_in(&id("second"), &[], &view),
-        Some(id("first"))
-    );
+    let second = shell.threads.iter().find(|row| row.id == id("second"));
+    let second = second.unwrap().clone();
+    let after = |shell: &Shell, also: &[ThreadId]| shell.after_settling_in(&second, also, &view);
+    assert_eq!(after(&shell, &[]), Some(id("first")));
     // Threads settled along with it are passed over, and the list wraps.
-    assert_eq!(
-        shell.after_settling_in(&id("second"), &[id("first")], &view),
-        Some(id("third"))
+    assert_eq!(after(&shell, &[id("first")]), Some(id("third")));
+    assert_eq!(after(&shell, &[id("first"), id("third")]), None);
+
+    // It keeps its place when the server's row of it is settled already, under
+    // a heading that is folded.
+    let mut settled = shell.clone();
+    for row in &mut settled.threads {
+        if row.id == second.id {
+            row.settled_override = Some(SettledOverride::Settled);
+        }
+    }
+    assert!(
+        !settled
+            .sidebar(&view)
+            .threads()
+            .any(|row| *row == second.id)
     );
-    assert_eq!(
-        shell.after_settling_in(&id("second"), &[id("first"), id("third")], &view),
-        None
-    );
+    assert_eq!(after(&settled, &[]), Some(id("first")));
 }
 
 #[test]
