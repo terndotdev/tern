@@ -615,12 +615,12 @@ impl Workspace {
                 notify::refresh_permission(cx);
                 this.track_visit(cx);
                 alerts::dismiss(&this.shown_alerts(), cx);
-                // Work outside tern, such as a commit in a terminal, shows on return.
-                this.refresh_git();
+                // Work outside tern, such as a branch switched in a terminal, shows on
+                // return. The state has the status read again by itself.
                 if prefs::get(cx).sidebar.shows_branches() {
-                    this.read_sidebar_branches(Reread::Always);
+                    this.read_sidebar_branches(Reread::Always, cx);
                 } else if this.listing.is_some() {
-                    this.refresh_worktree_branches(None, Reread::Always);
+                    this.refresh_worktree_branches(Reread::Always, cx);
                 }
                 cx.notify();
             }

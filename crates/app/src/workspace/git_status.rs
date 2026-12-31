@@ -1,17 +1,17 @@
-//! Git status reads for the selected thread and lightweight views of checkout
-//! HEAD: the workspace asks the server and hands the answers to
-//! `tern_git::status_reads`, which decides what each folder shows.
+//! What the window shows of the Git status of the thread on screen and of the
+//! branches the other threads are on, which the state reads and keeps, and when
+//! those branches are about to show.
 
-use std::collections::HashSet;
-use std::time::Instant;
-
-use tern_git::git_actions::Reason;
-use tern_git::status_reads::{GitReads, Head, Reread, request_id};
+use tern_git::status_reads::{Head, Reread};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::vcs::VcsStatus;
 use tern_sidebar::hover_card::Checkout;
 
 use super::*;
+use crate::state::{GitChange, Threads};
+
+#[cfg(test)]
+mod tests;
 
 /// What the sidebar's hover card shows of what a folder has checked out.
 fn checkout(head: &Head) -> Checkout<'_> {
@@ -23,59 +23,15 @@ fn checkout(head: &Head) -> Checkout<'_> {
 }
 
 impl Workspace {
-    /// The Git status shown for the thread on screen: the last answer for
-    /// its folder, kept while the folder is read again. Whether an action
-    /// may start from it is [`Self::git_status_unsettled`].
+    /// The status shown for the thread on screen ([`State::git_status`]).
     pub(super) fn git_status(&self) -> Option<&VcsStatus> {
-        let (_, _, cwd) = self.git_target()?;
-        self.folder_git_status(&cwd)
+        self.state.git_status()
     }
 
-    /// The last Git status read for `cwd`, if one was.
-    pub(super) fn folder_git_status(&self, cwd: &str) -> Option<&VcsStatus> {
-        if !self.is_connected() {
-            return None;
-        }
-        self.thread_git.reads.shown_status(cwd)
-    }
-
-    /// Why the status shown for `cwd` may be out of date, if it may: no Git
-    /// action starts from it then.
-    pub(super) fn git_status_unsettled(&self, cwd: &str) -> Option<Reason> {
-        self.thread_git.reads.unsettled(cwd)
-    }
-
-    /// Reads the full Git status for the selected folder on selection and
-    /// when a run finishes, using the server rather than the client's Git.
-    pub(super) fn sync_git(&mut self) {
-        let target = self.git_target();
-        let run_ended = self
-            .selected_thread()
-            .and_then(|thread| thread.latest_run_completed_at.clone());
-        if let (Some((_, _, cwd)), Some(backend)) = (target, self.backend().cloned())
-            && self.is_connected()
-        {
-            let reads = &mut self.thread_git.reads;
-            if reads.is_selected(&cwd, &run_ended) {
-                return;
-            }
-            let request = request_id();
-            reads.select(cwd.clone(), run_ended, request);
-            backend.git_status(request, cwd, false);
-        } else {
-            self.thread_git.reads.deselect();
-        }
-    }
-
-    /// Re-reads selected Git details after work outside the app, or when
-    /// the panel opens. The previous status must not drive new actions.
-    pub(super) fn forget_git_reads(&mut self) {
-        self.thread_git.reads = GitReads::default();
-    }
-
-    pub(super) fn refresh_git(&mut self) {
-        self.thread_git.reads.unselect();
-        self.sync_git();
+    /// Has the status of the thread on screen read again, after what may have
+    /// changed its folder outside a run.
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        self.take(Input::Git(GitChange::Reread), cx);
     }
 
     pub(super) fn checkout_for(&self, thread: &ThreadShell, active_server: bool) -> Checkout<'_> {
@@ -91,11 +47,8 @@ impl Workspace {
             .map_or(Checkout::RecordedOnly, |cwd| self.folder_checkout(cwd))
     }
 
-    pub(super) fn folder_checkout(&self, cwd: &str) -> Checkout<'_> {
-        self.thread_git
-            .reads
-            .head(cwd)
-            .map_or(Checkout::Reading, checkout)
+    fn folder_checkout(&self, cwd: &str) -> Checkout<'_> {
+        self.state.git_head(cwd).map_or(Checkout::Reading, checkout)
     }
 
     /// A presentation copy for branch-based search and issue/PR matching.
@@ -115,114 +68,33 @@ impl Workspace {
             .collect()
     }
 
-    /// A read when the pointer enters a thread row, unless the folder was
-    /// read within [`FRESH_FOR`]. The folder comes from the active server's
-    /// shell, never from editable UI text.
-    pub(super) fn ask_folder_branch(&mut self, id: &ThreadId) {
-        let shell = self.shell();
-        let cwd = shell
-            .threads
-            .iter()
-            .find(|thread| &thread.id == id)
-            .and_then(|thread| tern_core::menus::thread_folder(thread, &shell.projects))
-            .map(str::to_owned);
-        if let Some(cwd) = cwd {
-            self.queue_checkout(cwd, true, Reread::Stale);
-            self.start_checkout_reads();
-        }
+    /// The pointer came to rest on the row of `thread`, whose card shows its branch.
+    pub(super) fn ask_folder_branch(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        let shows = GitChange::BranchShows(thread.clone());
+        self.take_quietly(Input::Git(shows), cx);
     }
 
-    /// Branch-based views read the active worktrees in bounded batches.
-    pub(super) fn refresh_worktree_branches(
-        &mut self,
-        project: Option<&ProjectId>,
-        reread: Reread,
-    ) {
-        self.read_thread_checkouts(project, false, reread);
+    /// Something that goes by the branches of the worktrees is about to show, such as
+    /// the search for a thread.
+    pub(super) fn refresh_worktree_branches(&mut self, reread: Reread, cx: &mut Context<Self>) {
+        self.show_branches(Threads::InWorktrees, reread, cx);
     }
 
-    /// The optional sidebar branch column also needs the shared checkouts.
-    pub(super) fn read_sidebar_branches(&mut self, reread: Reread) {
-        self.read_thread_checkouts(None, true, reread);
+    /// The sidebar has a column for the branches.
+    pub(super) fn read_sidebar_branches(&mut self, reread: Reread, cx: &mut Context<Self>) {
+        self.show_branches(Threads::All, reread, cx);
     }
 
-    fn read_thread_checkouts(
-        &mut self,
-        project: Option<&ProjectId>,
-        include_shared: bool,
-        reread: Reread,
-    ) {
-        if !self.is_connected() {
-            return;
-        }
-        let shell = self.shell();
-        let folders: HashSet<_> = shell
-            .threads
-            .iter()
-            .filter(|thread| thread.deleted_at.is_none() && thread.archived_at.is_none())
-            .filter(|thread| project.is_none_or(|project| project == &thread.project_id))
-            .filter_map(|thread| {
-                if include_shared {
-                    tern_core::menus::thread_folder(thread, &shell.projects)
-                } else {
-                    thread.worktree_path.as_deref()
-                }
-            })
-            .map(str::to_owned)
-            .collect();
-        for cwd in folders {
-            self.queue_checkout(cwd, false, reread);
-        }
-        self.start_checkout_reads();
+    /// Asking changes nothing on screen, as each folder shows its last answer until the
+    /// next. The sidebar asks as it is drawn.
+    fn show_branches(&mut self, of: Threads, reread: Reread, cx: &mut Context<Self>) {
+        let show = GitChange::BranchesShow { of, reread };
+        self.take_quietly(Input::Git(show), cx);
     }
 
-    /// Queues a read of `cwd` when `reread` asks for one. Starting it changes
-    /// nothing on screen, since the folder keeps its last answer meanwhile.
-    fn queue_checkout(&mut self, cwd: String, priority: bool, reread: Reread) {
-        if !self.is_connected() {
-            return;
-        }
-        self.thread_git
-            .reads
-            .queue(cwd, priority, reread, Instant::now());
-    }
-
-    fn start_checkout_reads(&mut self) {
-        let Some(backend) = self.backend().cloned() else {
-            return;
-        };
-        while let Some((cwd, request)) = self.thread_git.reads.next_local_read() {
-            backend.git_status(request, cwd, true);
-        }
-    }
-
-    pub(super) fn receive_git_status(
-        &mut self,
-        cwd: String,
-        request: u64,
-        local_only: bool,
-        result: Result<VcsStatus, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(answered) =
-            self.thread_git
-                .reads
-                .receive(&cwd, request, local_only, result.ok(), Instant::now())
-        else {
-            return;
-        };
-        if answered.status_disagrees {
-            // A checkout-only read may discover a change before the full
-            // status returns. Discard the old controls and read them again.
-            self.refresh_git();
-        }
-        if answered.head_changed {
-            self.sidebar_epoch += 1;
-            self.notify_listing_branches(cx);
-        }
-        self.start_checkout_reads();
+    /// What goes by the branches is drawn again, as one is another now.
+    pub(super) fn branch_moved(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_epoch += 1;
+        self.notify_listing_branches(cx);
     }
 }
-
-#[cfg(test)]
-mod tests;

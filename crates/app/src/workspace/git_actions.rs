@@ -4,7 +4,6 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_git::git_actions::{self, Failed, Reason, Request, Runs};
-use tern_git::status_reads::GitReads;
 use tern_git_view::git_actions::{RunAction, commit_dialog, push_to_default_dialog, reason_text};
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::git::{ActionProgressEvent, StackedAction};
@@ -16,10 +15,9 @@ use tern_git_view::text::t;
 /// How long the line that reports a finished action stays.
 const REPORT_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The Git state of the thread on screen.
+/// The Git action the user runs.
 #[derive(Default)]
 pub(super) struct ThreadGit {
-    pub(super) reads: GitReads,
     pub(super) runs: Runs,
     _report_expiry: Option<Task<()>>,
 }
@@ -75,7 +73,7 @@ impl Workspace {
                 self.fail((t(cx).git_step_failed)(phase, &reason), cx);
             }
         }
-        self.refresh_git();
+        self.refresh_git(cx);
         cx.notify();
     }
 
@@ -92,7 +90,7 @@ impl Workspace {
         // nothing from the status it showed: it says why and waits for the
         // answer.
         if let Some((_, _, cwd)) = self.git_target()
-            && let Some(reason) = self.git_status_unsettled(&cwd)
+            && let Some(reason) = self.state.git_unsettled(&cwd)
         {
             self.unsettled_git_click(reason, cx);
             return;
@@ -127,7 +125,7 @@ impl Workspace {
     /// still read says so, and one whose read failed is read again.
     pub(super) fn unsettled_git_click(&mut self, reason: Reason, cx: &mut Context<Self>) {
         if reason == Reason::ReadFailed {
-            self.refresh_git();
+            self.refresh_git(cx);
         } else {
             self.notice = Some(reason_text(reason, cx).into());
         }
@@ -164,7 +162,7 @@ impl Workspace {
                 }
                 if !current.is_some_and(|status| status.is_repo && status.ref_name == expected) {
                     this.fail(t(cx).git_checkout_changed, cx);
-                    this.refresh_git();
+                    this.refresh_git(cx);
                     cx.notify();
                     return;
                 }
@@ -216,7 +214,7 @@ impl Workspace {
         }
         // While the status is read again, the row keeps what it showed but
         // starts nothing until the answer.
-        let unsettled = self.git_status_unsettled(&folder);
+        let unsettled = self.state.git_unsettled(&folder);
         // Stashing runs the local git, so it shows only for a server on this
         // Mac.
         let stashes = self

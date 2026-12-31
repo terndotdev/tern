@@ -109,7 +109,8 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::MakeNoProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
-        | Request::FollowSetup { .. } => panic!("only terminals close"),
+        | Request::FollowSetup { .. }
+        | Request::Git { .. } => panic!("only terminals close"),
     });
     closes.collect()
 }
@@ -359,7 +360,8 @@ impl Window {
                 | Effect::OpenAfter(_)
                 | Effect::TitleAsked
                 | Effect::TitleKept
-                | Effect::TitleFailed(_)) => panic!("{other:?}"),
+                | Effect::TitleFailed(_)
+                | Effect::Git(_)) => panic!("{other:?}"),
             })
     }
 

@@ -10529,6 +10529,7 @@ dependencies = [
  "serde_json",
  "tern-connections",
  "tern-core",
+ "tern-git",
  "tern-l10n",
  "tern-notifications",
  "tern-protocol",

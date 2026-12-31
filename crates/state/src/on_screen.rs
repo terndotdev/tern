@@ -8,6 +8,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::Failure;
 use super::actions::Actions;
+use super::on_link::OnLink;
 use super::openings::Openings;
 use super::place::{OnThread, Place, PlaceId};
 
@@ -22,6 +23,8 @@ pub(super) struct OnScreen {
     failure: Option<Failure>,
     /// Whether it is checking its providers, for the notice above a composer.
     checks_providers: bool,
+    /// `Some` while the connection to it is up.
+    on_link: Option<OnLink>,
 }
 
 impl OnScreen {
@@ -33,6 +36,7 @@ impl OnScreen {
             actions: Actions::none(),
             failure: None,
             checks_providers: false,
+            on_link: None,
         }
     }
 
@@ -104,5 +108,17 @@ impl OnScreen {
 
     pub(super) fn checks_providers(&self) -> bool {
         self.checks_providers
+    }
+
+    pub(super) fn link(&mut self, on_link: Option<OnLink>) {
+        self.on_link = on_link;
+    }
+
+    pub(super) fn on_link(&self) -> Option<&OnLink> {
+        self.on_link.as_ref()
+    }
+
+    pub(super) fn on_link_mut(&mut self) -> Option<&mut OnLink> {
+        self.on_link.as_mut()
     }
 }

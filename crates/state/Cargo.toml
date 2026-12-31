@@ -16,6 +16,7 @@ layer = "app"
 jiff.workspace = true
 tern-connections.workspace = true
 tern-core.workspace = true
+tern-git.workspace = true
 tern-l10n.workspace = true
 tern-notifications.workspace = true
 tern-protocol.workspace = true

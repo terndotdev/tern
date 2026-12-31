@@ -466,7 +466,7 @@ impl Host for Workspace {
         if self.servers().is_empty() {
             return;
         }
-        self.refresh_worktree_branches(None, Reread::Stale);
+        self.refresh_worktree_branches(Reread::Stale, cx);
         pickers::open_palette(cx.weak_entity(), window, cx);
     }
 
