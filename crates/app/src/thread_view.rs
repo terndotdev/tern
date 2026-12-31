@@ -634,6 +634,8 @@ impl ThreadView {
     /// Says above the composer that `attempt` failed, and why.
     pub fn say_failure(&mut self, attempt: Attempt, reason: SharedString, cx: &mut Context<Self>) {
         self.command_error = Some((attempt, reason));
+        // Only the last failure shows.
+        self.conversation.not_started_from = None;
         cx.notify();
     }
 
@@ -641,6 +643,7 @@ impl ThreadView {
     /// project's folder is not at `folder`.
     pub fn say_missing_folder(&mut self, folder: String, cx: &mut Context<Self>) {
         self.conversation.not_started_from = Some(folder.into());
+        self.command_error = None;
         cx.notify();
     }
 

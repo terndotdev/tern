@@ -5,7 +5,7 @@ use serde_json::json;
 use tern_backend::Event;
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_conversation_view::file_panel::FilePanel;
-use tern_core::command::NotSent;
+use tern_core::command::{Attempt, NotSent};
 use tern_core::panel::PanelTab;
 use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
 use tern_protocol::shell::ShellStreamItem;
@@ -126,6 +126,13 @@ fn missing_in_scratch(cx: &mut TestAppContext) {
                 view.say_missing_folder("/old/place".into(), cx)
             });
             assert_eq!(said(this, cx), (old.clone(), None));
+            // Another failure there takes its place, and the other way round.
+            this.thread_view.update(cx, |view, cx| {
+                view.say_failure(Attempt::Action, "no".into(), cx);
+                assert!(view.missing_folder().is_none());
+                view.say_missing_folder("/old/place".into(), cx);
+                assert!(view.failure().is_none());
+            });
             update(this, 4, "/new/place", cx);
             assert_eq!(said(this, cx), (None, None));
         });
