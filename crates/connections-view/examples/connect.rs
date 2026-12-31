@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
+use tern_connections::form::{Form, Step};
 use tern_connections::servers::ServerKey;
-use tern_connections_view::connect::{ConnectForm, render_connect};
+use tern_connections_view::connect::{Fields, render_connect};
 use tern_connections_view::host::Host;
 use tern_connections_view::prefs::Prefs;
 use tern_core::Endpoint;
@@ -17,16 +18,22 @@ use tern_ui::text;
 /// The window's content: the form, as it fills the window while there is no
 /// server.
 struct Example {
-    form: ConnectForm,
+    form: Form,
+    fields: Fields,
 }
 
 impl Host for Example {
-    fn connect_form(&self) -> &ConnectForm {
+    fn connect_form(&self) -> &Form {
         &self.form
     }
 
-    fn connect_form_mut(&mut self) -> &mut ConnectForm {
-        &mut self.form
+    fn step_form(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.form.take(step);
+        cx.notify();
+    }
+
+    fn connect_fields(&self) -> &Fields {
+        &self.fields
     }
 
     fn following_any(&self) -> bool {
@@ -38,7 +45,7 @@ impl Host for Example {
     }
 
     fn show_notice(&mut self, notice: SharedString) {
-        self.form.error = Some(notice);
+        self.form.take(Step::Say(Some(notice.into())));
     }
 
     fn withdraw_notice(&mut self, _: &SharedString) {}
@@ -96,7 +103,8 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 let locale = text::locale(cx);
                 cx.new(|cx| Example {
-                    form: ConnectForm::new(locale, window, cx),
+                    form: Form::new(),
+                    fields: Fields::new(locale, window, cx),
                 })
             })
             .unwrap_or_else(|error| {

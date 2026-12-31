@@ -106,7 +106,6 @@ Workspace.claude
 Workspace.claude_install
 Workspace.claude_sdk_waits
 Workspace.claude_sdk_asking
-Workspace.connect_form
 Workspace.node_lock
 Workspace._thread_view_events
 Workspace.side_view

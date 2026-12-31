@@ -8,6 +8,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_connections::form::Step;
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, pairing, saved};
 use tern_l10n::Locale;
@@ -17,37 +18,20 @@ use crate::local::render_local;
 use crate::prefs;
 use crate::text::{self, t};
 
-/// The connect form's fields and what pairing from it is doing.
-pub struct ConnectForm {
-    pub server: Entity<InputState>,
-    pub code: Entity<InputState>,
-    /// What went wrong, as the form says it.
-    pub error: Option<SharedString>,
-    /// Whether a pairing from the form is under way.
-    pub pairing: bool,
-    /// Whether the local server's entry is being saved.
-    pub(crate) saving_local: bool,
-    /// Whether a saved connection is being removed.
-    removing: bool,
-    /// Whether the form is open in the dialog that adds a server.
-    pub adding_server: bool,
+/// The fields of the connect form. What else there is to it is a
+/// [`Form`](tern_connections::form::Form).
+pub struct Fields {
+    server: Entity<InputState>,
+    code: Entity<InputState>,
 }
 
-impl ConnectForm {
+impl Fields {
     pub fn new(locale: Locale, window: &mut Window, cx: &mut App) -> Self {
         let strings = text::text(locale);
         let server =
             cx.new(|cx| InputState::new(window, cx).placeholder(strings.server_placeholder));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(strings.code_placeholder));
-        Self {
-            server,
-            code,
-            error: None,
-            pairing: false,
-            saving_local: false,
-            removing: false,
-            adding_server: false,
-        }
+        Self { server, code }
     }
 
     /// Writes the fields' placeholders in `locale`.
@@ -66,29 +50,26 @@ impl ConnectForm {
 
 /// Pairs with the server the connect form names, saves it, and connects.
 pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
-    if this.connect_form().pairing || this.connect_form().removing {
+    if !this.connect_form().can_pair() {
         return;
     }
-    let server = this.connect_form().server.read(cx).value();
-    let code = this.connect_form().code.read(cx).value();
+    let server = this.connect_fields().server.read(cx).value();
+    let code = this.connect_fields().code.read(cx).value();
     let target = match pairing::parse(&server, &code) {
         Ok(target) => target,
         Err(error) => {
-            this.connect_form_mut().error = Some((t(cx).pairing_error)(&error).into());
-            cx.notify();
+            this.step_form(Step::Say(Some((t(cx).pairing_error)(&error))), cx);
             return;
         }
     };
     // tern runs this Mac's server itself; a server on this Mac is not one
     // to pair with.
     if local_server::is_loopback(&target.http_origin) {
-        this.connect_form_mut().error = Some(t(cx).local_pair_refused.into());
-        cx.notify();
+        this.step_form(Step::Say(Some(t(cx).local_pair_refused.into())), cx);
         return;
     }
-    this.connect_form_mut().pairing = true;
-    this.connect_form_mut().error = None;
-    cx.notify();
+    this.step_form(Step::Pairing(true), cx);
+    this.step_form(Step::Say(None), cx);
     let paired = cx.background_executor().spawn(async move {
         pairing::pair(&target, "tern").map(|endpoint| {
             let saved = saved::add(&endpoint);
@@ -98,7 +79,7 @@ pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
     cx.spawn_in(window, async move |this, cx| {
         let result = paired.await;
         let _ = this.update_in(cx, |this, window, cx| {
-            this.connect_form_mut().pairing = false;
+            this.step_form(Step::Pairing(false), cx);
             match result {
                 Ok((endpoint, saved)) => {
                     if let Err(error) = saved {
@@ -106,21 +87,15 @@ pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
                         this.show_notice(error.into());
                     }
                     // A pairing started in the dialog ends it.
-                    if std::mem::take(&mut this.connect_form_mut().adding_server)
-                        && window.has_active_dialog(cx)
-                    {
-                        window.close_dialog(cx);
-                    }
-                    this.connect_form_mut().error = None;
-                    let form = this.connect_form();
-                    for input in [&form.server, &form.code] {
+                    leave_dialog(this, window, cx);
+                    this.step_form(Step::Say(None), cx);
+                    let fields = this.connect_fields();
+                    for input in [&fields.server, &fields.code] {
                         input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     this.connect(endpoint, cx);
                 }
-                Err(error) => {
-                    this.connect_form_mut().error = Some((t(cx).pairing_error)(&error).into())
-                }
+                Err(error) => this.step_form(Step::Say(Some((t(cx).pairing_error)(&error))), cx),
             }
             cx.notify();
         });
@@ -128,16 +103,30 @@ pub fn pair<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
     .detach();
 }
 
+/// Closes the dialog that adds a server, if the form is in it.
+pub(crate) fn leave_dialog<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
+    if !this.connect_form().is_in_dialog() {
+        return;
+    }
+    this.step_form(Step::InDialog(false), cx);
+    if window.has_active_dialog(cx) {
+        window.close_dialog(cx);
+    }
+}
+
 /// Opens the connect form in a dialog to pair with one more server.
 /// With no server yet, the form already fills the window.
 pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H>) {
-    this.connect_form_mut().error = None;
+    this.step_form(Step::Say(None), cx);
     if !this.following_any() {
-        this.connect_form().code.focus_handle(cx).focus(window, cx);
+        this.connect_fields()
+            .code
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
         return;
     }
-    this.connect_form_mut().adding_server = true;
+    this.step_form(Step::InDialog(true), cx);
     let workspace = cx.weak_entity();
     let focus = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -146,12 +135,12 @@ pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H
         };
         if focus.replace(false) {
             this.read(cx)
-                .connect_form()
+                .connect_fields()
                 .code
                 .focus_handle(cx)
                 .focus(window, cx);
         }
-        let pairing = this.read(cx).connect_form().pairing;
+        let pairing = this.read(cx).connect_form().is_pairing();
         let fields = connect_fields(this.read(cx), this.downgrade(), cx);
         let t = t(cx);
         let submit = move |window: &mut Window, cx: &mut App| {
@@ -207,11 +196,10 @@ pub fn ask_remove_server(
 /// Forgets the server at `key`, its token with it, and stops following
 /// it.
 pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>) {
-    let form = this.connect_form_mut();
-    if form.removing || form.pairing || form.saving_local {
+    if !this.connect_form().can_remove() {
         return;
     }
-    form.removing = true;
+    this.step_form(Step::Removing(true), cx);
     let key = key.clone();
     let removal = {
         let key = key.clone();
@@ -221,7 +209,7 @@ pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>
     cx.spawn(async move |this, cx| {
         let result = removal.await;
         let _ = this.update(cx, |this, cx| {
-            this.connect_form_mut().removing = false;
+            this.step_form(Step::Removing(false), cx);
             match result {
                 Ok(()) => {
                     // tern would add this Mac's server again on its next launch.
@@ -244,7 +232,8 @@ pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>
 /// and error.
 fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyElement {
     let (theme, t) = (cx.theme(), t(cx));
-    let form = this.connect_form();
+    let fields = this.connect_fields();
+    let error = this.connect_form().error();
     v_flex()
         .gap_3()
         .children(render_local(this, workspace, cx))
@@ -254,9 +243,10 @@ fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyE
                 .text_color(theme.muted_foreground)
                 .child(tern_ui::look::with_code(t.connect_help, cx)),
         )
-        .child(Input::new(&form.code))
-        .child(Input::new(&form.server))
-        .when_some(form.error.clone(), |this, error| {
+        .child(Input::new(&fields.code))
+        .child(Input::new(&fields.server))
+        .when_some(error, |this, error| {
+            let error = SharedString::from(error.to_owned());
             this.child(div().text_sm().text_color(theme.danger).child(error))
         })
         .into_any_element()
@@ -266,7 +256,7 @@ fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyE
 /// 420px wide where there is room and narrows with a narrower pane.
 pub fn render_connect<H: Host>(this: &H, cx: &mut Context<H>) -> impl IntoElement + use<H> {
     let t = t(cx);
-    let pairing = this.connect_form().pairing;
+    let pairing = this.connect_form().is_pairing();
     v_flex()
         .w_full()
         .max_w(px(420.))

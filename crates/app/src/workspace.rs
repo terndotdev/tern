@@ -8,10 +8,11 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_composer::new_thread;
 use tern_composer::relocate;
+use tern_connections::form::{Form, Step};
 use tern_connections::node::NoNode;
 use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
-use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
+use tern_connections_view::connect::{Fields, add_server, render_connect};
 use tern_connections_view::folder_change;
 use tern_connections_view::local::add_local_on_launch;
 use tern_connections_view::presence::Watcher;
@@ -493,8 +494,6 @@ pub struct Workspace {
     claude_sdk_waits: tern_providers::claude_sdk::Waits<ServerKey, claude_sdk::Wait>,
     /// The dialog asking to install the SDK, while it is open.
     claude_sdk_asking: std::rc::Weak<()>,
-    /// The connect form, shown while no server is connected.
-    connect_form: ConnectForm,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
     _thread_view_events: Subscription,
@@ -523,7 +522,7 @@ impl Workspace {
     pub fn new(saved: saved::Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         tern_notifications_view::notify::attach_main_window(window);
         let locale = text::locale(cx);
-        let connect_form = ConnectForm::new(locale, window, cx);
+        let connect_fields = Fields::new(locale, window, cx);
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
         // The composer shows the mode and model controls, which the
         // workspace keeps.
@@ -694,13 +693,13 @@ impl Workspace {
                 chrome: Chrome {
                     focus_handle,
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
+                    connect_fields,
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
                 },
             },
             door: Door::new(window, cx),
-            connect_form,
             node_lock: None,
             runs: Runs::default(),
             selected: None,
@@ -822,9 +821,10 @@ impl Workspace {
         }
         // A later server may have started after the first one failed.
         if !this.servers().is_empty()
-            && let Some(error) = this.connect_form.error.take()
+            && let Some(error) = this.state.connect_form().error().map(str::to_owned)
         {
-            this.notice = Some(error);
+            this.take(Input::ConnectForm(Step::Say(None)), cx);
+            this.notice = Some(error.into());
         }
         let active = saved
             .active
@@ -835,9 +835,8 @@ impl Workspace {
             this.switch_to(&active, cx);
         }
         if let Some(error) = saved.error {
-            let error =
-                (tern_connections_view::text::text(locale).session_unreadable)(&error.0).into();
-            this.connection_error(error);
+            let error = (tern_connections_view::text::text(locale).session_unreadable)(&error.0);
+            this.connection_error(error, cx);
         }
         add_local_on_launch(&mut this, cx);
         this.load_claude_accounts(cx);
@@ -1035,7 +1034,8 @@ impl Workspace {
         }
         self.take(Input::Language(locale), cx);
         self.sidebar_epoch += 1;
-        self.connect_form.relocalize(locale, window, cx);
+        let fields = &self.stage.chrome.connect_fields;
+        fields.relocalize(locale, window, cx);
         self.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
         });
@@ -1083,18 +1083,22 @@ impl Workspace {
         );
     }
 
-    fn connection_error(&mut self, error: SharedString) {
-        let message = if self.servers().is_empty() {
-            &mut self.connect_form.error
-        } else {
-            &mut self.notice
+    /// Says that a server cannot be reached, after what was said of another: on the
+    /// connect form while that shows, else as a notice.
+    fn connection_error(&mut self, error: String, cx: &mut Context<Self>) {
+        let on_form = self.servers().is_empty();
+        let previous = match on_form {
+            true => self.state.connect_form().error(),
+            false => self.notice.as_deref(),
         };
-        if let Some(previous) = message
-            && previous != &error
-        {
-            *previous = format!("{previous} {error}").into();
+        let error = match previous {
+            Some(previous) if previous != error => format!("{previous} {error}"),
+            _ => error,
+        };
+        if on_form {
+            self.take(Input::ConnectForm(Step::Say(Some(error))), cx);
         } else {
-            *message = Some(error);
+            self.notice = Some(error.into());
         }
     }
 
@@ -1121,7 +1125,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<ServerKey> {
         let Ok((backend, (to, mut events))) = started else {
-            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into());
+            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into(), cx);
             cx.notify();
             return None;
         };

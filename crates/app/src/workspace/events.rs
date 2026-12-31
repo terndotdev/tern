@@ -139,7 +139,8 @@ impl Workspace {
                 self.drop_server(from, cx);
                 let t = servers_text(cx);
                 if self.servers().is_empty() {
-                    self.connect_form.error = Some(t.session_rejected.into());
+                    let rejected = Step::Say(Some(t.session_rejected.into()));
+                    self.take(Input::ConnectForm(rejected), cx);
                 } else {
                     self.notice = Some((t.server_session_rejected)(&name).into());
                 }
@@ -204,7 +205,7 @@ impl Workspace {
                     // not connect: tern does not try again on its own.
                     let name = self.server_name(from).unwrap_or_default();
                     let error = (servers_text(cx).server_unencrypted)(&name);
-                    self.connection_error(error.into());
+                    self.connection_error(error, cx);
                 }
                 cx.notify();
                 return;
@@ -599,9 +600,10 @@ impl Workspace {
         let t = servers_text(cx);
         let failure = (t.session_remove_failed)(&error.to_string());
         if self.servers().is_empty()
-            && self.connect_form.error.as_deref() == Some(t.session_rejected)
+            && self.state.connect_form().error() == Some(t.session_rejected)
         {
-            self.connect_form.error = Some(format!("{} {failure}", t.session_rejected).into());
+            let failure = format!("{} {failure}", t.session_rejected);
+            self.take(Input::ConnectForm(Step::Say(Some(failure))), cx);
         } else {
             // Keep any error a newer pairing put on the connect form.
             let rejected = (t.server_session_rejected)(name);

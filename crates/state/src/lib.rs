@@ -28,6 +28,7 @@ use for_window::ForWindow;
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
+use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_l10n::Locale;
 use tern_notifications::Ask;
@@ -121,6 +122,7 @@ pub enum Input {
     },
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
+    ConnectForm(Step),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
     Failed(Failure),
@@ -328,6 +330,7 @@ impl State {
                     server.star(&change);
                 }
             }
+            Input::ConnectForm(step) => self.window.step_form(step),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
             Input::Activated(active) => self.window.activate(active),
@@ -409,6 +412,10 @@ impl State {
     /// The actions on threads that wait for the server on screen to answer.
     pub fn awaited(&self) -> &Awaited {
         self.on_screen.awaited()
+    }
+
+    pub fn connect_form(&self) -> &Form {
+        self.window.connect_form()
     }
 
     /// What failed last, until the user goes on or to another server.

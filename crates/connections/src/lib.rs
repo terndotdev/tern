@@ -7,6 +7,7 @@
 //! it runs in tests without GPUI.
 
 pub mod folders;
+pub mod form;
 pub mod front;
 pub mod local_server;
 pub mod node;
