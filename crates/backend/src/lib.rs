@@ -281,6 +281,16 @@ pub enum RecordedGit {
         local_only: bool,
     },
     Action(RunStackedActionInput),
+    SwitchRef {
+        cwd: String,
+        ref_name: String,
+    },
+    CreateRef {
+        cwd: String,
+        ref_name: String,
+    },
+    /// A folder whose branches are listed, with where the answer goes.
+    FindRefs(String, oneshot::Sender<Result<ListRefsResult, String>>),
     /// Made with [`Backend::call`], such as the look at the branch before an
     /// action.
     Call(RecordedCall),
@@ -633,6 +643,13 @@ impl Backend {
                     local_only,
                 }),
                 Request::RunGitAction(input) => Some(RecordedGit::Action(input)),
+                Request::SwitchRef { cwd, ref_name } => {
+                    Some(RecordedGit::SwitchRef { cwd, ref_name })
+                }
+                Request::CreateRef { cwd, ref_name } => {
+                    Some(RecordedGit::CreateRef { cwd, ref_name })
+                }
+                Request::FindRefs(cwd, reply) => Some(RecordedGit::FindRefs(cwd, reply)),
                 _ => None,
             });
             let calls = std::iter::from_fn(|| called.try_recv().ok());
