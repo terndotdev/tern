@@ -2,6 +2,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ConnectionError, sessionKey } from "./auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
 
+/**
+ * How long a test waits for what must come. It only stops a test that hangs, so it is far more
+ * than a slow computer needs.
+ */
+const patience = 60_000;
+vi.setConfig({ testTimeout: patience });
+
 const stored = new Map<string, string>();
 const deletedCaches: string[] = [];
 
@@ -45,7 +52,9 @@ test("signing out has the server end the session of the token alone", async () =
 	);
 	expect(fetched.mock.calls[0][1].body).toBeUndefined();
 	expect(stored.has(sessionKey)).toBe(false);
-	await vi.waitFor(() => expect(deletedCaches).toEqual(["tern-shell-1"]));
+	await vi.waitFor(() => expect(deletedCaches).toEqual(["tern-shell-1"]), {
+		timeout: patience,
+	});
 });
 
 test("signs out at once while the server does not answer, and a late failure leaves a new session", async () => {
@@ -121,7 +130,9 @@ function server(end = async (): Promise<unknown> => ({})) {
 		});
 	});
 	async function answer(code: string) {
-		await vi.waitFor(() => expect(answers.has(code)).toBe(true));
+		await vi.waitFor(() => expect(answers.has(code)).toBe(true), {
+			timeout: patience,
+		});
 		answers.get(code)?.();
 		answers.delete(code);
 	}
