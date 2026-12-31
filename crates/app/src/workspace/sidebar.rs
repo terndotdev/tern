@@ -272,7 +272,7 @@ impl Workspace {
             Some(_) => (t(cx).not_connected.into(), Some(cx.theme().danger)),
             None => (self.status_text(cx), color),
         };
-        let undo = self.undos.notice();
+        let undo = self.state.undo_notice();
         Footer {
             shown: match self.shown() {
                 // The buttons over the sidebar lead back from it.
@@ -339,7 +339,7 @@ impl footer::Host for Workspace {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        self.undo_thread_action(cx);
+        self.take(Input::Undo(Timestamp::now()), cx);
     }
 
     fn dismiss_notice(&mut self, cx: &mut Context<Self>) {

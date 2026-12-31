@@ -422,16 +422,13 @@ impl Workspace {
                 self.git_action_ended(&action_id, error, cx)
             }
             Event::CheckedOut(result) => self.checked_out(result, cx),
-            Event::CommandTaken(command, sequence) => {
-                self.command_taken(&command, sequence, cx);
-                return;
-            }
             // Moved into the state, which leaves something else of them.
             Event::Shell(_)
             | Event::Config(_)
             | Event::Providers(_)
             | Event::ProvidersRefreshed(_)
             | Event::Launched(_)
+            | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..) => return,
             // Taken in above, whichever server sent them.
@@ -511,7 +508,6 @@ impl Workspace {
             }
             self.sync_started_subagents(cx);
             self.sync_side_chats(cx);
-            self.settle_regenerations(cx);
             self.track_visit(cx);
             self.sync_pull_request(cx);
             self.sync_docker(cx);

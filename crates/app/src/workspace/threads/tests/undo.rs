@@ -20,7 +20,7 @@ fn refuse(workspace: &Entity<Workspace>, command: &Command, cx: &mut VisualTestC
 }
 
 fn notice(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<(Action, usize)> {
-    workspace.read_with(cx, |this, _| this.undos.notice())
+    workspace.read_with(cx, |this, _| this.state.undo_notice())
 }
 
 #[test]

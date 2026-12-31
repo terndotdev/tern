@@ -33,7 +33,7 @@ use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
-use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
+use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::project::{ProjectMutation, SearchEntriesResult};
 use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
@@ -49,8 +49,6 @@ use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
-use tern_sidebar::title::{self, Outcome};
-use tern_sidebar::undo::Undos;
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
@@ -332,12 +330,6 @@ pub struct Workspace {
     /// with their names and whose panel asked.
     opening_attachments:
         std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
-    /// The title generations asked for and not yet ended.
-    regenerating: Vec<title::Request>,
-    /// The thread actions that can still be undone.
-    undos: Undos,
-    /// Ends the undo notice a while after the latest action.
-    _undo_expiry: Option<Task<()>>,
     /// The composer's model picker.
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
@@ -676,9 +668,6 @@ impl Workspace {
             notice_email: None,
             file_notice: None,
             opening_attachments: std::collections::HashMap::new(),
-            regenerating: Vec::new(),
-            undos: Undos::default(),
-            _undo_expiry: None,
             model_picker,
             side_model_picker,
             step_agent_picker,
@@ -1163,9 +1152,7 @@ impl Workspace {
         self.git.reset();
         self.reset_git();
         self.stashes = stash::ThreadStashes::default();
-        self.undos.clear();
         self.take(Input::ServerLeft, cx);
-        self.regenerating.clear();
         self.archive = None;
         // The page lists the server it was opened on.
         self.listing = None;
@@ -1872,7 +1859,9 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &ToggleSuggestions, _, cx| this.toggle_suggestions(cx)),
             )
-            .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| this.undo_thread_action(cx)))
+            .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| {
+                this.take(Input::Undo(Timestamp::now()), cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &FindThread, window, cx| {
                     this.focus_thread_search(window, cx)

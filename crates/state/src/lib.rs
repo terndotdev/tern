@@ -13,6 +13,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
+mod actions;
 mod clock;
 mod connected;
 mod failure;
@@ -47,6 +48,7 @@ use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 use tern_sidebar::command::settle_thread;
 use tern_sidebar::no_project::Refusal;
+use tern_sidebar::undo::{Action, Undo};
 
 /// What reaches the window and changes what it knows.
 pub enum Input {
@@ -95,15 +97,27 @@ pub enum Input {
         /// What found the thread in the palette, if they opened it there just now.
         query: Option<String>,
     },
-    /// A command goes to the server on screen, for what the user did there.
-    CommandSent(Box<Command>, Origin),
-    /// The thread on screen is among those being settled, and gives way to the
-    /// next once the server settled it.
-    SettlingOpen(Box<Leaving>),
-    /// The server on screen took a command, or refused it.
+    /// The user did something on the server on screen, at this place in the window.
+    Send(Box<Command>, Origin),
+    /// The user settles these threads of the server on screen together. The one on
+    /// screen gives way to the next once the server settled it.
+    Settle {
+        threads: Vec<ThreadId>,
+        origin: Origin,
+    },
+    /// The user takes back the latest actions that the sidebar's footer names. This
+    /// is what time it is, by which a snooze to put back is over or not.
+    Undo(Timestamp),
+    /// The user wants a title that fits the conversation of this thread.
+    RegenerateTitle {
+        thread: ThreadId,
+        origin: Origin,
+    },
+    /// The server on screen took a command, as its rows' change with this number, or
+    /// refused it.
     CommandAnswered {
         command: CommandId,
-        taken: bool,
+        taken: Option<u64>,
     },
     /// The user opened a page over the thread on screen.
     WentElsewhere,
@@ -309,10 +323,16 @@ pub enum Effect {
     NoProjectRefused(Refusal),
     /// A visit that was held back is due, if the user still sees the thread.
     VisitDue,
+    /// The server is asked for a title, so the notice about an earlier one goes.
+    TitleAsked,
+    /// The server kept a title it was asked to change: it fits already.
+    TitleKept,
+    /// The server made no title, with the reason if it said one.
+    TitleFailed(Option<String>),
     /// The server deleted this thread, so its side chat's tab closes.
     ThreadDeleted(ThreadId),
     /// The server settled the thread on screen, which gives way to the next one.
-    /// For now: once the selection is in the state, `apply` opens it.
+    /// For now the window says which that is, as it goes by what the sidebar shows.
     OpenAfter(Box<Leaving>),
 }
 
@@ -332,12 +352,20 @@ pub struct Wakes {
     news: Option<Instant>,
     /// As the server may hear again that the user saw the thread on screen.
     visit: Option<Instant>,
+    /// As the latest actions can no longer be undone.
+    undo: Option<Instant>,
 }
 
 impl Wakes {
     pub fn earliest(self) -> Instant {
-        let Self { clock, news, visit } = self;
-        news.into_iter().chain(visit).fold(clock, Instant::min)
+        let Self {
+            clock,
+            news,
+            visit,
+            undo,
+        } = self;
+        let others = news.into_iter().chain(visit).chain(undo);
+        others.fold(clock, Instant::min)
     }
 }
 
@@ -444,12 +472,30 @@ impl State {
                 out.requests.extend(self.see(query, now));
                 return out;
             }
-            Input::CommandSent(command, origin) => self.on_screen.send(*command, origin),
-            Input::SettlingOpen(leaving) => self.on_screen.leave(*leaving),
-            Input::CommandAnswered { command, taken } => {
-                return self.on_screen.answer(&command, taken);
+            Input::Send(command, origin) => {
+                let mut out = Out::nothing();
+                self.send(*command, origin, now, &mut out);
+                return out;
             }
-            Input::WentElsewhere => self.on_screen.stay(),
+            Input::Settle { threads, origin } => return self.settle(threads, origin, now),
+            Input::Undo(time) => return self.undo(time),
+            Input::RegenerateTitle { thread, origin } => {
+                return self.regenerate_title(thread, origin);
+            }
+            Input::CommandAnswered { command, taken } => {
+                let mut out = Out::nothing();
+                let actions = self.on_screen.actions_mut();
+                match (taken, self.servers.active()) {
+                    (Some(sequence), Some(server)) => {
+                        out.effects = actions.taken(&command, sequence, server.shell());
+                    }
+                    (None, Some(_)) => out.refused = actions.refused(&command, now),
+                    // Nothing waits where there is no server.
+                    (_, None) => {}
+                }
+                return out;
+            }
+            Input::WentElsewhere => self.on_screen.actions_mut().stay(),
             Input::ServerFollowed { key, id, token } => {
                 self.servers.insert(key, Server::new(id, token));
             }
@@ -581,6 +627,7 @@ impl State {
             // any input.
             Input::Woke(time) => {
                 let mut out = Out::nothing();
+                self.on_screen.actions_mut().end_undos(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, server)) = self.keyed_mut(server)
@@ -606,6 +653,80 @@ impl State {
             let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
             self.on_screen.go(on.unwrap_or(Place::Nothing));
             out.effects.push(Effect::Moved);
+        }
+        out
+    }
+
+    /// Has the server on screen do `command`, unless the same waits for its answer.
+    /// Gives the id of the command whose answer says how it went, or `None` without a
+    /// server.
+    fn send(
+        &mut self,
+        command: Command,
+        origin: Origin,
+        now: Instant,
+        out: &mut Out,
+    ) -> Option<CommandId> {
+        let server = self.servers.active()?;
+        let sent = self.on_screen.send(command, origin, server.shell(), now);
+        let (id, command) = sent;
+        out.requests
+            .extend(command.map(|command| Request::Dispatch {
+                server: server.id(),
+                command: Box::new(command),
+            }));
+        Some(id)
+    }
+
+    fn settle(&mut self, threads: Vec<ThreadId>, origin: Origin, now: Instant) -> Out {
+        let mut out = Out::nothing();
+        if self.servers.active().is_none() {
+            return out;
+        }
+        self.on_screen.fail(None);
+        let mut settles = Vec::with_capacity(threads.len());
+        for thread in threads {
+            let settle = settle_thread(thread.clone());
+            let command = self.send(settle, origin, now, &mut out);
+            settles.extend(command.map(|command| (command, thread)));
+        }
+        let open = self.selected_thread();
+        if let Some(leaving) = open.and_then(|open| Leaving::new(open, settles)) {
+            self.on_screen.actions_mut().leave(leaving);
+        }
+        out
+    }
+
+    fn undo(&mut self, time: Timestamp) -> Out {
+        let undo = self.servers.active().and_then(|server| {
+            let undo = self.on_screen.actions_mut().undo(server.shell(), time)?;
+            Some((server.id(), undo))
+        });
+        let Some((server, Undo { commands, reopen })) = undo else {
+            return Out::nothing();
+        };
+        self.on_screen.fail(None);
+        let mut out = Out::nothing();
+        if let Some(thread) = reopen {
+            self.on_screen.openings_mut().await_thread(thread);
+            out = self.open_started();
+        }
+        let commands = commands.into_iter().map(Box::new);
+        out.requests
+            .extend(commands.map(|command| Request::Dispatch { server, command }));
+        out
+    }
+
+    fn regenerate_title(&mut self, thread: ThreadId, origin: Origin) -> Out {
+        let mut out = Out::nothing();
+        if let Some(server) = self.servers.active() {
+            let actions = self.on_screen.actions_mut();
+            if let Some(command) = actions.ask_title(thread, origin, server.shell()) {
+                self.on_screen.fail(None);
+                let (server, command) = (server.id(), Box::new(command));
+                out.requests.push(Request::Dispatch { server, command });
+                out.effects.push(Effect::TitleAsked);
+            }
         }
         out
     }
@@ -646,7 +767,8 @@ impl State {
     /// What the rows of the server on screen have open or leave, in this order. A
     /// thread that was started opens first: a new thread that waited since before
     /// must not open over it. A thread that is not listed is gone, unless it was
-    /// opened as one that the lists may leave out.
+    /// opened as one that the lists may leave out. The titles that ended with them say
+    /// so last.
     fn follow_rows(&mut self) -> Vec<Effect> {
         let mut effects = self.open_started().effects;
         let at = match &effects[..] {
@@ -660,6 +782,9 @@ impl State {
             && self.unlisted_title().is_none()
         {
             effects.push(Effect::LeaveGone);
+        }
+        if let Some(server) = self.servers.active() {
+            effects.extend(self.on_screen.actions_mut().end_titles(server.shell()));
         }
         effects
     }
@@ -734,6 +859,7 @@ impl State {
                 .place()
                 .thread()
                 .and_then(OnThread::visit_due),
+            undo: self.on_screen.actions().undo_ends(),
         }
     }
 
@@ -773,7 +899,19 @@ impl State {
 
     /// The actions on threads that wait for the server on screen to answer.
     pub fn awaited(&self) -> &Awaited {
-        self.on_screen.awaited()
+        self.on_screen.actions().awaited()
+    }
+
+    /// The latest action that can be undone, and to how many threads in a row it was
+    /// done.
+    pub fn undo_notice(&self) -> Option<(Action, usize)> {
+        self.on_screen.actions().undo_notice()
+    }
+
+    /// Whether the server on screen was asked for a title for `thread` and has not
+    /// said how that went.
+    pub fn asks_title(&self, thread: &ThreadId) -> bool {
+        self.on_screen.actions().asks_title(thread)
     }
 
     pub fn connect_form(&self) -> &Form {
@@ -810,11 +948,6 @@ impl State {
 mod tests {
     use std::time::Duration;
 
-    use serde_json::json;
-    use tern_core::command::delete_thread;
-    use tern_protocol::shell::ThreadShell;
-    use tern_sidebar::command::{pin_thread, settle_thread};
-
     use super::*;
 
     const HALF_SECOND: Duration = Duration::from_millis(500);
@@ -839,10 +972,6 @@ mod tests {
     fn state() -> (State, Instant) {
         let now = Instant::now();
         (State::new(Locale::English, true, now), now)
-    }
-
-    fn id(id: &str) -> ThreadId {
-        ThreadId(id.into())
     }
 
     #[test]
@@ -929,79 +1058,6 @@ mod tests {
         assert_eq!(state.wakes().earliest(), began + half_minute * 101);
     }
 
-    /// A state in which the threads `a`, on screen, and `b` are being settled
-    /// from the sidebar, with the commands that do so.
-    fn settling() -> (State, Instant, [CommandId; 2]) {
-        let (mut state, now) = state();
-        let commands = ["a", "b"].map(|thread| {
-            let settle = settle_thread(id(thread));
-            let command = settle.id().clone();
-            state.apply(Input::CommandSent(Box::new(settle), Origin::Sidebar), now);
-            command
-        });
-        let open: ThreadShell = serde_json::from_value(json!({
-            "id": "a", "projectId": "project", "title": "a",
-            "modelSelection": { "instanceId": "codex", "model": "fake-model" },
-            "runtimeMode": "full-access", "interactionMode": "default",
-            "lineage": { "relationshipToParent": null }, "status": "idle",
-            "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
-        }))
-        .unwrap();
-        let [first, second] = commands.clone();
-        let settles = vec![(first, id("a")), (second, id("b"))];
-        let leaving = Leaving::new(&open, settles).unwrap();
-        state.apply(Input::SettlingOpen(Box::new(leaving)), now);
-        (state, now, commands)
-    }
-
-    fn answer(state: &mut State, command: &CommandId, taken: bool, now: Instant) -> Out {
-        let command = command.clone();
-        state.apply(Input::CommandAnswered { command, taken }, now)
-    }
-
-    #[test]
-    fn the_next_thread_opens_with_the_answer_that_settled_the_one_on_screen() {
-        let (mut state, now, [open, other]) = settling();
-        assert!(answer(&mut state, &other, true, now).effects.is_empty());
-        let out = answer(&mut state, &open, true, now);
-        assert!(matches!(out.effects[..], [Effect::OpenAfter(_)]));
-        assert_eq!(out.refused, None);
-        // The same answer again finds nothing that waits.
-        assert!(answer(&mut state, &open, true, now).effects.is_empty());
-    }
-
-    #[test]
-    fn a_refusal_says_where_the_user_acted_and_opens_nothing() {
-        let (mut state, now, [open, _]) = settling();
-        let pin = pin_thread(id("a"), None);
-        let pinned = pin.id().clone();
-        let sent = Input::CommandSent(Box::new(pin), Origin::Conversation);
-        state.apply(sent, now);
-        for (command, origin) in [(open, Origin::Sidebar), (pinned, Origin::Conversation)] {
-            let out = answer(&mut state, &command, false, now);
-            assert!(out.effects.is_empty());
-            assert_eq!(out.refused, Some(origin));
-        }
-    }
-
-    #[test]
-    fn an_answer_opens_nothing_once_the_user_or_the_window_went_elsewhere() {
-        for taken in [true, false] {
-            let (mut state, now, [open, _]) = settling();
-            state.apply(Input::WentElsewhere, now);
-            let out = answer(&mut state, &open, taken, now);
-            assert!(out.effects.is_empty());
-            // It still shows where the user settled it.
-            assert_eq!(out.refused, (!taken).then_some(Origin::Sidebar));
-
-            let (mut state, now, [open, _]) = settling();
-            state.apply(Input::ServerLeft, now);
-            let out = answer(&mut state, &open, taken, now);
-            assert!(out.effects.is_empty());
-            assert_eq!(out.refused, None);
-        }
-    }
-
     #[test]
     fn a_failure_stays_until_the_user_goes_on_or_to_another_server() {
         let failure = |reason: &str| Input::Failed(reason.into());
@@ -1015,35 +1071,6 @@ mod tests {
             assert_eq!(state.failure(), Some(&"two".into()));
             state.apply(ends, now);
             assert_eq!(state.failure(), None);
-        }
-    }
-
-    #[test]
-    fn a_deleted_thread_is_named_once_the_server_deleted_it() {
-        for taken in [true, false] {
-            let (mut state, now) = state();
-            let delete = delete_thread(id("side"));
-            let command = delete.id().clone();
-            let sent = Input::CommandSent(Box::new(delete), Origin::Conversation);
-            state.apply(sent, now);
-            let deleted: Vec<_> = answer(&mut state, &command, taken, now)
-                .effects
-                .into_iter()
-                .map(|effect| match effect {
-                    Effect::ThreadDeleted(thread) => thread,
-                    other @ (Effect::Open(_)
-                    | Effect::OpenDraft { .. }
-                    | Effect::LeaveGone
-                    | Effect::NoProjectRefused(_)
-                    | Effect::Moved
-                    | Effect::VisitDue
-                    | Effect::OpenAfter(_)) => {
-                        panic!("{other:?}")
-                    }
-                })
-                .collect();
-            let expected = if taken { vec![id("side")] } else { vec![] };
-            assert_eq!(deleted, expected);
         }
     }
 }

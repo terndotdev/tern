@@ -71,10 +71,14 @@ fn ask(
     cx: &mut Context<Workspace>,
 ) -> (CommandId, Command) {
     assert!(offers(this, cx));
-    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
+    let click = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        let (thread, origin) = (ThreadId("a".into()), Origin::Sidebar);
+        this.take(Input::RegenerateTitle { thread, origin }, cx);
+    };
+    click(this, cx);
     assert!(!offers(this, cx));
     // A second click does not ask twice.
-    this.regenerate_title(ThreadId("a".into()), Origin::Sidebar, cx);
+    click(this, cx);
     let [command] = sent().try_into().expect("one request goes");
     let Command::ThreadRegenerateTitle { command_id, .. } = &command else {
         panic!("expected a title request, got {command:?}");

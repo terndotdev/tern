@@ -88,11 +88,7 @@ impl sidebar_menus::Host for Workspace {
             id: thread.id.clone(),
             title: thread.title.clone().into(),
             offers: thread_menus::offers(self.shell(), thread, Timestamp::now()),
-            regenerating: thread.title_regeneration.is_some()
-                || self
-                    .regenerating
-                    .iter()
-                    .any(|asked| asked.thread == thread.id),
+            regenerating: thread.title_regeneration.is_some() || self.state.asks_title(&thread.id),
             link: ThreadLink {
                 environment: self.environment().map(str::to_owned),
                 thread: thread.id.clone(),
@@ -144,7 +140,10 @@ impl sidebar_menus::Host for Workspace {
             }
             ThreadAction::MoveUp => self.move_pin(&id, true, cx),
             ThreadAction::MoveDown => self.move_pin(&id, false, cx),
-            ThreadAction::Settle => self.settle_all(vec![id], Origin::Sidebar, cx),
+            ThreadAction::Settle => {
+                let (threads, origin) = (vec![id], Origin::Sidebar);
+                self.take(Input::Settle { threads, origin }, cx)
+            }
             ThreadAction::MoveToProject(project) => self.move_thread(id, project, cx),
             ThreadAction::ToggleMute => {
                 if let Some(thread) = self.scoped(&id) {
@@ -154,7 +153,10 @@ impl sidebar_menus::Host for Workspace {
             ThreadAction::Rename => {
                 rename_thread_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
             }
-            ThreadAction::RegenerateTitle => self.regenerate_title(id, Origin::Sidebar, cx),
+            ThreadAction::RegenerateTitle => {
+                let (thread, origin) = (id, Origin::Sidebar);
+                self.take(Input::RegenerateTitle { thread, origin }, cx)
+            }
             ThreadAction::Delete => {
                 delete_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
             }
@@ -182,7 +184,10 @@ impl sidebar_menus::Host for Workspace {
                     self.send(sidebar_command::mark_unread(id), Origin::Sidebar, cx);
                 }
             }
-            PickedAction::Settle => self.settle_all(bulk.settle, Origin::Sidebar, cx),
+            PickedAction::Settle => {
+                let (threads, origin) = (bulk.settle, Origin::Sidebar);
+                self.take(Input::Settle { threads, origin }, cx)
+            }
             PickedAction::Archive => {
                 for id in bulk.archive {
                     self.send(sidebar_command::archive_thread(id), Origin::Sidebar, cx);
