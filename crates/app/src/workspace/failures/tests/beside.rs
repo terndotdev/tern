@@ -49,11 +49,11 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 open(this, cx);
                 assert!(this.panel().tabs().is_active(&tab));
 
-                begin(this, Pane::Main, cx);
+                let main = begin(this, Pane::Main, cx);
                 let beside = begin(this, Pane::Beside, cx);
                 refuse_begun(this, beside, cx);
                 assert_eq!(said(this, cx), Said::in_tab(Attempt::Action, cx), "{tab:?}");
-                // Only what waited for that thread is over.
+                // Only what was refused is over.
                 assert!(
                     !waits(this, Pane::Beside) && waits(this, Pane::Main),
                     "{tab:?}"
@@ -64,6 +64,12 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 refuse(this, Some("a"), Attempt::Change, cx);
                 let expected = Said::in_conversation(Attempt::Change, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
+                // Another command of the thread than what waits.
+                assert!(
+                    waits(this, Pane::Beside) && waits(this, Pane::Main),
+                    "{tab:?}"
+                );
+                refuse_begun(this, main, cx);
                 assert!(
                     waits(this, Pane::Beside) && !waits(this, Pane::Main),
                     "{tab:?}"

@@ -1015,6 +1015,9 @@ impl State {
                     // Nothing waits where there is no server.
                     (_, None) => {}
                 }
+                if taken.is_none() {
+                    self.on_screen.talks_mut().refused(&command, &mut out);
+                }
                 return out;
             }
             Input::Pages(change) => return self.change_pages(change),

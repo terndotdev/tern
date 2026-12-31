@@ -12,7 +12,7 @@ use tern_conversation::facts::Facts;
 use tern_conversation::questions::{ActiveQuestion, Advance, Answering, Draft};
 use tern_core::command::{answer_questions, respond_to_approval};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{MessageId, RuntimeRequestId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, RuntimeRequestId, ThreadId};
 use tern_protocol::thread::ApprovalDecision;
 
 use super::pictures::PictureId;
@@ -83,11 +83,17 @@ pub struct ShownQuestion {
 /// What is done about the requests that wait.
 pub(super) struct Answers {
     /// What went for each and is not resolved yet. A second click sends no second answer.
-    /// It is by the message that it goes before, if any.
-    responses: HashMap<RuntimeRequestId, Option<MessageId>>,
+    responses: HashMap<RuntimeRequestId, Response>,
     questions: Answering<File>,
     /// The question that a single choice was picked for, and when the next one shows.
     moves_on: Option<(Instant, QuestionKey)>,
+}
+
+struct Response {
+    /// The command that answers.
+    command: CommandId,
+    /// The message that it goes before.
+    message: Option<MessageId>,
 }
 
 impl Answers {
@@ -174,8 +180,11 @@ impl Answers {
             }
             let decision = ApprovalDecision::Decline;
             let decline = respond_to_approval(thread.clone(), approval.request.clone(), decision);
-            self.responses
-                .insert(approval.request.clone(), Some(message.clone()));
+            let response = Response {
+                command: decline.id().clone(),
+                message: Some(message.clone()),
+            };
+            self.responses.insert(approval.request.clone(), response);
             declines.push(decline);
         }
         declines
@@ -184,12 +193,22 @@ impl Answers {
     /// The approvals that were to be declined before this message wait for an answer again.
     pub(super) fn message_refused(&mut self, message: &MessageId) {
         self.responses
-            .retain(|_, before| before.as_ref() != Some(message));
+            .retain(|_, response| response.message.as_ref() != Some(message));
     }
 
-    /// The server refused something of the thread, which may have been any of them.
-    pub(super) fn refused(&mut self) {
-        self.responses.clear();
+    /// The server refused `command`. Tells whether it was the answer to questions, which the
+    /// user can give again.
+    pub(super) fn refused(&mut self, facts: &Facts, command: &CommandId) -> bool {
+        let mut refused = self
+            .responses
+            .extract_if(|_, response| response.command == *command);
+        let Some((request, _)) = refused.next() else {
+            return false;
+        };
+        facts
+            .questions
+            .iter()
+            .any(|questions| questions.request == request)
     }
 
     /// Does what the user asks about what waits, and gives the command that answers an
@@ -211,7 +230,7 @@ impl Answers {
                     return None;
                 }
                 let answer = respond_to_approval(to.thread.clone(), request.clone(), decision);
-                self.responses.insert(request, None);
+                self.note(request, &answer);
                 return Some(answer);
             }
             AnswerAsk::Fold(question) => self.questions.toggle_fold(question),
@@ -274,6 +293,14 @@ impl Answers {
         is_open.then_some(active)
     }
 
+    fn note(&mut self, request: RuntimeRequestId, answer: &Command) {
+        let response = Response {
+            command: answer.id().clone(),
+            message: None,
+        };
+        self.responses.insert(request, response);
+    }
+
     /// Sends the answers to the request of `active`. The composer's `files` leave it with
     /// them, and come back should they fail.
     fn submit(
@@ -298,7 +325,7 @@ impl Answers {
         });
         let attached = attached.collect();
         let answer = answer_questions(to.thread.clone(), request.clone(), answers);
-        self.responses.insert(request.clone(), None);
+        self.note(request.clone(), &answer);
         out.effects
             .push(to.compose(Some(String::new()), Some(Vec::new())));
         out.requests.push(Request::Answer {

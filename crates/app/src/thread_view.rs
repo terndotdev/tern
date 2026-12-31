@@ -603,15 +603,6 @@ impl ThreadView {
             .map(str::to_owned)
     }
 
-    /// Lets the notice of a restart offer its retry again, as the server refused a command of
-    /// `thread`, if the view shows that thread.
-    pub fn command_refused(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
-        if self.open.as_ref() == Some(thread) && self.conversation.end_retry() {
-            self.set_rows(cx);
-            cx.notify();
-        }
-    }
-
     /// Takes in that the project in the folder `old` is in `new` now.
     pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
         if self
