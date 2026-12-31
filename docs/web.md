@@ -13,7 +13,8 @@ both. An expired or revoked session also needs a fresh pairing code.
 
 Signing out forgets the session in the browser at once, and asks the server to
 end it too. If the server cannot be reached, the session lasts there until it
-expires or is [revoked on the computer](server.md#paired-devices).
+expires or is [revoked on the computer](server.md#paired-devices). Pairing
+again while signed in ends the session it replaces in the same way.
 
 The client checks the server's protocol version and fetches a fresh RPC
 ticket each time it opens a WebSocket. It subscribes to the server's shell for

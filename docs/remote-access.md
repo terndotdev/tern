@@ -250,7 +250,7 @@ All **confirmed**. [The remote listener](server.md#the-remote-listener) describe
 - **Browser clients.** The PWA trades a code for a bearer session, then a session for a ticket that lasts 5 minutes, and opens `wss://…/ws?wsTicket=…` with it (`web/src/auth.ts`). Another site's page gets 403.
 - **Limits** on pairing, credentials and tickets, counted by the visitor's address (`crates/server-auth/src/remote/limits.rs`).
 - **Revoking a device.** The running server lists the paired devices, revokes one and makes a pairing code, for a caller on this computer alone ([Paired devices](server.md#paired-devices)). A revoked device's connections close at once, and the addresses of files it was given stop working.
-- **Signing out on the phone** ends its session on the server too, when the server can be reached (`signOut` in `web/src/session.ts`). Otherwise that session lasts until it expires or is revoked on the computer.
+- **Signing out on the phone** ends its session on the server too, when the server can be reached (`signOut` in `web/src/session.ts`). Pairing it anew ends the session it had before in the same way (`pairAnew`). Otherwise that session lasts until it expires or is revoked on the computer.
 
 What is missing:
 
