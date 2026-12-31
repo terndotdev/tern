@@ -34,6 +34,12 @@ impl<T: 'static> Sends<T> {
         }))
     }
 
+    /// Sends what `wrap` makes of another request, as the view sends that.
+    pub fn with<A: 'static>(&self, wrap: impl Fn(A) -> T + 'static) -> Sends<A> {
+        let Self(take) = self.clone();
+        Sends(Rc::new(move |ask, cx| take(wrap(ask), cx)))
+    }
+
     pub fn send(&self, ask: T, cx: &mut App) {
         (self.0)(ask, cx);
     }
@@ -71,6 +77,8 @@ mod tests {
                 sends.send("first", cx);
                 place.set(2);
                 sends.clone().send("second", cx);
+                // One made of another request says for whom by then as well.
+                sends.with(|()| "third").send((), cx);
                 place.set(3);
                 assert!(receiver.0.is_empty());
             })
@@ -78,7 +86,7 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |receiver, _, _| {
-                assert_eq!(receiver.0, [(1, "first"), (2, "second")]);
+                assert_eq!(receiver.0, [(1, "first"), (2, "second"), (2, "third")]);
             })
             .unwrap();
     }
