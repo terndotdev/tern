@@ -1,7 +1,9 @@
-//! The dialog that adds a project from a folder on the server's machine,
-//! for a server macOS's own picker cannot see.
+//! The dialog that picks a folder on the server's machine, for a server the
+//! system's own picker cannot see: to add it as a project, or to change a
+//! project's folder to it.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -15,12 +17,22 @@ use tern_ui::look::{self, Lucide, SkeletonShape::Line};
 
 use crate::text::t;
 
+/// What the dialog says beside the folders.
+pub struct Words {
+    pub heading: &'static str,
+    /// What to pick, over the folders.
+    pub help: Option<SharedString>,
+    /// The button that takes the folder.
+    pub choose: &'static str,
+}
+
 struct FolderBrowser {
     /// The workspace's backend. The browser opens while the workspace is
     /// being updated, so it cannot reach the backend through the workspace.
     backend: Backend,
     /// The path typed or reached by clicking, such as `~/code/te`.
     input: Entity<InputState>,
+    help: Option<SharedString>,
     listing: FolderListing,
     _read: Option<Task<()>>,
     _changes: Subscription,
@@ -50,7 +62,12 @@ impl FolderListing {
 }
 
 impl FolderBrowser {
-    fn new(backend: Backend, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        backend: Backend,
+        help: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(folders::START));
         let changes = cx.subscribe(&input, |this, _, event, cx| {
             if let InputEvent::Change = event {
@@ -60,6 +77,7 @@ impl FolderBrowser {
         let mut this = Self {
             backend,
             input,
+            help,
             listing: FolderListing::default(),
             _read: None,
             _changes: changes,
@@ -106,7 +124,7 @@ impl FolderBrowser {
         self.request(cx);
     }
 
-    /// The folder "Add" adds now, if the typed path names one.
+    /// The folder the button takes now, if the typed path names one.
     fn chosen(&self, cx: &App) -> Option<String> {
         let Some(Ok(listing)) = self.listing.answer.as_ref() else {
             return None;
@@ -121,19 +139,6 @@ impl FolderBrowser {
         };
         folders::parent(&listing.parent_path)
     }
-}
-
-/// Adds the folder `browser` has chosen as a project and says whether it had
-/// one.
-fn add(browser: &Entity<FolderBrowser>, cx: &App) -> bool {
-    let browser = browser.read(cx);
-    let Some(folder) = browser.chosen(cx) else {
-        return false;
-    };
-    if let Some(mutation) = project::add(Path::new(&folder)) {
-        browser.backend.mutate_project(mutation);
-    }
-    true
 }
 
 impl Render for FolderBrowser {
@@ -203,7 +208,13 @@ impl Render for FolderBrowser {
                 }
             }
         };
-        v_flex().gap_2().child(field).child(
+        let help = self.help.clone().map(|help| {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(help)
+        });
+        v_flex().gap_2().children(help).child(field).child(
             div()
                 .id("folders")
                 .h(px(320.))
@@ -232,38 +243,69 @@ fn folder_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
         }))
 }
 
-/// Opens the dialog that lists the folders of the server `backend` reaches,
-/// starting at its home.
+/// Opens the dialog that adds a folder of the server `backend` reaches as a
+/// project.
 pub fn open(backend: Backend, window: &mut Window, cx: &mut App) {
-    let browser = cx.new(|cx| FolderBrowser::new(backend, window, cx));
+    let t = t(cx);
+    let words = Words {
+        heading: t.add_project,
+        help: None,
+        choose: t.add_project_prompt,
+    };
+    let server = backend.clone();
+    pick(backend, words, window, cx, move |folder, _, _| {
+        if let Some(mutation) = project::add(Path::new(&folder)) {
+            server.mutate_project(mutation);
+        }
+    });
+}
+
+/// Opens the dialog that lists the folders of the server `backend` reaches,
+/// starting at its home, and passes the one the user picks to `then`.
+pub fn pick(
+    backend: Backend,
+    words: Words,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let Words {
+        heading,
+        help,
+        choose,
+    } = words;
+    let browser = cx.new(|cx| FolderBrowser::new(backend, help, window, cx));
+    let take = {
+        let browser = browser.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if let Some(folder) = browser.read(cx).chosen(cx) {
+                window.close_dialog(cx);
+                then(folder, window, cx);
+            }
+        })
+    };
     let focus = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
             let input = browser.read(cx).input.clone();
             input.focus_handle(cx).focus(window, cx);
         }
-        let can_add = browser.read(cx).chosen(cx).is_some();
-        let (on_ok, on_button) = (browser.clone(), browser.clone());
-        tern_ui::surfaces::dialog(dialog, t(cx).add_project, browser.clone(), cx)
+        let has_folder = browser.read(cx).chosen(cx).is_some();
+        let (on_ok, on_button) = (take.clone(), take.clone());
+        tern_ui::surfaces::dialog(dialog, heading, browser.clone(), cx)
             .on_ok(move |_, window, cx| {
-                if add(&on_ok, cx) {
-                    window.close_dialog(cx);
-                }
+                on_ok(window, cx);
                 false
             })
             .footer(
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t(cx).cancel))
                     .child(
-                        Button::new("add-folder")
+                        Button::new("choose-folder")
                             .primary()
-                            .label(t(cx).add_project_prompt)
-                            .disabled(!can_add)
-                            .on_click(move |_, window, cx| {
-                                if add(&on_button, cx) {
-                                    window.close_dialog(cx);
-                                }
-                            }),
+                            .label(choose)
+                            .disabled(!has_folder)
+                            .on_click(move |_, window, cx| on_button(window, cx)),
                     ),
             )
     });
