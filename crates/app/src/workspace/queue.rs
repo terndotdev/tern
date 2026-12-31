@@ -341,6 +341,15 @@ impl Workspace {
                 }
             }
             Request::WriteFile(request) => self.write_file(request, cx),
+            Request::CloseDevice { server, input } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    // Sent at once. The next state of the devices says how it went.
+                    drop(tern_devices::server::call(
+                        backend,
+                        tern_devices::server::DeviceCall::Close(input),
+                    ));
+                }
+            }
             Request::TellBrowsers { server, report } => {
                 if let Some(backend) = self.runs.backend(server) {
                     let told = tern_preview::automation::report(backend, report);

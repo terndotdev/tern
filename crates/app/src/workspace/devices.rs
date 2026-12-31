@@ -11,12 +11,14 @@ use tern_devices::device_tabs::{self, Known, LIST};
 use tern_devices::mini_player::Source;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent};
 use tern_devices::{self as devices, DeviceKey};
-use tern_protocol::device::{DeviceCloseInput, DeviceServiceState, DeviceSession};
+use tern_protocol::device::{DeviceCloseInput, DeviceSession};
 
 use tern_connections::servers::ServerThread;
 
 use super::*;
-use crate::state::{DeviceChange, PanelChange, Slot, TabChange};
+use crate::state::{
+    ClosedDevice, DeviceChange, DevicesChange, PanelChange, Reply, Slot, TabChange,
+};
 use tern_devices_view::device_list::{DeviceList, DeviceListEvent, SetUpDevices};
 use tern_devices_view::device_panel::{CloseDevicePanel, PanelDevice, PowerOffDevice, ShowDevices};
 use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
@@ -33,30 +35,31 @@ pub(super) struct ShownDevice {
 }
 
 impl Workspace {
-    /// Applies what the server at `from` reported of its devices. Only the
-    /// active server's shown devices reach their panels.
+    /// What follows once the state has what the server at `from` says of its devices.
+    pub(super) fn devices_came(&mut self, from: &ServerKey, active: bool, cx: &mut Context<Self>) {
+        let Some(said) = self.servers().get(from).and_then(state::Server::devices) else {
+            return;
+        };
+        tern_devices_view::device_panel::forget_turned_off(&said.devices, cx);
+        self.sync_device_setup(from, cx);
+        self.device_sessions_changed(from, cx);
+        if active {
+            self.follow_devices(cx);
+            self.update_host_diagnostics(cx);
+        }
+    }
+
+    /// Shows what a server streams of a device. Only the devices of the one on screen are
+    /// drawn.
     pub(super) fn receive_device(
         &mut self,
-        from: &ServerKey,
         active: bool,
         event: DeviceEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
-            DeviceEvent::State(state) => {
-                let Some(Run { old, .. }) = self.run_mut(from) else {
-                    return;
-                };
-                tern_devices_view::device_panel::forget_turned_off(&state.devices, cx);
-                old.device_state = state;
-                old.device_state_loaded = true;
-                self.sync_device_setup(from, cx);
-                self.device_sessions_changed(from, cx);
-                if active {
-                    self.follow_devices(cx);
-                    self.update_host_diagnostics(cx);
-                }
-            }
+            // `route` gave this to the state.
+            DeviceEvent::State(_) => {}
             _ if !active => {}
             DeviceEvent::Screen(device, screen) => {
                 if let Some(panel) = self.simulator_panel(&device) {
@@ -99,14 +102,6 @@ impl Workspace {
         });
     }
 
-    /// The active server's devices, once it sent them.
-    fn loaded_device_state(&self) -> Option<&DeviceServiceState> {
-        self.active_run()
-            .map(|run| &run.old)
-            .filter(|old| old.device_state_loaded)
-            .map(|old| &old.device_state)
-    }
-
     /// Shows the thread's device, or closes its tab, or the list's, when that
     /// shows. A server whose devices are not set up opens the setup first.
     pub(super) fn toggle_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -119,7 +114,7 @@ impl Workspace {
     }
 
     fn needs_device_setup(&self) -> bool {
-        self.loaded_device_state().is_some_and(devices::needs_setup)
+        self.state.devices().is_some_and(devices::needs_setup)
     }
 
     /// Shows the tab of the list to pick a device from, beside those of the
@@ -255,7 +250,11 @@ impl Workspace {
             let list = cx.new(|_| DeviceList::new(set_up));
             let events = cx.subscribe(&list, |this, _, event, cx| match event {
                 DeviceListEvent::Opened(thread, device) => {
-                    this.user_devices.open(thread, device);
+                    let opened = DevicesChange::Opened {
+                        thread: thread.clone(),
+                        device: device.clone(),
+                    };
+                    this.take(Input::Devices(opened), cx);
                     this.user_picked(thread, device, cx);
                 }
                 DeviceListEvent::Shown(thread, device) => this.user_picked(thread, device, cx),
@@ -293,7 +292,7 @@ impl Workspace {
     /// Tells the list what the server on screen has now.
     pub(super) fn sync_devices(&mut self, cx: &mut Context<Self>) {
         let backend = self.backend().cloned();
-        let state = self.loaded_device_state().cloned();
+        let state = self.state.devices().cloned();
         let thread = self.state.selected().cloned();
         if let Some(list) = self.device_list() {
             list.update(cx, |list, cx| list.set(backend, state.as_ref(), thread, cx));
@@ -307,11 +306,11 @@ impl Workspace {
         else {
             return;
         };
-        if let (Some(setup), Some(run)) = (setup.upgrade(), self.runs.of(server))
+        if let (Some(setup), Some(said)) = (setup.upgrade(), server.devices())
             && *of == server.id()
         {
-            let state = run.old.device_state.clone();
-            setup.update(cx, |setup, cx| setup.set_state(state, cx));
+            let said = said.clone();
+            setup.update(cx, |setup, cx| setup.set_state(said, cx));
         }
     }
 
@@ -320,7 +319,7 @@ impl Workspace {
         let (Some(server), Some(backend), Some(state)) = (
             self.servers().active().map(state::Server::id),
             self.backend().cloned(),
-            self.loaded_device_state().cloned(),
+            self.state.devices().cloned(),
         ) else {
             return;
         };
@@ -341,7 +340,7 @@ impl Workspace {
     pub(super) fn user_opened(&self, device: &DeviceKey) -> bool {
         self.state
             .selected()
-            .is_some_and(|thread| self.user_devices.opened(thread, device))
+            .is_some_and(|thread| self.state.user_opened_device(thread, device))
     }
 
     /// The device of the panel on screen whose tab showed last, whether or not
@@ -395,11 +394,8 @@ impl Workspace {
         // The window has what the thread on screen shows.
         let in_window =
             self.thread_key().as_ref() == Some(thread) && self.floating.window_is_taken();
-        let mut from_list: Vec<_> = device_tabs::in_tabs(panel.tabs()).collect();
-        from_list.retain(|device| self.user_devices.opened(&thread.id, device));
         let follow = DeviceChange::Follow {
             open: devices,
-            from_list,
             may_show_panel: !in_window && !self.floating.players.is_taken(thread),
         };
         self.change_devices(slot, follow, cx);
@@ -578,12 +574,17 @@ impl Workspace {
     /// closes its tab.
     fn powered_off(&mut self, thread: &ServerThread, device: &DeviceKey, cx: &mut Context<Self>) {
         // The device is off; closing the tab closes nothing more.
-        self.user_devices.forget(&thread.id, device);
+        let off = DevicesChange::TurnedOff {
+            thread: thread.id.clone(),
+            device: device.clone(),
+        };
+        self.take(Input::Devices(off), cx);
         self.forget_device(thread, device, cx);
         // It goes with the next state, unless that came first. One the agent
         // opens after that is a new one, and shows. Its server says, which need
         // not be the one on screen any more.
-        let said = self.run(&thread.server).map(|run| &run.old.device_state);
+        let server = self.servers().get(&thread.server);
+        let said = server.and_then(state::Server::devices);
         let still_open = said.is_some_and(|said| {
             devices::open_on(said, &thread.id)
                 .any(|session| DeviceKey::of_session(session) == *device)
@@ -616,24 +617,20 @@ impl Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let users = letting_go && self.user_devices.forget(&thread.id, device);
-        let closing = users
-            && devices::open_on(self.device_state(), &thread.id)
-                .any(|session| DeviceKey::of_session(session) == *device);
-        if closing && let Some(backend) = self.backend() {
-            let input = DeviceCloseInput {
-                host_id: device.host_id.clone(),
-                thread_id: thread.id.clone(),
-                device_id: device.device_id.clone(),
-                shutdown: None,
-            };
-            // The session's end arrives with the next state.
-            drop(device_server::call(backend, DeviceCall::Close(input)));
-        }
-        let closed = DeviceChange::Close(device.clone());
-        self.change_devices(self.panel().slot(), closed, cx);
-        self.floating.put_away(thread, device.clone(), closing);
-        if users {
+        let closes = DevicesChange::Closes {
+            device: device.clone(),
+            letting_go,
+        };
+        let closed = self.take_for_reply(Input::Devices(closes), cx);
+        let Some(Reply::DeviceClosed(ClosedDevice {
+            was_users,
+            on_server,
+        })) = closed
+        else {
+            return;
+        };
+        self.floating.put_away(thread, device.clone(), on_server);
+        if was_users {
             self.close_window_of(device, cx);
         }
     }

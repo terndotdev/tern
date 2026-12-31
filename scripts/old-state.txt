@@ -32,7 +32,6 @@ Workspace.docker
 Workspace.text_panes
 Workspace.device
 Workspace.device_setup
-Workspace.user_devices
 Workspace.floating
 Workspace.mac_app
 Workspace.message_search
@@ -42,8 +41,6 @@ Workspace.visit_query
 Workspace.node_lock
 Workspace._unseen_changes
 
-Server.device_state
-Server.device_state_loaded
 Server.scheduled
 Server.workflows
 Server.coordination

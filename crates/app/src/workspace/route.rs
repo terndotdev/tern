@@ -23,7 +23,9 @@ use tern_terminal::server::TerminalEvent;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::{DraftChange, FileAsked, FileChange, GitChange, LimitsChange, TerminalChange};
+use crate::state::{
+    DevicesChange, DraftChange, FileAsked, FileChange, GitChange, LimitsChange, TerminalChange,
+};
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -67,6 +69,9 @@ pub(super) enum Left {
     Found(Result<SearchContentsResult, RpcError>),
     /// Which terminals the server runs is in the state.
     Terminals,
+    /// The state has the devices.
+    Devices,
+    /// What a device streams, for its panel.
     Device(DeviceEvent),
     #[cfg(target_os = "macos")]
     MacApp(MacAppEvent),
@@ -88,7 +93,7 @@ pub(super) fn route(
     match incoming {
         Incoming::Backend(event) => backend(server, *event, on_screen),
         Incoming::Terminal(event) => terminal(server, event),
-        Incoming::Device(event) => (device(&event), Left::Device(event)),
+        Incoming::Device(event) => device(server, event),
         #[cfg(target_os = "macos")]
         Incoming::MacApp(event) => (mac_app(&event), Left::MacApp(event)),
         Incoming::Preview(event) => (preview(&event), Left::Preview(event)),
@@ -305,14 +310,19 @@ fn terminal(server: ServerId, event: TerminalEvent) -> (Option<Input>, Left) {
     }
 }
 
-fn device(event: &DeviceEvent) -> Option<Input> {
+fn device(server: ServerId, event: DeviceEvent) -> (Option<Input>, Left) {
     match event {
-        // Straight to the device's panel.
-        DeviceEvent::Screen(..) | DeviceEvent::Status(..) => None,
+        DeviceEvent::State(devices) => {
+            let devices = Box::new(devices);
+            let came = DevicesChange::Came { server, devices };
+            (Some(Input::Devices(came)), Left::Devices)
+        }
+        // Straight to the device's panel, or to a toast.
+        DeviceEvent::Screen(..) | DeviceEvent::Status(..) | DeviceEvent::PasteFailed(_) => {
+            (None, Left::Device(event))
+        }
         #[cfg(target_os = "macos")]
-        DeviceEvent::Frame(..) => None,
-        // Not moved yet.
-        DeviceEvent::State(_) | DeviceEvent::PasteFailed(_) => None,
+        DeviceEvent::Frame(..) => (None, Left::Device(event)),
     }
 }
 

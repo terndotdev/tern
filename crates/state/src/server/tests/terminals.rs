@@ -123,6 +123,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::TellBrowsers { .. }
+        | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }

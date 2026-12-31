@@ -21,6 +21,7 @@ mod claude_setup;
 mod clock;
 mod connected;
 mod conversation;
+mod devices;
 mod failure;
 mod file_saves;
 mod files;
@@ -56,6 +57,7 @@ pub use claude_setup::{
 };
 pub use clock::Counts;
 pub use conversation::Conversation;
+pub use devices::{ClosedDevice, DevicesChange};
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
@@ -96,6 +98,7 @@ use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
+use tern_protocol::device::DeviceCloseInput;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::preview_automation::ReportInput;
 use tern_protocol::project::SearchContentsInput;
@@ -334,6 +337,7 @@ pub enum Input {
     Panel(PanelChange),
     Subagents(SubagentChange),
     SideChats(SideChatChange),
+    Devices(DevicesChange),
     /// This server sends from now on what agents ask of the browser tabs, on a connection on
     /// which it was not told yet which there are.
     BrowsersFollowed(ServerId),
@@ -416,6 +420,8 @@ pub enum Reply {
     SideChat(Result<(), NoSideChat>),
     /// The browser tab of [`BrowserChange::Open`] or [`BrowserChange::OpenForAgent`].
     Browser(OpenedBrowser),
+    /// What goes with the device of [`DevicesChange::Closes`].
+    DeviceClosed(ClosedDevice),
 }
 
 impl Out {
@@ -565,6 +571,11 @@ pub enum Request {
     Git {
         server: ServerId,
         request: GitRequest,
+    },
+    /// To close this device on a thread.
+    CloseDevice {
+        server: ServerId,
+        input: DeviceCloseInput,
     },
     /// To take in which browser tabs its threads have here.
     TellBrowsers {
@@ -1099,6 +1110,7 @@ impl State {
             Input::Panel(change) => return self.change_panels(change, now),
             Input::Subagents(change) => return self.change_subagents(change),
             Input::SideChats(change) => return self.change_side_chats(change, now),
+            Input::Devices(change) => return self.change_devices(change),
             Input::BrowsersFollowed(server) => self.browsers_followed(server),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),

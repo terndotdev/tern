@@ -118,7 +118,8 @@ impl Workspace {
                     self.terminals_listed(cx);
                 }
             }
-            Left::Device(event) => self.receive_device(&from, on_screen, event, cx),
+            Left::Devices => self.devices_came(&from, on_screen, cx),
+            Left::Device(event) => self.receive_device(on_screen, event, cx),
             #[cfg(target_os = "macos")]
             Left::MacApp(event) => self.receive_mac_app(&from, event, cx),
             Left::Preview(event) => self.receive_preview(&from, event, cx),
