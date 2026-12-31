@@ -71,7 +71,13 @@ pub(super) struct Decisions {
 }
 
 impl Decisions {
+    /// The server of `link` can ask the same as the one before, but what was written there is
+    /// not for it. That is in the drafts of its own, which the fields are made from again.
     pub(super) fn ask_by(&mut self, link: Rc<Link>) {
+        if self.app.of() != link.of() {
+            self.reasons.clear();
+            self.writes = None;
+        }
         self.app = link;
     }
 

@@ -15,7 +15,7 @@ use tern_scheduled::workflows::state::Workflows;
 use tern_scheduled::workflows::state::decisions::Stage;
 use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::Shown;
+use super::{Shown, on_server};
 
 const CARD: &str = "workflow-question-question-1";
 const FIRST: &str = "workflow-choice-question-1-first";
@@ -117,6 +117,41 @@ fn a_choice_that_needs_a_reason_asks_for_it_first(cx: &mut TestAppContext) {
     shown.press("enter");
     let reason = Some("Neither measures it".into());
     assert_eq!(shown.answers(), [("none".into(), reason)]);
+}
+
+#[gpui_kit::test]
+fn a_reason_is_for_the_server_it_was_written_on_though_another_asks_the_same(
+    cx: &mut TestAppContext,
+) {
+    let now = Timestamp::now();
+    let [home, other] = ["home", "there"].map(|environment| {
+        let mut workflows = on_server(environment, testing::workflows(now));
+        testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+        workflows
+    });
+    let mut shown = on(home, cx);
+    shown.away = Some(other);
+    shown.click(NONE);
+    shown.write("Of this one");
+    shown.switch_server();
+    assert!(!shown.shows(REASON), "nothing is written there yet");
+    shown.click(NONE);
+    assert_eq!(shown.reason().as_deref(), Some(""));
+    // The field has the focus, and what it sends goes to the server on screen.
+    shown.write("Of the other");
+    shown.press("enter");
+    let reason = Some("Of the other".into());
+    assert_eq!(shown.answers(), [("none".into(), reason)]);
+
+    shown.switch_server();
+    assert_eq!(shown.reason().as_deref(), Some("Of this one"));
+    shown.click(REASON);
+    shown.press("end");
+    shown.write(" still");
+    assert_eq!(shown.reason().as_deref(), Some("Of this one still"));
+    shown.press("enter");
+    let reason = Some("Of this one still".into());
+    assert_eq!(shown.answers()[1..], [("none".into(), reason)]);
 }
 
 #[gpui_kit::test]
