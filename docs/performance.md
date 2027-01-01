@@ -1,6 +1,6 @@
 # Performance
 
-tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, or allocate more or less, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
+tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, or allocate more or less, and by how much. **[What came of it](performance/results.md)** has the charts and the numbers of each system. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. Why it is done this way is in [#1202](https://github.com/terndotdev/tern/issues/1202).
 
 The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand, for a pull request with the [`benchmark` label](ci.md#the-benchmark-label), and once a day for [`main`](#the-history-of-main). No other pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
 
@@ -18,7 +18,7 @@ The script works the same way on macOS, Linux and Windows (`python scripts/bench
 - **Median** is the median sample divided by its passes, so the time of one pass or what it allocates, or the memory or the share of frames of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
 - **Spread** is how far apart the middle half of the samples is, against the median. A change smaller than the spread, or than the difference between two runs of the same build, says nothing. For a count it is `none`, or how far it varies.
 
-The tables are a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for, not in the repository.
+The tables are a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for. The repository takes only the few that [are published](#publishing-a-result).
 
 It takes one of the machine's [build slots](../CONTRIBUTING.md#build-slots) by itself. Run it with nothing else building, since a build beside it slows it down. To see only what one target prints, run it with cargo:
 
@@ -260,6 +260,30 @@ A failed run, a workload without a number, a rise that is not confirmed and a ru
 - On another runner, another image such as `macos-27` or another architecture, both commits are measured again there before a count goes on from the new value. The version of an image, which moves about weekly, and the processor, which differs from run to run, start no series: every time is compared on one runner, and a count that one of them did change is put right when it is measured again.
 
 **What the ref holds.** `README.md` for a person, `state.json` with the levels, the rises and what is still to be checked, and `<system>/<month>.jsonl` with a line for each result: the day, the commit and its place on `main`, the release's commit, the run, the machine, and for each workload the list of `main`'s number for one pass, the release's or `null`, the noise, the assessment, the table it is in, a digest that changes with the workload, and how far apart `main`'s own samples are. A day without a result has a line with the reason. The samples behind them are in the run's artifacts for 90 days.
+
+## Publishing a result
+
+[Results](performance/results.md) shows the changes that counted and how `main` stands, for people who do not read runs. A change belongs there when two comparisons of it show the same gain, or when the [history](#the-history-of-main) confirmed what it made worse. A day of the history belongs there when it says something new, such as after a release. Nobody types its numbers in: `scripts/benchmark_results.py` computes them from samples that stay in the repository, since GitHub deletes the artifacts of a run after 90 days.
+
+1. Add the result to `docs/performance/results.json`: its `comparisons`, each a run of [CI: Benchmarks](ci.md#ci-benchmarks) or of the history with a label, and its workloads. Those in `panels` are drawn, each panel on one axis, and those in `table_only` are not. Name the workloads before you look at what they say, and the same ones for every system. A `relative` panel shows the change against A, for workloads whose units or sizes differ.
+2. Add a part to `docs/performance/results.md` that says what the change was, what came of it and the limits, with these two lines for each system:
+
+	```html
+	<!-- result <name> <system> -->
+	<!-- end of result -->
+	```
+
+3. Keep the samples, and draw:
+
+	```sh
+	gh run download <run> -D <an empty folder>
+	scripts/benchmark_results.py keep <run> <that folder>
+	scripts/benchmark_results.py draw
+	```
+
+4. Look at every chart, light and dark.
+
+`keep` copies the workloads named in `results.json`, with every sample, the reasons of those without a number and what each turn was measured on, and leaves out the time of every single frame. `draw` compares them with the rules of `scripts/benchmark_report.py`, so a verdict is the one the run gave. It writes an SVG for each system and theme and everything between the two lines, and nothing else of the page. A system gets charts of its own because its numbers compare with no other's. `draw --check` says what is not as the samples have it, and `scripts/test_benchmark_results.py` runs it in CI. Earlier results stay: add to them, and do not replace them.
 
 ## Desktop benchmarks
 
