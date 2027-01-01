@@ -373,12 +373,14 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 - `frames-late` counts from the end of one frame's drawing to the end of the next. So it also holds what tern did in between, such as handing the frame to the GPU, and the wait for the display. When a frame shows on the screen is in neither.
 - Where the display does not say how often it refreshes, as an X11 one never does and a virtual one may not, 60 Hz are assumed. The line under the table then says so, and so does the `view` of the result.
 - `older-page` is the median of the 25 pages, and is in no frame's time: tern reads ahead, and when the reader still gets to the top first, the wheel stands still until the page is there.
+- Before a conversation is opened, tern rests for three seconds after its thread list. Its server lists the agents it found a moment after it started. The threads' agent, `devReplay`, is none of them, so tern then shows a notice above the composer, which leaves the conversation less height. On the Windows runner the height fell by 66 points while a conversation was measured. That the notice did it, coming late, follows from its height and the code, and was not seen. The rest is no guarantee, and what is checked below still holds.
 - `first-view` of `messages` waits for its newest answer to be parsed, and that of `pages` for the page in view to be drawn by the web view that pictures it.
 
 **What counts.** After each scroll the script asks tern what it has loaded and what it shows, and holds it against what the conversation is made of. A conversation has no numbers in a turn, and the reason instead, when
 
 - a message, a step or a page is missing or out of its order anywhere in what is loaded, which is all of the conversation once it is timed,
 - a text does not end as it was written, or a step does not show its output or its change once it is opened,
+- the part of the window it shows in changed its size or its display after it was opened, which the reason names with the size before and after,
 - there is a gap between two rows in view, or one is less tall than its lines,
 - a page in view shows as something else, is less tall than it is, or has a picture that lacks a color anywhere down the page, as one that is cut off does,
 - any timed frame went another distance than the wheel turned, or had a row in view that did not show all it holds, such as a page whose picture was not drawn in it,

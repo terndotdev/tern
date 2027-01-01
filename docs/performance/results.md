@@ -26,7 +26,7 @@ One pull request so far has a gain that two comparisons show: [#1792](#1792-long
 
 - The 99th percentile rests on ten frames of a pass, so it is `not assessed`, however clear it looks.
 - On Linux the conversation is drawn without a graphics card on a display that exists only in memory, and the slowest frames of `messages` there most likely come from [a missing Korean font](../performance.md#font-fallback-in-messages-on-linux).
-- On Windows nothing is known: the two conversations were invalid in every turn of both builds, because tern's window changed its height while they scrolled.
+- On Windows nothing is known: the two conversations were invalid in every turn of both builds, because the part of the window they show in lost height while it was measured. The reason most likely is a notice above the composer that came late ([Long conversations](../performance.md#long-conversations)).
 
 #### macOS
 
