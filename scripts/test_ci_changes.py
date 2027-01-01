@@ -291,6 +291,16 @@ class Rules(unittest.TestCase):
                 self.assertEqual(ci_changes.needs_of(path), {"web", "lint", "crate"})
                 self.assertTrue((Path(ci_changes.ROOT) / path).is_file())
 
+    def test_a_change_to_what_a_browser_runs_builds_it_for_one(self):
+        graph = {**FAKE, "tern-state": crate("crates/state", ["tern-usage-view"])}
+        jobs = lambda path: ci_changes.job_names(ci_changes.select([path], lambda: graph))  # noqa: E731
+        for path in ("crates/state/src/lib.rs", "crates/protocol/src/lib.rs"):
+            self.assertIn("common-wasm", jobs(path))
+        for path in ("crates/app/src/main.rs", "crates/server/src/lib.rs", "web/src/main.tsx"):
+            self.assertNotIn("common-wasm", jobs(path))
+        self.assertEqual(jobs("scripts/wasm-test-runner.mjs"), ["common-wasm"])
+        self.assertTrue(ci_changes.everything(lambda: graph)["wasm"])
+
     def test_web_packaging_changes_select_the_bundle_smoke(self):
         for path in (
             "scripts/bundle-web.sh",

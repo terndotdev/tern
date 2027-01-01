@@ -21,6 +21,8 @@ It prints, as GitHub Actions takes outputs:
 
   lint, bridge, web      true or false: whether common-lint, common-bridge, and
                          common-web with common-web-browser run
+  wasm                   true or false: whether common-wasm runs, which it does
+                         when tern-state is affected, as by every crate under it
   macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
@@ -70,6 +72,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LINT = "lint"
 BRIDGE = "bridge"
 WEB = "web"
+# The build of tern-state and the crates under it for a browser.
+WASM = "wasm"
 # tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
 NODE = "node"
 # The crate whose folder holds the path, and the crates that use it.
@@ -81,11 +85,13 @@ EVERY = "every"
 # The macOS job on a pull request too. `ci.yml` skips macos on `merge_group`
 # and runs it post-merge on pushes to `main`.
 MACOS = "macos"
-EVERY_CRATE = (LINT, BRIDGE, WEB, NODE, EVERY)
+EVERY_CRATE = (LINT, BRIDGE, WEB, WASM, NODE, EVERY)
 EVERYTHING = (*EVERY_CRATE, MACOS)
 
 # The crate whose tests need Node and whose smoke run common-bridge makes.
 SERVER = "tern-server"
+# The crate that builds for a browser, with the crates under it.
+BROWSER = "tern-state"
 
 # Its tests that need Node and build on Windows, and the list of the tests Windows
 # leaves out. While the list holds all of them, Windows has no use for Node.
@@ -143,6 +149,8 @@ RULES = [
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
         (BRIDGE,),
     ),
+    # How the tests of the browser's build run.
+    (("scripts/wasm-test-runner.mjs",), (WASM,)),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
     # Finds cargo for the scripts, and its tests run in common-lint.
@@ -352,6 +360,7 @@ def resolve(needs, changed, graph):
     return {
         "lint": LINT in needs,
         "web": WEB in needs,
+        "wasm": WASM in needs or BROWSER in crates,
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
         "windows-node": windows_node and windows_runs_node_tests(),
@@ -391,6 +400,7 @@ def outputs(selection, crates):
     return [
         ("lint", flag(selection["lint"])),
         ("web", flag(selection["web"])),
+        ("wasm", flag(selection["wasm"])),
         ("bridge", flag(selection["bridge"])),
         ("macos", flag(selection["macos"])),
         ("node", flag(selection["node"])),
@@ -413,6 +423,7 @@ def job_names(selection):
         ("common-bridge", selection["bridge"]),
         ("common-web", selection["web"]),
         ("common-web-browser", selection["web"]),
+        ("common-wasm", selection["wasm"]),
         ("linux-client-clippy", client),
         ("linux-client-test", client),
         ("linux-server", server or selection["node"]),
