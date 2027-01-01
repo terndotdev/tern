@@ -2,6 +2,8 @@
 //! Device panel reads and changes through `xcrun simctl` and serve-sim's helpers.
 //! The SSH host runs the same commands on a remote Mac.
 
+mod language;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +15,8 @@ use crate::host::{Detail, HostResult, HostTask, PlatformAvailability, operation}
 use crate::hub::{HubCommands, ProcessLimits};
 use crate::process::{Processes, executable};
 use crate::{Device, DevicePlatform};
+
+pub(crate) use language::{Keyboards, is_language};
 
 const NOT_MAC: &str = "iOS Simulators need macOS with Xcode.";
 const NO_XCRUN: &str = "Xcode command line tools were not found.";
@@ -101,15 +105,7 @@ fn developer_dir(processes: &Processes, selected: &Path) -> PathBuf {
 
 impl LocalPlatform for Ios {
     fn detail<'a>(&'a self, commands: &'a Commands, device: &'a Device) -> HostTask<'a, Detail> {
-        Box::pin(async move {
-            let simulator = Simulator::new(
-                &*commands.processes,
-                &commands.node,
-                &commands.helpers,
-                &device.id,
-            );
-            Ok(simulator.read_detail().await)
-        })
+        Box::pin(async move { Ok(simulator(commands, device).read_detail().await) })
     }
 
     fn action<'a>(
@@ -118,17 +114,18 @@ impl LocalPlatform for Ios {
         device: &'a Device,
         input: &'a Value,
     ) -> HostTask<'a, ()> {
-        Box::pin(async move {
-            Simulator::new(
-                &*commands.processes,
-                &commands.node,
-                &commands.helpers,
-                &device.id,
-            )
-            .action(input)
-            .await
-        })
+        Box::pin(async move { simulator(commands, device).action(input).await })
     }
+}
+
+/// The simulator `device` on this Mac.
+pub(super) fn simulator<'a>(commands: &'a Commands, device: &'a Device) -> Simulator<'a> {
+    Simulator::new(
+        &*commands.processes,
+        &commands.node,
+        &commands.helpers,
+        &device.id,
+    )
 }
 
 /// One simulator, reached through `commands` on whichever machine runs it.

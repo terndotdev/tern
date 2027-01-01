@@ -2,8 +2,10 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_protocol::device::DevicePlatform;
 use tern_server_wire::time::format_iso;
+use tokio::sync::OwnedMutexGuard;
 
-use crate::host::{DeviceHost, HostResult, HostSummary};
+use crate::host::{DeviceHost, HostResult, HostSummary, no_keyboard_language};
+use crate::local::ios::Keyboards;
 use crate::state::{BootingDevice, ListedDevice, Session, StateFeed};
 use crate::{Device, DeviceService};
 
@@ -215,6 +217,12 @@ impl DeviceService {
     ) -> HostResult<Value> {
         let (host, device) = self.resolve_device(host_id, device_id).await?;
         if let Some(action) = action {
+            // It writes the state that setting the language reads and writes back.
+            let _changing = if action["type"] == "setKeyboard" {
+                Some(self.keyboards(host_id, &device.id).await)
+            } else {
+                None
+            };
             host.action(&device, action).await?;
         }
         let detail = host.detail(&device).await?;
@@ -222,6 +230,38 @@ impl DeviceService {
             "hostId": host_id, "deviceId": device.id, "settings": detail.settings,
             "foregroundApp": detail.foreground_app, "readAt": format_iso(jiff::Timestamp::now()),
         }))
+    }
+
+    /// Has an iOS simulator type in `language`, and answers without its settings: the
+    /// keys the user types wait for the answer, and reading them would double the wait.
+    pub(crate) async fn set_keyboard_language(
+        &self,
+        host_id: &str,
+        device_id: &str,
+        language: &str,
+    ) -> HostResult<Value> {
+        let (host, device) = self.resolve_device(host_id, device_id).await?;
+        if device.platform != DevicePlatform::Ios {
+            return Err(no_keyboard_language(device.platform));
+        }
+        let mut known = self.keyboards(host_id, &device.id).await;
+        host.set_keyboard_language(&device, language, &mut known)
+            .await?;
+        Ok(json!({ "hostId": host_id, "deviceId": device.id, "settings": {} }))
+    }
+
+    /// Waits for the change of the device's keyboard under way, and keeps the next one
+    /// waiting until the guard goes.
+    async fn keyboards(&self, host_id: &str, device_id: &str) -> OwnedMutexGuard<Keyboards> {
+        let device = (host_id.to_owned(), device_id.to_owned());
+        let keyboards = self
+            .keyboards
+            .lock()
+            .await
+            .entry(device)
+            .or_default()
+            .clone();
+        keyboards.lock_owned().await
     }
 
     pub(crate) async fn resolve_device(

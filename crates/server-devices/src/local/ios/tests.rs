@@ -27,13 +27,13 @@ case "$*" in
 esac
 "#;
 
-struct Fixture {
+pub(super) struct Fixture {
     scratch: tempfile::TempDir,
-    processes: Processes,
+    pub(super) processes: Processes,
 }
 
 impl Fixture {
-    fn new() -> std::io::Result<Self> {
+    pub(super) fn new() -> std::io::Result<Self> {
         let scratch = tempfile::tempdir()?;
         let bin = scratch.path().join("bin");
         fs::create_dir_all(&bin)?;
@@ -52,11 +52,11 @@ impl Fixture {
         self.scratch.path()
     }
 
-    fn tool(&self, name: &str, script: &str) -> std::io::Result<PathBuf> {
+    pub(super) fn tool(&self, name: &str, script: &str) -> std::io::Result<PathBuf> {
         stand_in(&self.base().join("bin").join(name), script)
     }
 
-    fn log(&self) -> Vec<String> {
+    pub(super) fn log(&self) -> Vec<String> {
         fs::read_to_string(self.base().join("log"))
             .unwrap_or_default()
             .lines()

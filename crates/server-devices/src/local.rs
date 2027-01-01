@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use self::android::{Android, AndroidSdk};
 use self::hub::Hub;
-use self::ios::{Helpers, Ios};
+use self::ios::{Helpers, Ios, Keyboards};
 use crate::host::{
     Detail, DeviceHost, DeviceTool, HostKind, HostSummary, HostTask, Inventory, unavailable,
 };
@@ -158,6 +158,20 @@ impl DeviceHost for LocalHost {
             let (_, commands) = self.hub.operations().await?;
             self.platform(device.platform)
                 .action(&commands, device, input)
+                .await
+        })
+    }
+
+    fn set_keyboard_language<'a>(
+        &'a self,
+        device: &'a Device,
+        language: &'a str,
+        known: &'a mut Keyboards,
+    ) -> HostTask<'a, ()> {
+        Box::pin(async {
+            let (_, commands) = self.hub.operations().await?;
+            ios::simulator(&commands, device)
+                .set_keyboard_language(language, known)
                 .await
         })
     }

@@ -14,6 +14,7 @@ mod ssh;
 mod state;
 
 use futures_util::{StreamExt, future::BoxFuture, stream};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{path::Path, sync::Arc};
 
@@ -31,9 +32,12 @@ pub use rpc::Request;
 pub use state::{Device, HUB_BASE_PATH, HostStatus, LOCAL_HOST_ID, Session, Subscription};
 
 use host::{operation, unavailable};
+use local::ios::Keyboards;
 use state::{HostStatusEntry, ListedDevice, State, StateFeed};
 
 type HostEntry = (HostSummary, Arc<dyn DeviceHost>);
+/// By host and device.
+type KeyboardsOfDevices = HashMap<(String, String), Arc<Mutex<Keyboards>>>;
 
 pub struct DeviceService {
     settings: Arc<Settings>,
@@ -44,6 +48,9 @@ pub struct DeviceService {
     /// Readiness, discovery and session changes share a lock, so cleanup never releases a
     /// reopened claim and discovery cannot restore inventory after device support is disabled.
     lifecycle: Arc<Mutex<()>>,
+    /// What is known of each simulator's keyboards, held while they change: a language is
+    /// set in steps that a second change must not come between.
+    keyboards: Mutex<KeyboardsOfDevices>,
 }
 
 impl DeviceService {
@@ -102,6 +109,7 @@ impl DeviceService {
             shutting_down: AtomicBool::new(false),
             state: Arc::new(StateFeed::new(state)),
             lifecycle: Arc::default(),
+            keyboards: Mutex::default(),
         }
     }
 
