@@ -31,7 +31,7 @@ pub(super) fn new(window: &mut Window, cx: &mut Context<ThreadView>) -> Entity<C
             let view = view.upgrade();
             let view = view.as_ref().map(|view| view.read(cx));
             // A conversation of no thread has none.
-            let view = view.filter(|view| view.open.is_some());
+            let view = view.filter(|view| view.talk.thread().is_some());
             view.map_or_else(Vec::new, |view| {
                 sent_prompts(view.conversation.read(cx).rows())
             })

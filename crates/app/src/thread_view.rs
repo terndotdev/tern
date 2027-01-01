@@ -14,7 +14,7 @@ use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem};
 
 use crate::prefs::{self, Prefs};
-use crate::state::{self, OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
+use crate::state::{OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
 use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -54,8 +54,6 @@ mod uses;
 pub struct ThreadView {
     /// What the state gives it to draw, and which stream it follows.
     talk: talk::Given,
-    /// The thread on screen. Stream items of any other thread are stale.
-    open: Option<ThreadId>,
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Entity<Conversation>,
@@ -63,24 +61,26 @@ pub struct ThreadView {
     composer: Entity<Composer>,
     /// The pages agents show in the conversation.
     pages: Entity<Pages>,
-    /// Whether the server starts threads without a project.
-    offers_no_project: bool,
     /// The question banner's focus, which a click on it takes from the
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
-    /// The room of the thread panel's card, pinned right of the view, which
-    /// the conversation's list reaches under. The workspace sets it as it
-    /// draws, and a change of it draws the view again too.
-    pub card_room: Pixels,
-    /// How far the pane goes on over the view, as under the window's top bar,
-    /// which the message rail's middle counts. The workspace sets it too, and
-    /// a change of it changes the view's height.
-    pub above: Pixels,
-    /// Has the conversation look as the settings say, and leave out the notices hidden.
-    _prefs: Subscription,
+    /// What the window leaves it, which says so as it draws.
+    pub room: Room,
     controls: controls::Given,
     /// Who hears what it asks.
     asks: Sends<PaneAsk>,
+}
+
+/// What lies over a conversation. Another draws the view again, as its place or its height is
+/// another then too.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Room {
+    /// How wide the thread panel's card is, pinned right of the view, which the conversation's
+    /// list reaches under.
+    pub card: Pixels,
+    /// How far the pane goes on over the view, as under the window's top bar, which the message
+    /// rail's middle counts.
+    pub above: Pixels,
 }
 
 /// What a conversation asks of the window, by the pane that it is in.
@@ -157,7 +157,7 @@ impl ThreadView {
             this.pages.update(cx, |pages, cx| pages.scrolled(cx));
         })
         .detach();
-        let prefs_changes = cx.observe_global::<Prefs>(|this, cx| {
+        cx.observe_global::<Prefs>(|this, cx| {
             let (look, muted) = (uses::look(cx), prefs::get(cx).muted_mcp_notices);
             this.conversation.update(cx, |conversation, cx| {
                 conversation.set_muted_notices(&muted, cx);
@@ -165,7 +165,8 @@ impl ThreadView {
             });
             // The keys that it says are among them too.
             cx.notify();
-        });
+        })
+        .detach();
         // The rows say which accounts there are to switch to, and which task sent a message.
         cx.observe_global::<AccountsShown>(|_, cx| cx.notify())
             .detach();
@@ -173,15 +174,11 @@ impl ThreadView {
             .detach();
         let mut view = Self {
             talk: talk::Given::nothing(),
-            open: None,
-            offers_no_project: false,
             conversation,
             composer,
             pages,
             question_focus: cx.focus_handle(),
-            card_room: px(0.),
-            above: px(0.),
-            _prefs: prefs_changes,
+            room: Room::default(),
             controls: controls::Given::default(),
             asks,
         };
@@ -204,21 +201,6 @@ impl ThreadView {
             .update(cx, |conversation, _| conversation.ask_by(asks));
     }
 
-    /// Goes on with what the window knows now of the thread and its server.
-    pub fn show(&mut self, shown: &state::Conversation, cx: &mut Context<Self>) {
-        let state::Conversation {
-            can_rewind,
-            offers_no_project,
-        } = shown;
-        self.conversation.update(cx, |conversation, cx| {
-            conversation.set_can_rewind(*can_rewind, cx);
-        });
-        if self.offers_no_project != *offers_no_project {
-            self.offers_no_project = *offers_no_project;
-            cx.notify();
-        }
-    }
-
     pub fn conversation(&self) -> &Entity<Conversation> {
         &self.conversation
     }
@@ -235,7 +217,7 @@ impl ThreadView {
 
     /// The thread on screen, if any.
     pub fn open_thread(&self) -> Option<&ThreadId> {
-        self.open.as_ref()
+        self.talk.thread()
     }
 
     /// The conversation on screen, once its stream has caught up.
@@ -245,7 +227,7 @@ impl ThreadView {
         cx: &'a App,
     ) -> Option<&'a tern_protocol::thread::ThreadProjection> {
         let Conversation { thread, closed, .. } = self.conversation.read(cx);
-        if self.open.as_ref() != Some(id) || closed.is_some() || !thread.synchronized {
+        if self.talk.thread() != Some(id) || closed.is_some() || !thread.synchronized {
             return None;
         }
         thread.projection.as_ref().filter(|p| &p.thread.id == id)
@@ -313,12 +295,10 @@ impl ThreadView {
 
     /// Goes to `thread`, unless it is there.
     fn go(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
-        if self.open == thread {
-            return;
+        if self.talk.go(thread.as_ref()) {
+            self.conversation
+                .update(cx, |conversation, cx| conversation.go(thread, cx));
         }
-        self.open = thread.clone();
-        self.conversation
-            .update(cx, |conversation, cx| conversation.go(thread, cx));
     }
 
     /// Forgets what the thread held, as its conversation does.
@@ -329,7 +309,7 @@ impl ThreadView {
 
     /// The agent's newest task list in the open thread, for the thread panel.
     pub(crate) fn task_list(&self, cx: &App) -> Option<Vec<tern_protocol::thread::PlanStep>> {
-        self.open.as_ref()?;
+        self.talk.thread()?;
         let thread = &self.conversation.read(cx).thread;
         thread.task_list().map(<[_]>::to_vec)
     }
@@ -342,7 +322,7 @@ impl ThreadView {
         item: ThreadStreamItem,
         cx: &mut Context<Self>,
     ) -> Option<TalkChange> {
-        if self.open.as_ref() != Some(thread) {
+        if self.talk.thread() != Some(thread) {
             return None;
         }
         let _span = crate::perf::span("thread item");
@@ -382,7 +362,7 @@ impl ThreadView {
     }
 
     pub fn close(&mut self, thread: &ThreadId, reason: String, cx: &mut Context<Self>) {
-        if self.open.as_ref() == Some(thread) {
+        if self.talk.thread() == Some(thread) {
             self.conversation
                 .update(cx, |conversation, cx| conversation.close(reason, cx));
         }
@@ -423,7 +403,7 @@ impl Render for ThreadView {
             // A message just sent shows at once, before the thread has loaded
             // or, for a new thread, before it exists.
             _ if conversation.is_sending() => None,
-            Some(Starts::InProject(project)) => Some(Blank::NewThread(project)),
+            Some(Starts::InProject { title, .. }) => Some(Blank::NewThread(title)),
             Some(Starts::WithoutProject) => Some(Blank::NewThreadWithoutProject),
             Some(Starts::Subagent(_)) => {
                 Some(Blank::NewSubagent(parent.as_deref().unwrap_or_default()))
@@ -433,18 +413,19 @@ impl Render for ThreadView {
         let conversation = self.conversation.clone();
         let rail = (blank.is_none() && look.rail).then(|| {
             conversation.update(cx, |_, cx| {
-                Conversation::message_rail(self.above, cx).into_any_element()
+                Conversation::message_rail(self.room.above, cx).into_any_element()
             })
         });
         let body = match blank {
             Some(blank) => {
-                let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
-                    .then(|| start_without_project(cx));
+                let starts = self.talk.starts();
+                let or_none = matches!(starts, Some(Starts::InProject { or_none: true, .. }));
+                let offer = or_none.then(|| start_without_project(cx));
                 blank::blank(blank, offer, cx)
             }
             None => {
                 let parts = conversation::Parts {
-                    beside: self.card_room,
+                    beside: self.room.card,
                     over: Pages::render_painter(&self.pages, cx),
                     page: pages::drawn_by(&self.pages),
                 };

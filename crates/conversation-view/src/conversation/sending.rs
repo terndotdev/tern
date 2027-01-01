@@ -17,7 +17,6 @@ use crate::rows::{preload_opened, unfetched};
 use crate::sent_images::ratio;
 
 /// What the state says of a conversation.
-#[derive(Default)]
 pub struct Shown {
     /// The messages on their way that show here.
     pub sending: Outbox,
@@ -31,6 +30,23 @@ pub struct Shown {
     pub editing: Option<RunId>,
     /// Whether a question holds the composer, so that no message is edited there.
     pub asks: bool,
+    /// Whether the thread's provider can rewind it.
+    pub can_rewind: bool,
+}
+
+impl Shown {
+    /// That of a conversation that the state has nothing of.
+    pub fn nothing() -> Self {
+        Self {
+            sending: Outbox::default(),
+            stopping: false,
+            silence: None,
+            responding: Rc::default(),
+            editing: None,
+            asks: false,
+            can_rewind: true,
+        }
+    }
 }
 
 impl Conversation {
@@ -43,8 +59,12 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         let edits = self.shown.editing != shown.editing;
+        let rewinds = self.shown.can_rewind != shown.can_rewind;
         let before = std::mem::replace(&mut self.shown, shown);
         self.follow_sent(&before.sending, previews, cx);
+        if rewinds {
+            self.set_rows(cx);
+        }
         if edits {
             self.remeasure_queue(cx);
         }

@@ -69,7 +69,7 @@ pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
-pub use conversation::{CommandsOf, Conversation, ShownControls};
+pub use conversation::{CommandsOf, ShownControls};
 pub use devices::{DevicesChange, DrawnDevice};
 pub use docker::{DockerId, ShownDocker};
 pub use drafts::{DraftPlace, EditAsk, PicksFor, QueueNotice, TakesPicked};
@@ -796,8 +796,6 @@ pub struct Shown {
     pub half_minutes: u64,
     /// The line under the composer of the new thread on screen, and the place it is of.
     pub toolbar: Option<(PlaceId, Toolbar)>,
-    /// What the main conversation is given besides the items of its thread.
-    pub conversation: Conversation,
     /// How full it says the model's context is, for the thread panel.
     pub context: Option<ContextUsage>,
     /// What that one and the one beside it draw of themselves.
@@ -1841,7 +1839,6 @@ impl State {
         Shown {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
-            conversation: self.conversation(),
             context: self.context_usage().cloned(),
             talks: self.shown_talks(),
             commands: self.commands(&controls),

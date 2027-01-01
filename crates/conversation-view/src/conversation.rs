@@ -93,8 +93,6 @@ pub struct Conversation {
     open: Option<ThreadId>,
     /// Whether it is in the panel beside the thread on screen.
     side: bool,
-    /// Whether the thread's provider can rewind a conversation.
-    can_rewind: bool,
     /// What the state has of it.
     shown: Shown,
     pub thread: Thread,
@@ -195,8 +193,7 @@ impl Conversation {
             on_read,
             open: None,
             side: false,
-            can_rewind: true,
-            shown: Shown::default(),
+            shown: Shown::nothing(),
             thread: Thread::default(),
             closed: None,
             locale: text::locale(cx),
@@ -347,14 +344,6 @@ impl Conversation {
         self.locale = locale;
         self.relocalize_find(locale, window, cx);
         self.set_rows(cx);
-    }
-
-    /// Goes on with whether the thread's provider can rewind, as the server says.
-    pub fn set_can_rewind(&mut self, can_rewind: bool, cx: &mut Context<Self>) {
-        if self.can_rewind != can_rewind {
-            self.can_rewind = can_rewind;
-            self.set_rows(cx);
-        }
     }
 
     /// The least room at each side of the rows. A side chat and a subagent's tab are narrow,
@@ -519,7 +508,7 @@ impl Conversation {
         let projection = self.thread.projection.as_ref();
         let items = projection.map_or(&[][..], |projection| &projection.visible_turn_items);
         let notices = mcp_sign_in::note_requests(items, cx);
-        let rewinds = self.thread.rewind_targets(self.can_rewind);
+        let rewinds = self.thread.rewind_targets(self.shown.can_rewind);
         let changes =
             (projection.filter(|_| !self.side).map(self.uses.changes)).unwrap_or_default();
         let retry = self

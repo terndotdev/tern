@@ -16,7 +16,7 @@ use tern_protocol::thread::ApprovalDecision;
 use tern_ui::Sends;
 
 use super::*;
-use crate::state::AnswerAsk;
+use crate::state::{AnswerAsk, ShownTalk};
 
 /// What a composer sent: the text, how it goes and how many files.
 #[derive(Clone, Default)]
@@ -196,9 +196,9 @@ impl ThreadView {
 
 /// Has `view` show these messages as on their way to its thread.
 pub(super) fn show_sent(view: &mut ThreadView, sent: Vec<Sent>, cx: &mut Context<ThreadView>) {
-    let shown = state::ShownTalk {
+    let shown = ShownTalk {
         sending: Outbox::new(sent.into_iter().map(Arc::new)),
-        ..state::ShownTalk::nothing()
+        ..ShownTalk::nothing()
     };
     view.show_talk(shown, Vec::new(), cx);
 }
@@ -210,9 +210,9 @@ pub(super) fn show_run(view: &mut ThreadView, cx: &mut Context<ThreadView>) {
         under_way: Some(UnderWay { can_steer: true }),
         ..Shown::nothing()
     };
-    let shown = state::ShownTalk {
+    let shown = ShownTalk {
         composer,
-        ..state::ShownTalk::nothing()
+        ..ShownTalk::nothing()
     };
     view.show_talk(shown, Vec::new(), cx);
 }

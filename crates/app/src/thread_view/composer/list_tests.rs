@@ -55,7 +55,7 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
     cx.update(crate::keymap::apply);
     let (view, cx) = cx.add_window_view(ThreadView::alone);
     view.update(cx, |view, cx| {
-        view.open = Some(ThreadId("list-thread".into()));
+        view.go(Some(ThreadId("list-thread".into())), cx);
         cx.notify();
     });
     let sent = Sent(record(&view, cx));

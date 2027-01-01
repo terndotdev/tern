@@ -1,5 +1,4 @@
-//! What the main conversation and the controls of its composer are given of what the window
-//! knows.
+//! What the controls of a composer and its menus are given of what the window knows.
 
 use tern_composer::composer_menu::{self, Catalog};
 use tern_core::Unique;
@@ -7,15 +6,6 @@ use tern_providers::controls::{Controls, Refresh};
 use tern_providers::models::Models;
 
 use super::{Pane, PlaceId, Server, State, Target};
-
-/// The items of its thread are not here: they go from the server straight to the view.
-#[derive(Debug, PartialEq)]
-pub struct Conversation {
-    /// Whether the user can go back to an earlier message.
-    pub can_rewind: bool,
-    /// Whether a new thread can start without its project.
-    pub offers_no_project: bool,
-}
 
 /// What the controls of a composer show and change.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,14 +26,6 @@ pub struct CommandsOf {
 }
 
 impl State {
-    pub(super) fn conversation(&self) -> Conversation {
-        let server = self.servers.active();
-        Conversation {
-            can_rewind: self.can_rewind(),
-            offers_no_project: server.is_some_and(Server::offers_no_project),
-        }
-    }
-
     /// What the controls of the composer in `pane` change, where it has any.
     pub fn target(&self, pane: Pane) -> Option<Target> {
         match pane {
@@ -118,8 +100,12 @@ impl State {
         Some(composer_menu::catalog(provider, of.folder.as_deref()))
     }
 
-    /// Only a provider that says so cannot.
-    fn can_rewind(&self) -> bool {
+    /// Whether the user can go back to an earlier message in `pane`. Only the thread on screen is
+    /// looked at, and only a provider that says so cannot.
+    pub(super) fn can_rewind(&self, pane: Pane) -> bool {
+        if pane == Pane::Beside {
+            return true;
+        }
         let models = self.servers.active().and_then(Server::models);
         let shown = self.selected_thread().zip(models);
         shown.is_none_or(|(thread, models)| models.can_rewind(&thread.model_selection))

@@ -1032,7 +1032,7 @@ impl Workspace {
             self.stage
                 .conversations
                 .main
-                .update(cx, |view, _| view.above = px(above));
+                .update(cx, |view, _| view.room.above = px(above));
             return main.children(step_bar).child(self.render_thread_view());
         }
         let t = t(cx);
@@ -1108,7 +1108,7 @@ impl Render for Workspace {
             self.stage
                 .conversations
                 .main
-                .update(cx, |view, _| view.card_room = card_room);
+                .update(cx, |view, _| view.room.card = card_room);
             let (area, workspace) = (self.stage.conversations.area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()

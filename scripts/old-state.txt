@@ -3,12 +3,6 @@
 # on a field these structs gain, on a listed one that is gone and on one the base
 # branch does not list, so the list only shrinks.
 
-ThreadView.open
-ThreadView.offers_no_project
-ThreadView.question_focus
-ThreadView.card_room
-ThreadView.above
-ThreadView._prefs
 
 SettingsPage.chosen
 SettingsPage.shown

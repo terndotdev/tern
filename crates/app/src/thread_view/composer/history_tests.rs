@@ -18,7 +18,7 @@ fn thread<'a>(
     cx.simulate_resize(size(px(900.), px(750.)));
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());
-        view.open = Some(thread.clone());
+        view.go(Some(thread.clone()), cx);
         let sent = messages.iter().enumerate().map(|(index, message)| {
             Sent::new(
                 thread.clone(),
