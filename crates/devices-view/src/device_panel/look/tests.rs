@@ -117,6 +117,7 @@ fn an_emulator_has_terns_frame_from_the_start(cx: &mut TestAppContext) {
     });
 }
 
+// Not on Linux, Windows: only macOS has the Xcode that a simulator's look is read from.
 #[cfg(target_os = "macos")]
 mod xcode {
     use std::sync::Arc;

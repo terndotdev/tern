@@ -236,5 +236,6 @@ impl EntityInputHandler for DevicePanel {
     }
 }
 
+// Not on macOS: a picture is the system's pixel buffer there, which these do not make.
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests;

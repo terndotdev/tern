@@ -428,6 +428,7 @@ mod tests {
         });
     }
 
+    // Not on macOS: `NotificationPermission` says there whether any can show.
     #[cfg(any(target_os = "linux", windows))]
     #[gpui_kit::test]
     fn delivery_recovers_after_the_desktop_accepts_an_alert(cx: &mut TestAppContext) {

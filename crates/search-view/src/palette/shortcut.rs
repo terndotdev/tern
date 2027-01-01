@@ -52,6 +52,7 @@ impl RenderOnce for Shortcut {
     }
 }
 
+// Not on macOS, Windows: tern names the keys of a shortcut itself on Linux alone.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::Shortcut;

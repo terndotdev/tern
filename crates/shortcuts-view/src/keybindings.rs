@@ -549,7 +549,8 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    // Not on Linux, Windows: `shortcuts_use_platform_names_without_changing_the_saved_keys` covers it.
+    #[cfg(target_os = "macos")]
     #[test]
     fn shortcuts_show_as_macos_shows_them() {
         assert_eq!(keys("cmd-shift-f").symbols(), "⇧⌘F");
@@ -564,6 +565,7 @@ mod tests {
         assert_eq!(keys("f12").symbols(), "F12");
     }
 
+    // Not on macOS: `shortcuts_show_as_macos_shows_them` covers it.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn shortcuts_use_platform_names_without_changing_the_saved_keys() {

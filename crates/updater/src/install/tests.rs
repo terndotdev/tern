@@ -89,6 +89,7 @@ fn staging_folders_sit_beside_the_app_and_never_collide() {
     assert!(writable_beside(&bundle));
 }
 
+// Not on Linux, Windows: only macOS has the `ditto` and `codesign` these run.
 #[cfg(target_os = "macos")]
 mod macos {
     use std::process::Command;

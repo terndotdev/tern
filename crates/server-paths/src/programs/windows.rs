@@ -277,6 +277,7 @@ mod tests {
     }
 
     /// npm puts a CLI on `PATH` as a script, which a bare name does not start.
+    // Not on macOS, Linux: they run no `.cmd`.
     #[cfg(windows)]
     #[test]
     fn a_script_on_path_starts_by_its_bare_name() {

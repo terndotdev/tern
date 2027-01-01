@@ -34,6 +34,7 @@ fn main() -> Result<(), &'static str> {
 #[cfg(not(target_os = "macos"))]
 fn main() {}
 
+// Not on Linux, Windows: these drive WKWebView, which only macOS has.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::path::PathBuf;
