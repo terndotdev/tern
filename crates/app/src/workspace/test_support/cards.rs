@@ -1,6 +1,9 @@
 //! The card of a device over the conversation, as the user moves it.
 
-use gpui_kit::{Modifiers, MouseButton, Pixels, Point, VisualTestContext, point, px};
+use gpui_kit::{
+    App, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    VisualTestContext, Window, point, px,
+};
 
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
@@ -40,4 +43,33 @@ pub fn go_on(from: Point<Pixels>, cx: &mut VisualTestContext) {
     draw(cx);
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     draw(cx);
+}
+
+/// The middle of the button `n` of the card, from the left.
+pub fn button(n: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+    let pill = cx.debug_bounds("mini-player-pill").unwrap();
+    // The close button is the last, each as wide as it is high.
+    let side = pill.size.height - px(6.);
+    let from_right = px(3.) + side * (2 - n) as f32 + side / 2. + px(2.) * (2 - n) as f32;
+    point(pill.right() - from_right, pill.center().y)
+}
+
+/// Clicks at `at` on what was drawn last, before what changed since is drawn.
+pub fn click_as_drawn(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    let down = MouseDownEvent {
+        button,
+        position: at,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    let up = MouseUpEvent {
+        button,
+        position: at,
+        modifiers,
+        click_count: 1,
+    };
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }

@@ -1,4 +1,4 @@
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AnyWindowHandle, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tern_devices::device::ScreenConfig;
 use tern_devices::mini_player::{self, Left, Source};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
@@ -6,7 +6,7 @@ use tern_protocol::ids::ThreadId;
 
 use crate::state::DevicesChange;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, device, devices, open_window, tell_devices};
+use crate::workspace::test_support::{self, cards, device, devices, open_window, tell_devices};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -187,5 +187,71 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
         assert!(f32::from(pill.left() - card.left()) > screen.x, "{what}");
         let bottom = f32::from(pill.bottom() - card.top());
         assert!(bottom < screen.bottom(), "{what}");
+    }
+}
+
+/// The buttons of a card, by what each shows on hover.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Button {
+    Panel,
+    Window,
+    Close,
+}
+
+/// Has another device take the card over, and presses `button` before that is drawn.
+fn press_on_old_card(button: Button, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let at = cards::button(button as usize, cx);
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let tablet = Source::Device(device("tablet"));
+            this.change_devices(DevicesChange::Float(tablet), cx);
+        });
+        cards::click_as_drawn(at, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_press_on_a_card_that_just_changed_does_what_it_says_to_the_new_one() {
+    run("old_card_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn old_card_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    let both = [("a", PHONE), ("a", "tablet")];
+    tell_devices(&workspace, devices(&[], &[PHONE, "tablet"]), cx);
+    tell_devices(&workspace, devices(&both, &[]), cx);
+    for button in [Button::Window, Button::Panel, Button::Close] {
+        workspace.update(cx, |this, cx| {
+            this.change_devices(DevicesChange::Float(phone()), cx);
+        });
+        cx.run_until_parked();
+        press_on_old_card(button, &workspace, cx);
+        let (card, window, tabs) = workspace.read_with(cx, |this, _| {
+            let card = this.state.card().map(|card| card.source.clone());
+            (
+                card,
+                this.state.in_window(&phone()),
+                this.panel().tabs().tabs().to_vec(),
+            )
+        });
+        let tablet = Source::Device(device("tablet"));
+        match button {
+            Button::Window => assert!(window && card == Some(tablet)),
+            Button::Panel => {
+                assert_eq!(card, None);
+                assert!(tabs.contains(&device("tablet").tab()));
+            }
+            Button::Close => {
+                assert_eq!(card, None);
+                assert!(!tabs.contains(&device("tablet").tab()));
+            }
+        }
     }
 }
