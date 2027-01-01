@@ -435,6 +435,12 @@ pub enum DeviceAction {
     SetKeyboard {
         value: DeviceKeyboard,
     },
+    /// Has an iOS simulator type in the language `value`, such as `ko`, when it
+    /// has a keyboard for it. The answer comes as soon as it does, without the
+    /// device's settings. A server from before it refuses it.
+    SetKeyboardLanguage {
+        value: String,
+    },
     SetToggle {
         setting: DeviceToggle,
         value: bool,

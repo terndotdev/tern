@@ -537,7 +537,7 @@ export type device$BootingDevice = {
   "name": string;
   "threadId": ids$ThreadId;
 };
-export type device$DeviceAction = ({ "type": "setAppearance"; } & ({ "value": device$DeviceAppearance; })) | ({ "type": "setTextSize"; } & ({ "value": device$DeviceTextSize; })) | ({ "type": "setKeyboard"; } & ({ "value": device$DeviceKeyboard; })) | ({ "type": "setToggle"; } & ({ "setting": device$DeviceToggle; "value": boolean; })) | ({ "type": "setLiquidGlass"; } & ({ "value": device$LiquidGlass; })) | ({ "type": "setColorFilter"; } & ({ "value": device$DeviceColorFilter; })) | ({ "type": "setOrientation"; } & ({ "value": device$DeviceOrientation; })) | ({ "type": "setLocation"; } & ({ "latitude": number; "longitude": number; })) | { "type": "clearLocation"; } | ({ "type": "setPermission"; } & ({
+export type device$DeviceAction = ({ "type": "setAppearance"; } & ({ "value": device$DeviceAppearance; })) | ({ "type": "setTextSize"; } & ({ "value": device$DeviceTextSize; })) | ({ "type": "setKeyboard"; } & ({ "value": device$DeviceKeyboard; })) | ({ "type": "setKeyboardLanguage"; } & ({ "value": string; })) | ({ "type": "setToggle"; } & ({ "setting": device$DeviceToggle; "value": boolean; })) | ({ "type": "setLiquidGlass"; } & ({ "value": device$LiquidGlass; })) | ({ "type": "setColorFilter"; } & ({ "value": device$DeviceColorFilter; })) | ({ "type": "setOrientation"; } & ({ "value": device$DeviceOrientation; })) | ({ "type": "setLocation"; } & ({ "latitude": number; "longitude": number; })) | { "type": "clearLocation"; } | ({ "type": "setPermission"; } & ({
   "appId": string;
   "permission": device$DevicePermission;
   "decision": device$PermissionDecision;
