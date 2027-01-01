@@ -15,13 +15,24 @@
 //!   type of the hardware keyboard changed, which is a byte in the state of
 //!   [`ATTACHED`]. UIKit does nothing else with the type, so any other one does.
 //!
+//! [`helper`] does it in about two tenths of a second where it can. What is here
+//! starts programs every Mac with Xcode has, which takes about a second.
+//!
+//! An app that switched less than about half a second ago passes over the next
+//! change. The helper is fast enough to run into that, so it tells the apps twice.
+//! What is here is not.
+//!
 //! The keys that switch languages are no way to set one: Control-Space and Caps
 //! Lock only move to another keyboard, which can be the emoji one.
+
+mod helper;
 
 use serde_json::json;
 
 use super::Simulator;
 use crate::host::{HostResult, operation};
+
+pub(crate) use helper::LanguageHelpers;
 
 const KEYBOARDS: &str = "com.apple.keyboard.preferences";
 const CHANGED: &str = "AppleKeyboardsPreferencesChangedNotification";
@@ -83,7 +94,7 @@ impl Simulator<'_> {
         known.listed = listed?;
         for keyboard in &mut known.listed {
             // Once it was used, iOS keeps its whole name.
-            if let Some(whole) = whole_name(&used, keyboard) {
+            if let Some(whole) = whole_name(values(&used, keyboard)) {
                 *keyboard = whole.to_owned();
             }
         }
@@ -95,7 +106,7 @@ impl Simulator<'_> {
             return Ok(());
         };
         if !keyboard.contains("hw=") {
-            *keyboard = self.with_layouts(keyboard).await?;
+            *keyboard = self.with_layouts(keyboard, None).await?;
         }
         let state = self.write(keyboard).await?;
         self.switch(state).await
@@ -145,13 +156,18 @@ impl Simulator<'_> {
 
     /// `keyboard` with the layouts iOS wants in its name, as in
     /// `en_US@sw=QWERTY;hw=Automatic`. A list nobody changed names some without.
-    async fn with_layouts(&self, keyboard: &str) -> HostResult<String> {
+    /// `root` is the folder of its iOS, when known.
+    async fn with_layouts(&self, keyboard: &str, root: Option<&str>) -> HostResult<String> {
         if keyboard.contains("sw=") {
             return Ok(format!("{keyboard};hw=Automatic"));
         }
-        let root = self
-            .simctl("getenv", &["SIMULATOR_ROOT"], OPERATION)
-            .await?;
+        let root = match root {
+            Some(root) => root.to_owned(),
+            None => {
+                self.simctl("getenv", &["SIMULATOR_ROOT"], OPERATION)
+                    .await?
+            }
+        };
         let language = keyboard.split(['_', '-']).next().unwrap_or(keyboard);
         // The first layout is the one iOS gives a keyboard it starts with.
         let layout = self
@@ -219,10 +235,11 @@ fn values<'a>(printed: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
     })
 }
 
-/// `keyboard` with the layouts it was used with, from `KeyboardLastUsedForLanguage`.
-/// Other dictionaries there, as the one of dictation, have the same keys.
-fn whole_name<'a>(used: &'a str, keyboard: &str) -> Option<&'a str> {
-    values(used, keyboard).find(|name| name.contains("hw="))
+/// The name with its layouts among what iOS keeps for a keyboard. Besides
+/// `KeyboardLastUsedForLanguage`, other dictionaries have the same keys, as the one
+/// of dictation.
+fn whole_name<'a>(mut kept: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    kept.find(|name| name.contains("hw="))
 }
 
 fn unquoted(text: &str) -> &str {

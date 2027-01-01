@@ -23,7 +23,7 @@ use crate::host::{
 };
 use crate::hub::{Discovery, HubCommands, HubReady, ProcessLimits};
 use crate::local::android;
-use crate::local::ios::{Helpers, Keyboards, Simulator};
+use crate::local::ios::{Helpers, Keyboards, LanguageHelpers, Simulator};
 use crate::local::tools::{AGENT_VERSION, HUB_VERSION};
 use crate::{Device, DevicePlatform, HostStatus, Inventory, Session};
 
@@ -92,6 +92,7 @@ struct Inner {
     connection: AsyncMutex<Connection>,
     agent: AsyncMutex<Option<AgentForward>>,
     agent_http: Http,
+    languages: Arc<LanguageHelpers>,
     report: Report,
 }
 
@@ -132,6 +133,8 @@ impl SshHost {
                 connection: AsyncMutex::default(),
                 agent: AsyncMutex::default(),
                 agent_http: Http::default(),
+                // In this owner's folder there, where its commands run.
+                languages: LanguageHelpers::new("keyboard-language".into()),
                 report,
             }),
         }
@@ -423,6 +426,7 @@ impl Inner {
     }
 
     async fn stop(&self) {
+        self.languages.stop().await;
         let mut agent = self.agent.lock().await;
         if let Some(forward) = agent.take() {
             forward.stop().await;
@@ -571,6 +575,11 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
                 return Ok(android::read_detail(&*self.inner.ssh, &device.id).await);
             }
             let (node, helpers) = self.inner.simulator_tools().await?;
+            // The panel reads this as it shows the device, before anyone types there.
+            if device.booted {
+                let ssh: Arc<dyn HubCommands> = self.inner.ssh.clone();
+                self.inner.languages.prepare(&ssh, &device.id).await;
+            }
             Ok(
                 Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
                     .read_detail()
@@ -601,8 +610,9 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
         Box::pin(async {
             self.inner.check_summary()?;
             let (node, helpers) = self.inner.simulator_tools().await?;
+            let ssh: Arc<dyn HubCommands> = self.inner.ssh.clone();
             Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
-                .set_keyboard_language(language, known)
+                .switch_keyboard_language(&self.inner.languages, &ssh, language, known)
                 .await
         })
     }

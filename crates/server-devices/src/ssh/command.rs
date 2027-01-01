@@ -212,6 +212,14 @@ impl Ssh {
         limits: ProcessLimits,
         input: Option<&[u8]>,
     ) -> io::Result<ProcessOutput> {
+        let args = self.command_args(options, command);
+        self.processes
+            .capture_with_input(OsStr::new("ssh"), &as_os(&args), limits, input)
+            .await
+    }
+
+    /// What `ssh` takes to run `command` on the host.
+    fn command_args(&self, options: &[&str], command: &[String]) -> Vec<String> {
         let mut args = self.base_args();
         args.extend(
             [
@@ -226,9 +234,7 @@ impl Ssh {
         );
         args.extend(["--".into(), self.config.target.clone()]);
         args.extend_from_slice(command);
-        self.processes
-            .capture_with_input(OsStr::new("ssh"), &as_os(&args), limits, input)
-            .await
+        args
     }
 }
 
@@ -251,6 +257,12 @@ impl HubCommands for Ssh {
     ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
         Box::pin(self.remote(program, args, limits, Some(input)))
     }
+
+    fn open(&self, program: &str, args: &[&str]) -> io::Result<Child> {
+        let args = self.command_args(&[], &self.in_folder(program, args));
+        self.processes
+            .start_to_talk(OsStr::new("ssh"), &as_os(&args))
+    }
 }
 
 impl Ssh {
@@ -262,16 +274,20 @@ impl Ssh {
         limits: ProcessLimits,
         input: Option<&[u8]>,
     ) -> io::Result<ProcessOutput> {
+        self.execute(&[], &self.in_folder(program, args), limits, input)
+            .await
+    }
+
+    fn in_folder(&self, program: &str, args: &[&str]) -> Vec<String> {
         let command = std::iter::once(program)
             .chain(args.iter().copied())
             .map(quote)
             .collect::<Vec<_>>()
             .join(" ");
-        let script = format!(
+        shell(&format!(
             "cd \"$HOME/.tern/device/hosts/{}\" && exec {command}",
             self.owner
-        );
-        self.execute(&[], &shell(&script), limits, input).await
+        ))
     }
 }
 

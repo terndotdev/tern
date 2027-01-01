@@ -48,7 +48,7 @@ impl Fixture {
         Ok(Self { scratch, processes })
     }
 
-    fn base(&self) -> &Path {
+    pub(super) fn base(&self) -> &Path {
         self.scratch.path()
     }
 

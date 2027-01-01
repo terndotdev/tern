@@ -117,6 +117,14 @@ impl Processes {
             .spawn()
     }
 
+    /// A program to talk with. What it says on standard error goes nowhere.
+    pub fn start_to_talk(&self, program: &OsStr, args: &[&OsStr]) -> io::Result<Child> {
+        self.command(program, args)?
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    }
+
     pub async fn capture(
         &self,
         program: &OsStr,
@@ -212,6 +220,11 @@ impl HubCommands for Processes {
             self.capture_with_input(OsStr::new(program), &args, limits, Some(input))
                 .await
         })
+    }
+
+    fn open(&self, program: &str, args: &[&str]) -> io::Result<Child> {
+        let args: Vec<_> = args.iter().map(OsStr::new).collect();
+        self.start_to_talk(OsStr::new(program), &args)
     }
 }
 
