@@ -12,20 +12,16 @@ use tern_composer_view::composer::Composer;
 use tern_composer_view::text as composer_text;
 use tern_conversation::facts::{Facts, Silence};
 use tern_conversation::outbox::Outbox;
-use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
-use tern_protocol::ids::{
-    MessageId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId,
-};
+use tern_protocol::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
     ApprovalDecision, CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem,
 };
 
-use crate::prefs::{self, Prefs, TextSize};
+use crate::prefs::{self, Prefs};
 use crate::state::{self, OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
 use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
@@ -42,9 +38,7 @@ use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
 pub(crate) use tern_conversation_view::rows::{GUTTER, in_lane};
 use tern_conversation_view::steps::{self, Need};
-use tern_conversation_view::{
-    answers, approvals, message_menu, older, turns, user_messages, viewer,
-};
+use tern_conversation_view::{answers, approvals, older, turns, user_messages, viewer};
 
 pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
@@ -64,6 +58,7 @@ mod sending;
 mod talk;
 #[cfg(test)]
 mod testing;
+mod uses;
 
 pub struct ThreadView {
     /// What the state gives it to draw, and which stream it follows.
@@ -91,9 +86,6 @@ pub struct ThreadView {
     question_focus: FocusHandle,
     /// Loads older rows when the user scrolls near the top.
     _scrolling: Subscription,
-    /// The chat width and text size the rows were measured at.
-    column: (ChatWidth, TextSize),
-    show_message_rail: bool,
     /// The room of the thread panel's card, pinned right of the view, which
     /// the conversation's list reaches under. The workspace sets it as it
     /// draws, and a change of it draws the view again too.
@@ -102,8 +94,7 @@ pub struct ThreadView {
     /// which the message rail's middle counts. The workspace sets it too, and
     /// a change of it changes the view's height.
     pub above: Pixels,
-    /// Remeasures the rows when the column changes, and rebuilds them when
-    /// the hidden notices do.
+    /// Has the conversation look as the settings say, and leave out the notices hidden.
     _prefs: Subscription,
     controls: controls::Given,
     /// Redraws the MCP notices when a sign-in moves on.
@@ -190,7 +181,13 @@ impl ThreadView {
 
     pub fn new(asks: Sends<PaneAsk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
-        let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
+        let conversation = Conversation::new(
+            locale,
+            prefs::get(cx).muted_mcp_notices,
+            uses::look(cx),
+            &uses::USES,
+            cx,
+        );
         let composer = composer::new(window, cx);
         let home = composer.read(cx).field().focus_handle(cx);
         let (scroller, fetch) = (
@@ -210,7 +207,6 @@ impl ThreadView {
             // newest row.
             cx.notify();
         });
-        let column_of = |prefs: Prefs| (prefs.chat_width, prefs.text_size);
         let prefs_changes = cx.observe_global::<Prefs>(move |this: &mut Self, cx| {
             let prefs = prefs::get(cx);
             if this
@@ -220,17 +216,7 @@ impl ThreadView {
                 this.set_rows(cx);
                 cx.notify();
             }
-            if this.show_message_rail != prefs.show_message_rail {
-                this.show_message_rail = prefs.show_message_rail;
-                cx.notify();
-            }
-            let column = column_of(prefs);
-            if column != this.column {
-                this.column = column;
-                // The rows wrap anew at another width or text size.
-                this.conversation
-                    .scroller()
-                    .update(cx, |scroller, cx| scroller.remeasure(cx));
+            if this.conversation.set_look(uses::look(cx), cx) {
                 cx.notify();
             }
         });
@@ -254,8 +240,6 @@ impl ThreadView {
             pages,
             question_focus: cx.focus_handle(),
             _scrolling: scrolling,
-            column: column_of(prefs::get(cx)),
-            show_message_rail: prefs::get(cx).show_message_rail,
             card_room: px(0.),
             above: px(0.),
             _prefs: prefs_changes,
@@ -495,7 +479,8 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = column_width(cx);
+        let look = self.conversation.look();
+        let width = look.width;
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
         let parent = match self.talk.starts() {
@@ -513,8 +498,8 @@ impl Render for ThreadView {
             }
             None => self.conversation.blank(),
         };
-        let rail = (blank.is_none() && self.show_message_rail)
-            .then(|| conversation::message_rail(width, self.above, cx));
+        let rail =
+            (blank.is_none() && look.rail).then(|| conversation::message_rail(self.above, cx));
         let body = match blank {
             Some(blank) => {
                 let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
@@ -523,7 +508,7 @@ impl Render for ThreadView {
             }
             None => {
                 let painter = Pages::render_painter(&self.pages, cx);
-                conversation::body(self, width, self.card_room, painter, cx)
+                conversation::body(self, self.card_room, painter, cx)
             }
         };
 

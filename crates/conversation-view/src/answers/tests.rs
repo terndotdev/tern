@@ -4,8 +4,8 @@ use gpui_kit::base::text::RenderedText;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, TestAppContext,
+    AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, TestAppContext,
     VisualTestContext, Window, div, px,
 };
 use tern_protocol::ids::{RunId, ThreadId};
@@ -14,6 +14,7 @@ use super::{Host, markdown};
 use crate::find_marks::{Marks, RowMarks, marked_state};
 use crate::images::{ImageHost, Images, SentImages, ViewerItem, preload};
 use crate::rows::{Row, Texts};
+use crate::testing::DIAGRAMS;
 
 /// What an answer's text is drawn from.
 #[derive(Clone, Copy, Debug)]
@@ -57,13 +58,7 @@ impl Host for Thread {
 
     fn run_in_terminal(&mut self, _: String, _: &mut Context<Self>) {}
 
-    fn chat_diagrams(_: &App) -> bool {
-        true
-    }
-
     fn fork(&mut self, _: ThreadId, _: RunId, _: &mut Context<Self>) {}
-
-    fn link_clicked(_: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {}
 }
 
 impl Render for View {
@@ -95,7 +90,7 @@ impl Render for View {
             "answer".into(),
             self.text.clone(),
             foreground,
-            false,
+            DIAGRAMS,
             &thread,
             marks.as_ref(),
             cx,
@@ -183,7 +178,7 @@ impl Render for Reader {
             .children(self.drawn.clone().map(|id| {
                 let kept = self.texts.get(&id);
                 self.thread.update(cx, |thread, _| thread.kept = kept);
-                markdown(id, "".into(), color, false, &thread, None, cx)
+                markdown(id, "".into(), color, DIAGRAMS, &thread, None, cx)
             }))
     }
 }

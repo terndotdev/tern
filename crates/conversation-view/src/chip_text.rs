@@ -20,24 +20,14 @@ use tern_protocol::ids::ThreadId;
 
 use crate::images::{ImageAsk, ImageHost, Images, Items, SentImage, SentImageRef, ViewerItem};
 use crate::message_chips::{ChipLook, MessageChips, chip_link};
-use crate::{message_menu, user_messages};
+use crate::{Uses, message_menu, user_messages};
 
-/// The view a message's chips show in: it opens the images through its
-/// [`ImageHost`] and names and opens threads as the user's messages do
-/// ([`user_messages::Host`]), and it opens a file the message carries and a
-/// link in its text, and says how large a file is as the composer does.
+/// The view a message's chips show in, which opens a file that the message
+/// carries.
 pub trait Host: ImageHost + user_messages::Host {
     /// Opens the file the message carries as `attachment`, named
     /// `file_name`.
     fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>);
-
-    /// Opens `href`, a link in the message's text. `other_way` is a
-    /// shift-click, which opens a web page the other way from the user's
-    /// choice.
-    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App);
-
-    /// How large a file of `bytes` is, as a chip says it in `locale`.
-    fn size_label(bytes: u64, locale: Locale) -> String;
 }
 
 /// A user message's text with its chips, ready for a text view.
@@ -97,12 +87,12 @@ pub enum MessageChip {
 }
 
 /// `text` with its chips and thread links, or `None` when it shows as plain
-/// text. `context` and `attachments` are the message's, and `V` the view it
-/// shows in.
-pub fn chip_text<V: Host>(
+/// text. `context` and `attachments` are the message's.
+pub fn chip_text(
     text: &str,
     context: &[ContextRecord],
     attachments: &[SentAttachment<'_>],
+    uses: &Uses,
     locale: Locale,
 ) -> Option<ChipText> {
     let parts = message_context::parts(text, context, attachments);
@@ -126,7 +116,7 @@ pub fn chip_text<V: Host>(
                 if index == last {
                     words = words.trim_end();
                 }
-                let (shown, mentions) = V::show_mentions(words);
+                let (shown, mentions) = (uses.show_mentions)(words);
                 let mut at = 0;
                 for mention in mentions {
                     let line_start = index == 0 && at == 0;
@@ -153,7 +143,7 @@ pub fn chip_text<V: Host>(
                     } => MessageChip::Image {
                         attachment: attachment.to_owned().into(),
                         name: name.into(),
-                        size: V::size_label(size_bytes, locale).into(),
+                        size: (uses.size_label)(size_bytes, locale).into(),
                     },
                     Chip::File {
                         attachment,
@@ -164,7 +154,7 @@ pub fn chip_text<V: Host>(
                         attachment: attachment.to_owned().into(),
                         file_name: file_name.to_owned().into(),
                         name: name.into(),
-                        size: V::size_label(size_bytes, locale).into(),
+                        size: (uses.size_label)(size_bytes, locale).into(),
                     },
                     Chip::Thread { thread, title } => MessageChip::Thread {
                         thread: thread.clone(),
@@ -185,17 +175,29 @@ pub fn chip_text<V: Host>(
     Some(ChipText::new(source.into(), chips.into()))
 }
 
-/// The text of the message `id` with its chips in its lines. `sent` are
-/// the message's images, which an image's chip opens the viewer among.
-pub fn chip_text_view<V: Host>(
-    id: &SharedString,
-    text: &ChipText,
-    sent: &[SentImageRef],
-    images: &Images,
-    view: &WeakEntity<V>,
-    marked: Option<&Entity<TextViewState>>,
-    cx: &App,
-) -> AnyElement {
+/// A message's text with its chips, as its row shows it.
+pub struct Chips<'a> {
+    /// The message.
+    pub id: &'a SharedString,
+    pub text: &'a ChipText,
+    /// Its images, which an image's chip opens the viewer among.
+    pub sent: &'a [SentImageRef],
+    pub images: &'a Images,
+    /// Its text with what find marks in it.
+    pub marked: Option<&'a Entity<TextViewState>>,
+    pub uses: &'static Uses,
+}
+
+/// The text of a message with its chips in its lines.
+pub fn chip_text_view<V: Host>(chips: Chips<'_>, view: &WeakEntity<V>, cx: &App) -> AnyElement {
+    let Chips {
+        id,
+        text,
+        sent,
+        images,
+        marked,
+        uses,
+    } = chips;
     let theme = cx.theme();
     let cache = images.sent.borrow();
     let state = |attachment: &SharedString| cache.get(attachment).cloned();
@@ -228,7 +230,7 @@ pub fn chip_text_view<V: Host>(
             },
             MessageChip::Thread { thread, title } => ChipLook::Thread {
                 // The thread's own title, as it is now, as upstream's.
-                title: V::thread_title(thread, cx)
+                title: (uses.thread_title)(thread, cx)
                     .map(SharedString::from)
                     .unwrap_or_else(|| title.clone()),
             },
@@ -244,7 +246,7 @@ pub fn chip_text_view<V: Host>(
             }
             MessageChip::File { .. } => true,
             // Only a thread of this server opens here.
-            MessageChip::Thread { thread, .. } => V::thread_title(thread, cx).is_some(),
+            MessageChip::Thread { thread, .. } => (uses.thread_title)(thread, cx).is_some(),
             MessageChip::Mention { .. } => false,
         })
         .collect();
@@ -272,7 +274,9 @@ pub fn chip_text_view<V: Host>(
                     view.open_attachment(attachment, file_name, cx)
                 });
             }
-            Some(MessageChip::Thread { thread, .. }) => V::open_thread(thread.clone(), window, cx),
+            Some(MessageChip::Thread { thread, .. }) => {
+                (uses.open_thread)(thread.clone(), window, cx)
+            }
             Some(MessageChip::Mention { .. }) | None => {}
         }
     });
@@ -293,12 +297,8 @@ pub fn chip_text_view<V: Host>(
     .selectable(false)
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))
-    .on_link_click(|href, event, window, cx| {
-        if message_menu::is_right_click(event) {
-            message_menu::note_link(href, cx);
-        } else {
-            V::open_link(href, event.modifiers().shift, window, cx);
-        }
+    .on_link_click(move |href, event, window, cx| {
+        message_menu::follow_link(uses, href, event, window, cx)
     })
     .into_any_element()
 }

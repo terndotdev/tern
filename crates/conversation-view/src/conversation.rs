@@ -24,7 +24,7 @@ use crate::blank::Blank;
 use crate::find::Find;
 use crate::rows::{self, Changes, List, LiveOutput, Row, Source, Texts, relayout};
 use crate::steps::{Need, StepRetry};
-use crate::{chip_text, mcp_sign_in, older};
+use crate::{Uses, chip_text, mcp_sign_in, older};
 
 pub mod finding;
 mod rail;
@@ -33,6 +33,19 @@ pub use rail::overlay as message_rail;
 
 #[cfg(test)]
 mod tests;
+
+/// What the user chose for how it looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// The widest a row grows, or `None` for the whole width.
+    pub width: Option<Pixels>,
+    /// How large its text is, in pixels.
+    pub text_size: f32,
+    /// Whether a Mermaid fence shows as its diagram before its code.
+    pub diagrams: bool,
+    /// Whether the marks of the questions stand beside the rows.
+    pub rail: bool,
+}
 
 /// The view the conversation shows in.
 pub trait Host: chip_text::Host {
@@ -81,6 +94,8 @@ pub struct Given<'a> {
 
 /// The open thread, its rows and what is open in them.
 pub struct Conversation {
+    uses: &'static Uses,
+    look: Look,
     pub thread: Thread,
     /// Why the thread's stream ended, if it did.
     pub closed: Option<SharedString>,
@@ -130,8 +145,16 @@ pub struct Conversation {
 impl Conversation {
     /// No thread yet, to be shown in `locale` without the notices
     /// `muted_notices` says the user hid.
-    pub fn new(locale: Locale, muted_notices: MutedNotices, cx: &mut App) -> Self {
+    pub fn new(
+        locale: Locale,
+        muted_notices: MutedNotices,
+        look: Look,
+        uses: &'static Uses,
+        cx: &mut App,
+    ) -> Self {
         Self {
+            uses,
+            look,
             thread: Thread::default(),
             closed: None,
             locale,
@@ -204,6 +227,22 @@ impl Conversation {
         changed
     }
 
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Goes on with what the user chose. Returns whether that is something else, so it is
+    /// to be drawn again.
+    pub fn set_look(&mut self, look: Look, cx: &mut App) -> bool {
+        let before = std::mem::replace(&mut self.look, look);
+        if (before.width, before.text_size) != (look.width, look.text_size) {
+            // The rows wrap anew at another width or text size.
+            self.scroller
+                .update(cx, |scroller, cx| scroller.remeasure(cx));
+        }
+        before != look
+    }
+
     /// What shows in the conversation's place while it has no rows.
     pub fn blank(&self) -> Option<Blank<'static>> {
         if self.thread.projection.is_none() {
@@ -271,8 +310,8 @@ impl Conversation {
     }
 
     /// Reads the rows from the thread and tells the list which of them
-    /// changed. `V` is the view they show in.
-    pub fn read<V: chip_text::Host>(&mut self, given: Given<'_>, cx: &mut App) {
+    /// changed.
+    pub fn read(&mut self, given: Given<'_>, cx: &mut App) {
         self.stale = false;
         let projection = self.thread.projection.as_ref();
         let items = projection.map_or(&[][..], |projection| &projection.visible_turn_items);
@@ -306,7 +345,8 @@ impl Conversation {
         ));
         let closing = work_log::closing_answers(&entries);
         if let (Some(find), Some(searched)) = (&mut self.find, searched) {
-            find.read_rows::<V>(&entries[..searched.min(entries.len())], self.locale);
+            let searched = &entries[..searched.min(entries.len())];
+            find.read_rows(searched, self.uses, self.locale);
         }
         let shown = work_log::rows(
             entries,
@@ -325,10 +365,11 @@ impl Conversation {
                 _ => None,
             }));
         }
-        let rows: Rc<[Row]> = rows::build::<V>(
+        let rows: Rc<[Row]> = rows::build(
             shown,
             Source {
                 old: &self.rows,
+                uses: self.uses,
                 thread: projection.map(|projection| &projection.thread.id),
                 rewinds: &rewinds,
                 closing: &closing,
@@ -452,13 +493,12 @@ pub fn prepare_texts<V: Host + rows::Host>(view: &V, cx: &Context<V>) -> AnyElem
     view.conversation().texts.prepare(cx.weak_entity())
 }
 
-/// The conversation, in a list that scrolls, each row centered in a lane
-/// `width` wide, with `over` drawn over it, as is the status of older rows.
+/// The conversation, in a list that scrolls, each row centered in its lane,
+/// with `over` drawn over it, as is the status of older rows.
 /// The list alone reaches out `beside` further right, under what shows there,
 /// so its scrollbar is at the edge of that.
 pub fn body<V: Host + rows::Host + older::Host>(
     view: &V,
-    width: Option<Pixels>,
     beside: Pixels,
     over: Option<AnyElement>,
     cx: &mut Context<V>,
@@ -467,6 +507,12 @@ pub fn body<V: Host + rows::Host + older::Host>(
     // the same update that replaces them. The list spans the main area and
     // each row is centered in it.
     let conversation = view.conversation();
+    let Look {
+        width,
+        text_size,
+        diagrams,
+        rail: _,
+    } = conversation.look;
     let list = rows::list(
         List {
             rows: conversation.rows.clone(),
@@ -474,6 +520,9 @@ pub fn body<V: Host + rows::Host + older::Host>(
             expanded: conversation.expanded.clone(),
             heights: conversation.heights.clone(),
             images: view.images().clone(),
+            text_size,
+            diagrams,
+            uses: conversation.uses,
             find: conversation.find.as_ref().and_then(|find| find.paint(cx)),
             width,
         },

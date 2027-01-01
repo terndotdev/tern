@@ -3,8 +3,6 @@
 //! `tern_conversation_view::conversation` keeps the thread and what is open,
 //! and reads and draws the rows.
 
-use std::ops::Range;
-
 use tern_conversation::outbox::Sent;
 use tern_conversation_view::chip_text;
 use tern_conversation_view::conversation::Given;
@@ -37,7 +35,7 @@ impl ThreadView {
                 turn_changes
             },
         };
-        self.conversation.read::<Self>(given, cx);
+        self.conversation.read(given, cx);
         self.load_sent_images(cx);
         self.load_pages(cx);
         finding::refresh(self, cx);
@@ -206,24 +204,6 @@ impl steps::Host for ThreadView {
         self.conversation.folder().cloned()
     }
 
-    fn text_size(cx: &App) -> f32 {
-        prefs::get(cx).text_size.pixels()
-    }
-
-    fn mute_notices(server: &str, failure: McpStartupFailure, cx: &mut App) {
-        prefs::set_mcp_notice_muted(server, failure, true, cx);
-    }
-
-    fn switch_account(step: &SharedString, run: &RunId, cx: &App) -> Option<AnyElement> {
-        if !tern_providers_view::host::accounts_shown(cx)
-            .limited_runs
-            .contains(run)
-        {
-            return None;
-        }
-        tern_providers_view::switch::switch_control(step, true, cx)
-    }
-
     fn change_project_folder(&mut self, cx: &mut Context<Self>) {
         self.asks.send(PaneAsk::ChangeProjectFolder, cx);
     }
@@ -243,22 +223,8 @@ impl answers::Host for ThreadView {
         self.asks.send(PaneAsk::RunInTerminal(command), cx);
     }
 
-    fn chat_diagrams(cx: &App) -> bool {
-        prefs::get(cx).chat_diagrams
-    }
-
     fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>) {
         self.asks.send(PaneAsk::Fork(thread, run), cx);
-    }
-
-    fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
-        if message_menu::is_right_click(event) {
-            message_menu::note_link(href, cx)
-        } else {
-            // Shift opens a web page or an HTML file the other way from the
-            // user's choice.
-            crate::workspace::open_link(href, event.modifiers().shift, window, cx)
-        }
     }
 }
 
@@ -266,10 +232,6 @@ impl answers::Host for ThreadView {
 impl changes_card::Host for ThreadView {
     fn show_changes(&mut self, turn_count: u64, cx: &mut Context<Self>) {
         self.asks.send(PaneAsk::ShowChanges(turn_count), cx);
-    }
-
-    fn counts(additions: u64, deletions: u64, cx: &App) -> AnyElement {
-        tern_git_view::changes_panel::counts(additions, deletions, cx).into_any_element()
     }
 }
 
@@ -321,38 +283,6 @@ impl user_messages::Host for ThreadView {
     fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>) {
         ThreadView::ask_rewind(self, rewind, window, cx);
     }
-
-    fn text_size(cx: &App) -> f32 {
-        f32::from(crate::prefs::get(cx).text_size.get())
-    }
-
-    fn thread_title(thread: &ThreadId, cx: &App) -> Option<String> {
-        crate::workspace::thread_title(thread, cx)
-    }
-
-    fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
-        crate::workspace::open_thread(thread, window, cx)
-    }
-
-    fn task_title(task: &ScheduledTaskId, cx: &App) -> Option<String> {
-        tern_scheduled_view::scheduled_tasks::task_title(task, cx)
-    }
-
-    fn open_scheduled_tasks(window: &mut Window, cx: &mut App) {
-        window.dispatch_action(Box::new(crate::OpenScheduledTasks), cx)
-    }
-
-    fn schedule_labels(cx: &App) -> user_messages::ScheduleLabels {
-        let text = tern_scheduled_view::text::t(cx);
-        user_messages::ScheduleLabels {
-            message: text.message_label,
-            open_task: text.open_task,
-        }
-    }
-
-    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
-        tern_composer::composer_menu::show_mentions(text)
-    }
 }
 
 /// What a sent message's chips ask of the thread view.
@@ -360,13 +290,5 @@ impl chip_text::Host for ThreadView {
     fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>) {
         self.asks
             .send(PaneAsk::OpenAttachment(attachment, file_name), cx);
-    }
-
-    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
-        crate::workspace::open_link(href, other_way, window, cx)
-    }
-
-    fn size_label(bytes: u64, locale: Locale) -> String {
-        tern_composer::attachments::format_size(bytes, locale)
     }
 }

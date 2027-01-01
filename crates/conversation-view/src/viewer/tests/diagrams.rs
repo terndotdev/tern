@@ -4,7 +4,7 @@
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{Bounds, ClickEvent, Modifiers, MouseButton, SharedString, WeakEntity};
+use gpui_kit::{Bounds, Modifiers, MouseButton, SharedString, WeakEntity};
 use tern_conversation::image_viewer::ZoomView;
 use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::look;
@@ -12,6 +12,7 @@ use tern_ui::look;
 use super::*;
 use crate::answers::{self, Host};
 use crate::mermaid;
+use crate::testing::DIAGRAMS;
 
 /// Much wider than high.
 const WIDE: &str = "flowchart LR\n  A[First step] --> B[Second step] --> C[Third step] --> D[Last]";
@@ -27,13 +28,7 @@ impl Host for View {
 
     fn run_in_terminal(&mut self, _: String, _: &mut Context<Self>) {}
 
-    fn chat_diagrams(_: &App) -> bool {
-        true
-    }
-
     fn fork(&mut self, _: ThreadId, _: RunId, _: &mut Context<Self>) {}
-
-    fn link_clicked(_: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {}
 }
 
 /// An answer in a view of its own, as it reads the conversation it is in.
@@ -47,7 +42,7 @@ impl Render for Answer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, color) = ("answer".into(), cx.theme().foreground);
         let text = self.text.clone();
-        let answer = answers::markdown(id, text, color, false, &self.host, None, cx);
+        let answer = answers::markdown(id, text, color, DIAGRAMS, &self.host, None, cx);
         div().w(px(self.width)).child(answer)
     }
 }

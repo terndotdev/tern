@@ -10,8 +10,6 @@ ThreadView.rewind_supported
 ThreadView.offers_no_project
 ThreadView.question_focus
 ThreadView._scrolling
-ThreadView.column
-ThreadView.show_message_rail
 ThreadView.card_room
 ThreadView.above
 ThreadView._prefs

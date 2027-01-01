@@ -13,6 +13,7 @@ use tern_conversation::Author;
 use super::Row;
 use crate::answers;
 use crate::find_marks::RowMarks;
+use crate::mermaid::ChatDiagrams;
 
 /// A text view parses a new text longer than this off the main thread, and a
 /// shorter one as it gets it: the kit's `MAX_SYNC_FULL_REPLACE_BYTES`.
@@ -148,7 +149,10 @@ fn learn_to_read<V: answers::Host>(
         id.into(),
         text.into(),
         color,
-        false,
+        ChatDiagrams {
+            by_default: false,
+            streaming: false,
+        },
         view,
         Some(&drawn_from),
         cx,

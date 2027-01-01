@@ -18,7 +18,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,7 +26,6 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_conversation::Author;
-use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::questions::{self, ShownQuestion};
 use tern_conversation_view::images::{ImageAsk, ImageHost, Images};
 use tern_conversation_view::message_menu::{self, MessageTarget};
@@ -36,11 +34,8 @@ use tern_conversation_view::question_banner::{self, QuestionAsk};
 use tern_conversation_view::queue::{self, QueueAsk};
 use tern_conversation_view::rewind_dialog::{self, Rewind};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
-use tern_conversation_view::user_messages::{self, ScheduleLabels};
-use tern_conversation_view::{answers, older};
-use tern_conversation_view::{chip_text, sent_images};
-use tern_l10n::Locale;
-use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
+use tern_conversation_view::{answers, chip_text, older, sent_images, user_messages};
+use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::{Sends, text};
 
 /// Where the older rows stand, which the pill over the top shows.
@@ -161,58 +156,6 @@ impl user_messages::Host for Example {
     fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>) {
         rewind_dialog::ask(rewind, true, cx.weak_entity(), window, cx);
     }
-
-    fn text_size(_: &App) -> f32 {
-        16.
-    }
-
-    fn thread_title(thread: &ThreadId, _: &App) -> Option<String> {
-        let (sender, title) = testing::SENDER;
-        (thread.as_str() == sender).then(|| title.to_owned())
-    }
-
-    fn open_thread(thread: ThreadId, _: &mut Window, _: &mut App) {
-        println!("Open the thread {}", thread.as_str());
-    }
-
-    fn task_title(task: &ScheduledTaskId, _: &App) -> Option<String> {
-        let (id, title) = testing::TASK;
-        (task.0 == id).then(|| title.to_owned())
-    }
-
-    fn open_scheduled_tasks(_: &mut Window, _: &mut App) {
-        println!("Open the scheduled tasks");
-    }
-
-    /// The labels in English, as the scheduled tasks are another feature's.
-    fn schedule_labels(_: &App) -> ScheduleLabels {
-        ScheduleLabels {
-            message: "Automation",
-            open_task: "Open task",
-        }
-    }
-
-    /// Each `[name](path)` as its name, as the composer shows a file mention.
-    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
-        let mut shown = String::with_capacity(text.len());
-        let mut names = Vec::new();
-        let mut rest = text;
-        while let Some(open) = rest.find('[') {
-            let Some((name, after)) = rest[open + 1..].split_once("](") else {
-                break;
-            };
-            let Some(close) = after.find(')') else {
-                break;
-            };
-            shown.push_str(&rest[..open]);
-            let start = shown.len();
-            shown.push_str(name);
-            names.push(start..shown.len());
-            rest = &after[close + 1..];
-        }
-        shown.push_str(rest);
-        (shown, names)
-    }
 }
 
 impl rewind_dialog::Host for Example {
@@ -237,16 +180,6 @@ impl chip_text::Host for Example {
     fn open_attachment(&mut self, attachment: String, file_name: String, _: &mut Context<Self>) {
         println!("Open {file_name}, the attachment {attachment}");
     }
-
-    fn open_link(href: &str, other_way: bool, _: &mut Window, _: &mut App) {
-        let way = if other_way { " the other way" } else { "" };
-        println!("Open the link {href}{way}");
-    }
-
-    /// The size in kilobytes, as the composer's words are another feature's.
-    fn size_label(bytes: u64, _: Locale) -> String {
-        format!("{} KB", bytes.div_ceil(1024))
-    }
 }
 
 impl answers::Host for Example {
@@ -262,20 +195,8 @@ impl answers::Host for Example {
         println!("Run {command} in a terminal");
     }
 
-    fn chat_diagrams(_: &App) -> bool {
-        true
-    }
-
     fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
         println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
-
-    fn link_clicked(href: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
-        if message_menu::is_right_click(event) {
-            message_menu::note_link(href, cx);
-        } else {
-            println!("Open {href}");
-        }
     }
 }
 
@@ -291,19 +212,18 @@ impl message_menu::Host for Example {
     ) {
         let view = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
-            message_menu::menu(menu, &target, link.as_ref(), &selected, &view, cx)
+            message_menu::menu(
+                menu,
+                &target,
+                link.as_ref(),
+                &selected,
+                &view,
+                &testing::USES,
+                cx,
+            )
         });
         let over = self.over.clone();
         over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
-    }
-
-    /// What a link offers with no workspace to open it in.
-    fn link_items(_: &str, _: &App) -> Vec<LinkItem> {
-        file_links::link_items(None, None, false)
-    }
-
-    fn act_on_link(href: &str, item: LinkItem, _: &mut Window, _: &mut App) {
-        println!("{item:?} on {href}");
     }
 }
 
@@ -370,15 +290,15 @@ impl Render for Page {
                         steer: message.steer,
                         chips: message.chips.as_ref().map(|chips| {
                             Box::new(|cx: &App| {
-                                chip_text::chip_text_view(
-                                    &message.id,
-                                    chips,
-                                    &message.images,
-                                    &example.images,
-                                    &view,
-                                    None,
-                                    cx,
-                                )
+                                let chips = chip_text::Chips {
+                                    id: &message.id,
+                                    text: chips,
+                                    sent: &message.images,
+                                    images: &example.images,
+                                    marked: None,
+                                    uses: &testing::USES,
+                                };
+                                chip_text::chip_text_view(chips, &view, cx)
                             }) as Box<dyn FnOnce(&App) -> AnyElement>
                         }),
                         images: (!message.images.is_empty()).then(|| {
@@ -393,6 +313,8 @@ impl Render for Page {
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),
+                        text_size: testing::LOOK.text_size,
+                        uses: &testing::USES,
                     },
                     &example.expanded,
                     &example.heights,
@@ -410,7 +332,7 @@ impl Render for Page {
             })
             .collect::<Vec<_>>();
         let (sending, sending_text) = testing::SENDING;
-        let queue = queue::queue::<Example>(
+        let queue = queue::queue(
             queue::Queue {
                 queued: example.queue.iter().map(Queued::message).collect(),
                 sending: vec![queue::Sending {
@@ -433,6 +355,7 @@ impl Render for Page {
                 |ask| ask,
                 Example::take_queue_ask,
             ),
+            &testing::USES,
             cx,
         );
         let older = older::status(

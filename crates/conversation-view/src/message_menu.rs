@@ -18,7 +18,7 @@ use tern_protocol::ids::{RunId, ThreadId};
 use crate::images::ImageMenuOpened;
 use crate::rewind_dialog::Rewind;
 use crate::text::t;
-use crate::{answers, message_actions, user_messages};
+use crate::{Uses, answers, message_actions, user_messages};
 
 /// The view a message's menu opens over: it holds the open menu, and it
 /// names and acts on a link's items. A fork goes through
@@ -36,12 +36,6 @@ pub trait Host: answers::Host + user_messages::Host {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
-
-    /// What the menu of the link `href` offers.
-    fn link_items(href: &str, cx: &App) -> Vec<LinkItem>;
-
-    /// Does what `item` of the link `href`'s menu says.
-    fn act_on_link(href: &str, item: LinkItem, window: &mut Window, cx: &mut App);
 }
 
 /// The link a right click landed on, which the text view reports between
@@ -70,13 +64,25 @@ pub struct MessageTarget {
 
 /// Whether a link click was the right button, which asks for a menu rather
 /// than opening the link.
-pub fn is_right_click(event: &ClickEvent) -> bool {
+fn is_right_click(event: &ClickEvent) -> bool {
     matches!(event, ClickEvent::Mouse(click) if click.up.button == MouseButton::Right)
 }
 
-/// Keeps a right click on a link for the menu of its message.
-pub fn note_link(href: &SharedString, cx: &mut App) {
-    cx.set_global(ClickedLink(Some(href.clone())));
+/// Opens the link `href` in a message, or keeps it for the menu of the message where the
+/// click was with the right button. Shift opens a web page or an HTML file the other way
+/// from the user's choice.
+pub fn follow_link(
+    uses: &Uses,
+    href: &SharedString,
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if is_right_click(event) {
+        cx.set_global(ClickedLink(Some(href.clone())));
+    } else {
+        (uses.open_link)(href, event.modifiers().shift, window, cx);
+    }
 }
 
 /// `message` opening its menu on a right click.
@@ -129,6 +135,7 @@ pub fn menu<V: Host>(
     link: Option<&SharedString>,
     selected: &str,
     view: &WeakEntity<V>,
+    uses: &'static Uses,
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
@@ -143,7 +150,7 @@ pub fn menu<V: Host>(
     };
     let mut menu = menu;
     if let Some(href) = link {
-        for item in V::link_items(href, cx) {
+        for item in (uses.link_items)(href, cx) {
             let label = match item {
                 LinkItem::OpenInTern => t.link_open_in_tern,
                 LinkItem::OpenInFinder => t.link_open_in_finder,
@@ -156,7 +163,7 @@ pub fn menu<V: Host>(
             let href = href.clone();
             menu = menu.item(
                 PopupMenuItem::new(label)
-                    .on_click(move |_, window, cx| V::act_on_link(&href, item, window, cx)),
+                    .on_click(move |_, window, cx| (uses.act_on_link)(&href, item, window, cx)),
             );
         }
         menu = menu.separator();

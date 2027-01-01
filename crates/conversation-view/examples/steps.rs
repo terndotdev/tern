@@ -15,10 +15,9 @@ use gpui_kit::*;
 use tern_conversation::mcp::NoticeState;
 use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::steps::{self, Group, Need};
-use tern_conversation_view::testing;
+use tern_conversation_view::{Uses, testing};
 use tern_protocol::ids::RunId;
 use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::McpStartupFailure;
 use tern_ui::text;
 
 /// The notices hidden, by server, as the app's settings keep them.
@@ -26,6 +25,14 @@ use tern_ui::text;
 struct Hidden(HashSet<String>);
 
 impl Global for Hidden {}
+
+static USES: Uses = Uses {
+    mute_notices: |server, _, cx| {
+        cx.default_global::<Hidden>().0.insert(server.to_owned());
+        cx.refresh_windows();
+    },
+    ..testing::USES
+};
 
 /// The window's content: the groups, and the steps open to their detail.
 struct Example {
@@ -103,20 +110,6 @@ impl steps::Host for Example {
         None
     }
 
-    fn text_size(_: &App) -> f32 {
-        16.
-    }
-
-    fn mute_notices(server: &str, _: McpStartupFailure, cx: &mut App) {
-        cx.default_global::<Hidden>().0.insert(server.to_owned());
-        cx.refresh_windows();
-    }
-
-    fn switch_account(_: &SharedString, _: &RunId, _: &App) -> Option<AnyElement> {
-        // The example has no Claude accounts to switch between.
-        None
-    }
-
     fn change_project_folder(&mut self, _: &mut Context<Self>) {
         println!("Change the project's folder");
     }
@@ -148,11 +141,10 @@ impl Render for Example {
         }
         self.groups.retain(|group| !group.steps.is_empty());
         let view = cx.weak_entity();
-        let rows = self
-            .groups
-            .iter()
-            .enumerate()
-            .map(|(row, group)| steps::render_group(row, group, &self.expanded, &view, cx));
+        let rows = self.groups.iter().enumerate().map(|(row, group)| {
+            let text_size = testing::LOOK.text_size;
+            steps::render_group(row, group, &self.expanded, text_size, &view, &USES, cx)
+        });
         v_flex()
             .id("steps")
             .size_full()

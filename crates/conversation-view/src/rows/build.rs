@@ -23,17 +23,18 @@ use tern_protocol::thread::CommandOutputFrame;
 use tern_ui::long_text::LongText;
 
 use super::{Changes, Row};
-use crate::chip_text;
 use crate::images::SentImageRef;
 use crate::steps::{
     CommandLine, CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
 use crate::text::text;
+use crate::{Uses, chip_text};
 
 /// What the rows show beyond the work log itself.
 pub struct Source<'a> {
     /// The rows on screen, whose texts are used again.
     pub old: &'a [Row],
+    pub uses: &'static Uses,
     /// The thread that the rows are of, once it is there.
     pub thread: Option<&'a ThreadId>,
     /// The turn count a rewind to before each of the user's messages goes to.
@@ -72,9 +73,8 @@ impl LiveOutput {
     }
 }
 
-/// The rows of the conversation, from `shown`, the rows of its work log. `V`
-/// is the view they show in.
-pub fn build<V: chip_text::Host>(shown: Vec<work_log::Row<'_>>, source: Source<'_>) -> Vec<Row> {
+/// The rows of the conversation, from `shown`, the rows of its work log.
+pub fn build(shown: Vec<work_log::Row<'_>>, source: Source<'_>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     // What a folded turn changed shows after the rows of its turn that
     // stay, as it would after its last row.
@@ -105,7 +105,7 @@ pub fn build<V: chip_text::Host>(shown: Vec<work_log::Row<'_>>, source: Source<'
         }
         let changes = row_ids(&shown).find_map(|id| source.changes.get(id));
         let fold = matches!(&shown, work_log::Row::Turn(turn) if !turn.open);
-        let built = row::<V>(source.old.get(rows.len()), shown, &source);
+        let built = row(source.old.get(rows.len()), shown, &source);
         let mut built = with_live_output(built, source.live);
         if continues && let Row::Message { steer, .. } = &mut built {
             *steer = None;
@@ -198,12 +198,9 @@ fn with_live_output(row: Row, live: &LiveOutput) -> Row {
 }
 
 /// The row for `shown`, reusing what `old` already holds of it.
-fn row<V: chip_text::Host>(
-    old: Option<&Row>,
-    shown: work_log::Row<'_>,
-    source: &Source<'_>,
-) -> Row {
+fn row(old: Option<&Row>, shown: work_log::Row<'_>, source: &Source<'_>) -> Row {
     let Source {
+        uses,
         thread,
         rewinds,
         closing,
@@ -223,10 +220,11 @@ fn row<V: chip_text::Host>(
                 _ => None,
             };
             let chips = match message.author {
-                Author::User => chip_text::chip_text::<V>(
+                Author::User => chip_text::chip_text(
                     message.text,
                     message.context,
                     &message.attachments,
+                    uses,
                     locale,
                 ),
                 Author::Assistant => None,

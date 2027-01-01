@@ -19,7 +19,7 @@ use tern_ui::look::Lucide;
 use tern_ui::pictures::cover;
 
 use crate::images::{self, Images, SentImage, SentImageRef};
-use crate::user_messages;
+use crate::{Uses, user_messages};
 
 /// A longer queue shows its first messages and a button that shows the
 /// rest, as upstream's `QUEUE_VISIBLE_ROWS`.
@@ -96,10 +96,11 @@ pub struct Queue<'a> {
 
 /// The messages waiting behind the run in the timeline footer. A message names
 /// its sender as a sent one does, and its images open as a sent message's do.
-pub fn queue<V: user_messages::Host>(
+pub fn queue(
     queue: Queue<'_>,
     images: &Images,
     asks: &Sends<QueueAsk>,
+    uses: &'static Uses,
     cx: &App,
 ) -> AnyElement {
     let Queue {
@@ -220,31 +221,37 @@ pub fn queue<V: user_messages::Host>(
         .map(|fold| {
             let open = open.contains(&run);
             let sender_title = message.sender.and_then(|sender| {
-                user_messages::sender_title::<V>(
+                user_messages::sender_title(
                     sender.thread,
                     sender
                         .title
                         .map(|title| SharedString::from(title.to_owned())),
                     sender.linked,
+                    uses,
                     cx,
                 )
             });
-            let header = user_messages::fold_header::<V>(
-                SharedString::from(format!("queued-fold-{}", run.as_str())),
+            let folded = user_messages::Folded {
                 fold,
                 sender_title,
-                message.scheduled_task,
-                message.text,
+                scheduled_task: message.scheduled_task,
+                text: message.text,
                 open,
+            };
+            let header = user_messages::fold_header(
+                SharedString::from(format!("queued-fold-{}", run.as_str())),
+                folded,
+                uses,
                 cx,
             )
             .on_click(sends(QueueAsk::Fold, &run));
-            let source = user_messages::fold_source::<V>(
+            let source = user_messages::fold_source(
                 SharedString::from(format!("queued-source-{}", run.as_str())),
                 fold,
                 message
                     .sender
                     .map(|sender| (sender.thread.clone(), sender.linked)),
+                uses,
                 cx,
             );
             QueuedFold {

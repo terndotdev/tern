@@ -18,6 +18,7 @@ use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::thread::{ApprovalOption, RuntimeRequestKind};
 use tern_ui::scroller::{HeightAt, Scroller, ScrollerState};
 
+use crate::Uses;
 use crate::chip_text::ChipText;
 use crate::find::{Drawn, FindPaint};
 use crate::find_marks::RowMarks;
@@ -238,6 +239,11 @@ pub struct List {
     pub heights: Rc<RefCell<HashMap<SharedString, f32>>>,
     /// The images the messages carry, as fetched.
     pub images: Images,
+    /// The text size the user chose, in pixels.
+    pub text_size: f32,
+    /// Whether a Mermaid fence shows as its diagram before its code.
+    pub diagrams: bool,
+    pub uses: &'static Uses,
     /// What find marks, while it has a query.
     pub find: Option<Rc<FindPaint>>,
     /// The widest a row grows, or `None` for the whole width.
@@ -254,6 +260,9 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         expanded,
         heights,
         images,
+        text_size,
+        diagrams,
+        uses,
         find,
         width,
     } = list;
@@ -279,7 +288,7 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
             && !text.is_empty()
         {
             let lane = width.map_or(available, |max| available.min(max));
-            let h = user_messages::body_height::<V>(text, lane, window, cx);
+            let h = user_messages::body_height(text, lane, uses, window, cx);
             heights.borrow_mut().insert(id.clone(), h);
         }
         let marks = find
@@ -291,6 +300,9 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
             heights: &heights,
             view: &view,
             images: &images,
+            text_size,
+            diagrams,
+            uses,
         };
         in_lane(
             render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
@@ -395,6 +407,9 @@ struct RowDraw<'a, V> {
     heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
     view: &'a WeakEntity<V>,
     images: &'a Images,
+    text_size: f32,
+    diagrams: bool,
+    uses: &'static Uses,
 }
 
 fn render_row<V: Host>(
@@ -410,6 +425,9 @@ fn render_row<V: Host>(
         heights,
         view,
         images,
+        text_size,
+        diagrams,
+        uses,
     } = *draw;
     match row {
         Row::Queue => view
@@ -463,15 +481,15 @@ fn render_row<V: Host>(
                         steer: *steer,
                         chips: chips.as_ref().map(|chips| {
                             Box::new(move |cx: &App| {
-                                chip_text::chip_text_view(
+                                let chips = chip_text::Chips {
                                     id,
-                                    chips,
+                                    text: chips,
                                     sent,
                                     images,
-                                    view,
-                                    marks.and_then(|marks| marks.text.as_ref()),
-                                    cx,
-                                )
+                                    marked: marks.and_then(|marks| marks.text.as_ref()),
+                                    uses,
+                                };
+                                chip_text::chip_text_view(chips, view, cx)
                             }) as Box<dyn FnOnce(&App) -> AnyElement>
                         }),
                         images: (!sent.is_empty()).then(|| {
@@ -480,6 +498,8 @@ fn render_row<V: Host>(
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),
+                        text_size,
+                        uses,
                     },
                     expanded,
                     heights,
@@ -496,6 +516,8 @@ fn render_row<V: Host>(
                         unfinished: *unfinished,
                         time,
                         closing: *closing,
+                        diagrams,
+                        uses,
                     },
                     view,
                     marks,
@@ -504,15 +526,9 @@ fn render_row<V: Host>(
             };
             message_menu::with_menu(message, id, target, view)
         }
-        Row::Plan { id, markdown: text } => answers::plan(id, text, view, marks, cx),
-        Row::Changes(Changes {
-            id,
-            turn_count,
-            files,
-            additions,
-            deletions,
-        }) => changes::card(id, *turn_count, *files, *additions, *deletions, view, cx),
-        Row::Work(group) => steps::render_group(index, group, expanded, view, cx),
+        Row::Plan { id, markdown: text } => answers::plan(id, text, diagrams, view, marks, cx),
+        Row::Changes(changes) => changes::card(changes, view, uses, cx),
+        Row::Work(group) => steps::render_group(index, group, expanded, text_size, view, uses, cx),
         Row::Approval {
             request,
             kind,

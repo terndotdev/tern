@@ -20,6 +20,7 @@ use tern_protocol::ids::{ScheduledTaskId, ThreadId};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
+use crate::Uses;
 use crate::find_marks::RowMarks;
 use crate::message_actions;
 use crate::rewind_dialog::Rewind;
@@ -42,30 +43,6 @@ pub trait Host: Sized + 'static {
 
     /// Asks how to do `rewind`, which goes to before a message.
     fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>);
-
-    /// The text size the user chose, in pixels, which a long message's fold
-    /// is measured in.
-    fn text_size(cx: &App) -> f32;
-
-    /// The title of `thread` while it is a thread of this server.
-    fn thread_title(thread: &ThreadId, cx: &App) -> Option<String>;
-
-    /// Opens `thread`, the thread another agent's message came from.
-    fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App);
-
-    /// The title of the scheduled task `task`, once the tasks are known.
-    fn task_title(task: &ScheduledTaskId, cx: &App) -> Option<String>;
-
-    /// Opens the scheduled tasks, where a schedule's prompt came from.
-    fn open_scheduled_tasks(window: &mut Window, cx: &mut App);
-
-    /// What the line of a schedule's prompt says it is, and what its link to
-    /// the scheduled tasks says, as the scheduled tasks name them.
-    fn schedule_labels(cx: &App) -> ScheduleLabels;
-
-    /// `text` as a message shows it: each file mention as its file's name,
-    /// with where those names sit in the result.
-    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>);
 }
 
 /// What the line of a schedule's prompt and its link say.
@@ -112,6 +89,10 @@ pub struct UserMessage<'a> {
     pub chips: Option<Draw<'a>>,
     /// Draws the images it carries, for a message with images.
     pub images: Option<DrawImages<'a>>,
+    /// The text size the user chose, in pixels, which a long message's fold is
+    /// measured in.
+    pub text_size: f32,
+    pub uses: &'static Uses,
 }
 
 /// A message of the user's: its words as typed, not read as Markdown, in a
@@ -140,6 +121,8 @@ pub fn message<V: Host>(
         steer,
         chips,
         images,
+        text_size: rem,
+        uses,
     } = message;
     let theme = cx.theme();
     let copy = message_actions::copy_button(id, text, streaming, cx);
@@ -170,44 +153,44 @@ pub fn message<V: Host>(
     let open = expanded.contains(id);
     let header = fold.map(|fold| {
         let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
-            sender_title::<V>(thread, title.clone(), *linked, cx)
+            sender_title(thread, title.clone(), *linked, uses, cx)
         });
         let (view, toggle) = (view.clone(), id.clone());
-        fold_header::<V>(
-            SharedString::from(format!("fold-{id}")),
+        let folded = Folded {
             fold,
             sender_title,
             scheduled_task,
             text,
             open,
-            cx,
+        };
+        fold_header(SharedString::from(format!("fold-{id}")), folded, uses, cx).on_click(
+            move |_, _, cx| {
+                let toggle = toggle.clone();
+                // The view outlives its list, so the update only fails while it closes.
+                let _ = view.update(cx, |view, cx| {
+                    if !open {
+                        view.pause_following_tail(cx);
+                    }
+                    view.toggle(toggle, index, cx)
+                });
+            },
         )
-        .on_click(move |_, _, cx| {
-            let toggle = toggle.clone();
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| {
-                if !open {
-                    view.pause_following_tail(cx);
-                }
-                view.toggle(toggle, index, cx)
-            });
-        })
     });
     let show_text = (fold.is_none() || open) && !text.is_empty();
     let source = fold.and_then(|fold| {
-        fold_source::<V>(
+        fold_source(
             SharedString::from(format!("source-{id}")),
             fold,
             sender
                 .as_ref()
                 .map(|(thread, _, linked)| (thread.clone(), *linked)),
+            uses,
             cx,
         )
     });
     // A long message of the user's folds past upstream's
     // `max-h-44`, its foot fading out, once it measures
     // twice that, as `CollapsibleUserMessageBody`.
-    let rem = V::text_size(cx);
     let full_key = SharedString::from(format!("full-{id}"));
     let foldable = fold.is_none()
         && heights
@@ -259,9 +242,10 @@ pub fn message<V: Host>(
                     .whitespace_normal()
                     .child(match chips {
                         Some(chips) => chips(cx),
-                        None => user_text::<V>(
+                        None => user_text(
                             text,
                             marks.map_or(&[][..], |marks| &marks.plain[..]),
+                            uses,
                             cx,
                         ),
                     })
@@ -378,32 +362,43 @@ pub fn message<V: Host>(
 
 /// The title of the thread whose agent sent a message: the one the message
 /// carries, or this server's thread's own.
-pub fn sender_title<V: Host>(
+pub fn sender_title(
     thread: &ThreadId,
     title: Option<SharedString>,
     linked: bool,
+    uses: &Uses,
     cx: &App,
 ) -> Option<SharedString> {
     title.or_else(|| {
         (!linked)
-            .then(|| V::thread_title(thread, cx))
+            .then(|| (uses.thread_title)(thread, cx))
             .flatten()
             .map(SharedString::from)
     })
 }
 
+/// A message that folds to one line.
+pub struct Folded<'a> {
+    pub fold: Fold,
+    /// The title of the thread whose agent sent it.
+    pub sender_title: Option<SharedString>,
+    /// The task of the schedule that sent it.
+    pub scheduled_task: Option<&'a ScheduledTaskId>,
+    pub text: &'a str,
+    pub open: bool,
+}
+
 /// The one line a message another sender sent folds to: its sender and
 /// what it says, as upstream's `FoldedMessageHeader`. Clicking it opens or
 /// closes the message.
-pub fn fold_header<V: Host>(
-    id: SharedString,
-    fold: Fold,
-    sender_title: Option<SharedString>,
-    scheduled_task: Option<&ScheduledTaskId>,
-    text: &str,
-    open: bool,
-    cx: &App,
-) -> Stateful<Div> {
+pub fn fold_header(id: SharedString, folded: Folded<'_>, uses: &Uses, cx: &App) -> Stateful<Div> {
+    let Folded {
+        fold,
+        sender_title,
+        scheduled_task,
+        text,
+        open,
+    } = folded;
     let theme = cx.theme();
     let (icon, label, fit) = match fold {
         Fold::Agent => (
@@ -415,13 +410,13 @@ pub fn fold_header<V: Host>(
         ),
         Fold::Automation => (
             Lucide::CalendarClock,
-            SharedString::from(V::schedule_labels(cx).message),
+            SharedString::from((uses.schedule_labels)(cx).message),
             true,
         ),
         Fold::Server => (Lucide::Server, t(cx).sent_by_server.into(), true),
     };
     let summary: SharedString = match (fold, scheduled_task) {
-        (Fold::Automation, Some(task)) => V::task_title(task, cx)
+        (Fold::Automation, Some(task)) => (uses.task_title)(task, cx)
             .unwrap_or_else(|| user_message::fold_summary(text).to_owned())
             .into(),
         _ => user_message::fold_summary(text).to_owned().into(),
@@ -468,10 +463,11 @@ pub fn fold_header<V: Host>(
 /// upstream's muted `InlineButton`: the scheduled tasks for a schedule's
 /// prompt, the sender's thread for another agent's message while it is on
 /// this server. `sender` is the sender's thread and whether it is linked.
-pub fn fold_source<V: Host>(
+pub fn fold_source(
     id: SharedString,
     fold: Fold,
     sender: Option<(ThreadId, bool)>,
+    uses: &'static Uses,
     cx: &App,
 ) -> Option<AnyElement> {
     let muted = cx.theme().muted_foreground;
@@ -486,15 +482,15 @@ pub fn fold_source<V: Host>(
     match fold {
         Fold::Server => None,
         Fold::Automation => Some(
-            link(V::schedule_labels(cx).open_task)
-                .on_click(|_, window, cx| V::open_scheduled_tasks(window, cx))
+            link((uses.schedule_labels)(cx).open_task)
+                .on_click(|_, window, cx| (uses.open_scheduled_tasks)(window, cx))
                 .into_any_element(),
         ),
         Fold::Agent => sender
-            .filter(|(thread, linked)| !linked && V::thread_title(thread, cx).is_some())
+            .filter(|(thread, linked)| !linked && (uses.thread_title)(thread, cx).is_some())
             .map(|(thread, _)| {
                 link(t(cx).open_sender_thread)
-                    .on_click(move |_, window, cx| V::open_thread(thread.clone(), window, cx))
+                    .on_click(move |_, window, cx| (uses.open_thread)(thread.clone(), window, cx))
                     .into_any_element()
             }),
     }
@@ -502,9 +498,10 @@ pub fn fold_source<V: Host>(
 
 // Determine the fold before placing the row. Otherwise the first frame
 // uses the full height and the next one moves the reader when it folds.
-pub(super) fn body_height<V: Host>(
+pub(super) fn body_height(
     text: &SharedString,
     lane: Pixels,
+    uses: &Uses,
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
@@ -514,7 +511,7 @@ pub(super) fn body_height<V: Host>(
         .text_sm()
         .line_height(relative(1.625))
         .whitespace_normal()
-        .child(user_text::<V>(text, &[], cx))
+        .child(user_text(text, &[], uses, cx))
         .into_any_element();
     f32::from(
         body.layout_as_root(size(width.into(), AvailableSpace::MinContent), window, cx)
@@ -526,8 +523,13 @@ pub(super) fn body_height<V: Host>(
 /// name on a chip-like fill, as upstream draws it.
 /// A message of the user's as typed, its mentions named, with `found`, the
 /// ranges find marks and whether each is the selected match.
-fn user_text<V: Host>(text: &SharedString, found: &[(Range<usize>, bool)], cx: &App) -> AnyElement {
-    let (shown, names) = V::show_mentions(text);
+fn user_text(
+    text: &SharedString,
+    found: &[(Range<usize>, bool)],
+    uses: &Uses,
+    cx: &App,
+) -> AnyElement {
+    let (shown, names) = (uses.show_mentions)(text);
     if names.is_empty() && found.is_empty() {
         return text.clone().into_any_element();
     }

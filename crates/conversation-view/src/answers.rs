@@ -19,7 +19,7 @@ use tern_ui::look::{self, Lucide};
 use crate::find_marks::RowMarks;
 use crate::images::{self, ImageHost};
 use crate::text::t;
-use crate::{mermaid, message_actions};
+use crate::{Uses, mermaid, message_actions, message_menu};
 
 #[cfg(test)]
 mod tests;
@@ -39,16 +39,8 @@ pub trait Host: ImageHost {
     /// Runs `command` in a terminal of the thread.
     fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>);
 
-    /// Whether a Mermaid fence shows as a diagram before its code, as the
-    /// user chose.
-    fn chat_diagrams(cx: &App) -> bool;
-
     /// Starts a new thread from the answer that closes `run` in `thread`.
     fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>);
-
-    /// Acts on a click on the link `href` in an answer, which `event` says
-    /// was the left button or the right.
-    fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App);
 }
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
@@ -63,7 +55,7 @@ pub fn markdown<V: Host>(
     id: SharedString,
     text: SharedString,
     foreground: Hsla,
-    streaming: bool,
+    diagrams: mermaid::ChatDiagrams,
     view: &WeakEntity<V>,
     marks: Option<&RowMarks>,
     cx: &App,
@@ -76,13 +68,14 @@ pub fn markdown<V: Host>(
     // A shell command runs in a terminal of the thread, as upstream's run
     // button: once the message has stopped streaming, and only when the
     // thread has a folder to run it in.
-    let run: Option<code_block::RunCommand> = (!streaming && folder.is_some()).then(|| {
-        let view = view.clone();
-        std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.run_in_terminal(command, cx));
-        }) as code_block::RunCommand
-    });
+    let run: Option<code_block::RunCommand> =
+        (!diagrams.streaming && folder.is_some()).then(|| {
+            let view = view.clone();
+            std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
+                // The view outlives its list, so the update only fails while it closes.
+                let _ = view.update(cx, |view, cx| view.run_in_terminal(command, cx));
+            }) as code_block::RunCommand
+        });
     let asks = thread_view.as_ref().map(|view| view.read(cx).images());
     let asks = asks.map_or_else(Sends::unheard, |images| images.asks.clone());
     let media = images::MediaContext {
@@ -96,10 +89,6 @@ pub fn markdown<V: Host>(
     let code_find = marks.and_then(|marks| marks.code.clone());
     let diagram_message = id.clone();
     let diagram_find = code_find.clone();
-    let diagrams = mermaid::ChatDiagrams {
-        by_default: V::chat_diagrams(cx),
-        streaming,
-    };
     // A row with matches in its text is drawn from the state find marks,
     // any other from its parsed text, kept while the thread is open.
     match (marks.and_then(|marks| marks.text.as_ref()), kept) {
@@ -175,6 +164,9 @@ pub struct Answer<'a> {
     /// Whether it closes its response, the only answer that shows its
     /// actions and time.
     pub closing: bool,
+    /// Whether a Mermaid fence shows as its diagram before its code.
+    pub diagrams: bool,
+    pub uses: &'static Uses,
 }
 
 /// An answer's row: its Markdown, and under it, for the answer that closes
@@ -194,7 +186,13 @@ pub fn answer<V: Host>(
         unfinished,
         time,
         closing,
+        diagrams,
+        uses,
     } = answer;
+    let diagrams = mermaid::ChatDiagrams {
+        by_default: diagrams,
+        streaming,
+    };
     let message = Message::new().id(id.clone());
     let theme = cx.theme();
     let copy = message_actions::copy_button(id, text, streaming, cx);
@@ -223,13 +221,13 @@ pub fn answer<V: Host>(
                         id.clone(),
                         text.clone(),
                         cx.theme().foreground.opacity(0.9),
-                        streaming,
+                        diagrams,
                         view,
                         marks,
                         cx,
                     )
-                    .on_link_click(|href, event, window, cx| {
-                        V::link_clicked(href, event, window, cx)
+                    .on_link_click(move |href, event, window, cx| {
+                        message_menu::follow_link(uses, href, event, window, cx)
                     })
                     .motion(stream_fade(streaming)),
                 ),
@@ -267,6 +265,7 @@ pub fn answer<V: Host>(
 pub fn plan<V: Host>(
     id: &SharedString,
     text: &SharedString,
+    diagrams: bool,
     view: &WeakEntity<V>,
     marks: Option<&RowMarks>,
     cx: &App,
@@ -293,7 +292,10 @@ pub fn plan<V: Host>(
             id.clone(),
             text.clone(),
             theme.foreground,
-            false,
+            mermaid::ChatDiagrams {
+                by_default: diagrams,
+                streaming: false,
+            },
             view,
             marks,
             cx,
