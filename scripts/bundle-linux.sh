@@ -50,6 +50,7 @@ install -Dm644 licenses/T3-CODE "$stage/usr/share/licenses/tern-desktop/T3-CODE"
 install -Dm644 licenses/LUCIDE "$stage/usr/share/licenses/tern-desktop/LUCIDE"
 install -Dm644 licenses/OCTICONS "$stage/usr/share/licenses/tern-desktop/OCTICONS"
 install -Dm644 crates/explorer-view/assets/file-icons/LICENSE.md "$stage/usr/share/licenses/tern-desktop/PIERRE"
+install -Dm644 "$lib/web/dist/THIRD-PARTY-LICENSES.txt" "$stage/usr/share/licenses/tern-desktop/WEB-CLIENT"
 
 mkdir "$out/arch" "$out/deb"
 tar -C "$stage" -cf "$out/arch/payload.tar" usr
@@ -70,6 +71,7 @@ copyright_block() {
 	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
 	copyright_block "GitHub Octicons: MIT" licenses/OCTICONS
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
+	copyright_block "npm packages in the web client: each under the license it names" "$lib/web/dist/THIRD-PARTY-LICENSES.txt"
 } > "$stage/usr/share/doc/tern-desktop/copyright"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
