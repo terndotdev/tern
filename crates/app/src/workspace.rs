@@ -334,10 +334,6 @@ pub struct Workspace {
     visit_query: Option<String>,
     /// Why tern is held to its start screen, while it is.
     node_lock: Option<NoNode>,
-    /// The conversation of the side chat open beside the thread, in the
-    /// panel.
-    side_view: Entity<ThreadView>,
-    _side_view_events: Subscription,
     /// The side chat open beside each thread, and the one on its way, with
     /// the message to send it first.
     side_chats: tern_conversation::side_chat::SideChats<SideChatDraft>,
@@ -553,8 +549,10 @@ impl Workspace {
                 },
                 conversations: Conversations {
                     main: thread_view,
+                    beside: side_view,
                     area: Default::default(),
                     _main_events: thread_view_events,
+                    _beside_events: side_view_events,
                     _main_changes: thread_view_changes,
                 },
                 pickers: Pickers {
@@ -626,8 +624,6 @@ impl Workspace {
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
-            side_view,
-            _side_view_events: side_view_events,
             side_chats: Default::default(),
             _side_chat_wait: None,
             side_chat_asked: None,
@@ -747,7 +743,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let this = self;
-        let side_pane = view == &this.side_view;
+        let side_pane = view == &this.stage.conversations.beside;
         if let (ThreadViewEvent::StartThread(_, _, thread, _), Some(project)) =
             (event, this.state.draft())
         {
@@ -880,7 +876,10 @@ impl Workspace {
         }
         // The one beside the thread shows its side chat, a subagent of it or
         // the new subagent it starts.
-        for view in [&self.stage.conversations.main, &self.side_view] {
+        for view in [
+            &self.stage.conversations.main,
+            &self.stage.conversations.beside,
+        ] {
             view.update(cx, |view, cx| view.relocalize(locale, window, cx));
         }
         cx.notify();
@@ -983,7 +982,10 @@ impl Workspace {
                         .conversations
                         .main
                         .update(cx, |view, cx| view.flush_rows(cx));
-                    this.side_view.update(cx, |view, cx| view.flush_rows(cx));
+                    this.stage
+                        .conversations
+                        .beside
+                        .update(cx, |view, cx| view.flush_rows(cx));
                     this.show(cx);
                 });
                 if taken.await.is_none() {
@@ -1039,7 +1041,10 @@ impl Workspace {
         self._search_wait = None;
         self.close_panels(cx);
         self.stage.conversations.main.update(cx, ThreadView::reset);
-        self.side_view.update(cx, ThreadView::reset);
+        self.stage
+            .conversations
+            .beside
+            .update(cx, ThreadView::reset);
     }
 
     /// Shows what the active server sent.

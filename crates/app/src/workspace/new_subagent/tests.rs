@@ -81,7 +81,11 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             this.open_surface(Surface::Subagent, window, cx);
             assert_eq!(this.panel().tabs().tabs(), [PanelTab::NewSubagent]);
             assert_eq!(
-                this.side_view.read(cx).subagent_draft_parent(),
+                this.stage
+                    .conversations
+                    .beside
+                    .read(cx)
+                    .subagent_draft_parent(),
                 Some(&id("a"))
             );
             // Its composer picks what the subagent starts on, not the thread's.
@@ -146,7 +150,10 @@ fn start_in_scratch(cx: &mut TestAppContext) {
                 this.panel().tabs().tabs(),
                 [PanelTab::Subagent(child.clone())]
             );
-            assert_eq!(this.side_view.read(cx).open_thread(), Some(&child));
+            assert_eq!(
+                this.stage.conversations.beside.read(cx).open_thread(),
+                Some(&child)
+            );
             assert_eq!(
                 this.settings_target_in(Pane::Beside),
                 Some(Target::Thread(child.clone()))
@@ -194,7 +201,14 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
 
             // Closed, it lets go of the draft beside the thread.
             this.close_panel_tab(&PanelTab::NewSubagent, cx);
-            assert_eq!(this.side_view.read(cx).subagent_draft_parent(), None);
+            assert_eq!(
+                this.stage
+                    .conversations
+                    .beside
+                    .read(cx)
+                    .subagent_draft_parent(),
+                None
+            );
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });

@@ -91,7 +91,7 @@ fn said(this: &Workspace, cx: &App) -> Said {
     };
     Said {
         conversation: says(&this.stage.conversations.main),
-        tab: says(&this.side_view),
+        tab: says(&this.stage.conversations.beside),
         footer: this
             .state
             .failure()
@@ -587,7 +587,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             // Two servers can name a thread alike.
             this.open_subagent_tab(id("a"), cx);
             begin(&this.stage.conversations.main.clone(), cx);
-            begin(&this.side_view.clone(), cx);
+            begin(&this.stage.conversations.beside.clone(), cx);
             let name = this.server_name(&server(SERVER)).unwrap();
             let of_home = |attempt, cx: &App| Said {
                 footer: Some(format!("{name}: {}", words(attempt, cx))),
@@ -600,7 +600,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
                 // Nothing under way on the server on screen ends with it.
                 assert!(waits(&this.stage.conversations.main, cx));
-                assert!(waits(&this.side_view, cx));
+                assert!(waits(&this.stage.conversations.beside, cx));
                 this.dismiss_error(cx);
             }
 
