@@ -8,6 +8,7 @@
 //! actions and the choice of view. The tools open beside the device.
 
 mod android;
+mod ax;
 mod look;
 mod simulator;
 #[cfg(all(test, target_os = "macos"))]
@@ -166,9 +167,7 @@ pub struct DevicePanel {
     /// Whether the frames of the device's accessibility elements show over
     /// its screen, and the frames last read. It stays on when the tools
     /// close, as upstream's.
-    ax_overlay: bool,
-    ax_elements: Vec<AxElement>,
-    ax_feed: Option<Task<()>>,
+    ax_overlay: Option<ax::Overlay>,
     /// What the server says of the device's host, when it says anything.
     host_diagnostics: Option<String>,
     _prefs: Subscription,
@@ -249,9 +248,7 @@ impl DevicePanel {
             in_window: false,
             tools: None,
             tab: Place::default(),
-            ax_overlay: false,
-            ax_elements: Vec::new(),
-            ax_feed: None,
+            ax_overlay: None,
             host_diagnostics,
             _prefs: prefs,
         };
@@ -301,6 +298,7 @@ impl DevicePanel {
     /// meanwhile, which starts an Android device's stream again.
     pub fn follow(&mut self, cx: &mut Context<Self>) {
         let wanted = self.drawn && !self.waiting;
+        self.follow_ax(wanted, cx);
         match (self.platform, &self.backend) {
             (DevicePlatform::Android, _) if wanted => self.follow_android(cx),
             (DevicePlatform::Android, _) => self.rest_android(),
@@ -740,14 +738,18 @@ impl DevicePanel {
                         .child(crate::text::t(cx).rail.live_view_unavailable),
                 )
         });
-        let ax_frames = (ax && self.ax_overlay && !self.ax_elements.is_empty()).then(|| {
+        let elements = self
+            .ax_overlay
+            .as_ref()
+            .map_or(&[][..], ax::Overlay::elements);
+        let ax_frames = (ax && !elements.is_empty()).then(|| {
             div()
                 .absolute()
                 .left(px(screen.x))
                 .top(px(screen.y))
                 .w(px(screen.width))
                 .h(px(screen.height))
-                .children(self.ax_elements.iter().map(|element| ax_frame(element, cx)))
+                .children(elements.iter().map(|element| ax_frame(element, cx)))
         });
         let frame = div()
             .id("device-picture")
