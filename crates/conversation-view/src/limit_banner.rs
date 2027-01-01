@@ -53,6 +53,7 @@ pub fn banner<V: Host>(
         let foreground = theme.foreground;
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .flex_none()
             .font_medium()
             .text_color(foreground)

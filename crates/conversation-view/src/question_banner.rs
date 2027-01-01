@@ -86,6 +86,7 @@ pub fn banner<V: Host>(
     let row_hover = theme.foreground.opacity(0.05);
     let header = h_flex()
         .id("question-header")
+        .debug_selector(|| "question-header".into())
         .w_full()
         .min_w_0()
         .gap_1()
@@ -194,6 +195,7 @@ pub fn banner<V: Host>(
             };
             h_flex()
                 .id(("question-option", index))
+                .debug_selector(move || format!("question-option-{index}"))
                 .w_full()
                 .items_start()
                 .gap(px(10.))

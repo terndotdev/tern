@@ -2,6 +2,8 @@
 //! and to what it was given for.
 
 use gpui_kit::component::input::Enter;
+use jiff::{Timestamp, ToSpan as _};
+use tern_protocol::shell::ShellThreadStatus;
 
 use super::composing::{compose, composes};
 use super::*;
@@ -486,4 +488,111 @@ fn typed_since_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     let went = json!({ "first": "On second thought" });
     assert_eq!(answers(&mut desk), [(went, vec![])]);
+}
+
+#[test]
+fn a_digit_picks_an_option_only_where_the_banner_has_the_keys() {
+    run("answers::digits_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn digits_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let mut first = question("first");
+    first["multiSelect"] = json!(true);
+    let told = Told {
+        runs: vec![("run", "running", "Go")],
+        questions: vec![("request", vec![first, question("second")])],
+        ..Told::default()
+    };
+    desk.hears("a", [snapshot("a", &told)]);
+    desk.draw();
+    let picked = |desk: &mut Desk<'_>| {
+        desk.draw();
+        let shown = desk.update(|this, _| this.talk_shown(Pane::Main).question.unwrap());
+        shown.draft.map_or_else(Vec::new, |draft| draft.selected)
+    };
+    let click = |desk: &mut Desk<'_>, name: &'static str| {
+        let at = desk.cx.debug_bounds(name).expect(name).center();
+        desk.cx.simulate_click(at, Modifiers::none());
+    };
+
+    // The composer takes it as text.
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.focus_composer(window, cx));
+    });
+    desk.cx.simulate_input("1");
+    assert!(picked(&mut desk).is_empty());
+    assert_eq!(desk.shows(&view).0, "1");
+    desk.type_in(&view, "");
+
+    // A click on an option gives the banner the keys.
+    click(&mut desk, "question-option-0");
+    assert_eq!(picked(&mut desk), ["yes"]);
+    desk.cx.simulate_keystrokes("2");
+    assert_eq!(picked(&mut desk), ["yes", "no"]);
+    desk.cx.simulate_keystrokes("3 a ctrl-1");
+    assert_eq!(picked(&mut desk), ["yes", "no"]);
+    desk.cx.simulate_keystrokes("1");
+    assert_eq!(picked(&mut desk), ["no"]);
+
+    // Folded it shows none to pick.
+    click(&mut desk, "question-header");
+    desk.cx.simulate_keystrokes("1");
+    assert_eq!(picked(&mut desk), ["no"]);
+    click(&mut desk, "question-header");
+    desk.cx.simulate_keystrokes("1");
+    assert_eq!(picked(&mut desk), ["no", "yes"]);
+}
+
+#[test]
+fn the_notice_of_a_usage_limit_resumes_and_snoozes_its_thread() {
+    run("answers::limit_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn limit_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let now = Timestamp::now();
+    let (stopped, resets) = (now - 1.hours(), now + 2.hours());
+    desk.update(|this, cx| {
+        let limited = |shell: &mut Shell| {
+            let row = shell.threads.iter_mut().find(|row| row.id == id("a"));
+            let row = row.unwrap();
+            row.status = ShellThreadStatus::Failed;
+            row.latest_run_id = Some(RunId("run".into()));
+            row.latest_run_completed_at = Some(stopped.to_string());
+            row.last_error_class = Some("usage_limit".into());
+            row.usage_limit_reset_at = Some(resets.to_string());
+        };
+        this.change_shell(limited, cx);
+    });
+    for (button, resumes, snoozes) in [
+        ("limit-resume", Some(true), None),
+        ("limit-snooze", None, Some(true)),
+    ] {
+        desk.draw();
+        (desk.sent)();
+        let at = desk.cx.debug_bounds(button).expect(button).center();
+        desk.cx.simulate_click(at, Modifiers::none());
+        desk.cx.run_until_parked();
+        let sent = (desk.sent)();
+        let [RecordedSaid::Dispatch { command, .. }] = &sent[..] else {
+            panic!("{button} sends one command: {sent:?}");
+        };
+        let Command::ThreadMetadataUpdate {
+            thread_id,
+            limit_recovery,
+            ..
+        } = command
+        else {
+            panic!("{button} sends {command:?}");
+        };
+        assert_eq!(*thread_id, id("a"));
+        let asked = (limit_recovery.auto_resume, limit_recovery.snooze);
+        assert_eq!(asked, (resumes, snoozes), "{button}");
+    }
 }
