@@ -20,6 +20,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
+use tern_conversation::facts::Silence;
 use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::mcp::MutedNotices;
 use tern_conversation_view::conversation::{self, Conversation, Given, finding};
@@ -300,6 +301,10 @@ impl turns::Host for Example {
 
     fn stopping(&self) -> bool {
         false
+    }
+
+    fn silence(&self) -> Option<&Silence> {
+        None
     }
 }
 

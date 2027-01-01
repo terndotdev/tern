@@ -61,6 +61,10 @@ impl Given {
         self.shown.stopping
     }
 
+    pub(super) fn silence(&self) -> Option<&Silence> {
+        self.shown.silence.as_ref()
+    }
+
     pub(super) fn question(&self) -> Option<&ShownQuestion> {
         self.shown.question.as_ref()
     }

@@ -195,6 +195,10 @@ pub struct Text {
     pub mcp_app_note: &'static str,
     /// The turn under way, with how long it has worked: "Working for 12s".
     pub working_for: fn(&str) -> String,
+    /// What goes before and after the name of an agent that has not answered for so long, in
+    /// place of `working_for`: "No response from Claude for 3m". Korean takes "에서", which
+    /// follows any name as it is.
+    pub no_response: fn(&str) -> [String; 2],
     /// How many steps of a group failed, beside its summary.
     pub steps_failed: fn(usize) -> String,
     /// An image's right-click menu, as Orca's image menus name its items.
@@ -504,6 +508,7 @@ pub static EN: Text = Text {
     loading_output: "Loading output…",
     mcp_app_note: "This tool has an interactive view that tern can't show yet. Its result is above.",
     working_for: |duration| format!("Working for {duration}"),
+    no_response: |duration| ["No response from ".into(), format!(" for {duration}")],
     steps_failed: |count| format!("{count} failed"),
     image_view_larger: "View Larger",
     image_copy: "Copy Image",
@@ -786,6 +791,7 @@ pub static KO: Text = Text {
     loading_output: "출력 불러오는 중…",
     mcp_app_note: "이 도구의 대화형 화면은 아직 tern에서 볼 수 없어요. 위에 결과만 보여요.",
     working_for: |duration| format!("작업 중 {duration}"),
+    no_response: |duration| [String::new(), format!("에서 {duration}째 응답이 없어요")],
     steps_failed: |count| format!("{count}개 실패"),
     image_view_larger: "크게 보기",
     image_copy: "이미지 복사",

@@ -9,6 +9,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat, SharedString};
+use tern_conversation::facts::Silence;
 use tern_conversation::mcp::NoticeState;
 use tern_conversation::questions::ActiveQuestion;
 use tern_conversation::timeline::{Tone, WorkStatus};
@@ -295,6 +296,27 @@ pub fn turn_lines() -> Vec<TurnLine> {
 pub fn working_since() -> SharedString {
     let since = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(64);
     since.to_string().into()
+}
+
+/// An agent that stopped answering three minutes ago, then one with a name
+/// too long for its line, then none again.
+pub fn next_silence(shown: Option<Silence>) -> Option<Silence> {
+    const NAMES: [&str; 2] = [
+        "Oh My Pi",
+        "Oh My Pi on the shared workstation in the small meeting room, with the          experimental local models and the longer context window",
+    ];
+    let next = shown.map_or(0, |shown| {
+        NAMES
+            .iter()
+            .take_while(|name| **name != shown.agent)
+            .count()
+            + 1
+    });
+    let since = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(3);
+    NAMES.get(next).map(|name| Silence {
+        agent: (*name).to_owned(),
+        since: since.to_string(),
+    })
 }
 
 /// A plan the agent proposed, with a list and inline code.

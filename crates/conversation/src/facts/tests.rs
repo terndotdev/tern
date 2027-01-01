@@ -17,6 +17,20 @@ fn recorded() -> Vec<ThreadStreamItem> {
         .collect()
 }
 
+/// What tern-server sent of a thread whose agent retried for two minutes with a line break each
+/// time, then answered.
+fn recorded_silence() -> Vec<ThreadStreamItem> {
+    include_str!("../../../protocol/tests/fixtures/thread-silent-agent.jsonl")
+        .lines()
+        .flat_map(|frame| decode_frame(frame).unwrap())
+        .flat_map(|message| match message {
+            ServerMessage::Chunk { values, .. } => values,
+            other => panic!("expected only chunks, got {other:?}"),
+        })
+        .map(|value| serde_json::from_value(value).unwrap())
+        .collect()
+}
+
 fn event(sequence: u64, kind: &str, payload: Value) -> ThreadStreamItem {
     let event = json!({ "threadId": "a", "type": kind, "payload": payload });
     serde_json::from_value(json!({ "kind": "event", "sequence": sequence, "event": event }))
@@ -102,4 +116,25 @@ fn a_run_has_completed_once_it_is_the_latest_and_nothing_waits_for_the_user() {
     }
     assert_eq!(completed(run(9, "next", "running")), None);
     assert_eq!(completed(run(10, "next", "failed")), None);
+}
+
+#[test]
+fn an_agent_is_silent_from_when_the_server_says_so_until_it_answers() {
+    let mut thread = Thread::default();
+    let mut told = vec![None];
+    for item in recorded_silence() {
+        let follows = Facts::follow(&item);
+        thread.apply(item);
+        let silence = Facts::of(&thread).silence;
+        if *told.last().unwrap() != silence {
+            assert!(follows, "the window would not hear of it");
+            told.push(silence);
+        }
+    }
+    let [None, Some(silence), None] = &told[..] else {
+        panic!("silent once: {told:?}");
+    };
+    assert_eq!(silence.agent, "quiet");
+    assert!(silence.since.parse::<jiff::Timestamp>().is_ok());
+    assert!(!thread.is_working());
 }

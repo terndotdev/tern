@@ -302,6 +302,10 @@ impl turns::Host for ThreadView {
     fn stopping(&self) -> bool {
         self.talk.stopping()
     }
+
+    fn silence(&self) -> Option<&Silence> {
+        self.talk.silence()
+    }
 }
 
 /// What the user's messages ask of the thread view.

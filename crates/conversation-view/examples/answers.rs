@@ -4,7 +4,8 @@
 //!
 //! They are `tern_conversation_view::testing`'s: a folded turn and an open
 //! one, whose lines open and close on a click, the line of the turn under
-//! way, which Stop and Keep Working switch between counting and stopping,
+//! way, which Stop and Keep Working switch between counting and stopping and
+//! Silent has say that the agent does not answer, by a longer name each time,
 //! the plan, the answer with its table, code and diagram, an answer that
 //! closes its response with copy, fork and its time under it while the
 //! pointer is on it, an answer that stopped, the card of what a turn
@@ -18,6 +19,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
+use tern_conversation::facts::Silence;
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::message_actions::MESSAGE_GROUP;
 use tern_conversation_view::testing::{self, Approval, TurnLine};
@@ -34,6 +36,7 @@ struct Example {
     turns: Vec<TurnLine>,
     since: SharedString,
     stopping: bool,
+    silence: Option<Silence>,
     sent: SentImages,
     approvals: Vec<Approval>,
     responding: HashSet<RuntimeRequestId>,
@@ -45,6 +48,7 @@ impl Example {
             turns: testing::turn_lines(),
             since: testing::working_since(),
             stopping: false,
+            silence: None,
             sent: SentImages::default(),
             approvals: testing::approvals(),
             responding: HashSet::new(),
@@ -112,6 +116,10 @@ impl turns::Host for Example {
 
     fn stopping(&self) -> bool {
         self.stopping
+    }
+
+    fn silence(&self) -> Option<&Silence> {
+        self.silence.as_ref()
     }
 }
 
@@ -205,6 +213,17 @@ impl Render for Page {
             .collect::<Vec<_>>();
         let working = turns::working_line(Some(&example.since), &view, cx);
         let host = self.host.clone();
+        let silent = Button::new("silent")
+            .ghost()
+            .xsmall()
+            .label("Silent")
+            .on_click(move |_, _, cx| {
+                host.update(cx, |example, cx| {
+                    example.silence = testing::next_silence(example.silence.take());
+                    cx.notify();
+                })
+            });
+        let host = self.host.clone();
         let stop = Button::new("stop")
             .ghost()
             .xsmall()
@@ -289,7 +308,7 @@ impl Render for Page {
             .text_color(cx.theme().foreground)
             .children(turns)
             .child(working)
-            .child(h_flex().child(stop))
+            .child(h_flex().child(stop).child(silent))
             .child(answers::plan(
                 &"plan".into(),
                 &testing::PLAN.into(),

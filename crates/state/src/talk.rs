@@ -8,7 +8,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use tern_composer::attachments::AttachError;
 use tern_composer::drafts::Draft;
-use tern_conversation::facts::Facts;
+use tern_conversation::facts::{Facts, Silence};
 use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_conversation::outbox::Outbox;
 use tern_core::Instant;
@@ -179,6 +179,8 @@ pub struct ShownTalk {
     pub suggestion: Option<PromptSuggestion>,
     /// Whether a stop went out and the run has not ended yet.
     pub stopping: bool,
+    /// The agent of its run by the name the user gave it, while it does not answer.
+    pub silence: Option<Silence>,
     /// The question that waits for its answer in the composer.
     pub question: Option<ShownQuestion>,
     /// The requests whose answers are on their way.
@@ -203,6 +205,7 @@ impl ShownTalk {
             failure: None,
             suggestion: None,
             stopping: false,
+            silence: None,
             question: None,
             responding: HashSet::new(),
             editing: None,
@@ -588,6 +591,15 @@ impl State {
         }
     }
 
+    fn silence(&self, talk: &Talk) -> Option<Silence> {
+        let mut silence = talk.facts().silence.clone()?;
+        let models = self.servers.active().and_then(Server::models);
+        if let Some(name) = models.and_then(|models| models.provider_name(&silence.agent)) {
+            silence.agent = name.to_owned();
+        }
+        Some(silence)
+    }
+
     /// What each conversation draws, the main one first.
     pub(super) fn shown_talks(&self) -> [ShownTalk; 2] {
         [Pane::Main, Pane::Beside].map(|pane| {
@@ -597,6 +609,7 @@ impl State {
                 failure: talk.failure.clone(),
                 suggestion: talk.offered().cloned(),
                 stopping: talk.on_stream.stopping(),
+                silence: self.silence(talk),
                 question: talk.on_stream.answers().shown(talk.on_stream.facts()),
                 responding: talk.on_stream.answers().responding(),
                 editing: self.editing(pane).cloned(),
