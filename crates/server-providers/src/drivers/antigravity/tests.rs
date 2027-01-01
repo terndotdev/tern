@@ -187,6 +187,11 @@ impl Fixture {
         .expect("agy is replaced once it has ended");
     }
 
+    /// Has the instances made from now on checked every `interval`.
+    fn check_every(&self, interval: Duration) {
+        self.host.check_every.set(interval).unwrap();
+    }
+
     /// Has a client look at the providers' statuses until the test ends, however long it takes.
     fn show_statuses(&self) {
         let report = json!({
@@ -372,7 +377,8 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
 
 #[tokio::test]
 async fn periodic_status_checks_keep_the_signed_in_accounts_limits() {
-    let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 250}));
+    let fixture = Fixture::new();
+    fixture.check_every(Duration::from_millis(250));
     let token = fixture
         .home()
         .join(".gemini/antigravity-cli/antigravity-oauth-token");
@@ -622,7 +628,8 @@ async fn the_users_agy_is_never_asked_to_sign_in_by_background_work() {
 
 #[tokio::test]
 async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again() {
-    let fixture = Fixture::with_settings(&json!({"providerHealthRefreshInterval": 100}));
+    let fixture = Fixture::new();
+    fixture.check_every(Duration::from_millis(100));
     fixture.sign_in("expired");
     fixture.show_statuses();
     let instance = fixture.instance(json!({ "setupMode": "existing" })).await;

@@ -287,6 +287,14 @@ fn settings_that_say_little_arrive_as_they_are() {
     for settings in [
         json!({ "enableAgentHooks": true }),
         json!({ "providerInstances": { "codex": { "driver": "codex" } } }),
+        // The limits the user set, one of them turned off.
+        json!({
+            "sidebarAutoSettleAfterDays": null,
+            "backgroundActivity": {
+                "profile": "custom", "baseProfile": "balanced",
+                "overrides": { "providerHealthRefreshInterval": 600_000 },
+            },
+        }),
     ] {
         al.data("server/userdata/settings.json", settings.to_string());
         let exported = al.export("a.tern-backup").unwrap();

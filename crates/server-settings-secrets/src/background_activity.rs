@@ -7,14 +7,15 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+use tern_protocol::limits::{GIT_FETCH_MILLIS, MINUTE_MILLIS, PROVIDER_CHECK_MINUTES};
 
-const SETTING: &str = "backgroundActivity";
+pub const SETTING: &str = "backgroundActivity";
 /// How often the providers are checked, in milliseconds. 0 is never.
-const PROVIDER_CHECKS: &str = "providerHealthRefreshInterval";
+pub const PROVIDER_CHECKS: &str = "providerHealthRefreshInterval";
 /// Whether a Git status fetches from the remote first, in milliseconds as upstream has it. Only
 /// 0, which is never, differs from the rest.
-const GIT_FETCH: &str = "automaticGitFetchInterval";
+pub const GIT_FETCH: &str = "automaticGitFetchInterval";
 
 /// What the server goes by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +48,17 @@ impl Profile {
 
     fn preset(self) -> Resolved {
         let (checks, fetch) = match self {
-            Self::Performance => (60_000, 15_000),
-            Self::Balanced => (300_000, 30_000),
-            Self::BatterySaver => (900_000, 0),
+            Self::Performance => (MINUTE_MILLIS, 15_000),
+            Self::Balanced => (
+                PROVIDER_CHECK_MINUTES.default * MINUTE_MILLIS,
+                GIT_FETCH_MILLIS,
+            ),
+            Self::BatterySaver => (15 * MINUTE_MILLIS, 0),
         };
         Resolved {
             performance: self == Self::Performance,
-            provider_health_interval: Duration::from_millis(checks),
-            git_fetch_interval: Duration::from_millis(fetch),
+            provider_health_interval: Duration::from_millis(checks.into()),
+            git_fetch_interval: Duration::from_millis(fetch.into()),
             pause_when_client_low_power: self != Self::Performance,
         }
     }
@@ -76,6 +80,10 @@ pub fn resolve(settings: &Value) -> Resolved {
         .preset();
     Resolved {
         provider_health_interval: interval(&intervals[PROVIDER_CHECKS])
+            // More time than can be set is as much as can be, so that an edited file that asked for
+            // fewer checks does not get more of them.
+            .map(|interval| interval.min(minutes(*PROVIDER_CHECK_MINUTES.range.end())))
+            .filter(|interval| interval.is_zero() || can_be_set(interval))
             .unwrap_or(preset.provider_health_interval),
         git_fetch_interval: interval(&intervals[GIT_FETCH]).unwrap_or(preset.git_fetch_interval),
         pause_when_client_low_power: activity["overrides"]["pauseWhenClientLowPower"]
@@ -84,6 +92,76 @@ pub fn resolve(settings: &Value) -> Resolved {
             .unwrap_or(preset.pause_when_client_low_power),
         ..preset
     }
+}
+
+/// Puts what the server goes by in the keys at the top of `settings`, which is where clients look,
+/// so that none has to know of the profiles. It resolves to the same again.
+pub fn say(settings: &mut Value) {
+    let resolved = resolve(settings);
+    for (key, interval) in [
+        (PROVIDER_CHECKS, resolved.provider_health_interval),
+        (GIT_FETCH, resolved.git_fetch_interval),
+    ] {
+        settings[key] = json!(u64::try_from(interval.as_millis()).unwrap_or(u64::MAX));
+    }
+}
+
+/// The settings that have to change for the intervals in `patch` to hold, and what to, or why one
+/// cannot be: the keys at the top, or what the user set beside the profile that holds.
+pub fn changes(
+    settings: &Value,
+    patch: &Map<String, Value>,
+) -> Result<Vec<(&'static str, Value)>, String> {
+    let mut asked = Vec::new();
+    if let Some(checks) = patch.get(PROVIDER_CHECKS) {
+        let interval = checks.as_u64().map(Duration::from_millis);
+        if !interval.as_ref().is_some_and(can_be_set) {
+            let (least, most) = PROVIDER_CHECK_MINUTES.range.into_inner();
+            return Err(format!(
+                "{PROVIDER_CHECKS} must be {least} to {most} minutes, in whole milliseconds"
+            ));
+        }
+        asked.push((PROVIDER_CHECKS, checks.clone()));
+    }
+    if let Some(fetch) = patch.get(GIT_FETCH) {
+        if fetch.as_u64().is_none() {
+            return Err(format!(
+                "{GIT_FETCH} must be whole milliseconds, or 0 to turn it off"
+            ));
+        }
+        asked.push((GIT_FETCH, fetch.clone()));
+    }
+    let activity = &settings[SETTING];
+    if asked.is_empty() || untouched(activity) {
+        return Ok(asked);
+    }
+    let (profile, overrides) = if activity["profile"] == "custom" {
+        (&activity["baseProfile"], activity["overrides"].as_object())
+    } else {
+        (&activity["profile"], None)
+    };
+    let mut overrides = overrides.cloned().unwrap_or_default();
+    overrides.extend(
+        asked
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value)),
+    );
+    let activity = json!({
+        "schemaVersion": 1,
+        "profile": "custom",
+        "baseProfile": profile.as_str().unwrap_or("balanced"),
+        "overrides": overrides,
+    });
+    Ok(vec![(SETTING, activity)])
+}
+
+fn minutes(minutes: u32) -> Duration {
+    Duration::from_secs(60 * u64::from(minutes))
+}
+
+fn can_be_set(interval: &Duration) -> bool {
+    let (least, most) = PROVIDER_CHECK_MINUTES.range.into_inner();
+    (minutes(least)..=minutes(most)).contains(interval)
 }
 
 /// Whether `activity` is as it comes, so the keys at the top hold.
@@ -104,8 +182,6 @@ fn interval(value: &Value) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     /// How often the providers are checked and whether a status fetches, in seconds.

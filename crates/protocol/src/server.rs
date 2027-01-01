@@ -144,6 +144,13 @@ impl ServerConfig {
                 .is_some_and(|environment| environment.capabilities.workflow_run_editing)
     }
 
+    /// Whether it takes a change of the numbers that older servers only say.
+    pub fn supports_limit_settings(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.limit_settings)
+    }
+
     pub fn supports_coordination(&self) -> bool {
         self.environment
             .as_ref()
@@ -225,6 +232,12 @@ pub struct EnvironmentCapabilities {
     /// (`crate::coordination`).
     #[serde(default)]
     pub coordination: bool,
+    /// Whether the numbers that upstream's settings have too can be changed
+    /// (`sidebarAutoSettleAfterDays`, `providerHealthRefreshInterval` and
+    /// `automaticGitFetchInterval`). Older servers say what they are, and
+    /// refuse a change.
+    #[serde(default)]
+    pub limit_settings: bool,
 }
 
 /// When the server may prevent idle sleep during active agent work.
@@ -331,6 +344,21 @@ pub struct ServerSettings {
     /// ([`WORKFLOW_AGENT_LIMITS`]). `None` on servers where it cannot be set.
     #[serde(default, deserialize_with = "crate::source_control::setting")]
     pub workflow_agent_limit: Option<u32>,
+    /// After how many days without activity a thread settles by itself
+    /// ([`crate::limits::SETTLE_AFTER_DAYS`]), `Some(None)` for never. `None`
+    /// until a server says it in a form tern can read.
+    #[serde(default, deserialize_with = "number_or_off")]
+    pub sidebar_auto_settle_after_days: Option<Option<u32>>,
+    /// How often the server checks its providers, in milliseconds
+    /// ([`crate::limits::PROVIDER_CHECK_MINUTES`]), 0 for never. It is what
+    /// the server goes by, whichever of its settings says so.
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub provider_health_refresh_interval: Option<u32>,
+    /// Whether the server fetches from the remote before it reads a
+    /// repository's status: 0 for no, any other for yes. Upstream fetches
+    /// every so many milliseconds, which tern's server does not.
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub automatic_git_fetch_interval: Option<u32>,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -393,6 +421,15 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     value: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(value).map(Some)
+}
+
+/// A number, or `null` for off. One tern cannot read counts as not said, so
+/// the rest of the settings are read all the same.
+fn number_or_off<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Option<u32>>, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -509,6 +546,15 @@ pub struct SettingsPatch {
     pub workflow_autonomy: Option<WorkflowAutonomyPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_agent_limit: Option<u32>,
+    /// `Some(None)` turns it off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_auto_settle_after_days: Option<Option<u32>>,
+    /// In milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_health_refresh_interval: Option<u32>,
+    /// 0, or [`crate::limits::GIT_FETCH_MILLIS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_git_fetch_interval: Option<u32>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]

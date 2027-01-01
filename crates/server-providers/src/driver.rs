@@ -131,6 +131,9 @@ pub struct Host {
     pub server_version: String,
     /// The models each driver offers and the provider versions that work.
     pub manifest: Arc<Manifest>,
+    /// How often a test has the providers checked, which is more often than a user may.
+    #[cfg(test)]
+    pub check_every: std::sync::OnceLock<std::time::Duration>,
 }
 
 impl Host {
@@ -141,7 +144,17 @@ impl Host {
 
     /// The background activity settings now.
     pub fn background_settings(&self) -> background_activity::Resolved {
-        background_activity::resolve(&self.settings.current())
+        let settings = background_activity::resolve(&self.settings.current());
+        #[cfg(test)]
+        let settings = background_activity::Resolved {
+            provider_health_interval: self
+                .check_every
+                .get()
+                .copied()
+                .unwrap_or(settings.provider_health_interval),
+            ..settings
+        };
+        settings
     }
 
     /// Where provider status files are kept.

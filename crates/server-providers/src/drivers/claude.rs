@@ -2,9 +2,9 @@
 //! `claude --version` and a capabilities probe through the Claude agent SDK's pipe, its models
 //! from the manifest, the CLI and the instance's custom models, and its usage limits.
 //!
-//! - **Capabilities.** The probe's answer is kept 5 minutes when it read the usage limits; a
-//!   probe that fails may stand in the last good answer once, without its limits, while the
-//!   sign-in is the same.
+//! - **Capabilities.** The probe's answer is kept until the next check, and 5 minutes at most,
+//!   when it read the usage limits; a probe that fails may stand in the last good answer once,
+//!   without its limits, while the sign-in is the same.
 //! - **Sign-in** (tern's own, `docs/server.md` step 7). The account in Claude Code's
 //!   `.claude.json` is watched every 2 seconds. When it changes, the kept answers are dropped,
 //!   the limits shown are cleared and the instance is checked again; a check or usage read that
@@ -51,7 +51,9 @@ use status::{Lists, Probe};
 
 pub use tern_server_claude::adapter::instance::DRIVER;
 
-/// How long a probe that read the usage limits is kept (`CAPABILITIES_PROBE_TTL`).
+/// The longest a probe that read the usage limits is kept (`CAPABILITIES_PROBE_TTL`). Past
+/// upstream, it is kept no longer than the time between the checks the user set, or those in
+/// between would say again what the last one read.
 const CAPABILITIES_TTL: Duration = Duration::from_secs(5 * 60);
 /// How many times a check runs again when the sign-in changes under it.
 const CHECK_ATTEMPTS: usize = 3;
@@ -106,7 +108,8 @@ struct Kept {
     epoch: u64,
     usage_access: bool,
     made: Instant,
-    expires: Instant,
+    /// Whether it may answer later checks, for [`Shared::keeps_probe_for`].
+    lasts: bool,
     answer: Result<Capabilities, ProbeFailure>,
 }
 
@@ -572,7 +575,8 @@ impl Shared {
             && entry.epoch == epoch
             && entry.usage_access == usage_access
             // A probe that finished while this one waited answers it too.
-            && (entry.expires > Instant::now() || entry.made >= requested)
+            && (entry.lasts && entry.made.elapsed() < self.keeps_probe_for()
+                || entry.made >= requested)
         {
             return entry.answer.clone();
         }
@@ -581,17 +585,26 @@ impl Shared {
             Err(failure) => (Err(failure), false),
         };
         // Only a fresh answer with its limits is kept; anything else is probed again next time.
-        let keep = fresh && answer.as_ref().is_ok_and(|found| found.usage.is_some());
-        let made = Instant::now();
+        let lasts = fresh && answer.as_ref().is_ok_and(|found| found.usage.is_some());
         *kept = Some(Kept {
             generation,
             epoch,
             usage_access,
-            made,
-            expires: if keep { made + CAPABILITIES_TTL } else { made },
+            made: Instant::now(),
+            lasts,
             answer: answer.clone(),
         });
         answer
+    }
+
+    /// How long an answer stands, by the settings as they are now, so that less time between the
+    /// checks holds for the one kept already.
+    fn keeps_probe_for(&self) -> Duration {
+        let between_checks = self.host.background_settings().provider_health_interval;
+        if between_checks.is_zero() {
+            return CAPABILITIES_TTL;
+        }
+        between_checks.min(CAPABILITIES_TTL)
     }
 
     /// Probes the CLI and its usage limits, with `settings` its settings too. While a check of

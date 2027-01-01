@@ -376,3 +376,157 @@ async fn no_change_is_made_while_another_is_published() {
         assert_eq!(*lock(&published.open), [false], "{name}");
     }
 }
+
+/// How a check of the limits goes, in [`waits`].
+#[derive(Clone, Copy, Debug)]
+enum Reading {
+    Read,
+    /// The provider refused to say them.
+    Refused,
+    /// It answered without a window.
+    Empty,
+    /// The whole check failed, which shows at once.
+    Failed,
+    /// The same, which is first held back over a ready snapshot.
+    HeldBack,
+    /// The account has no limits.
+    Unsupported,
+    SignedOut,
+}
+
+impl Reading {
+    fn row(self, id: &str) -> Value {
+        let mut row = ready("fake", id, "t");
+        let limits =
+            |windows: Value| json!({ "checkedAt": "2026-12-10T00:00:00.000Z", "windows": windows });
+        match self {
+            Self::Read => {
+                row["usageLimits"] = limits(json!([
+                    { "id": "five_hour", "kind": "session", "label": "Session", "usedPercent": 9 }
+                ]));
+            }
+            Self::Empty => row["usageLimits"] = limits(json!([])),
+            Self::Refused | Self::Unsupported => {
+                let reason = match self {
+                    Self::Refused => "probeFailed",
+                    _ => "unsupported",
+                };
+                row["usageLimits"] = limits(json!([]));
+                row["usageLimits"]["unavailable"] = json!({ "reason": reason });
+            }
+            Self::Failed => row["status"] = json!("warning"),
+            Self::HeldBack => row["status"] = json!("error"),
+            Self::SignedOut => {
+                row["status"] = json!("error");
+                row["auth"] = json!({ "status": "unauthenticated" });
+            }
+        }
+        row
+    }
+}
+
+/// An instance checked every `minutes` while a client looks, whose checks go as `readings` say, and
+/// when each of them ran.
+async fn checked_every(
+    minutes: u64,
+    readings: Vec<Reading>,
+) -> (
+    tempfile::TempDir,
+    Arc<dyn crate::Instance>,
+    Arc<Mutex<Vec<tokio::time::Instant>>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = json!({ "providerHealthRefreshInterval": minutes * 60_000 });
+    let host = host(dir.path(), &settings).unwrap();
+    let report = json!({
+        "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+        "scopes": [{ "type": "provider-status" }],
+    });
+    // The lease goes by the wall clock, which the paused one does not move.
+    let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    host.background
+        .report_at("fixture", 1, &report, later)
+        .unwrap();
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let driver = FakeDriver::new("fake", {
+        let ran = ran.clone();
+        move |id, count| {
+            lock(&ran).push(tokio::time::Instant::now());
+            readings[(count - 1).min(readings.len() - 1)].row(id)
+        }
+    });
+    let input = CreateInput {
+        instance_id: "fake".into(),
+        display_name: None,
+        accent_color: None,
+        environment: Value::Null,
+        enabled: true,
+        usage_access: Default::default(),
+        config: json!({}),
+        host,
+    };
+    let instance = driver.create(input).await.unwrap();
+    (dir, instance, ran)
+}
+
+/// How many seconds pass before each check after the first.
+async fn waits(minutes: u64, readings: &[Reading]) -> Vec<u64> {
+    let (_dir, instance, ran) = checked_every(minutes, readings.to_vec()).await;
+    instance.snapshot().start();
+    while lock(&ran).len() < readings.len() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    instance.snapshot().close();
+    let ran = lock(&ran);
+    let seconds = |pair: &[tokio::time::Instant]| (pair[1] - pair[0]).as_secs_f64().round() as u64;
+    ran.windows(2).map(seconds).collect()
+}
+
+/// A provider that refuses to be asked every minute would be asked on every minute.
+#[tokio::test(start_paused = true)]
+async fn limits_that_were_not_read_are_asked_for_after_five_minutes_and_then_as_the_user_set() {
+    use Reading::*;
+    for unread in [Refused, Empty, Failed] {
+        let readings = [Read, unread, unread, Read, Read];
+        assert_eq!(waits(1, &readings).await, [60, 300, 300, 60], "{unread:?}");
+    }
+    // One that is held back is looked at again soon, as ever.
+    let readings = [Read, HeldBack, HeldBack, Read, Read];
+    assert_eq!(waits(1, &readings).await, [60, 30, 300, 60]);
+    // Nobody refused these.
+    for none in [Unsupported, SignedOut] {
+        assert_eq!(waits(1, &[Read, none, none]).await, [60, 60], "{none:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_of_five_minutes_or_more_is_the_same_whether_the_limits_were_read() {
+    use Reading::*;
+    for minutes in [5, 15] {
+        let seconds = minutes * 60;
+        let readings = [Read, Refused, Empty, Failed, Read, Read];
+        assert_eq!(waits(minutes, &readings).await, [seconds; 5]);
+        let readings = [Read, HeldBack, HeldBack, Read];
+        assert_eq!(waits(minutes, &readings).await, [seconds, 30, seconds]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_the_user_asks_for_reads_at_once_and_brings_the_interval_back() {
+    use Reading::*;
+    let readings = vec![Refused, Refused, Read, Read];
+    let (_dir, instance, ran) = checked_every(1, readings).await;
+    let snapshot = instance.snapshot();
+    snapshot.start();
+    tokio::time::sleep(Duration::from_secs(100)).await;
+    assert_eq!(lock(&ran).len(), 1);
+    for reads in [2, 3] {
+        snapshot.refresh().await;
+        assert_eq!(lock(&ran).len(), reads);
+    }
+    tokio::time::sleep(Duration::from_secs(59)).await;
+    assert_eq!(lock(&ran).len(), 3);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(lock(&ran).len(), 4);
+    snapshot.close();
+}

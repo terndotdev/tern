@@ -8,6 +8,7 @@ publish.workspace = true
 # The crate's layer; see docs/crates.md.
 [package.metadata.tern]
 layer = "foundation"
+pure = true
 
 [dependencies]
 # Whether a hook's tool matcher is a regular expression the agents read (`hooks`).

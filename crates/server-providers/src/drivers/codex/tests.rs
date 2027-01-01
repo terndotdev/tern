@@ -79,6 +79,7 @@ impl Fixture {
             reread_environment: base.reread_environment.clone(),
             server_version: "0.1.13".into(),
             manifest: base.manifest.clone(),
+            check_every: Default::default(),
         });
         Self {
             _scratch: scratch,

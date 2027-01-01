@@ -183,6 +183,7 @@ impl Environment {
                 "workflowDefinitions": true,
                 "workflowRunEditing": true,
                 "coordination": true,
+                "limitSettings": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,
