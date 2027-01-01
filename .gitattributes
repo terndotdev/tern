@@ -2,6 +2,10 @@
 # noisy generated diffs in pull requests.
 web/src/protocol/generated.ts linguist-generated=true
 
+# The charts and samples scripts/benchmark_results.py writes.
+docs/performance/charts/* linguist-generated=true
+docs/performance/samples/** linguist-generated=true
+
 # Exclude test fixtures, fixture recorders, and standalone example pages from
 # GitHub language stats without hiding their diffs in pull requests.
 crates/*/tests/fixtures/* linguist-detectable=false

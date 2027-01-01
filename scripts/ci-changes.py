@@ -124,6 +124,8 @@ RULES = [
         ),
         (LINT, CRATE, WEB),
     ),
+    # The published benchmark results, which the scripts' tests hold against their samples.
+    (("docs/performance/*",), (LINT,)),
     # Text and images no build reads, such as the README's screenshots.
     (
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
@@ -176,6 +178,7 @@ RULES = [
             "scripts/desktop_*.py",
             "scripts/benchmark.py",
             "scripts/benchmark_report.py",
+            "scripts/benchmark_results.py",
             "scripts/benchmark_history*.py",
             "scripts/benchmark-server*",
             "scripts/ci-benchmarks-comment.py",
