@@ -6,8 +6,10 @@
 pub mod activity;
 pub mod address;
 mod asked;
+#[cfg(not(target_family = "wasm"))]
 pub mod cli;
 pub mod command;
+#[cfg(not(target_family = "wasm"))]
 mod connection;
 pub mod dirs;
 pub mod file_picker;
@@ -24,11 +26,13 @@ pub mod testing;
 pub mod text_find;
 pub mod timestamps;
 pub mod tone;
+#[cfg(not(target_family = "wasm"))]
 pub mod transport;
 mod unique;
 pub mod usage_pace;
 
 pub use asked::{Answer, Asked, Job, Ticket};
+#[cfg(not(target_family = "wasm"))]
 pub use connection::{ConnectError, Connection, Endpoint, Subscription};
 pub use memo::{Inputs, Kept, Memo, Shared};
 pub use rpc_error::RpcError;

@@ -11,6 +11,7 @@
 //! Ported from `upstream/apps/web/src/components/device/DevicePanel.tsx` and
 //! `DeviceSetup.tsx`.
 
+#[cfg(not(target_family = "wasm"))]
 pub mod android;
 pub mod call_error;
 pub mod controls;
@@ -25,6 +26,7 @@ pub mod hub;
 pub mod mac_app;
 pub mod mini_player;
 pub mod seat;
+#[cfg(not(target_family = "wasm"))]
 pub mod server;
 pub mod simulator_keys;
 #[cfg(any(test, feature = "testing"))]

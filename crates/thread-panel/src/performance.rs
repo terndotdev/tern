@@ -3,8 +3,10 @@
 //! report its use, and which of a thread's agents weigh on a server that runs
 //! short.
 
+#[cfg(not(target_family = "wasm"))]
 mod own_process;
 
+#[cfg(not(target_family = "wasm"))]
 pub use own_process::OwnProcess;
 use tern_core::RpcError;
 use tern_protocol::ids::ThreadId;

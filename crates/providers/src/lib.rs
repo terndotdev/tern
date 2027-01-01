@@ -16,11 +16,13 @@ pub mod claude_auto_switch;
 pub mod claude_folders;
 pub mod claude_homes;
 pub mod claude_install;
+#[cfg(not(target_family = "wasm"))]
 pub mod claude_profiles;
 pub mod claude_sdk;
 pub mod claude_shown;
 pub mod claude_sign_in;
 pub mod claude_switch;
+#[cfg(not(target_family = "wasm"))]
 pub mod claude_switch_log;
 pub mod claude_usage;
 pub mod controls;

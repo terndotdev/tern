@@ -8,6 +8,7 @@
 
 pub mod branches;
 pub mod changes;
+#[cfg(not(target_family = "wasm"))]
 pub mod cli;
 pub mod diff;
 pub mod draft;
