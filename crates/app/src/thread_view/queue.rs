@@ -37,14 +37,14 @@ impl ThreadView {
         let composer = self.composer.clone();
         let held = composer.update(cx, |composer, cx| composer.begin_edit(window, cx));
         if let Some(stream) = self.talk.stream() {
-            cx.emit(ThreadViewEvent::BeginEdit { stream, run, held });
+            self.asks.send(PaneAsk::BeginEdit { stream, run, held }, cx);
         }
     }
 
     /// Ends the edit and gives the composer back what it held before.
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(stream) = self.talk.stream() {
-            cx.emit(ThreadViewEvent::CancelEdit(stream));
+            self.asks.send(PaneAsk::CancelEdit(stream), cx);
         }
     }
 

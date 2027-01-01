@@ -97,8 +97,8 @@ impl ThreadView {
         Some(match self.talk.failure()? {
             TalkFailure::NoFolder(_) => {
                 let change =
-                    |_: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                        cx.emit(ThreadViewEvent::ChangeProjectFolder)
+                    |view: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        view.asks.send(PaneAsk::ChangeProjectFolder, cx)
                     };
                 let change = Button::new("change-project-folder")
                     .outline()

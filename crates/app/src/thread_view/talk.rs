@@ -147,7 +147,7 @@ impl ThreadView {
     /// Has the state do what the user asks. It hears it once this update is over.
     pub(super) fn ask(&self, ask: TalkAsk, cx: &mut Context<Self>) {
         if let Some(stream) = self.talk.stream {
-            cx.emit(ThreadViewEvent::Ask(stream, ask));
+            self.asks.send(PaneAsk::Talk(stream, ask), cx);
         }
     }
 

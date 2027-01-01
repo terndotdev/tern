@@ -35,9 +35,14 @@ impl<T: 'static> Sends<T> {
         }))
     }
 
-    /// What nobody hears, for a view that stands alone as in an example.
+    /// Has `take` hear each at once, for a view that stands alone as in a test.
+    pub fn heard_by(take: impl Fn(T, &mut App) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(take))
+    }
+
+    /// What nobody hears.
     pub fn unheard() -> Self {
-        Self(Arc::new(|_, _| {}))
+        Self::heard_by(|_, _| {})
     }
 
     /// Sends what `wrap` makes of another request, as the view sends that.

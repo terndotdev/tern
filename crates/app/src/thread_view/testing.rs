@@ -69,6 +69,11 @@ impl ThreadView {
         Self::new(Sends::unheard(), window, cx)
     }
 
+    /// Asks this of the window, as a click in it does.
+    pub(crate) fn ask_window(&self, ask: PaneAsk, cx: &mut Context<Self>) {
+        self.asks.send(ask, cx);
+    }
+
     /// The images of sent messages that it holds, by their ids.
     pub(crate) fn sent_image_ids(&self) -> Vec<String> {
         let images = self.images.sent.borrow();

@@ -122,16 +122,17 @@ impl conversation::Host for ThreadView {
     fn fetch_older(&mut self, cursor: String, cx: &mut Context<Self>) {
         if let Some(thread) = self.open.clone() {
             crate::perf::mark("older page asked for");
-            cx.emit(ThreadViewEvent::LoadOlder(thread, cursor));
+            self.asks.send(PaneAsk::LoadOlder(thread, cursor), cx);
         }
     }
 
     fn fetch_step(&mut self, item: TurnItemId, need: Need, cx: &mut Context<Self>) {
         if let Some(thread) = self.open.clone() {
-            cx.emit(match need {
-                Need::Fetch => ThreadViewEvent::FetchItem(thread, item),
-                _ => ThreadViewEvent::FollowOutput(thread, item),
-            });
+            let ask = match need {
+                Need::Fetch => PaneAsk::FetchItem(thread, item),
+                _ => PaneAsk::FollowOutput(thread, item),
+            };
+            self.asks.send(ask, cx);
         }
     }
 
@@ -197,7 +198,7 @@ impl steps::Host for ThreadView {
         notice_at: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(ThreadViewEvent::McpSignIn(target, notice_at));
+        self.asks.send(PaneAsk::McpSignIn(target, notice_at), cx);
     }
 
     fn folder(&self) -> Option<SharedString> {
@@ -223,7 +224,7 @@ impl steps::Host for ThreadView {
     }
 
     fn change_project_folder(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::ChangeProjectFolder);
+        self.asks.send(PaneAsk::ChangeProjectFolder, cx);
     }
 }
 
@@ -238,7 +239,7 @@ impl answers::Host for ThreadView {
     }
 
     fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::RunInTerminal(command));
+        self.asks.send(PaneAsk::RunInTerminal(command), cx);
     }
 
     fn chat_diagrams(cx: &App) -> bool {
@@ -246,7 +247,7 @@ impl answers::Host for ThreadView {
     }
 
     fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::Fork(thread, run));
+        self.asks.send(PaneAsk::Fork(thread, run), cx);
     }
 
     fn link_clicked(href: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
@@ -263,7 +264,7 @@ impl answers::Host for ThreadView {
 /// What the card of a turn's changes asks of the thread view.
 impl changes_card::Host for ThreadView {
     fn show_changes(&mut self, turn_count: u64, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::ShowChanges(turn_count));
+        self.asks.send(PaneAsk::ShowChanges(turn_count), cx);
     }
 
     fn counts(additions: u64, deletions: u64, cx: &App) -> AnyElement {
@@ -362,7 +363,8 @@ impl user_messages::Host for ThreadView {
 /// What a sent message's chips ask of the thread view.
 impl chip_text::Host for ThreadView {
     fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::OpenAttachment(attachment, file_name));
+        self.asks
+            .send(PaneAsk::OpenAttachment(attachment, file_name), cx);
     }
 
     fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {

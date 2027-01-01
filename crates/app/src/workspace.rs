@@ -60,9 +60,7 @@ use crate::state::{
     SendAsk, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
     TalkChange, TalkFailure, Target,
 };
-use crate::thread_view::{
-    CommandCatalog, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
-};
+use crate::thread_view::{CommandCatalog, GUTTER, ThreadView, column_width, in_lane};
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
     NewThreadWithoutProject, NextThread, OpenIssues, OpenPullRequestInNewThread, OpenPullRequests,
@@ -283,14 +281,12 @@ impl Workspace {
                 this.change_sidebar(SidebarChange::Composing(query.to_string()), cx);
             }
         });
-        let thread_view_events = cx.subscribe_in(&thread_view, window, Self::thread_view_event);
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
             let mut view = ThreadView::new(beside_asks, window, cx);
             view.set_side_pane();
             view
         });
-        let side_view_events = cx.subscribe_in(&side_view, window, Self::thread_view_event);
         let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
@@ -399,8 +395,6 @@ impl Workspace {
                     at: [None, None],
                     pictures: stage::Pictures::none(),
                     area: Default::default(),
-                    _main_events: thread_view_events,
-                    _beside_events: side_view_events,
                     _main_changes: thread_view_changes,
                 },
                 pages: stage::Pages::new(cx),
@@ -509,85 +503,6 @@ impl Workspace {
     fn environment(&self) -> Option<&str> {
         let config = self.servers().active()?.config()?;
         Some(config.environment.as_ref()?.environment_id.as_str())
-    }
-
-    /// Does what a conversation, the thread's or the side chat's, asks.
-    fn thread_view_event(
-        &mut self,
-        view: &Entity<ThreadView>,
-        event: &ThreadViewEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let this = self;
-        let side_pane = view == &this.stage.conversations.beside;
-        let composer = view.read(cx).composer().clone();
-        let mut settle = |cx: &mut Context<Self>| {
-            composer.update(cx, |composer, cx| composer.settle(window, cx));
-        };
-        match event {
-            ThreadViewEvent::Ask(stream, ask) => {
-                let (stream, ask) = (*stream, ask.clone());
-                this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
-                settle(cx);
-            }
-            ThreadViewEvent::BeginEdit { stream, run, held } => {
-                let held = this.stage.conversations.pictures.give_draft(held.clone());
-                let (stream, run) = (*stream, run.clone());
-                let ask = EditAsk::Begin { run, held };
-                this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
-                settle(cx);
-                composer.update(cx, |composer, cx| composer.go_to_end(cx));
-            }
-            ThreadViewEvent::CancelEdit(stream) => {
-                let (stream, ask) = (*stream, EditAsk::Cancel);
-                this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
-                settle(cx);
-            }
-            ThreadViewEvent::Echoed(messages) => {
-                this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
-            }
-            ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
-            ThreadViewEvent::OpenAttachment(id, name) => {
-                let opening = OpeningFile {
-                    name: name.clone(),
-                    panel: this.state.panel_owner().clone(),
-                };
-                let attachment = id.clone();
-                let open = Input::OpenAttachment {
-                    attachment,
-                    opening,
-                };
-                this.take(open, cx);
-            }
-            ThreadViewEvent::FollowOutput(thread, item) => {
-                if let Some(backend) = this.backend() {
-                    backend.follow_output(thread.clone(), item.clone());
-                }
-            }
-            ThreadViewEvent::Fork(thread, run) => this.fork(thread.clone(), run.clone(), cx),
-            ThreadViewEvent::ChangeProjectFolder => this.change_shown_project_folder(window, cx),
-            ThreadViewEvent::RunInTerminal(command) => this.run_in_terminal(command, window, cx),
-            ThreadViewEvent::LoadOlder(thread, cursor) => {
-                if let Some(backend) = this.backend() {
-                    backend.load_older(thread.clone(), cursor.clone());
-                }
-            }
-            ThreadViewEvent::FetchItem(thread, item) => {
-                if let Some(backend) = this.backend() {
-                    backend.get_turn_item(thread.clone(), item.clone());
-                }
-            }
-            // The side chat pane offers none: the Changes tab shows the
-            // turns of the thread on screen, which are not the side chat's.
-            ThreadViewEvent::ShowChanges(_) if side_pane => {}
-            ThreadViewEvent::ShowChanges(turn_count) => {
-                this.open_changes(Some(Scope::Turn(*turn_count)), cx)
-            }
-            ThreadViewEvent::McpSignIn(target, notice_at) => {
-                this.open_mcp_sign_in(target.clone(), notice_at.clone(), window, cx)
-            }
-        }
     }
 
     /// Redraws in the language the setting names, when it changed.

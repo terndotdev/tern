@@ -121,19 +121,8 @@ pub enum PaneAsk {
     Menu(Entity<PopupMenu>, Point<Pixels>),
     /// To fetch the bytes of this stored attachment, for a sent image or an agent's page.
     LoadAttachment(String),
-}
-
-/// The widest the conversation and the composer grow, as the chat width
-/// setting says, or `None` for the whole width.
-pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
-    let prefs = prefs::get(cx);
-    prefs.chat_width.max_width(prefs.text_size.pixels()).map(px)
-}
-
-/// What the view asks of the workspace.
-pub enum ThreadViewEvent {
     /// What the user asks of the conversation, by the stream it was drawn for.
-    Ask(StreamId, TalkAsk),
+    Talk(StreamId, TalkAsk),
     /// The user edits the queued message that starts `run` in the composer, which `held` this.
     BeginEdit {
         stream: StreamId,
@@ -171,7 +160,12 @@ pub enum ThreadViewEvent {
     McpSignIn(McpSignInStartInput, Option<String>),
 }
 
-impl EventEmitter<ThreadViewEvent> for ThreadView {}
+/// The widest the conversation and the composer grow, as the chat width
+/// setting says, or `None` for the whole width.
+pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
+    let prefs = prefs::get(cx);
+    prefs.chat_width.max_width(prefs.text_size.pixels()).map(px)
+}
 
 /// Binds the keys of the conversation's own screens, such as the image
 /// viewer.
@@ -496,7 +490,7 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
             &crate::NewThreadWithoutProject,
             None,
         )
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadViewEvent::StartWithoutProject)))
+        .on_click(cx.listener(|view, _, _, cx| view.asks.send(PaneAsk::StartWithoutProject, cx)))
         .into_any_element()
 }
 
