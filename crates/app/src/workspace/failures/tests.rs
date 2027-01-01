@@ -454,7 +454,7 @@ fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_pages(cx);
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.sidebar_hidden = true;
+            this.hide_sidebar(true, cx);
             for (name, cover, uncover) in COVERS {
                 this.select(Some(id("a")), cx);
                 cover(this, window, cx);

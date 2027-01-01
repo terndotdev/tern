@@ -51,14 +51,14 @@ impl Workspace {
     /// Opens the thread after the one on screen, which the server settled, or
     /// a new thread in its project when no other is open.
     pub(super) fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
-        let prefs = prefs::get(cx);
+        let prefs = self.state.sidebar_prefs();
         let query = self.search.read(cx).value();
         let view = tern_sidebar::View {
             origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.sidebar,
+            settings: &prefs.settings,
             query: &query,
-            shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
-            collapsed: &prefs.collapsed_groups,
+            shelves: tern_sidebar::rows::shelves_shown(self.state.shelves(), &query),
+            collapsed: &prefs.collapsed,
             now: Timestamp::now(),
         };
         match settled.next(self.shell(), &view) {

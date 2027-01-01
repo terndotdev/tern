@@ -59,7 +59,8 @@ use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
     PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange, SendAsk,
-    ServerId, ServerStatus, State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
+    ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
+    TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
@@ -222,16 +223,9 @@ pub struct Workspace {
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
-    /// A press of the shortcut that renames the selected thread, waiting for
-    /// the key event that says whether the key repeats.
-    rename_press: tern_core::panel::close_key::Press,
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// Whether the sidebar is put away, for more room.
-    sidebar_hidden: bool,
-    /// Which shelves below the projects the user opened.
-    shelves: Shelves,
     /// The sidebar's list and the rows it shows.
     sidebar: SidebarList<ServerKey>,
     /// Counts the servers' news that can change the sidebar's rows.
@@ -318,6 +312,7 @@ impl Workspace {
             let panels = own_panel::prefs_of(&prefs::get(cx));
             this.change_panels(PanelChange::Prefs(panels), cx);
             this.change_saves(SaveChange::AutoSave(prefs::auto_save(cx)), cx);
+            this.follow_sidebar_prefs(cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -420,6 +415,7 @@ impl Workspace {
             claude_homes: accounts::homes_here(),
             accounts: accounts::prefs_now(cx),
             muted: mutes::all(cx),
+            sidebar: sidebar::prefs_now(cx),
         };
         let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
@@ -478,11 +474,8 @@ impl Workspace {
             ]),
             picked: Selection::default(),
             sidebar_focus: cx.focus_handle(),
-            rename_press: Default::default(),
             search,
             _search_changes: search_changes,
-            sidebar_hidden: false,
-            shelves: Shelves::default(),
             sidebar: SidebarList::default(),
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
@@ -973,7 +966,7 @@ impl Workspace {
 
     /// Moves focus to the sidebar's thread search.
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_hidden = false;
+        self.hide_sidebar(false, cx);
         self.leave_page(cx);
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1340,10 +1333,10 @@ impl Render for Workspace {
         self.rest_devices(tools.is_some(), show_workspace && conversation_visible, cx);
         let title_bar = self.render_title_bar(title_tabs, window, cx);
         let in_settings = self.state.is_open(Layer::Settings);
-        let sidebar = (!in_settings && !self.sidebar_hidden)
+        let sidebar = (!in_settings && !self.state.sidebar_hidden())
             .then(|| without_text(self.render_sidebar(window, cx)));
-        let sidebar_edge =
-            (!in_settings && !self.sidebar_hidden).then(|| self.render_sidebar_edge(window, cx));
+        let sidebar_edge = (!in_settings && !self.state.sidebar_hidden())
+            .then(|| self.render_sidebar_edge(window, cx));
         // What the panel opened in the image viewer shows over it, also where
         // the panel has the conversation's place and so nothing draws it.
         let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {

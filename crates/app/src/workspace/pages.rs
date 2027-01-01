@@ -72,7 +72,7 @@ impl Workspace {
             |before| before.focus,
         );
         to.focus(window, cx);
-        self.stage.pages.given_back = self.sidebar_hidden;
+        self.stage.pages.given_back = self.state.sidebar_hidden();
     }
 
     /// What had the focus is not drawn any more, which would leave the shortcuts nowhere to

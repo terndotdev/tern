@@ -94,7 +94,7 @@ fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
         tab: this.sidebar_tab(),
         shown: this.shown(),
         list: list.map(|list| {
-            let aside = !this.sidebar_hidden && list.right() <= edge;
+            let aside = !this.state.sidebar_hidden() && list.right() <= edge;
             if aside { "sidebar" } else { "page" }
         }),
     })
@@ -103,8 +103,7 @@ fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
 /// Hides the sidebar or shows it.
 fn hide(hidden: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
     workspace.update(cx, |this, cx| {
-        this.sidebar_hidden = hidden;
-        cx.notify();
+        this.hide_sidebar(hidden, cx);
     });
     on(workspace, cx)
 }
@@ -432,8 +431,7 @@ fn given_back_in_scratch(cx: &mut TestAppContext) {
     };
     let set_hidden = |hidden: bool, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            this.sidebar_hidden = hidden;
-            cx.notify();
+            this.hide_sidebar(hidden, cx);
         });
         draw(cx);
     };

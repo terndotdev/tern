@@ -5,11 +5,8 @@
 
 Workspace.picked
 Workspace.sidebar_focus
-Workspace.rename_press
 Workspace.search
 Workspace._search_changes
-Workspace.sidebar_hidden
-Workspace.shelves
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width

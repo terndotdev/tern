@@ -31,10 +31,10 @@ impl Workspace {
         let shown = TopBar {
             menu,
             sidebar: top_bar::Sidebar {
-                width: (!self.sidebar_hidden).then(|| px(self.sidebar_width(window, cx))),
+                width: (!self.state.sidebar_hidden()).then(|| px(self.sidebar_width(window, cx))),
                 toggle: sidebar_text(cx).toggle_sidebar,
                 // They are over the sidebar, and go with it.
-                tabs: match self.sidebar_hidden {
+                tabs: match self.state.sidebar_hidden() {
                     true => None,
                     false => self.render_sidebar_tabs(cx),
                 },
@@ -115,8 +115,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_hidden = !self.sidebar_hidden;
-        cx.notify();
+        self.hide_sidebar(!self.state.sidebar_hidden(), cx);
     }
 
     /// The buttons name no thread, so they do what the shortcuts of the same name do, on

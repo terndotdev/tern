@@ -118,8 +118,7 @@ fn callout_in_scratch(cx: &mut TestAppContext) {
     // It goes with the button it is over: with the sidebar, on the pages that
     // trade the row for the way back, and in the settings.
     let toggle = |this: &mut Workspace, cx: &mut Context<Workspace>| {
-        this.sidebar_hidden = !this.sidebar_hidden;
-        cx.notify();
+        this.toggle_sidebar(cx);
     };
     workspace.update(cx, toggle);
     assert!(!calls_out(cx));

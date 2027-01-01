@@ -217,14 +217,14 @@ fn palette_in_scratch(cx: &mut TestAppContext) {
 
     let (workspace, cx) = open_window(cx);
     unfocus(cx);
-    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(!workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
     cx.update(|window, cx| workspace.update(cx, |this, cx| this.open_palette(window, cx)));
     draw(cx);
     cx.simulate_input("toggle sidebar");
     draw(cx);
     cx.simulate_keystrokes("enter");
     draw(cx);
-    assert!(workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
 }
 
 #[test]

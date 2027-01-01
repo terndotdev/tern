@@ -399,7 +399,7 @@ fn with_the_sidebar_put_away_the_conversation_on_screen_says_every_refusal() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
-    desk.update(|this, _, _| this.sidebar_hidden = true);
+    desk.update(|this, _, cx| this.hide_sidebar(true, cx));
     // Of the thread on screen, of one the user left meanwhile, and with none
     // open, which leaves it to the footer for when the sidebar is back.
     for (next, says) in [

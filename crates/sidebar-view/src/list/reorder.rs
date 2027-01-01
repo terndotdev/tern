@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::prefs;
+use tern_core::shell::Shelves;
 use tern_sidebar::{ShellSidebar as _, View, groups};
 
 struct Dragged<S> {

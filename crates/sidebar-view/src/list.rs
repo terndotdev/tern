@@ -19,13 +19,12 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::Shell;
-use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::badge::Badge;
 use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::rows::{self, Key, Row};
-use tern_sidebar::{Entry, Group, Heading};
+use tern_sidebar::{Entry, Group, Heading, Shelf};
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
 
@@ -107,8 +106,8 @@ pub trait Host: menus::Host {
 
     fn sidebar_list(&self) -> &SidebarList<Self::Server>;
     fn search_input(&self) -> &Entity<InputState>;
-    /// The shelves the user opened.
-    fn open_shelves(&mut self) -> &mut Shelves;
+    /// Opens this shelf, or folds it.
+    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>);
 
     /// The server's projects and threads, while it is followed.
     fn shell_of(&self, server: &Self::Server) -> Option<&Shell>;
@@ -398,32 +397,21 @@ fn shelf_row<H: Host>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let t = t(cx);
-    // A shelf's count, whether it is open, and where that is kept.
-    type Shelf = (usize, bool, fn(&mut Shelves) -> &mut bool);
-    let (label, shelf): (&str, Option<Shelf>) = match heading {
+    // How many a shelf has, whether it is open, and which it is.
+    let (label, shelf) = match heading {
         Heading::Pinned => (t.pinned, None),
-        Heading::Snoozed { count, open } => (
-            t.snoozed,
-            Some((count, open, |shelves| &mut shelves.snoozed)),
-        ),
-        Heading::Settled { count, open } => (
-            t.settled,
-            Some((count, open, |shelves| &mut shelves.settled)),
-        ),
+        Heading::Snoozed { count, open } => (t.snoozed, Some((count, open, Shelf::Snoozed))),
+        Heading::Settled { count, open } => (t.settled, Some((count, open, Shelf::Settled))),
     };
     let searching = !host.search_input().read(cx).value().trim().is_empty();
     let id = SharedString::from(format!("heading-{}-{label}", H::origin(server)));
     let row = heading_row(id, label.into(), shelf.map(|(count, _, _)| count), cx);
     // While searching, matches always show, so there is nothing to fold.
     match shelf.filter(|_| !searching) {
-        Some((_, open, kept)) => row
+        Some((_, open, shelf)) => row
             .child(chevron(open).text_color(cx.theme().muted_foreground))
             .cursor_pointer()
-            .on_click(cx.listener(move |host, _, _, cx| {
-                let open = kept(host.open_shelves());
-                *open = !*open;
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |host, _, _, cx| host.toggle_shelf(shelf, cx)))
             .into_any_element(),
         None => row.into_any_element(),
     }

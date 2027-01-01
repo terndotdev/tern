@@ -102,6 +102,7 @@ pub use server::{
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
+pub use sidebar::{SidebarChange, SidebarPrefs};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::SubagentChange;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
@@ -257,6 +258,7 @@ pub enum Input {
         thread: ThreadId,
         origin: Origin,
     },
+    Sidebar(SidebarChange),
     /// The server took a command, as its rows' change with this number, or refused it.
     CommandAnswered {
         server: ServerId,
@@ -1038,6 +1040,7 @@ impl State {
             Input::RegenerateTitle { thread, origin } => {
                 return self.regenerate_title(thread, origin);
             }
+            Input::Sidebar(change) => return self.change_sidebar(change),
             Input::CommandAnswered {
                 server,
                 command,

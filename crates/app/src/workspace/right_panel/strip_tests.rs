@@ -105,7 +105,7 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(active(&workspace, cx), Some(CHANGES));
 
     let hidden =
-        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.sidebar_hidden);
+        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.state.sidebar_hidden());
     click("toggle-sidebar", cx);
     assert!(hidden(cx));
     click("toggle-sidebar", cx);

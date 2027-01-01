@@ -9,7 +9,7 @@ use tern_providers_view::effort;
 use tern_sidebar::card::Shows;
 use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
 use tern_sidebar::rows::{self, Listed};
-use tern_sidebar::{View, width};
+use tern_sidebar::{Shelf, View, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
@@ -23,6 +23,15 @@ use crate::state::LeftUnsavedChange;
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
 pub(super) mod runs;
+
+/// What the preferences keep of the sidebar's list.
+pub(super) fn prefs_now(cx: &App) -> SidebarPrefs {
+    let prefs = prefs::get(cx);
+    SidebarPrefs {
+        settings: prefs.sidebar,
+        collapsed: prefs.collapsed_groups,
+    }
+}
 
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
@@ -46,6 +55,23 @@ impl Workspace {
         self.drag_sidebar_edge(window.mouse_position().x, window, cx);
         if let Some(width) = self.dragged_sidebar_width.take() {
             prefs::set_sidebar_width(width, cx);
+        }
+    }
+
+    pub(super) fn change_sidebar(&mut self, change: SidebarChange, cx: &mut Context<Self>) {
+        self.take(Input::Sidebar(change), cx);
+    }
+
+    /// Puts the sidebar away, or has it back.
+    pub(super) fn hide_sidebar(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.change_sidebar(SidebarChange::Hidden(hidden), cx);
+    }
+
+    /// Has the state go by what the preferences keep of the sidebar.
+    pub(super) fn follow_sidebar_prefs(&mut self, cx: &mut Context<Self>) {
+        let prefs = prefs_now(cx);
+        if prefs != *self.state.sidebar_prefs() {
+            self.change_sidebar(SidebarChange::Prefs(prefs), cx);
         }
     }
 
@@ -115,35 +141,37 @@ impl Workspace {
     /// The active server's list as the sidebar shows it now, for the
     /// shortcuts that step through it.
     pub(super) fn listing(&self, cx: &App) -> tern_sidebar::Listing {
-        let prefs = prefs::get(cx);
+        let prefs = self.state.sidebar_prefs();
         let query = self.search.read(cx).value();
         self.shell().sidebar(&View {
             origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.sidebar,
+            settings: &prefs.settings,
             query: &query,
-            shelves: rows::shelves_shown(self.shelves, &query),
-            collapsed: &prefs.collapsed_groups,
+            shelves: rows::shelves_shown(self.state.shelves(), &query),
+            collapsed: &prefs.collapsed,
             now: Timestamp::now(),
         })
     }
 
     /// Works the rows out again when what they depend on changed.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
-        let prefs = prefs::get(cx);
-        let query = self.search.read(cx).value().to_string();
         let now = Timestamp::now();
-        let found: Vec<ThreadId> = self
-            .found_in_messages(&query)
-            .into_iter()
-            .map(|thread| thread.id.clone())
-            .collect();
+        let SidebarPrefs {
+            settings,
+            collapsed,
+        } = self.state.sidebar_prefs().clone();
+        // The state has heard of them by the time the window draws.
+        debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
+        let query = self.search.read(cx).value().to_string();
+        let found = self.found_in_messages(&query).into_iter();
+        let found = found.map(|thread| thread.id.clone()).collect();
         let key = rows::Key {
             epoch: self.sidebar_epoch,
             active: self.servers().active_key().cloned(),
             query,
-            shelves: self.shelves,
-            settings: prefs.sidebar.clone(),
-            collapsed: prefs.collapsed_groups.clone(),
+            shelves: self.state.shelves(),
+            settings,
+            collapsed,
             found,
             minute: now.as_second() / 60,
         };
@@ -201,7 +229,7 @@ impl Workspace {
     /// Takes the focus out of the sidebar once that is hidden, where the keys would
     /// lead nowhere.
     pub(super) fn leave_hidden_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_hidden && self.sidebar_focus.contains_focused(window, cx) {
+        if self.state.sidebar_hidden() && self.sidebar_focus.contains_focused(window, cx) {
             self.focus_shown(window, cx);
         }
     }
@@ -386,8 +414,8 @@ impl list::Host for Workspace {
         &self.search
     }
 
-    fn open_shelves(&mut self) -> &mut Shelves {
-        &mut self.shelves
+    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        self.change_sidebar(SidebarChange::ToggleShelf(shelf), cx);
     }
 
     fn shell_of(&self, server: &ServerKey) -> Option<&Shell> {

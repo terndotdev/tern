@@ -47,7 +47,7 @@ impl Workspace {
             }
         }
         let reason = reason.into();
-        if origin.is_some() && self.sidebar_hidden {
+        if origin.is_some() && self.state.sidebar_hidden() {
             // Nobody can read the footer then, so the conversation on screen
             // says it of a thread that is not.
             let own = thread.and_then(|thread| self.showing(&thread, cx));
@@ -207,6 +207,6 @@ impl Workspace {
             let hidden = self.covers_thread() || self.dock_hides_conversation(cx);
             (open, !hidden)
         };
-        open && (on_screen || self.sidebar_hidden)
+        open && (on_screen || self.state.sidebar_hidden())
     }
 }
