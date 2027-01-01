@@ -1,7 +1,7 @@
 //! What becomes of a character that an input method still composes as the composer lets go of
 //! its text or gets another.
 
-use gpui_kit::component::input::{Enter, TextareaState};
+use gpui_kit::component::input::{Enter, Redo, TextareaState, Undo};
 use gpui_kit::{Context, Window};
 
 use super::*;
@@ -262,5 +262,47 @@ fn at_once_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.shows(&view), before, "composed: {composed}");
         assert!(!composes(&mut desk, &view));
         view.update(desk.cx, |view, _| view.attachments().take());
+    }
+}
+
+#[test]
+fn undo_takes_back_what_was_typed_since_the_user_came() {
+    run("composing::undo_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn undo_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let add = |desk: &mut Desk<'_>, text: &str| {
+        field(desk, &view, |field, window, cx| {
+            field.focus(window, cx);
+            let end = field.value().len();
+            field.set_selected_range(end..end, cx);
+            field.insert(text.to_owned(), window, cx);
+        });
+    };
+    let undone = |desk: &mut Desk<'_>| {
+        desk.cx.dispatch_action(Undo);
+        desk.shows(&view).0
+    };
+    let (first, both) = ("한 줄", "한 줄과 더");
+    add(&mut desk, first);
+    add(&mut desk, "과 더");
+    for (name, happens) in MEANWHILE {
+        happens(&mut desk);
+        assert_eq!(undone(&mut desk), first, "{name}");
+        desk.cx.dispatch_action(Redo);
+        assert_eq!(desk.shows(&view).0, both, "{name}");
+    }
+    // What the composer held as it came to a thread is the first that it knows of there.
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    add(&mut desk, "다른 글");
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    assert_eq!(undone(&mut desk), both);
+    add(&mut desk, "!");
+    for _ in 0..2 {
+        assert_eq!(undone(&mut desk), both);
     }
 }
