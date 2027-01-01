@@ -165,7 +165,14 @@ fn mode_picker_in_scratch(cx: &mut TestAppContext) {
 
     // They are not taken from where the user went meanwhile, as with a click elsewhere.
     desk.toggle(Picker::Mode);
-    desk.update(|this, window, cx| this.search.focus_handle(cx).focus(window, cx));
+    desk.update(|this, window, cx| {
+        this.stage
+            .chrome
+            .sidebar
+            .search
+            .focus_handle(cx)
+            .focus(window, cx)
+    });
     desk.cx
         .simulate_click(point(px(500.), px(400.)), Default::default());
     desk.draw();

@@ -197,7 +197,14 @@ impl<'a> Desk<'a> {
                 Keys::On(page)
             } else if composer.is_focused(window) {
                 Keys::Composer
-            } else if this.search.focus_handle(cx).is_focused(window) {
+            } else if this
+                .stage
+                .chrome
+                .sidebar
+                .search
+                .focus_handle(cx)
+                .is_focused(window)
+            {
                 Keys::Search
             } else if this.stage.chrome.focus_handle.is_focused(window) {
                 Keys::Window
@@ -543,7 +550,12 @@ fn same_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.shows(), (vec![], Keys::Composer), "{page:?}");
         desk.begin(&[page]);
         desk.act(|this, window, cx| {
-            this.search.focus_handle(cx).focus(window, cx);
+            this.stage
+                .chrome
+                .sidebar
+                .search
+                .focus_handle(cx)
+                .focus(window, cx);
             this.select(Some(id("a")), cx);
         });
         assert_eq!(desk.shows(), (vec![], Keys::Search), "{page:?}");

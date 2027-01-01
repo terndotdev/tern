@@ -73,7 +73,7 @@ impl Workspace {
             page.update(cx, |page, cx| page.leave(cx));
             self.change_pages(PageChange::Close(Layer::Settings), cx);
         }
-        self.dragged_sidebar_width = None;
+        self.stage.chrome.sidebar.dragged_width = None;
         if let Some(picker) = self.state.open_picker() {
             self.take(Input::PickerClosed(picker), cx);
         }

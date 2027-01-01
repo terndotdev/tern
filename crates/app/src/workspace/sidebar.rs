@@ -37,7 +37,10 @@ impl Workspace {
     pub(super) fn sidebar_width(&self, window: &Window, cx: &App) -> f32 {
         let window = f32::from(window.viewport_size().width);
         let set = self
-            .dragged_sidebar_width
+            .stage
+            .chrome
+            .sidebar
+            .dragged_width
             .unwrap_or_else(|| f32::from(prefs::get(cx).sidebar_width));
         width::clamp(set, window)
     }
@@ -45,14 +48,14 @@ impl Workspace {
     /// Follows the sidebar's edge as it is dragged.
     pub(super) fn drag_sidebar_edge(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let window = f32::from(window.viewport_size().width);
-        self.dragged_sidebar_width = Some(width::clamp(f32::from(x), window));
+        self.stage.chrome.sidebar.dragged_width = Some(width::clamp(f32::from(x), window));
         cx.notify();
     }
 
     /// Keeps the width a drag on the sidebar's edge left.
     pub(super) fn end_sidebar_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.drag_sidebar_edge(window.mouse_position().x, window, cx);
-        if let Some(width) = self.dragged_sidebar_width.take() {
+        if let Some(width) = self.stage.chrome.sidebar.dragged_width.take() {
             prefs::set_sidebar_width(width, cx);
         }
     }
@@ -77,9 +80,16 @@ impl Workspace {
     /// Has the list be of what it goes by now.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
         // The state has heard of both by the time the window draws.
-        debug_assert_eq!(self.search.read(cx).value(), self.state.sidebar_query());
+        debug_assert_eq!(
+            self.stage.chrome.sidebar.search.read(cx).value(),
+            self.state.sidebar_query()
+        );
         debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
-        self.sidebar.show(self.state.sidebar(Timestamp::now()));
+        self.stage
+            .chrome
+            .sidebar
+            .list
+            .show(self.state.sidebar(Timestamp::now()));
     }
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -89,7 +99,7 @@ impl Workspace {
         let unsaved = has_server.then(|| self.left_unsaved(cx)).flatten();
         let frame = Frame {
             width: px(self.sidebar_width(window, cx)),
-            focus: self.sidebar_focus.clone(),
+            focus: self.stage.chrome.sidebar.focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
             instead: self.sidebar_workflows(),
@@ -113,7 +123,9 @@ impl Workspace {
     /// Takes the focus out of the sidebar once that is hidden, where the keys would
     /// lead nowhere.
     pub(super) fn leave_hidden_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.sidebar_hidden() && self.sidebar_focus.contains_focused(window, cx) {
+        if self.state.sidebar_hidden()
+            && self.stage.chrome.sidebar.focus.contains_focused(window, cx)
+        {
             self.focus_shown(window, cx);
         }
     }
@@ -134,9 +146,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let width = self.sidebar_width(window, cx);
-        let dragging = self.dragged_sidebar_width.is_some();
+        let dragging = self.stage.chrome.sidebar.dragged_width.is_some();
         let reset = |this: &mut Self, cx: &mut Context<Self>| {
-            this.dragged_sidebar_width = None;
+            this.stage.chrome.sidebar.dragged_width = None;
             prefs::set_sidebar_width(width::DEFAULT, cx);
         };
         edge::edge(width, dragging, reset, cx)
@@ -318,11 +330,11 @@ impl list::Host for Workspace {
     }
 
     fn sidebar_list(&self) -> &SidebarList<ServerKey> {
-        &self.sidebar
+        &self.stage.chrome.sidebar.list
     }
 
     fn search_input(&self) -> &Entity<InputState> {
-        &self.search
+        &self.stage.chrome.sidebar.search
     }
 
     fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {

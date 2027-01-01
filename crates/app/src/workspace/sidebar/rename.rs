@@ -31,7 +31,7 @@ impl Workspace {
             _ => return None,
         };
         let mut threads = self.shell().threads.iter();
-        threads.find(|row| &row.id == thread && self.sidebar.lists(thread))
+        threads.find(|row| &row.id == thread && self.stage.chrome.sidebar.list.lists(thread))
     }
 
     /// What is selected while the sidebar itself has the focus, or the
@@ -41,7 +41,7 @@ impl Workspace {
         let workflows = self.state.workflows()?;
         let page = self.open_workflows_page();
         let page = page.filter(|_| self.shown() == Shown::Workflows);
-        if !self.sidebar_focus.is_focused(window) {
+        if !self.stage.chrome.sidebar.focus.is_focused(window) {
             let run = page?.read(cx).selected_run(workflows, window)?;
             return Some(Selected::Run(run));
         }
@@ -117,7 +117,7 @@ impl Workspace {
             && event.keystroke.key == "enter"
             && !event.keystroke.modifiers.modified()
             && !event.is_held
-            && self.sidebar_focus.is_focused(window)
+            && self.stage.chrome.sidebar.focus.is_focused(window)
             && let Some(thread) = self.selected_sidebar_thread()
         {
             self.click_thread(thread.id.clone(), Modifiers::default(), window, cx);

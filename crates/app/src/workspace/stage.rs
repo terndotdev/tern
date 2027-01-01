@@ -13,7 +13,7 @@ mod pickers;
 mod pictures;
 mod terminals;
 
-pub(super) use chrome::Chrome;
+pub(super) use chrome::{Chrome, Sidebar};
 pub(super) use conversations::Conversations;
 pub(super) use devices::{Devices, ShownDevice};
 pub(super) use modals::Modals;
