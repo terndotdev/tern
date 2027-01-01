@@ -47,7 +47,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 /// Opens `one.rs`, as the server reads it with `contents`.
 fn read(this: &mut Workspace, contents: &str, cx: &mut Context<Workspace>) {
     let path = format!("{FOLDER}/one.rs");
-    this.read_for_panel(FOLDER.into(), path.clone(), None);
+    this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
     let read = Event::FileRead {
         cwd: FOLDER.into(),
         path,

@@ -10,9 +10,6 @@ use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
 
-/// How long a notice stays before it goes on its own.
-pub const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(8);
-
 /// The widest a notice grows; a longer name is cut short.
 const MAX_WIDTH: f32 = 360.;
 
@@ -35,7 +32,7 @@ impl FileNotice {
 /// `notice`, placed at the window's top right below the title bar, with a
 /// button that calls `on_dismiss`.
 pub fn render(
-    notice: &FileNotice,
+    notice: FileNotice,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {

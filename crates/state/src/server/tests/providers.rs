@@ -27,6 +27,9 @@ impl Window {
             | Request::Watch { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)
+            | Request::ReadFile { .. }
+            | Request::SearchFiles { .. }
+            | Request::StopSearch { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
@@ -68,7 +71,10 @@ impl Window {
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_)
-            | Request::WriteFile(_) => {
+            | Request::WriteFile(_)
+            | Request::ReadFile { .. }
+            | Request::SearchFiles { .. }
+            | Request::StopSearch { .. } => {
                 panic!("nobody asked for a check")
             }
         });

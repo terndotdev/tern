@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::Effect;
+use crate::state::Reply;
 use tern_devices::server::DeviceEvent;
 #[cfg(target_os = "macos")]
 use tern_devices::server::MacAppEvent;
@@ -52,10 +53,7 @@ impl Workspace {
             refused,
             changed,
             moved,
-            opening,
-            // No server says these.
-            refreshed: _,
-            reloaded: _,
+            reply,
         } = match input {
             Some(input) => {
                 cx.notify();
@@ -91,7 +89,21 @@ impl Workspace {
             } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
             Left::Attachment { id, bytes } => {
                 if on_screen {
+                    let opening = match reply {
+                        Some(Reply::Opening(opening)) => Some(opening),
+                        _ => None,
+                    };
                     self.attachment_came(id, bytes, opening, cx);
+                }
+            }
+            Left::File { file, result } => {
+                if let Some(Reply::ReadFor(owner)) = reply {
+                    self.file_came(&from, owner, file, result, cx);
+                }
+            }
+            Left::Found(result) => {
+                if let Some(Reply::FoundFor { slot, ticket }) = reply {
+                    self.contents_found(slot, ticket, result, cx);
                 }
             }
             Left::Terminals => {
@@ -324,26 +336,6 @@ impl Workspace {
                     .main
                     .update(cx, |view, cx| view.set_suggestion(&thread, suggestion, cx));
             }
-            Event::ContentsFound { ticket, result } => {
-                self.contents_found(ticket, result, cx);
-                return;
-            }
-            Event::FileRead {
-                cwd,
-                path,
-                line,
-                result,
-            } => {
-                let owner = self.take_reader(&cwd, &path, line);
-                match result {
-                    Ok(file) => self.on_panel_of(owner, cx, |this, slot, cx| {
-                        let read = (cwd.as_str(), path.clone(), line, &file);
-                        let panel = this.read_file_panel(slot, from, read, cx);
-                        this.open_file(slot, path, panel, cx);
-                    }),
-                    Err(error) => self.file_read_failed(path, line, error, owner, cx),
-                }
-            }
             Event::MediaBytes(path, result) => {
                 self.media_bytes(path, result, cx);
                 return;
@@ -398,6 +390,8 @@ impl Workspace {
             | Event::ProvidersRefreshed(_)
             | Event::Launched(_)
             | Event::AttachmentBytes(..)
+            | Event::FileRead { .. }
+            | Event::ContentsFound { .. }
             | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)

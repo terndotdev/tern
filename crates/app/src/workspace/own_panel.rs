@@ -11,7 +11,9 @@ use tern_panel_view::placement::Surface;
 
 use super::stage::PanelViews;
 use super::*;
-use crate::state::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
+use crate::state::{
+    DeviceChange, FileAsked, FileChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange,
+};
 
 #[cfg(test)]
 mod tests;
@@ -22,14 +24,6 @@ pub(super) fn prefs_of(prefs: &prefs::Prefs) -> PanelPrefs {
         hidden: prefs.panel_tools,
         mode: prefs.panels.tools.mode,
     }
-}
-
-/// A file on its way from the server, and whose panel asked for it.
-pub(super) struct PanelRead {
-    cwd: String,
-    path: String,
-    line: Option<u32>,
-    owner: Owner,
 }
 
 impl Workspace {
@@ -92,28 +86,21 @@ impl Workspace {
         self.stage.panels.add_menu_open = false;
         self.stage.panels.changed = true;
         if let Some(search) = self.search_panel()
-            && self.content_search.as_ref().map(|sent| sent.panel) != Some(search.entity_id())
+            && self.state.searching_panel() != Some(self.panel().slot())
         {
             // Another thread's search took its place on the server.
             search.update(cx, |search, cx| search.ask_again(cx));
         }
     }
 
-    /// Has what is kept by whose panel it is follow one that went from the new thread of
-    /// `project` to `thread`, which that started as: the files on their way to it and its
-    /// size.
+    /// Has its size follow the panel that went from the new thread of `project` to
+    /// `thread`, which that started as.
     pub(super) fn panel_taken(
         &mut self,
         project: ProjectId,
         thread: ThreadId,
         cx: &mut Context<Self>,
     ) {
-        let was = Owner::Draft(project.clone());
-        for read in &mut self.panel_reads {
-            if read.owner == was {
-                read.owner = Owner::Thread(thread.clone());
-            }
-        }
         if let Some(server) = self.servers().active_key() {
             prefs::update_panel_sizes(|sizes| sizes.start(server.origin(), project, thread), cx);
         }
@@ -165,12 +152,11 @@ impl Workspace {
     /// Lets go of what went with the panels, as the window left the server they were
     /// about.
     pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {
-        self.panel_reads.clear();
         self.let_go_of_unused(cx);
     }
 
-    /// Lets go of what no panel shows any more: the Docker tab's CLI, the
-    /// mirrored Mac app window, and a text search still out.
+    /// Lets go of what no panel shows any more: the Docker tab's CLI and the
+    /// mirrored Mac app window.
     pub(super) fn let_go_of_unused(&mut self, cx: &mut Context<Self>) {
         let shown = |tab: PanelTab| {
             let mut panels = self.state.panels();
@@ -180,11 +166,6 @@ impl Workspace {
         let mac_app = shown(PanelTab::MacApp)
             || self.floating.players.floats_anywhere(&Source::MacApp)
             || self.in_window(&Source::MacApp);
-        let searching = self.content_search.as_ref().is_none_or(|sent| {
-            self.all_views()
-                .filter_map(|views| views.project_search.as_ref())
-                .any(|(search, _)| search.entity_id() == sent.panel)
-        });
         if !docker {
             self.docker = None;
         }
@@ -195,9 +176,6 @@ impl Workspace {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (mac_app, cx);
-        if !searching {
-            self.cancel_content_search();
-        }
     }
 
     /// Asks the server for a file that opens in `owner`'s panel, whichever shows as it
@@ -208,33 +186,20 @@ impl Workspace {
         cwd: String,
         path: String,
         line: Option<u32>,
+        cx: &mut Context<Self>,
     ) {
-        let Some(backend) = active_backend(&self.runs, &self.state) else {
-            return;
-        };
-        backend.read_file(cwd.clone(), path.clone(), line);
-        self.panel_reads.push(PanelRead {
-            cwd,
-            path,
-            line,
-            owner,
-        });
+        let file = FileAsked { cwd, path, line };
+        self.take(Input::Files(FileChange::Ask { owner, file }), cx);
     }
 
     /// The same for the panel on screen now.
-    pub(super) fn read_for_panel(&mut self, cwd: String, path: String, line: Option<u32>) {
-        self.read_for_panel_of(self.state.panel_owner().clone(), cwd, path, line);
-    }
-
-    /// Whose panel asked for a file that arrived.
-    pub(super) fn take_reader(&mut self, cwd: &str, path: &str, line: Option<u32>) -> Owner {
-        let asked = self
-            .panel_reads
-            .iter()
-            .position(|read| read.cwd == cwd && read.path == path && read.line == line);
-        match asked {
-            Some(at) => self.panel_reads.remove(at).owner,
-            None => self.state.panel_owner().clone(),
-        }
+    pub(super) fn read_for_panel(
+        &mut self,
+        cwd: String,
+        path: String,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_for_panel_of(self.state.panel_owner().clone(), cwd, path, line, cx);
     }
 }

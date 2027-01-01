@@ -297,9 +297,18 @@ impl State {
             (true, mode) => mode,
         };
         self.window.set_panel_mode(mode);
-        out.effects.extend(taken(came, owner));
+        self.note_taken(came, owner, out);
         out.effects
             .push(Effect::PanelCame(PanelCame { left, mode }));
+    }
+
+    /// Has what the new thread asked for go with its panel, if that `came` to the thread it
+    /// became, `owner`.
+    fn note_taken(&mut self, came: Came, owner: Owner, out: &mut Out) {
+        if let (Came::Started(project), Owner::Thread(thread)) = (came, owner) {
+            self.on_screen.files_mut().start(&project, &thread);
+            out.effects.push(Effect::PanelTaken { project, thread });
+        }
     }
 
     pub(super) fn change_panels(&mut self, change: PanelChange) -> Out {
@@ -314,10 +323,14 @@ impl State {
                 // One that nothing came to last time.
                 panels.drop_empty();
                 let came = panels.make(&owner);
-                out.effects.extend(taken(came, owner));
+                self.note_taken(came, owner, &mut out);
             }
             PanelChange::Prefs(prefs) => self.window.prefer_panel(prefs),
-            PanelChange::RowsLeft => self.drop_gone_panels(),
+            PanelChange::RowsLeft => {
+                self.drop_gone_panels();
+                let left: Vec<Slot> = self.panels().map(|(_, panel)| panel.slot).collect();
+                self.stop_search_if(|slot| !left.contains(&slot), &mut out);
+            }
             PanelChange::CloseEverywhere(tab) => {
                 for (_, panel) in self.on_screen.panels_mut().iter_mut() {
                     panel.change(TabChange::Close(tab.clone()), &hidden);
@@ -327,8 +340,13 @@ impl State {
                 // A terminal that the user is brought to gets the keys at once, so it
                 // needs its view before the update ends.
                 let brings_keys = matches!(change, TabChange::Activate(PanelTab::Terminal(_)));
+                let ends_search =
+                    matches!(change, TabChange::Close(PanelTab::Tool(ToolTab::Search)));
                 if let Some(panel) = self.panel_mut(slot) {
                     panel.change(change, &hidden);
+                }
+                if ends_search {
+                    self.stop_search_if(|search| search == slot, &mut out);
                 }
                 if brings_keys {
                     self.show_panel_terminal();
@@ -417,12 +435,4 @@ impl State {
         let panel = self.panel();
         panel.device_tabs.lags(&panel.tabs)
     }
-}
-
-/// That the panel of a new thread `came` to the thread it became, `owner`.
-fn taken(came: Came, owner: Owner) -> Option<Effect> {
-    let (Came::Started(project), Owner::Thread(thread)) = (came, owner) else {
-        return None;
-    };
-    Some(Effect::PanelTaken { project, thread })
 }

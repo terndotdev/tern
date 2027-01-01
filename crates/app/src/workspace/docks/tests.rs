@@ -97,7 +97,7 @@ fn open_file(
                 let tab = this.views_mut().files_tabs.last_mut().unwrap();
                 tab.pending = Some((path.clone(), name.to_owned()));
             }
-            this.read_for_panel(FOLDER.into(), path.clone(), None);
+            this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
             let read = Event::FileRead {
                 cwd: FOLDER.into(),
                 path,

@@ -278,8 +278,6 @@ pub struct Workspace {
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
-    /// A file that could not open, with the timer that puts the notice away.
-    file_notice: Option<(tern_conversation_view::notice::FileNotice, Task<()>)>,
     /// What the controls of the conversation beside the thread change: the
     /// subagent it shows, or the new one it starts.
     beside_target: Option<Target>,
@@ -304,17 +302,12 @@ pub struct Workspace {
     sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
-    /// The files asked of the server for a panel.
-    panel_reads: Vec<own_panel::PanelRead>,
     app_menu: Option<app_menu::Open>,
     /// The Docker engine's containers, while their tab is open.
     docker: Option<Entity<tern_docker_view::docker_panel::DockerPanel>>,
     /// The number the last browser tab took.
     next_preview: u64,
     previews_reported: preview_agents::Reported,
-    /// The text search the server runs now, and the number the last one took.
-    content_search: Option<project_search::Sent>,
-    content_searches: u64,
     /// The number the last Files tab took.
     next_files: u64,
     /// Which pane the window's selected text is in.
@@ -594,7 +587,6 @@ impl Workspace {
                 limits::watch_google_sign_in(cx),
             ]),
             picked: Selection::default(),
-            file_notice: None,
             beside_target: None,
             subagent_overrides: std::collections::HashMap::new(),
             starting_subagents: Vec::new(),
@@ -622,15 +614,12 @@ impl Workspace {
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
-            panel_reads: Vec::new(),
             app_menu: None,
             #[cfg(target_os = "macos")]
             mac_app: None,
             docker: None,
             next_preview: 0,
             previews_reported: Default::default(),
-            content_search: None,
-            content_searches: 0,
             next_files: 0,
             text_panes: Default::default(),
             device: Vec::new(),

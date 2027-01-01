@@ -22,7 +22,7 @@ use tern_protocol::project::{
 use super::queue::After;
 use super::stage::PanelViews;
 use super::*;
-use crate::state::{SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
+use crate::state::{Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
 
 /// The server's answer to one write.
 type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcError>>;
@@ -337,13 +337,13 @@ impl Workspace {
 
     /// The same where the window holds the text that the change is about, and what it gives
     /// says what to do with that.
-    fn decide(&mut self, change: SaveChange, cx: &mut Context<Self>) -> After {
-        let mut after = self.apply(Input::Saves(change), cx);
-        for effect in std::mem::take(&mut after.effects) {
+    fn decide(&mut self, change: SaveChange, cx: &mut Context<Self>) -> Option<Reply> {
+        let After { effects, reply, .. } = self.apply(Input::Saves(change), cx);
+        for effect in effects {
             self.carry_out(effect, cx);
         }
         cx.notify();
-        after
+        reply
     }
 
     /// What a refresh that asked for the file at `target` at `asked` does with `read`.
@@ -359,9 +359,11 @@ impl Workspace {
             asked,
             read: Box::new(read.clone()),
         };
-        let refreshed = self.decide(refreshed, cx).refreshed;
-        // The state always says. What shows would stay as it is without.
-        refreshed.unwrap_or(Refreshed::KeepEdits)
+        match self.decide(refreshed, cx) {
+            Some(Reply::Refreshed(refreshed)) => refreshed,
+            // The state always says. What shows would stay as it is without.
+            _ => Refreshed::KeepEdits,
+        }
     }
 
     /// Lets go of the file at `target` as a tab of it closes, or as another file takes its
@@ -396,7 +398,7 @@ impl Workspace {
             return;
         };
         let reload = SaveChange::Reload(target.clone());
-        let Some(newer) = self.decide(reload, cx).reloaded else {
+        let Some(Reply::Reloaded(newer)) = self.decide(reload, cx) else {
             return;
         };
         let Newer::Text(newer) = newer else {
@@ -406,7 +408,7 @@ impl Workspace {
                 .active_file()
                 .map(|file| file.path().to_string())
                 .unwrap_or_default();
-            self.read_for_panel(target.cwd, path, None);
+            self.read_for_panel(target.cwd, path, None, cx);
             return;
         };
         let save = Some((target.clone(), self.file_saver(cx)));

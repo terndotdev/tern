@@ -44,7 +44,7 @@ fn arrive(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
 }
 
 fn open(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
-    this.read_for_panel(FOLDER.into(), format!("{FOLDER}/{name}"), None);
+    this.read_for_panel(FOLDER.into(), format!("{FOLDER}/{name}"), None, cx);
     arrive(this, name, cx);
 }
 
@@ -120,7 +120,7 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             select(this, "a", cx);
-            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
+            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None, cx);
             select(this, "b", cx);
             arrive(this, "late.rs", cx);
             assert!(this.panel().tabs().is_empty());
@@ -172,7 +172,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
             let (tabs, held) = (this.panel().tabs().clone(), views(this));
             assert_eq!(held.len(), 3);
             let slot = this.panel().slot();
-            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
+            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None, cx);
 
             this.starts_as("c", cx);
             // The user looks elsewhere until the server lists it.
@@ -285,7 +285,7 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             open(this, "one.rs", cx);
             select(this, "b", cx);
             open(this, "other.rs", cx);
-            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None);
+            this.read_for_panel(FOLDER.into(), format!("{FOLDER}/late.rs"), None, cx);
             this.receive(&server, removed(1, "a"), cx);
             assert_eq!(put_away(this), 0);
             assert_eq!(this.panel().tabs().tabs(), [file_tab("other.rs")]);

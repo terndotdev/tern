@@ -3,7 +3,7 @@
 use tern_core::panel::owners::Owner;
 use tern_protocol::ids::ThreadId;
 
-use super::super::super::OpeningFile;
+use super::super::super::{OpeningFile, Reply};
 use super::*;
 
 fn opening(name: &str) -> OpeningFile {
@@ -31,7 +31,13 @@ impl Window {
     }
 
     fn came(&mut self, attachment: &str) -> Option<OpeningFile> {
-        self.take(Input::AttachmentCame(attachment.into())).opening
+        let out = self.take(Input::AttachmentCame(attachment.into()));
+        out.reply.map(|reply| {
+            let Reply::Opening(opening) = reply else {
+                panic!("{reply:?} is of something else");
+            };
+            opening
+        })
     }
 }
 
