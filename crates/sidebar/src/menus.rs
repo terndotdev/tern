@@ -10,6 +10,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
+use crate::sections::pinned_threads;
 use crate::{command, pin_order, snooze};
 
 mod entries;
@@ -41,7 +42,7 @@ pub fn offers(shell: &Shell, thread: &ThreadShell, now: Timestamp) -> Offers {
     let pinned = thread.pinned_at.is_some();
     // Where the thread sits in the pinned list, and how long the list is.
     let (pin_index, pin_count) = if pinned {
-        let list = shell.pinned_threads(now);
+        let list = pinned_threads(shell, now);
         let index = list.iter().position(|row| row.id == thread.id);
         (index, list.len())
     } else {
