@@ -584,12 +584,11 @@ impl ThreadView {
     }
 
     /// Rebuilds the rows after the stream items that arrived together, and gives what the state
-    /// has to hear of what was read with them.
+    /// has to hear of what was read with them, also where something had the rows read before.
     pub fn flush_rows(&mut self, cx: &mut Context<Self>) -> Option<TalkChange> {
-        if !self.conversation.stale {
-            return None;
+        if self.conversation.stale {
+            self.set_rows(cx);
         }
-        self.set_rows(cx);
         self.tell_context()
     }
 

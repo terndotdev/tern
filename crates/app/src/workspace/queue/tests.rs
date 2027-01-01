@@ -307,12 +307,22 @@ fn context_in_scratch(cx: &mut TestAppContext) {
     // The same again is nothing new.
     send(vec![report(3, 200)], cx);
     assert_eq!((used(cx), window.take()), (Some(200), 0));
+    // Something else in the batch can have the rows read before that ends.
+    let fetched = json!({
+        "id": "fetched", "threadId": "a", "runId": null, "nodeId": null, "ordinal": 1,
+        "status": "completed", "type": "compaction", "completedAt": "2026-12-01T12:00:00Z",
+    });
+    let fetched = Event::TurnItem(id("a"), serde_json::from_value(fetched).unwrap());
+    let report_of = |item| Event::Thread(id("a"), serde_json::from_value(item).unwrap());
+    send_all(vec![report_of(report(4, 250)), fetched], cx);
+    assert_eq!(used(cx), Some(250));
+    assert!(window.take() > 0);
 
     // Nothing says it while the panel is closed, and it is right once that opens.
     workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
     cx.run_until_parked();
     window.set(0);
-    send(vec![report(4, 300)], cx);
+    send(vec![report(5, 300)], cx);
     assert_eq!(window.take(), 0);
     workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
     assert_eq!(used(cx), Some(300));
