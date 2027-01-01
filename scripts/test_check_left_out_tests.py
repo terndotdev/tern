@@ -1,6 +1,7 @@
 """Tests for scripts/check-left-out-tests.py: when a `cfg` leaves a test out of
 macOS, Linux or Windows, which line it then needs, how the modules of a crate are
-followed, and what else may leave something out of a system.
+followed, what else may leave something out of a system, and the counts in the
+summary of a run.
 
 usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -8,7 +9,10 @@ usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 import contextlib
 import importlib.util
 import io
+import json
 import re
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -253,6 +257,81 @@ class Counts(unittest.TestCase):
                              f'// Not on macOS, Windows: why.\n#[cfg(target_os = "linux")]\n{Modules.TEST}}}\n')
         self.assertEqual(found.problems, {})
         self.assertEqual(found.counts(), {"macos": (1, 1), "linux": (2, 0), "windows": (1, 2)})
+
+    def test_they_are_printed_beside_the_ones_the_change_started_from(self):
+        now = crate(src__lib=Modules.TEST * 2)
+        for before, change in ((3, "**-1** ⚠️"), (2, "+0"), (1, "+1"), (None, "")):
+            files = {"crates/a/src/lib.rs": Modules.TEST * (before or 0)}
+            with (
+                self.subTest(before),
+                mock.patch.object(check.base_commit, "find", return_value=before and "abc"),
+                mock.patch.object(check, "committed", return_value=files),
+            ):
+                name, value = check.count(now).split("=", 1)
+                self.assertEqual(name, "tests")
+                expected = dict.fromkeys(check.SYSTEMS.values(), f"2 | {change} | 0")
+                self.assertEqual(json.loads(value), expected)
+
+
+class Summary(unittest.TestCase):
+    """What `check` in ci.yml writes, from the outputs of the jobs before it."""
+
+    COUNTS = json.dumps({"macOS": "7,000 | +0 | 43", "Linux": "7,100 | +0 | 48", "Windows": "6,900 | **-9** ⚠️ | 72"})
+    JOBS = ("macos", "macos-retry", "linux-client-test", "linux-server", "windows-client-test", "windows-server-test")
+
+    def rows(self, client="-p tern", tests=COUNTS, **jobs):
+        """The table's last cells by system, or None without a table. `jobs` are the ones that ran,
+        by name with `_` for `-`, each with its outputs."""
+        workflow = (SCRIPT.parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        code = workflow.split("        shell: python3 {0}\n        run: |\n")[1].split("\n      - ")[0]
+        needs = {name: {"result": "skipped", "outputs": {}} for name in self.JOBS}
+        needs["changes"] = {"result": "success", "outputs": {"client": client, "node": "false"}}
+        needs["common-lint"] = {"result": "success", "outputs": {"tests": tests} if tests else {}}
+        for name, outputs in jobs.items():
+            needs[name.replace("_", "-")] = {"result": "success", "outputs": outputs}
+        with tempfile.TemporaryDirectory() as scratch:
+            summary = Path(scratch, "summary")
+            env = {"RESULTS": json.dumps(needs), "GITHUB_STEP_SUMMARY": str(summary)}
+            with mock.patch.dict(check.os.environ, env):
+                exec(textwrap.dedent(code), {})
+            if not summary.exists():
+                return None
+            self.text = summary.read_text(encoding="utf-8")
+        rows = [line.strip("| ").split(" | ") for line in self.text.splitlines() if line.startswith("| ")]
+        return {cells[0]: cells[-1] for cells in rows[2:]}
+
+    def test_it_adds_up_the_jobs_of_each_system(self):
+        self.assertEqual(
+            self.rows(
+                macos={"ran": "7144", "skipped": "434", "node-ran": "12"},
+                linux_client_test={"ran": "3815", "skipped": "421"},
+                linux_server={"ran": "3353", "skipped": "14", "node-ran": "12"},
+                windows_client_test={"ran": "3795", "skipped": "419"},
+            ),
+            {"macOS": "7,156 ran, 422 skipped", "Linux": "7,180 ran, 423 skipped", "Windows": "3,795 ran, 419 skipped"},
+        )
+        self.assertIn("| Windows | 6,900 | **-9** ⚠️ | 72 | 3,795 ran", self.text)
+
+    def test_a_system_that_did_not_run_says_why(self):
+        linux = {"linux_client_test": {"ran": "10", "skipped": "0"}}
+        self.assertEqual(self.rows(**linux)["macOS"], "not run: the push to `main` runs them")
+        self.assertEqual(self.rows(**linux)["Windows"], "none needed")
+        self.assertEqual(self.rows(client="")["macOS"], "none needed")
+
+    def test_a_job_that_stopped_before_its_tests_is_named(self):
+        rows = self.rows(linux_client_test={"ran": "10", "skipped": "0"}, linux_server={}, windows_client_test={})
+        self.assertEqual(rows["Linux"], "10 ran, 0 skipped; no count from linux-server, which did not get through its tests")
+        self.assertEqual(rows["Windows"], "no count from windows-client-test, which did not get through its tests")
+
+    def test_a_retry_of_macos_counts_in_its_place(self):
+        self.assertEqual(self.rows(macos={}, macos_retry={"ran": "5", "skipped": "1"})["macOS"], "5 ran, 1 skipped")
+
+    def test_without_the_codes_counts_the_run_still_shows(self):
+        self.assertEqual(self.rows(tests=None, macos={"ran": "5"})["macOS"], "5 ran, 0 skipped")
+        self.assertIn("| macOS | ? | ? | ? | 5 ran", self.text)
+
+    def test_a_change_that_needs_no_job_has_no_table(self):
+        self.assertIsNone(self.rows(client="", tests=None))
 
 
 class WindowsSkips(unittest.TestCase):

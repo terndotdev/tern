@@ -167,9 +167,23 @@ What it makes of the less usual:
 
 - **A module of the product for one system** needs no reason, nor do its tests. Nor does one that tests build everywhere, such as `#[cfg(any(windows, test))] mod png;`.
 - **A feature, an architecture or `debug_assertions`** may hold or not. Alone it leaves nothing out, and beside a system only the system counts.
-- **A file in `tests/` with a `main` of its own**, such as `crates/preview-view/tests/mac_web_view.rs`, has no `#[test]` to find. Each of its modules needs a reason as a module of tests does.
+- **A file in `tests/` with a `main` of its own**, such as `crates/preview-view/tests/mac_web_view.rs`, has no `#[test]` to find. Each of its modules needs a reason as a module of tests does, and its tests are not in the counts below.
 
 It does not see a test that returns early on one system and so passes without checking anything, a part of a test that a `cfg` leaves out, or a test that a macro writes. Look for these in review.
+
+**The counts.** `check` writes a table into the run's summary, so a drop shows without reading a log:
+
+| System | Tests in the code | Change | Left out | In this run |
+| --- | --: | --: | --: | --- |
+| macOS | 7,626 | **-9** ⚠️ | 52 | not run: the push to `main` runs them |
+| Linux | 7,661 | +0 | 48 | 1,204 ran, 6 skipped |
+| Windows | 7,624 | +0 | 72 | 1,198 ran, 6 skipped |
+
+- **Tests in the code** are every crate's, as the check counts them, `#[ignore]`d ones too. **Change** compares them with the commit the change is built on, and a push to `main` has none. **Left out** are the tests with a reason for that system, without those of code it does not have. The three come from the source, so macOS has them also when its job is skipped, as on most pull requests.
+- **In this run** is what the test jobs of that system printed (`scripts/ci-rust.sh`), for the crates the change affects, with the tests that need Node. Skipped are the `#[ignore]`d ones and those `scripts/windows-test-skips.txt` names. Nothing is built for it. A job that failed before its tests ended is named instead.
+- When every crate runs, as on a push to `main`, a system's ran and skipped tests add up to its tests in the code. They did on all three for `beccfa00`: 7,578 on macOS, 7,603 on Linux and 7,565 on Windows. A difference means that tests do not run, or that the check does not see some, such as the ones in a file with a `main` of its own.
+
+The table only informs: what goes wrong in writing it does not fail `check`.
 
 ## The wire schema
 

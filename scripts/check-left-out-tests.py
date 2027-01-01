@@ -38,16 +38,27 @@ Two more places can leave something out of a system:
   each system run it.
 
 usage: scripts/check-left-out-tests.py
+       scripts/check-left-out-tests.py --count
+
+With `--count` it checks nothing and prints, as GitHub Actions takes an output,
+three cells of a table for each system (docs/ci.md, "Tests on each system"): how
+many tests the code has for it, how many the change added or took away, and how
+many it leaves out.
 """
 
 import bisect
 import functools
+import io
+import json
 import os
 import posixpath
 import re
+import subprocess
 import sys
+import tarfile
 from dataclasses import dataclass, field
 
+import base_commit
 import crate_size
 import macos_code
 
@@ -391,6 +402,10 @@ class Tests:
 # --- The files --------------------------------------------------------------
 
 
+def is_source(path):
+    return path.endswith(".rs") and path.split("/")[2] in ("src", "tests")
+
+
 def working_tree(root=ROOT):
     """The Rust files of every crate's src/ and tests/, each text by its path."""
     files = {}
@@ -404,6 +419,22 @@ def working_tree(root=ROOT):
                         with open(path, encoding="utf-8") as file:
                             files[os.path.relpath(path, root).replace(os.sep, "/")] = file.read()
     return files
+
+
+def committed(commit):
+    """The same files as `commit` has them."""
+    packed = subprocess.run(
+        ["git", "archive", "--format=tar", commit, "crates"],
+        cwd=ROOT,
+        check=True,
+        stdout=subprocess.PIPE,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(packed)) as archive:
+        return {
+            member.name: archive.extractfile(member).read().decode("utf-8").replace("\r\n", "\n")
+            for member in archive
+            if member.isfile() and member.name.count("/") > 1 and is_source(member.name)
+        }
 
 
 # --- What else leaves something out of a system -----------------------------
@@ -447,10 +478,25 @@ def read(path):
         return file.read()
 
 
+def count(tests):
+    """What `--count` prints. The change is empty when there is nothing to compare with."""
+    base = base_commit.find(ROOT, "the change took no tests away")
+    before = Tests(committed(base)).counts() if base else None
+    cells = {}
+    for system, (has, out) in tests.counts().items():
+        change = has - before[system][0] if before else None
+        said = "" if change is None else f"{change:+,}" if change >= 0 else f"**{change:,}** ⚠️"
+        cells[SYSTEMS[system]] = f"{has:,} | {said} | {out:,}"
+    return f"tests={json.dumps(cells)}"
+
+
 def main():
-    if sys.argv[1:]:
-        sys.exit("usage: " + __doc__.split("usage: ", 1)[1].rstrip())
+    if sys.argv[1:] not in ([], ["--count"]):
+        sys.exit("usage: " + __doc__.split("usage: ", 1)[1].split("\n\n", 1)[0])
     tests = Tests(working_tree())
+    if sys.argv[1:]:
+        print(count(tests))
+        return 0
     problems = {**tests.problems, **check_windows_skips(read(WINDOWS_SKIPS))}
     for path in SCENARIO:
         problems.update(check_scenario(path, read(path)))
