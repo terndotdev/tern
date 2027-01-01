@@ -1,6 +1,9 @@
 //! Where a message is once it was sent, and once it did not go.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::Paste;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
 use tern_protocol::shell::ShellStreamItem;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
@@ -755,4 +758,101 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.shows(&view).1.len(), 120);
     let says = desk.attach_error(&view).unwrap();
     assert!(says.contains("100"), "{says}");
+}
+
+#[test]
+fn an_edit_of_a_queued_message_takes_no_files_and_says_so() {
+    run("messages::edit_files_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn edit_files_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    // That of this process alone.
+    let path = std::env::current_dir().unwrap().join("shot.png");
+    std::fs::write(&path, png()).unwrap();
+    let mine = ("Mine".to_owned(), files(&["notes.md"]));
+    desk.type_in(&view, "Mine");
+    desk.attach(&view, "notes.md");
+    let paths = ExternalPaths(vec![path].into());
+    let image = Image::from_bytes(ImageFormat::Png, png());
+    type Attach<'a> = (&'a str, Box<dyn Fn(&mut Desk<'_>) + 'a>);
+    let paste = |item: ClipboardItem| {
+        let view = view.clone();
+        move |desk: &mut Desk<'_>| {
+            // The clipboard of the tests, which is not the computer's.
+            desk.cx.write_to_clipboard(item.clone());
+            desk.cx.update(|window, cx| {
+                view.read(cx).field().focus_handle(cx).focus(window, cx);
+            });
+            desk.cx.dispatch_action(Paste);
+        }
+    };
+    let ways: [Attach<'_>; 4] = [
+        (
+            "dropped",
+            Box::new(|desk| {
+                desk.cx.update(|window, cx| {
+                    view.update(cx, |view, cx| {
+                        intake::drop_files(view, &paths, window, cx);
+                    });
+                });
+            }),
+        ),
+        (
+            "the button",
+            Box::new(|desk| {
+                desk.cx.update(|window, cx| window.click("attach", cx));
+                assert!(!desk.cx.did_prompt_for_paths(), "it asks for none");
+            }),
+        ),
+        (
+            "a copied file",
+            Box::new(paste(ClipboardItem {
+                entries: vec![ClipboardEntry::ExternalPaths(paths.clone())],
+            })),
+        ),
+        (
+            "a copied picture",
+            Box::new(paste(ClipboardItem::new_image(&image))),
+        ),
+    ];
+    for (way, attach) in ways {
+        begin_edit(&mut desk, &view, "first");
+        assert_eq!(desk.shows(&view), ("One".into(), files(&[])), "{way}");
+        assert_eq!(desk.attach_error(&view), None, "{way}");
+        attach(&mut desk);
+        assert_eq!(desk.shows(&view), ("One".into(), files(&[])), "{way}");
+        let says = desk.attach_error(&view).expect(way);
+        assert!(says.contains("queued message"), "{way}: {says}");
+        // Words and mentions go in as they do.
+        desk.type_in(&view, "One, see @notes.md ");
+        desk.press(&view, false);
+        let edited = (desk.sent)().into_iter().any(|sent| {
+            matches!(sent, RecordedSaid::Dispatch {
+                command: Command::QueuedRunEdit { text, .. }, ..
+            } if text == "One, see @notes.md ")
+        });
+        assert!(edited, "{way}");
+        // The composer has what it held before, and takes files again.
+        assert_eq!(desk.shows(&view), mine, "{way}");
+        assert_eq!(desk.attach_error(&view), None, "{way}");
+    }
+
+    // Files that were asked for before it began, and are picked by then.
+    desk.cx.update(|window, cx| window.click("attach", cx));
+    begin_edit(&mut desk, &view, "first");
+    let picked = paths.paths().to_vec();
+    desk.cx.simulate_path_prompt_response(|_| Some(picked));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    assert!(desk.attach_error(&view).is_some());
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.cancel_queued_edit(cx)));
+    assert_eq!(desk.shows(&view), mine);
+    desk.attach(&view, "shot.png");
+    assert_eq!(desk.shows(&view).1, files(&["notes.md", "shot.png"]));
 }

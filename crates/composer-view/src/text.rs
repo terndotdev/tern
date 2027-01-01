@@ -88,6 +88,7 @@ pub struct Text {
     /// Why a file was turned away while a question that takes only its
     /// options waits, as upstream says it.
     pub question_takes_no_files: &'static str,
+    pub edit_takes_no_files: &'static str,
     /// The send button's tooltip during a run, by what a click does, with
     /// the alternate shortcut when it has one.
     pub click_to_steer: fn(Option<&str>) -> String,
@@ -215,6 +216,7 @@ static EN: Text = Text {
     snooze_queued: "This thread has a queued message. Send or remove it, then try again.",
     attach_error: AttachError::to_string,
     question_takes_no_files: "This question cannot accept attachments.",
+    edit_takes_no_files: "Files can't be attached while you edit a queued message.",
     click_to_steer: |shortcut| match shortcut {
         Some(shortcut) => {
             format!("Click to steer. {SEND_MODIFIER}-click or press {shortcut} to queue")
@@ -319,6 +321,7 @@ static KO: Text = Text {
     snooze_approval: "승인을 기다리는 스레드예요. 승인하거나 거절한 뒤 다시 시도하세요.",
     snooze_queued: "대기 중인 메시지가 있어요. 메시지를 보내거나 제거한 뒤 다시 시도하세요.",
     question_takes_no_files: "이 질문에는 파일을 첨부할 수 없어요.",
+    edit_takes_no_files: "대기 중인 메시지를 편집하는 동안에는 파일을 첨부할 수 없어요.",
     attach_error: |error| match error {
         AttachError::TooLarge(name) => {
             format!("{name}: 이미지는 10 MiB까지 첨부할 수 있어요")

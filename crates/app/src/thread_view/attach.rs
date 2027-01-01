@@ -104,6 +104,9 @@ impl intake::Host for ThreadView {
         if !self.can_attach() {
             return Intake::Nowhere;
         }
+        if self.talk.editing().is_some() {
+            return Intake::Editing;
+        }
         match self.question() {
             Some(shown)
                 if shown.active.question.allow_custom_answer == Some(false)

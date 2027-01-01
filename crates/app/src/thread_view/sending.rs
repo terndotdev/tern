@@ -98,6 +98,7 @@ pub(crate) fn reason(why: CannotSend, cx: &App) -> String {
     match why {
         CannotSend::NotConnected => app.not_connected,
         CannotSend::SideChatNotQueued => conversation.side_chat_not_queued,
+        CannotSend::EditTakesNoFiles => tern_composer_view::text::t(cx).edit_takes_no_files,
         CannotSend::SideChatBlocked(why) => conversation.side_chat_blocked(why),
         CannotSend::SideChatNotStarted(NoSideChat::NotConnected) => {
             conversation.side_chat_not_started

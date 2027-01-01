@@ -251,6 +251,30 @@ fn nothing_goes_while_a_file_is_read() {
 }
 
 #[test]
+fn an_edit_that_holds_files_is_not_saved_without_them() {
+    let (mut window, _) = window();
+    let stream = window.stream(MAIN);
+    window.tells(stream, queue(&[("one", "One")]));
+    let mine = with_file("Mine", "notes.md");
+    let ask = EditAsk::Begin {
+        run: RunId("one".into()),
+        held: mine.clone(),
+    };
+    window.take(Input::Talk(TalkChange::Edit { stream, ask }));
+    let out = window.sends_held(MAIN, with_file("One, at length", "shot.png"));
+    assert!(out.requests.is_empty() && out.effects.is_empty());
+    assert_eq!(window.why_not(MAIN), Some(CannotSend::EditTakesNoFiles));
+    // It is edited still, and goes without them. The draft has its own again.
+    let out = window.sends(MAIN, "One, at length");
+    assert_eq!(out.requests.len(), 1);
+    let [Effect::Compose(Compose { text, files, .. })] = &out.effects[..] else {
+        panic!("the composer gets the draft");
+    };
+    assert_eq!(text.as_ref(), Some(&mine.text));
+    assert_eq!(files.as_ref(), Some(&mine.attachments));
+}
+
+#[test]
 fn sending_saves_an_edit_first_which_goes_to_no_side_chat() {
     let (mut window, home) = window();
     asks_aside(&mut window, home);

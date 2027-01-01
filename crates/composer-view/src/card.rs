@@ -451,7 +451,9 @@ pub fn composer<V: Host>(
                 .child(
                     look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
                         .disabled(!composer.somewhere)
-                        .on_click(cx.listener(|_: &mut V, _, window, cx| intake::pick(window, cx))),
+                        .on_click(cx.listener(|this: &mut V, _, window, cx| {
+                            intake::pick(this, window, cx)
+                        })),
                 )
                 .children(composer.mode)
                 .child(

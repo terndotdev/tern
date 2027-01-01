@@ -31,6 +31,8 @@ pub enum Intake {
     Open,
     /// There is no thread or new thread to attach to.
     Nowhere,
+    /// The composer holds a queued message to edit, whose text alone changes.
+    Editing,
     /// The question waiting takes only its options, or takes no answer
     /// anymore, so it takes no files, as upstream's.
     Question,
@@ -149,11 +151,8 @@ fn attach<V: Host>(view: &mut V, sources: Vec<Source>, window: &mut Window, cx: 
     match view.intake() {
         Intake::Open => {}
         Intake::Nowhere => return,
-        Intake::Question => {
-            view.set_attach_error(Some(t(cx).question_takes_no_files.into()));
-            cx.notify();
-            return;
-        }
+        Intake::Editing => return turn_away(view, t(cx).edit_takes_no_files, cx),
+        Intake::Question => return turn_away(view, t(cx).question_takes_no_files, cx),
     }
     let field = view.field().clone();
     let text = field.read(cx).value();
@@ -196,8 +195,18 @@ fn attach<V: Host>(view: &mut V, sources: Vec<Source>, window: &mut Window, cx: 
     cx.notify();
 }
 
-/// Asks for files and attaches them: the + button.
-pub(crate) fn pick<V: Host>(window: &mut Window, cx: &mut Context<V>) {
+/// Says above the card why nothing is attached now.
+fn turn_away<V: Host>(view: &mut V, why: &'static str, cx: &mut Context<V>) {
+    view.set_attach_error(Some(why.into()));
+    cx.notify();
+}
+
+/// Asks for files and attaches them: the + button. It asks for none while a
+/// queued message is edited.
+pub(crate) fn pick<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
+    if view.intake() == Intake::Editing {
+        return turn_away(view, t(cx).edit_takes_no_files, cx);
+    }
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,

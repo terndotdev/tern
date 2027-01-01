@@ -58,6 +58,8 @@ pub enum CannotSend {
     NotConnected,
     /// The edit of a queued message, which stays in its thread.
     SideChatNotQueued,
+    /// The same. Its text alone changes.
+    EditTakesNoFiles,
     SideChatBlocked(Blocked),
     SideChatNotStarted(NoSideChat),
     /// A subagent starts from its text alone.
@@ -73,7 +75,7 @@ pub enum CannotSend {
 impl CannotSend {
     pub fn attempt(self) -> Attempt {
         match self {
-            Self::SideChatNotQueued => Attempt::Change,
+            Self::SideChatNotQueued | Self::EditTakesNoFiles => Attempt::Change,
             Self::NotConnected
             | Self::SideChatBlocked(_)
             | Self::SideChatNotStarted(_)
@@ -253,6 +255,9 @@ impl State {
         if editing.is_some() {
             if aside.is_some() {
                 return Err(CannotSend::SideChatNotQueued);
+            }
+            if !held.attachments.is_empty() {
+                return Err(CannotSend::EditTakesNoFiles);
             }
             let command = self.edit_queued(pane, EditAsk::Save(held.text), out);
             self.send_from(pane, command, now, out);
