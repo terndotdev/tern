@@ -22,7 +22,7 @@ It prints, as GitHub Actions takes outputs:
   lint, bridge, web      true or false: whether common-lint, common-bridge, and
                          common-web with common-web-browser run
   wasm                   true or false: whether common-wasm runs, which it does
-                         when tern-state is affected, as by every crate under it
+                         when tern-web is affected, as by every crate under it
   macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
@@ -72,7 +72,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LINT = "lint"
 BRIDGE = "bridge"
 WEB = "web"
-# The build of tern-state and the crates under it for a browser.
+# The build of tern-web and the crates under it for a browser.
 WASM = "wasm"
 # tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
 NODE = "node"
@@ -90,8 +90,8 @@ EVERYTHING = (*EVERY_CRATE, MACOS)
 
 # The crate whose tests need Node and whose smoke run common-bridge makes.
 SERVER = "tern-server"
-# The crate that builds for a browser, with the crates under it.
-BROWSER = "tern-state"
+# The crate a browser loads, with the crates under it.
+BROWSER = "tern-web"
 
 # Its tests that need Node and build on Windows, and the list of the tests Windows
 # leaves out. While the list holds all of them, Windows has no use for Node.
@@ -117,7 +117,7 @@ WORKSPACE = ("Cargo.toml", "Cargo.lock")
 # The first rule a path matches says what it needs. Patterns are fnmatch's,
 # where `*` also matches `/`.
 RULES = [
-    (("web/src/protocol/generated.ts",), (LINT, WEB, BRIDGE)),
+    (("web/src/protocol/generated.ts", "web/src/state/generated.ts"), (LINT, WEB, BRIDGE)),
     (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
     (("crates/protocol/schema/*",), (LINT, CRATE, WEB, BRIDGE)),
     # What the web client's tests in a browser read besides web/: the policy its pages
@@ -149,8 +149,8 @@ RULES = [
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
         (BRIDGE,),
     ),
-    # How the tests of the browser's build run.
-    (("scripts/wasm-test-runner.mjs",), (WASM,)),
+    # How the browser's build is tested, and made for the page that no release carries.
+    (("scripts/wasm-test-runner.mjs", "scripts/build-web-state"), (WASM,)),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
     # Finds cargo for the scripts, and its tests run in common-lint.

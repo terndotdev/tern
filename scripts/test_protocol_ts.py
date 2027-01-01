@@ -1,6 +1,7 @@
 """Tests for the wire schema to TypeScript generator."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -117,6 +118,10 @@ class CommandLine(unittest.TestCase):
             schema.parent.mkdir(parents=True)
             schema.write_text("# Types\ntype Value (read) = string\n", encoding="utf-8")
             output = root / protocol_ts.OUTPUT
+            state = root / protocol_ts.STATE_SOURCE
+            state.parent.mkdir(parents=True)
+            state.write_text("#[derive(Serialize)]\npub struct Turn { pub wake: f64 }\n", encoding="utf-8")
+            state_output = root / protocol_ts.STATE_OUTPUT
 
             def run(*args):
                 return subprocess.run(
@@ -125,6 +130,8 @@ class CommandLine(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     timeout=10,
+                    # The copy reads the Rust source with the modules beside the original.
+                    env={**os.environ, "PYTHONPATH": str(SCRIPT.parent)},
                 )
 
             self.assertEqual(run("--check").returncode, 1)
@@ -145,6 +152,11 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(output.read_bytes(), original)
             self.assertEqual(run().returncode, 0)
             self.assertEqual(run("--check").returncode, 0)
+            self.assertIn("export type wire$Turn", state_output.read_text(encoding="utf-8"))
+            state.write_text("#[derive(Serialize)]\npub struct Turn { pub wake: u32, pub left: bool }\n", encoding="utf-8")
+            stale = run("--check")
+            self.assertEqual(stale.returncode, 1)
+            self.assertIn(f"{protocol_ts.STATE_OUTPUT} is stale", stale.stderr)
 
 
 if __name__ == "__main__":

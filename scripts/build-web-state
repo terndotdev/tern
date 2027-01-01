@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Builds tern-web, the desktop's rules for the browser, into web/src/state/pkg, where
+# `npx vite build --mode state` in web/ takes it from (docs/web.md).
+#
+#     WASM_BINDGEN=<path> WASM_OPT=<path> scripts/build-web-state
+#
+# WASM_BINDGEN is the program of the release that Cargo.lock names, from
+# https://github.com/wasm-bindgen/wasm-bindgen/releases. WASM_OPT is Binaryen's wasm-opt. Without
+# it the module works the same but is about a third larger. Both are looked for on PATH if unset.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+out=web/src/state/pkg
+bindgen=${WASM_BINDGEN:-$(command -v wasm-bindgen || true)}
+opt=${WASM_OPT:-$(command -v wasm-opt || true)}
+version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+
+if [[ -z $bindgen ]]; then
+	echo "wasm-bindgen was not found. Download $version from https://github.com/wasm-bindgen/wasm-bindgen/releases and set WASM_BINDGEN to it." >&2
+	exit 1
+fi
+# The module and the program must be of one version, which it says less plainly itself.
+if [[ $("$bindgen" --version) != "wasm-bindgen $version" ]]; then
+	echo "$bindgen is $("$bindgen" --version), but Cargo.lock has $version. Set WASM_BINDGEN to that version." >&2
+	exit 1
+fi
+
+# Small before fast, as a phone loads it. These are given here and not as a profile, since
+# seed-target.py compares the profiles of Cargo.toml.
+scripts/cargo-slot cargo rustc -p tern-web --lib --crate-type cdylib --locked \
+	--target wasm32-unknown-unknown --release \
+	--config "profile.release.opt-level=${TERN_WEB_OPT_LEVEL:-\"s\"}" \
+	--config 'profile.release.lto="fat"' \
+	--config 'profile.release.panic="abort"' \
+	--config 'profile.release.strip="debuginfo"'
+
+built=$(cargo metadata --format-version 1 --no-deps --locked |
+	python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+"$bindgen" --target web --no-typescript --out-dir "$out" --out-name tern_web \
+	"$built/wasm32-unknown-unknown/release/tern_web.wasm"
+
+if [[ -n $opt ]]; then
+	# What rustc turns on for this target and no more. wasm-opt would else write forms that
+	# today's browsers do not read.
+	"$opt" -Os --strip-debug --strip-producers \
+		--mvp-features --enable-bulk-memory --enable-bulk-memory-opt --enable-multivalue \
+		--enable-mutable-globals --enable-nontrapping-float-to-int \
+		--enable-reference-types --enable-call-indirect-overlong --enable-sign-ext \
+		"$out/tern_web_bg.wasm" -o "$out/tern_web_bg.opt.wasm"
+	mv "$out/tern_web_bg.opt.wasm" "$out/tern_web_bg.wasm"
+else
+	echo "wasm-opt was not found, so the module is not as small as it can be. Set WASM_OPT to it." >&2
+fi
+wc -c "$out/tern_web_bg.wasm"

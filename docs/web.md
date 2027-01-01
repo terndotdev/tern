@@ -166,7 +166,8 @@ shell cache across tabs. The cache stays empty until you pair again.
 
 [#1894](https://github.com/terndotdev/tern/issues/1894) wants the web client to
 do what the desktop does by the same code. For that, `tern-state` and the crates
-under it build for `wasm32-unknown-unknown`. No page uses that build yet.
+under it build for `wasm32-unknown-unknown`. One page uses that build, which no
+release carries ([The boundary](#the-boundary)): `npm run build` leaves it out.
 
 What a browser cannot run is left out of it by
 `#[cfg(not(target_family = "wasm"))]`, with the crates only that needs, so no
@@ -186,14 +187,14 @@ rule stands in by an empty one:
   local ACP agent's path (`tern-providers`), and how much tern itself uses
   (`tern-thread-panel`)
 
-`tern-state` uses none of these. Its tests pass in the browser's build as they do
-natively, and [CI](ci.md#jobs) runs them there. To run them here, with
+`tern-state` uses none of these. Its tests and those of `tern-web` pass in the
+browser's build as they do natively, and [CI](ci.md#jobs) runs them there. To run them here, with
 `wasm-bindgen` of the version in `Cargo.lock`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/scripts/wasm-test-runner.mjs"
-WASM_BINDGEN=<path> cargo test -p tern-state --lib --target wasm32-unknown-unknown
+WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web --lib --target wasm32-unknown-unknown
 ```
 
 `std::time::Instant::now()` panics in a browser, so the shared crates take
@@ -202,3 +203,60 @@ WASM_BINDGEN=<path> cargo test -p tern-state --lib --target wasm32-unknown-unkno
 `std::time::Instant` to those crates builds natively and fails in CI, as the two
 types differ there. The time zone and random ids come from the browser by
 features of `jiff` and `uuid` that `tern-core` turns on.
+
+## The boundary
+
+`tern-web` (`crates/web`) keeps the `State` of `tern-state` for a page, as the
+desktop's workspace does for its window. Every call hands in one thing that happened,
+with both clocks, and gives a `Turn`:
+
+- **What changed in the list.** `State::sidebar` says which rows there are. A row that
+  only moved goes by the number of its old place.
+- **The cards in sight that changed.** The page says which rows it shows, and
+  `State::sidebar_card` says what each of these has. So what a change costs does not grow
+  with the number of threads.
+- **The calls to make to the server**, each with a number. Its answer comes back by that
+  number, and the state takes it in. So the page knows no method by name.
+- **When to look again**, for the times on screen and what waits.
+- **The names of what the state asked for that the page does not do yet**, which it
+  writes to the console. Nothing is dropped unseen. The page does what is asked once
+  none is left.
+
+Everything crosses as JSON text, which a browser reads and writes natively.
+`scripts/protocol-ts.py` writes the types of the page's side
+(`web/src/state/generated.ts`) from `crates/web/src/wire.rs`, as it does those of the
+protocol. `tern-web` compiles without a browser too, where its tests run.
+
+React keeps the rows and the cards, gives each the same object while nothing in it
+changed, and draws those in sight. The words of the list are the desktop's, written again
+in `web/src/state/words.ts` until their table is in a crate without GPUI.
+
+### Run it
+
+`scripts/build-web-state` builds the module. It needs `wasm-bindgen` of the version in
+`Cargo.lock`, and makes a smaller one with Binaryen's `wasm-opt`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+WASM_BINDGEN=<path> WASM_OPT=<path> scripts/build-web-state
+```
+
+Then start a server and the client as in [Web client](../CONTRIBUTING.md#web-client),
+connect, and open `/state.html` there. It lists the threads of that server as the
+desktop's sidebar does with its default settings, folds, searches, pins and settles.
+`npx vite build --mode state` builds the same page into `web/dist-state`.
+
+### What the page may run
+
+The policy of `tern-server` (`CSP` in `crates/server/src/own/web_client.rs`) lets no page
+compile WebAssembly. Chrome and WebKit both refuse the module under it. A release with
+the module needs `'wasm-unsafe-eval'` in `script-src`:
+
+- **It allows** compiling WebAssembly from bytes the page holds. Those can only come from
+  the server itself, as `connect-src` and `script-src` stay `'self'`.
+- **It does not allow** `eval`, `new Function`, inline scripts or a script from
+  elsewhere. Those need `'unsafe-eval'`, `'unsafe-inline'` or another source. A module can
+  do nothing but what the page's own script hands it.
+
+So someone who can already run a script in the page gains no reach. The server does not
+say it yet, as nothing it serves needs it.
