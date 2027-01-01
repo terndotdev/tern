@@ -379,7 +379,7 @@ impl Workspace {
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
-            Effect::Save(effect) => self.follow_save(effect, cx),
+            Effect::Save(effect) => self.follow_save(effect),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
                 GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),

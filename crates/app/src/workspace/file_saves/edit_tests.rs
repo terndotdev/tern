@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Context, Entity, Global, TestAppContext, VisualTestContext, Window};
+use gpui_kit::{App, Context, Entity, Global, TestAppContext, VisualTestContext, Window, px};
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, RecordedCall};
 use tern_connections::saved;
@@ -749,6 +749,23 @@ fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
     })
 }
 
+/// The files that the user is told a server went without, by their paths.
+fn told(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |this, _| {
+        let left = this.state.left_unsaved().into_iter();
+        let files = left.flat_map(|left| left.files());
+        files.map(|file| file.relative_path.clone()).collect()
+    })
+}
+
+/// Asserts that the edits are written, and that the user is told of nothing.
+#[track_caller]
+fn assert_written(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    assert_eq!(waiting(workspace, cx), None);
+    assert_eq!(said(workspace, cx), None);
+    assert!(told(workspace, cx).is_empty());
+}
+
 #[test]
 fn a_file_is_written_to_its_end_though_its_server_is_removed() {
     run("removed_in_scratch");
@@ -774,10 +791,7 @@ fn removed_in_scratch(cx: &mut TestAppContext) {
     accept(write, cx);
     assert_eq!(server.writes(cx), "b");
     assert!(!is_connected(cx));
-    assert_eq!(
-        (waiting(&workspace, cx), said(&workspace, cx)),
-        (None, None)
-    );
+    assert_written(&workspace, cx);
 }
 
 #[test]
@@ -793,10 +807,9 @@ fn unanswered_in_scratch(cx: &mut TestAppContext) {
     remove(&workspace, SERVER, cx);
     let unanswered = server.call(WRITE_FILE, cx);
     pass(FINISH_WAIT - Duration::from_millis(1), cx);
-    assert_eq!(said(&workspace, cx), None);
+    assert!(told(&workspace, cx).is_empty());
     pass(Duration::from_millis(1), cx);
-    let says = said(&workspace, cx).unwrap();
-    assert!(says.contains("one.rs"), "{says}");
+    assert_eq!(told(&workspace, cx), ["one.rs"]);
     // An answer that comes after all is to nobody.
     accept(unanswered, cx);
     assert_eq!(waiting(&workspace, cx).as_deref(), Some("a"));
@@ -834,7 +847,7 @@ fn back_in_scratch(cx: &mut TestAppContext) {
     let unanswered = server.call(WRITE_FILE, cx);
     remove(&workspace, SERVER, cx);
     pass(FINISH_WAIT, cx);
-    assert!(said(&workspace, cx).unwrap().contains("one.rs"));
+    assert_eq!(told(&workspace, cx), ["one.rs"]);
     drop(unanswered);
 
     let (backend, calls) = Backend::record_calls();
@@ -890,14 +903,18 @@ fn unheard_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(said(&workspace, cx), None);
     accept(write, cx);
-    assert_eq!(
-        (waiting(&workspace, cx), said(&workspace, cx)),
-        (None, None)
-    );
+    assert_written(&workspace, cx);
+}
+
+/// Has tern fail to remove a session from what it saved.
+fn break_saved_servers() {
+    let kept = tern_core::dirs::config().unwrap().join("server.json");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(kept, "not what tern writes").unwrap();
 }
 
 #[test]
-fn a_server_that_rejects_the_session_goes_with_a_word_on_the_files_too() {
+fn a_rejected_session_is_said_with_what_came_of_it_and_the_files_apart() {
     run("rejected_in_scratch");
 }
 
@@ -905,26 +922,108 @@ fn a_server_that_rejects_the_session_goes_with_a_word_on_the_files_too() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn rejected_in_scratch(cx: &mut TestAppContext) {
     let (workspace, mut server, cx) = open_window(cx);
-    // Its session cannot be removed, which the window says as well.
-    let kept = tern_core::dirs::config().unwrap().join("server.json");
-    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    std::fs::write(kept, "not what tern writes").unwrap();
+    break_saved_servers();
+    turn_auto_save(false, cx);
     edit(&workspace, "a", cx);
-    let key = ServerKey(SERVER.into());
-    workspace.update(cx, |this, cx| {
-        let rejected = Event::Status(ConnectionStatus::Unauthorized);
-        this.receive(&key, rejected, cx);
-        assert!(!this.servers().contains(&key));
-        // The write ends with the connection, before the session is looked for.
-        drop(server.sent());
-    });
-    draw(cx);
-    let says = said(&workspace, cx).unwrap();
+    let other = follow_other(&workspace, cx);
+    edit_at(&workspace, &other, "b", cx);
+
     let t = tern_connections_view::text::text(tern_l10n::Locale::English);
-    assert!(says.starts_with(t.session_rejected), "{says}");
-    assert!(says.contains("one.rs"), "{says}");
-    assert!(says.contains("The saved server file is invalid"), "{says}");
+    let other_rejected = (t.server_session_rejected)("other.invalid");
+    // First the one off screen, as a notice, then the last one, on the form.
+    for (origin, rejected, files) in [
+        (OTHER, other_rejected.as_str(), &["two.rs"][..]),
+        (SERVER, t.session_rejected, &["two.rs", "one.rs"]),
+    ] {
+        workspace.update(cx, |this, cx| {
+            let rejected = Event::Status(ConnectionStatus::Unauthorized);
+            this.receive(&ServerKey(origin.into()), rejected, cx);
+        });
+        assert_eq!(said(&workspace, cx).as_deref(), Some(rejected));
+        assert_eq!(told(&workspace, cx), files);
+        // That its session could not be removed comes later, and belongs to the first.
+        draw(cx);
+        let says = said(&workspace, cx).unwrap();
+        assert!(says.starts_with(rejected), "{says}");
+        assert!(says.contains("The saved server file is invalid"), "{says}");
+        assert_eq!(told(&workspace, cx), files);
+    }
+    server.idle(cx);
     assert_eq!(waiting(&workspace, cx).as_deref(), Some("a"));
+}
+
+const OTHER: &str = "wss://other.invalid";
+
+/// Has the window follow another server off screen, and gives a file there.
+fn follow_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SaveTarget {
+    workspace.update(cx, |this, cx| {
+        let (backend, _) = Backend::record_requests();
+        this.add_server(&ServerKey(OTHER.into()), backend, Default::default(), cx);
+    });
+    SaveTarget::of_read(OTHER, "/project", "two.rs", false, false).unwrap()
+}
+
+#[test]
+fn files_a_server_went_without_are_listed_as_the_user_asks() {
+    run("listed_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn listed_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, _server, cx) = open_window(cx);
+    turn_auto_save(false, cx);
+    let edit_many = |origin: &str, count: usize, cx: &mut VisualTestContext| {
+        for file in 0..count {
+            let path = format!("src/{file}/mod.rs");
+            let target = SaveTarget::of_read(origin, "/project", &path, false, false);
+            edit_at(&workspace, &target.unwrap(), "a", cx);
+        }
+    };
+    let list = |cx: &mut VisualTestContext| cx.debug_bounds("left-unsaved-files");
+
+    // One file is folded away as many are.
+    follow_other(&workspace, cx);
+    edit_many(OTHER, 1, cx);
+    remove(&workspace, OTHER, cx);
+    assert_eq!((told(&workspace, cx).len(), list(cx)), (1, None));
+    click("left-unsaved", cx);
+    assert!(list(cx).is_some());
+    click("dismiss-notice", cx);
+    assert!(told(&workspace, cx).is_empty());
+
+    follow_other(&workspace, cx);
+    edit_many(OTHER, 20, cx);
+    remove(&workspace, OTHER, cx);
+    assert_eq!((told(&workspace, cx).len(), list(cx)), (20, None));
+    click("left-unsaved", cx);
+    // It scrolls and does not take the sidebar.
+    assert_eq!(list(cx).unwrap().size.height, px(150.));
+    // The same with the keys alone, once Tab went to the button.
+    let has_focus = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find("left-unsaved").focused() == Some(true))
+    };
+    for _ in 0..100 {
+        if has_focus(cx) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+    }
+    assert!(has_focus(cx));
+    for (key, is_open) in [("space", false), ("enter", true)] {
+        // The button answers as the key is let go.
+        cx.update(|window, cx| window.press(key, cx));
+        draw(cx);
+        assert_eq!(list(cx).is_some(), is_open, "{key}");
+    }
+
+    // News of another server comes folded, on the form as well.
+    edit_many(SERVER, 1, cx);
+    remove(&workspace, SERVER, cx);
+    assert_eq!((told(&workspace, cx).len(), list(cx)), (21, None));
+    click("left-unsaved", cx);
+    assert!(list(cx).is_some());
 }
 
 #[test]
@@ -949,10 +1048,7 @@ fn forgotten_in_scratch(cx: &mut TestAppContext) {
     assert!(workspace.read_with(cx, |this, _| !this.servers().contains(&key)));
     assert_eq!(saved::load(), saved::Saved::default());
     assert_eq!(server.writes(cx), "a");
-    assert_eq!(
-        (waiting(&workspace, cx), said(&workspace, cx)),
-        (None, None)
-    );
+    assert_written(&workspace, cx);
 }
 
 #[test]
@@ -986,10 +1082,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
     server.idle(cx);
     let is_same = workspace.read_with(cx, |this, _| this.backend().unwrap().same_backend(&backend));
     assert!(is_same);
-    assert_eq!(
-        (waiting(&workspace, cx), said(&workspace, cx)),
-        (None, None)
-    );
+    assert_written(&workspace, cx);
 }
 
 #[test]

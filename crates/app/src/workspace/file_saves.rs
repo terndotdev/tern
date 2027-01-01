@@ -459,7 +459,7 @@ impl Workspace {
     }
 
     /// Has the panels and who waits for a file follow as it is saved or not.
-    pub(super) fn follow_save(&mut self, effect: SaveEffect, cx: &mut Context<Self>) {
+    pub(super) fn follow_save(&mut self, effect: SaveEffect) {
         match effect {
             SaveEffect::Marked(target) => self.mark_files(&target),
             SaveEffect::Ended { target, written } => {
@@ -472,11 +472,6 @@ impl Workspace {
                         .filter(|open| open.save_target() == Some(&target))
                         .for_each(FilePanel::forget_refresh_failure);
                 }
-            }
-            SaveEffect::NotSaved(files) => {
-                let names: Vec<&str> = files.iter().map(SaveTarget::file_name).collect();
-                let says = (conversation_text(cx).not_saved_before_disconnect)(&names);
-                self.connection_error(says, cx);
             }
         }
     }

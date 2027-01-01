@@ -1,10 +1,11 @@
 //! Where the edits of files go and when, whatever the window and its servers do meanwhile.
 
 use tern_conversation::file_save::{DEBOUNCE, SaveTarget};
+use tern_conversation::file_saves::Newer;
 use tern_protocol::ids::ThreadId;
 
 use super::super::super::file_saves::FINISH_WAIT;
-use super::super::super::{SaveChange, SaveEffect, WriteRequest, Wrote};
+use super::super::super::{LeftUnsavedChange, SaveChange, SaveEffect, WriteRequest, Wrote};
 use super::*;
 
 fn file(origin: &str, path: &str) -> SaveTarget {
@@ -242,21 +243,19 @@ impl Window {
         if self.state.servers().is_active(&key(origin)) {
             sent = writes(self.take(Input::ServerLeft));
         }
-        let dropped = self.take(Input::ServerDropped(key(origin)));
-        assert!(not_saved(&dropped).is_none());
-        sent.extend(writes(dropped));
+        let before = told(self).len();
+        sent.extend(writes(self.take(Input::ServerDropped(key(origin)))));
+        // What is on its way may be written yet.
+        assert_eq!(told(self).len(), before);
         sent
     }
 }
 
-/// The files that `out` tells the user of as not saved.
-fn not_saved(out: &Out) -> Option<Vec<&str>> {
-    out.effects.iter().find_map(|effect| {
-        let Effect::Save(SaveEffect::NotSaved(files)) = effect else {
-            return None;
-        };
-        Some(files.iter().map(SaveTarget::file_name).collect())
-    })
+/// The files that the user is told a server went without, by their paths.
+fn told(window: &Window) -> Vec<&str> {
+    let left = window.state.left_unsaved().into_iter();
+    let files = left.flat_map(|left| left.files());
+    files.map(|file| file.relative_path.as_str()).collect()
 }
 
 fn interrupted() -> Result<Wrote, String> {
@@ -279,9 +278,9 @@ fn a_removed_server_keeps_its_connection_until_its_files_are_written() {
     let behind = write(window.end_write(first, Ok(Wrote::Written)));
     assert_eq!((behind.server, behind.contents.as_str()), (home, "b"));
     assert_eq!(window.state.open().finishing, [home]);
-    let ended = window.end_write(behind, Ok(Wrote::Written));
+    window.end_write(behind, Ok(Wrote::Written));
     assert!(window.state.open().finishing.is_empty());
-    assert_eq!(not_saved(&ended), None);
+    assert!(window.state.left_unsaved().is_none());
     assert!(window.state.file_saves().targets().is_empty());
 
     // With nothing to write it goes at once.
@@ -325,10 +324,11 @@ fn a_removed_server_that_does_not_answer_is_waited_for_no_longer_than_that() {
     assert!(window.state.wakes().earliest() > window.now);
 
     // The writes end with the connection, and so does the last of what waited behind one.
-    assert_eq!(not_saved(&window.end_write(second, interrupted())), None);
+    window.end_write(second, interrupted());
+    assert!(told(&window).is_empty());
     let behind = write(window.end_write(first, interrupted()));
-    let ended = window.end_write(behind, interrupted());
-    assert_eq!(not_saved(&ended), Some(vec!["one.rs", "two.rs"]));
+    window.end_write(behind, interrupted());
+    assert_eq!(told(&window), ["one.rs", "two.rs"]);
     // They are there for when the server is.
     assert_eq!(window.waiting(&one), Some("b"));
     let again = window.follow(HOME, "again");
@@ -344,12 +344,10 @@ fn a_removed_server_that_refuses_an_edit_goes_with_a_word() {
     let mut sent = window.remove(HOME);
     let refused = sent.pop().unwrap();
     let name = refused.target.file_name().to_owned();
-    assert_eq!(
-        not_saved(&window.end_write(refused, Err("The disk is full.".into()))),
-        None
-    );
-    let ended = window.end_write(sent.pop().unwrap(), Ok(Wrote::Written));
-    assert_eq!(not_saved(&ended), Some(vec![name.as_str()]));
+    window.end_write(refused, Err("The disk is full.".into()));
+    assert!(told(&window).is_empty());
+    window.end_write(sent.pop().unwrap(), Ok(Wrote::Written));
+    assert_eq!(told(&window), [name.as_str()]);
     assert!(window.state.open().finishing.is_empty());
 }
 
@@ -379,8 +377,8 @@ fn a_server_paired_again_does_not_take_the_write_of_the_connection_before() {
         let open = window.state.open();
         assert_eq!((open.connected, open.finishing), (vec![again], vec![]));
         // What was typed since goes to the server that is there now, which holds all of it.
-        let told = (!is_written && !behind).then_some(vec!["one.rs"]);
-        assert_eq!(not_saved(&ended), told);
+        let is_told = !is_written && !behind;
+        assert_eq!(told(&window), if is_told { vec!["one.rs"] } else { vec![] });
         let sent: Vec<_> = writes(ended).iter().map(|write| write.server).collect();
         assert_eq!(sent, if behind { vec![again] } else { vec![] });
     }
@@ -401,11 +399,12 @@ fn a_server_removed_again_stays_for_an_edit_behind_a_write_of_the_connection_bef
         let behind = write(window.end_write(first, Ok(Wrote::Written)));
         assert_eq!((behind.server, behind.contents.as_str()), (again, "b"));
         assert_eq!(window.state.open().finishing, [again]);
-        let (result, told) = match is_written {
-            true => (Ok(Wrote::Written), None),
-            false => (interrupted(), Some(vec!["one.rs"])),
+        let (result, left) = match is_written {
+            true => (Ok(Wrote::Written), vec![]),
+            false => (interrupted(), vec!["one.rs"]),
         };
-        assert_eq!(not_saved(&window.end_write(behind, result)), told);
+        window.end_write(behind, result);
+        assert_eq!(told(&window), left);
         assert!(window.state.open().finishing.is_empty());
     }
 }
@@ -418,10 +417,8 @@ fn a_file_that_two_removed_connections_leave_is_told_of_once() {
     let first = window.remove(HOME).pop().unwrap();
     window.follow(HOME, "again");
     window.remove(HOME);
-    let ended = window.end_write(first, interrupted());
-    let is_told = |effect: &&Effect| matches!(effect, Effect::Save(SaveEffect::NotSaved(_)));
-    assert_eq!(ended.effects.iter().filter(is_told).count(), 1);
-    assert_eq!(not_saved(&ended), Some(vec!["one.rs"]));
+    window.end_write(first, interrupted());
+    assert_eq!(told(&window), ["one.rs"]);
 }
 
 #[test]
@@ -436,10 +433,10 @@ fn servers_removed_one_after_another_are_each_waited_for() {
     assert_eq!(window.state.open().finishing, [home, away]);
     window.wake_after(FINISH_WAIT / 2);
     assert_eq!(window.state.open().finishing, [away]);
-    let ended = window.end_write(first, interrupted());
-    assert_eq!(not_saved(&ended), Some(vec!["one.rs"]));
-    let ended = window.end_write(second, Ok(Wrote::Written));
-    assert_eq!(not_saved(&ended), None);
+    window.end_write(first, interrupted());
+    assert_eq!(told(&window), ["one.rs"]);
+    window.end_write(second, Ok(Wrote::Written));
+    assert_eq!(told(&window), ["one.rs"]);
     assert!(window.state.open().finishing.is_empty());
 }
 
@@ -454,6 +451,139 @@ fn edits_that_the_user_let_go_are_not_told_of_as_their_server_goes() {
     window.save(SaveChange::Discard(one));
     assert!(window.remove(HOME).is_empty());
     assert_eq!(window.state.open().finishing, [home]);
-    assert_eq!(not_saved(&window.end_write(first, interrupted())), None);
+    window.end_write(first, interrupted());
+    assert!(window.state.left_unsaved().is_none());
     assert!(window.state.open().finishing.is_empty());
+}
+
+/// Has the server at `origin` go without a question, as when it rejects the session, with
+/// nothing on its way there.
+fn drop_server(window: &mut Window, origin: &str) {
+    if window.state.servers().is_active(&key(origin)) {
+        window.take(Input::ServerLeft);
+    }
+    let dropped = window.take(Input::ServerDropped(key(origin)));
+    assert!(writes(dropped).is_empty());
+    // Nothing is waited for.
+    assert!(window.state.open().finishing.is_empty());
+}
+
+#[test]
+fn edits_that_a_server_goes_without_are_told_of_though_nothing_is_written_there() {
+    for origin in [HOME, AWAY] {
+        let (mut window, _) = window();
+        window.follow(AWAY, "away");
+        window.save(SaveChange::AutoSave(false));
+        let one = file(origin, "one.rs");
+        window.edit(&one, "a");
+        window.edit(&file(origin, "two.rs"), "b");
+        // One of another server is not about this.
+        let other = if origin == HOME { AWAY } else { HOME };
+        window.edit(&file(other, "three.rs"), "c");
+        drop_server(&mut window, origin);
+        assert_eq!(told(&window), ["one.rs", "two.rs"]);
+        assert_eq!(window.waiting(&one), Some("a"));
+    }
+}
+
+#[test]
+fn an_edit_of_a_file_that_changed_on_disk_is_told_of_and_not_written_as_its_server_goes() {
+    for auto_save in [false, true] {
+        let (mut window, _) = window();
+        window.follow(AWAY, "away");
+        window.save(SaveChange::AutoSave(false));
+        let one = file(AWAY, "one.rs");
+        window.save(SaveChange::Read(one.clone(), "before".into()));
+        window.edit(&one, "a");
+        let save = write(window.save(SaveChange::Save(one.clone())));
+        let changed = Wrote::Changed {
+            newer: Newer::Text("theirs".into()),
+            why: "It changed on disk.".into(),
+        };
+        window.end_write(save, Ok(changed));
+        // The user still has to choose, also with auto save on.
+        window.save(SaveChange::AutoSave(auto_save));
+        drop_server(&mut window, AWAY);
+        assert_eq!(told(&window), ["one.rs"], "auto save: {auto_save}");
+    }
+}
+
+#[test]
+fn a_server_goes_without_a_word_where_nothing_is_left_to_save() {
+    let (mut window, _) = window();
+    window.save(SaveChange::AutoSave(false));
+    let [one, two] = [file(HOME, "one.rs"), file(HOME, "two.rs")];
+    window.edit(&one, "a");
+    let save = write(window.save(SaveChange::Save(one)));
+    window.end_write(save, Ok(Wrote::Written));
+    // The user chose not to save it.
+    window.edit(&two, "b");
+    window.save(SaveChange::Discard(two));
+    drop_server(&mut window, HOME);
+    assert!(window.state.left_unsaved().is_none());
+}
+
+#[test]
+fn edits_that_nobody_saves_are_told_of_with_the_last_write_of_their_server() {
+    let (mut window, home) = window();
+    window.save(SaveChange::AutoSave(false));
+    let one = file(HOME, "one.rs");
+    window.edit(&one, "a");
+    window.edit(&file(HOME, "two.rs"), "b");
+    let save = write(window.save(SaveChange::Save(one)));
+    assert!(window.remove(HOME).is_empty());
+    assert_eq!(window.state.open().finishing, [home]);
+    window.end_write(save, Ok(Wrote::Written));
+    assert_eq!(told(&window), ["two.rs"]);
+}
+
+#[test]
+fn edits_stay_without_a_word_as_their_server_is_paired_again() {
+    let (mut window, _) = window();
+    window.save(SaveChange::AutoSave(false));
+    window.edit(&file(HOME, "one.rs"), "a");
+    window.take(Input::ServerLeft);
+    window.follow(HOME, "again");
+    assert!(window.state.left_unsaved().is_none());
+}
+
+/// A window whose two servers each have an edit that nothing saves.
+fn with_edits_on_both() -> Window {
+    let (mut window, _) = window();
+    window.follow(AWAY, "away");
+    window.save(SaveChange::AutoSave(false));
+    window.edit(&file(HOME, "one.rs"), "a");
+    window.edit(&file(AWAY, "two.rs"), "b");
+    window
+}
+
+#[test]
+fn files_of_servers_that_go_one_after_the_other_are_told_of_together_and_folded() {
+    let mut window = with_edits_on_both();
+    drop_server(&mut window, AWAY);
+    let is_open = |window: &Window| window.state.left_unsaved().unwrap().is_open();
+    assert!(!is_open(&window));
+    window.take(Input::LeftUnsaved(LeftUnsavedChange::Open(true)));
+    assert!(is_open(&window));
+    drop_server(&mut window, HOME);
+    assert_eq!(told(&window), ["two.rs", "one.rs"]);
+    assert!(!is_open(&window));
+
+    window.take(Input::LeftUnsaved(LeftUnsavedChange::Open(true)));
+    window.take(Input::LeftUnsaved(LeftUnsavedChange::PutAway));
+    assert!(window.state.left_unsaved().is_none());
+}
+
+#[test]
+fn a_file_is_told_of_until_its_edits_are_saved_or_let_go() {
+    let mut window = with_edits_on_both();
+    drop_server(&mut window, AWAY);
+    drop_server(&mut window, HOME);
+    window.follow(HOME, "again");
+    let save = write(window.save(SaveChange::Save(file(HOME, "one.rs"))));
+    assert_eq!(told(&window), ["two.rs", "one.rs"]);
+    window.end_write(save, Ok(Wrote::Written));
+    assert_eq!(told(&window), ["two.rs"]);
+    window.save(SaveChange::Discard(file(AWAY, "two.rs")));
+    assert!(window.state.left_unsaved().is_none());
 }

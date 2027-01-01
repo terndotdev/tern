@@ -3,6 +3,7 @@
 //! its footer (`tern_sidebar_view::footer`). [`runs`] has the workflows it lists
 //! in the threads' place.
 
+use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
@@ -17,6 +18,7 @@ use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
 
 use super::*;
+use crate::state::LeftUnsavedChange;
 
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
@@ -171,6 +173,9 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sync_sidebar(cx);
+        // Without a server the connect form says it.
+        let has_server = !self.servers().is_empty();
+        let unsaved = has_server.then(|| self.left_unsaved(cx)).flatten();
         let frame = Frame {
             width: px(self.sidebar_width(window, cx)),
             focus: self.sidebar_focus.clone(),
@@ -178,7 +183,7 @@ impl Workspace {
             connected: self.backend().is_some(),
             instead: self.sidebar_workflows(cx),
             banner: self.sidebar_notices(cx),
-            footer: footer::footer(self.sidebar_footer(cx), cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(unsaved, cx), cx).into_any_element(),
         };
         let sidebar = list::sidebar(self, frame, cx);
         if self.node_lock.is_some() {
@@ -261,9 +266,25 @@ impl Workspace {
         }
     }
 
+    /// What tells the user of the files that servers went without the last edits of.
+    pub(super) fn left_unsaved(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let left = self.state.left_unsaved()?;
+        let open = self.sending(
+            LeftUnsavedChange::Open,
+            |this, change, _, cx| this.take(Input::LeftUnsaved(change), cx),
+            cx,
+        );
+        Some(unsaved::left(left.files(), left.is_open(), open, cx))
+    }
+
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
-    pub(super) fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
+    /// `unsaved` is what it says of files that servers went without the last edits of.
+    pub(super) fn sidebar_footer(
+        &self,
+        unsaved: Option<AnyElement>,
+        cx: &App,
+    ) -> Footer<ServerKey> {
         let lone = self.servers().len() < 2;
         let color = self
             .servers()
@@ -275,6 +296,9 @@ impl Workspace {
             None => (self.status_text(cx), color),
         };
         let undo = self.state.undo_notice();
+        let notice = self.state.notice().map(|notice| {
+            tern_providers_view::email::text_with(&notice.says, notice.email.as_deref())
+        });
         Footer {
             shown: match self.shown() {
                 // The buttons over the sidebar lead back from it.
@@ -294,9 +318,14 @@ impl Workspace {
             },
             undo_shortcut: undo.and_then(|_| crate::keymap::symbols_for("thread.undo", cx)),
             undo,
-            notice: self.state.notice().map(|notice| {
-                tern_providers_view::email::text_with(&notice.says, notice.email.as_deref())
-            }),
+            notice: match (notice, unsaved) {
+                (None, None) => None,
+                // Why a server went comes before what it went without.
+                (notice, unsaved) => {
+                    let both = v_flex().w_full().min_w_0().children(notice);
+                    Some(both.children(unsaved).into_any_element())
+                }
+            },
             error: self.state.failure().map(|failure| footer::Failure {
                 says: failure_text(failure, cx),
                 folder_missing: failure.without_folder.is_some(),
@@ -346,6 +375,7 @@ impl footer::Host for Workspace {
 
     fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         self.take(Input::Notice(None), cx);
+        self.take(Input::LeftUnsaved(LeftUnsavedChange::PutAway), cx);
     }
 
     fn dismiss_error(&mut self, cx: &mut Context<Self>) {

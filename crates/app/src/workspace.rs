@@ -910,8 +910,8 @@ impl Workspace {
         );
     }
 
-    /// Says what went wrong with the connection to a server, after what was said of another:
-    /// on the connect form while that shows, else as a notice.
+    /// Says that a server cannot be reached, after what was said of another: on the
+    /// connect form while that shows, else as a notice.
     fn connection_error(&mut self, error: String, cx: &mut Context<Self>) {
         let on_form = self.servers().is_empty();
         let previous = match on_form {
@@ -1083,7 +1083,7 @@ impl Workspace {
             self.leave_server(cx);
         }
         // Its backend and events go with it, which stops its thread once a file that is
-        // being written is.
+        // being written is. Edits that are not saved then are told of.
         self.take(Input::ServerDropped(key.clone()), cx);
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
@@ -1402,7 +1402,7 @@ impl Workspace {
                 .justify_center()
                 .px_6()
                 .overflow_hidden()
-                .child(render_connect(self, cx));
+                .child(render_connect(self, self.left_unsaved(cx), cx));
         }
         if let Some(project) = self.state.draft().and_then(|draft| {
             self.shell()

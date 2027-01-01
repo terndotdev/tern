@@ -540,13 +540,10 @@ impl Workspace {
         }
         let t = servers_text(cx);
         let failure = (t.session_remove_failed)(&error.to_string());
-        // It can go on with the files that were not saved before the server went.
-        let form = self.state.connect_form().error();
-        let rejected = form.filter(|says| says.starts_with(t.session_rejected));
         if self.servers().is_empty()
-            && let Some(rejected) = rejected
+            && self.state.connect_form().error() == Some(t.session_rejected)
         {
-            let failure = format!("{rejected} {failure}");
+            let failure = format!("{} {failure}", t.session_rejected);
             self.take(Input::ConnectForm(Step::Say(Some(failure))), cx);
         } else {
             // Keep any error a newer pairing put on the connect form.

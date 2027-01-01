@@ -282,8 +282,9 @@ fn panel_in_scratch(cx: &mut TestAppContext) {
 
 impl Desk<'_> {
     fn shows_notice(&mut self) -> bool {
-        self.workspace
-            .read_with(self.cx, |this, cx| this.sidebar_footer(cx).notice.is_some())
+        self.workspace.read_with(self.cx, |this, cx| {
+            this.sidebar_footer(None, cx).notice.is_some()
+        })
     }
 }
 

@@ -25,6 +25,7 @@ mod files;
 mod for_window;
 mod git;
 mod google_sign_in;
+mod left_unsaved;
 mod notice;
 mod on_link;
 mod on_screen;
@@ -60,6 +61,7 @@ pub use git::{
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
 };
 use jiff::Timestamp;
+pub use left_unsaved::LeftUnsavedChange;
 pub use notice::Notice;
 use on_screen::OnScreen;
 pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
@@ -339,6 +341,8 @@ pub enum Input {
     FailureGone,
     /// The footer has this to say from now on, or nothing.
     Notice(Option<Notice>),
+    /// What the user does with what they are told of files that servers went without.
+    LeftUnsaved(LeftUnsavedChange),
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
     /// What a server streams said this.
@@ -726,7 +730,8 @@ impl State {
         self.look_at_stashes(out);
         self.follow_panel_terminals();
         self.follow_files(now, out);
-        self.follow_finishing(out);
+        self.follow_finishing();
+        self.follow_left_unsaved();
         self.follow_draft(out);
     }
 
@@ -1051,6 +1056,7 @@ impl State {
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
             Input::Notice(notice) => self.window.say(notice),
+            Input::LeftUnsaved(change) => self.change_left_unsaved(change),
             Input::Activated(active) => {
                 self.window.activate(active);
                 if active {

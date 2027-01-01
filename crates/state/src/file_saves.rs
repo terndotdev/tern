@@ -41,8 +41,8 @@ impl Writer {
 /// How long the connection of a server that was removed waits for the writes under way.
 pub(super) const FINISH_WAIT: Duration = Duration::from_secs(10);
 
-/// The connection of a server that was removed while a file was being written, which stays
-/// until its writes ended.
+/// The connection of a server that the window let go of, which stays until the files that
+/// were being written are.
 pub(super) struct Finishing {
     server: ServerId,
     /// When it goes though a write has not ended.
@@ -123,9 +123,6 @@ pub enum SaveEffect {
     Marked(SaveTarget),
     /// The same, as its write ended.
     Ended { target: SaveTarget, written: bool },
-    /// The server of these files was removed, and its connection ended without their last
-    /// edits. They are kept until tern ends, for when the server is there again.
-    NotSaved(Vec<SaveTarget>),
 }
 
 impl State {
@@ -229,24 +226,25 @@ impl State {
         }
     }
 
-    /// The user removed `server`. Its connection stays for the files that are being written
-    /// ([`FINISH_WAIT`]), with what was typed behind a write. Call it while the server is
-    /// still there.
+    /// The window lets go of `server`. Its connection stays for the files that are being
+    /// written ([`FINISH_WAIT`]), with what was typed behind a write. With none it goes at
+    /// once. Call it while the server is still there.
     pub(super) fn finish_writes(&mut self, server: ServerId, now: Instant, out: &mut Out) {
         if self.auto_save() {
             // Those that wait for the pause in typing do not any longer.
             for target in self.files_through(server) {
-                self.save_file(target, now, out);
+                // The user still has to choose between the edits and the file on disk.
+                if !self.file_saves().standing(&target).changed_on_disk {
+                    self.save_file(target, now, out);
+                }
             }
         }
-        if self.file_saves().writers().any(|it| it.needs(server)) {
-            self.window.finishing_mut().push(Finishing {
-                server,
-                until: now + FINISH_WAIT,
-                is_late: false,
-                not_written: Vec::new(),
-            });
-        }
+        self.window.finishing_mut().push(Finishing {
+            server,
+            until: now + FINISH_WAIT,
+            is_late: false,
+            not_written: Vec::new(),
+        });
     }
 
     /// The files whose next write goes to `server`.
@@ -256,7 +254,7 @@ impl State {
         through.map(|(target, _)| target.clone()).collect()
     }
 
-    /// The connections that stay for a write though their server was removed.
+    /// The connections that stay for a write though their server is gone.
     pub(super) fn finishing(&self) -> impl Iterator<Item = ServerId> {
         let finishing = self.window.finishing().iter();
         finishing.filter(|it| !it.is_late).map(|it| it.server)
@@ -276,9 +274,9 @@ impl State {
         }
     }
 
-    /// Lets go of the connections whose writes all ended, and tells of the files that they
-    /// leave unsaved.
-    pub(super) fn follow_finishing(&mut self, out: &mut Out) {
+    /// Lets go of the connections whose writes all ended, and has the user told of the files
+    /// that they leave unsaved.
+    pub(super) fn follow_finishing(&mut self) {
         if self.window.finishing().is_empty() {
             return;
         }
@@ -301,8 +299,7 @@ impl State {
         left.retain(|target| self.window.file_saves().pending(target));
         if !left.is_empty() {
             left.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-            let left = SaveEffect::NotSaved(left);
-            out.effects.push(Effect::Save(left));
+            self.leave_unsaved(left);
         }
     }
 

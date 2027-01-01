@@ -18,6 +18,7 @@ use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
 use super::file_saves::{Finishing, Writer};
 use super::files::FileNotice;
+use super::left_unsaved::LeftUnsaved;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
 use super::watches::PanelAround;
@@ -114,6 +115,8 @@ pub(super) struct ForWindow {
     file_notice: Option<FileNotice>,
     open_picker: Option<Picker>,
     notice: Option<Notice>,
+    /// The files that servers went without the last edits of.
+    left_unsaved: Option<LeftUnsaved>,
     /// The Claude accounts, which all servers on this computer share.
     claude: ClaudeAccounts,
     /// The install of Claude Code under way, on the server that it began on.
@@ -173,6 +176,7 @@ impl ForWindow {
             file_notice: None,
             open_picker: None,
             notice: None,
+            left_unsaved: None,
             claude: ClaudeAccounts::new(claude_homes, accounts),
             claude_install: None,
             held_messages: HeldMessages::default(),
@@ -337,6 +341,14 @@ impl ForWindow {
 
     pub(super) fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
+    }
+
+    pub(super) fn left_unsaved(&self) -> Option<&LeftUnsaved> {
+        self.left_unsaved.as_ref()
+    }
+
+    pub(super) fn left_unsaved_mut(&mut self) -> &mut Option<LeftUnsaved> {
+        &mut self.left_unsaved
     }
 
     pub(super) fn claude(&self) -> &ClaudeAccounts {
