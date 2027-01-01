@@ -142,7 +142,7 @@ git fetch origin refs/benchmarks/history && git show FETCH_HEAD:README.md
 
 Below are some of its workloads, the same on every system, chosen for what a person waits for: starting tern, opening and scrolling a conversation, the server's answers and the client's own work.
 
-**What came of it.** The history has one measured day so far, 2026-12-31, so **it shows no trend yet**. Two pull requests lie between the release and the `main` that was measured, [#1792](#1792-long-answers-code-and-command-output) and [#1806](https://github.com/terndotdev/tern/pull/1806), and scrolling code on macOS is the one number here that changed by more than the noise. No count, neither of what is allocated nor of what the server's database does, differed from the release on any system.
+**What came of it.** Shown is the first measured day of the history, 2026-12-31, and **one day is no trend**. The days since are in the history itself. Two pull requests lie between the release and the `main` that was measured, [#1792](#1792-long-answers-code-and-command-output) and [#1806](https://github.com/terndotdev/tern/pull/1806), and scrolling code on macOS is the one number here that changed by more than the noise. No count, neither of what is allocated nor of what the server's database does, differed from the release on any system.
 
 **Limits.**
 
