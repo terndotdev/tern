@@ -486,8 +486,9 @@ impl Workspace {
             for effect in opens {
                 self.carry_out(effect, cx);
             }
-            self.sync_started_subagents(cx);
             self.sync_side_chats(cx);
+            // An item of its thread can come next, which is drawn by them.
+            self.show_beside(cx);
             self.track_visit(cx);
             self.sync_pull_request(cx);
             self.sync_docker(cx);

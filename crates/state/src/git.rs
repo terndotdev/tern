@@ -252,10 +252,9 @@ impl State {
     }
 
     /// The folder that `thread` of the server on screen works in.
-    fn folder_of(&self, thread: &ThreadId) -> Option<&str> {
+    pub(super) fn folder_of(&self, thread: &ThreadId) -> Option<&str> {
         let shell = self.servers.active()?.shell();
-        let row = shell.threads.iter().find(|row| &row.id == thread)?;
-        thread_folder(row, &shell.projects)
+        thread_folder(self.row(thread)?, &shell.projects)
     }
 
     /// The folder that the thread on screen works in.

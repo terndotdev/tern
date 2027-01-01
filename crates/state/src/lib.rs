@@ -15,6 +15,7 @@
 
 mod accounts;
 mod actions;
+mod beside;
 mod claude_setup;
 mod clock;
 mod connected;
@@ -36,6 +37,7 @@ mod place;
 mod server;
 mod settings;
 mod setup_terminals;
+mod subagents;
 mod terminals;
 mod watches;
 
@@ -45,6 +47,7 @@ pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
+pub use beside::{Beside, BesideConversation, Target};
 pub use claude_setup::{
     ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
 };
@@ -74,6 +77,7 @@ pub use server::{
     is_of_projects,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
+pub use subagents::{CannotStart, SubagentChange};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
@@ -329,6 +333,7 @@ pub enum Input {
     AttachmentCame(String),
     Terminals(TerminalChange),
     Panel(PanelChange),
+    Subagents(SubagentChange),
     /// How the press of the shortcut that closes the panel's tab goes on.
     CloseTabPress(Press),
     Git(GitChange),
@@ -497,6 +502,11 @@ pub enum Request {
         server: ServerId,
         thread: Option<ThreadId>,
     },
+    /// The same to the conversation beside it.
+    FollowBeside {
+        server: ServerId,
+        thread: Option<ThreadId>,
+    },
     /// To end this terminal's shell, if it has not ended, and to no longer follow
     /// it.
     CloseTerminal {
@@ -565,6 +575,13 @@ pub enum Effect {
         project: ProjectId,
         thread: ThreadId,
     },
+    /// Another conversation, or none, shows beside the one on screen.
+    BesideMoved,
+    /// The first message of a new subagent did not go.
+    SubagentNotStarted {
+        message: MessageId,
+        why: CannotStart,
+    },
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
     TreesMoved,
@@ -618,6 +635,10 @@ pub struct Shown {
     pub conversation: Conversation,
     /// What the controls of its composer show, and the place that is of.
     pub controls: Option<(PlaceId, Controls)>,
+    /// What the conversation beside it is given.
+    pub beside: BesideConversation,
+    /// What the controls of that one's composer show and change, and the place that is of.
+    pub beside_controls: Option<(PlaceId, Target, Controls)>,
     pub accounts: ShownAccounts,
     /// How far adding a Claude account is.
     pub adding: Option<ShownAdding>,
@@ -720,10 +741,8 @@ impl State {
 
     /// Asks for what the state calls for now and was not asked for yet.
     fn compare(&mut self, now: Instant, out: &mut Out) {
-        let thread = self.selected().cloned();
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
-            server.follow(thread.as_ref(), out);
         }
         self.follow_git(out);
         self.follow_stashes();
@@ -733,6 +752,13 @@ impl State {
         self.follow_finishing();
         self.follow_left_unsaved();
         self.follow_draft(out);
+        // By the tabs that all the others leave.
+        self.follow_beside(out);
+        let thread = self.selected().cloned();
+        let beside = self.on_screen.beside().thread().cloned();
+        if let Some(server) = self.servers.active_mut() {
+            server.follow(thread.as_ref(), beside.as_ref(), out);
+        }
     }
 
     fn change(&mut self, input: Input, now: Instant) -> Out {
@@ -813,7 +839,10 @@ impl State {
                 return out;
             }
             Input::Moving { from, first } => self.on_screen.openings_mut().moves(from, first),
-            Input::MessageRefused(message) => self.on_screen.openings_mut().refuse(&message),
+            Input::MessageRefused(message) => {
+                self.on_screen.openings_mut().refuse(&message);
+                self.window.subagents_mut().refuse(&message);
+            }
             Input::StartWithoutProject { carries } => {
                 return self.start_without_project(carries);
             }
@@ -878,6 +907,7 @@ impl State {
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();
                 self.stop_search_if(|_| true, &mut out);
+                self.show_beside(Beside::Nothing, &mut out);
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
@@ -912,6 +942,7 @@ impl State {
                         self.close_files_in(&moved.old);
                     }
                     out.effects = self.follow_rows();
+                    self.subagents_listed();
                     self.note_stashes_may_show();
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
@@ -1049,6 +1080,7 @@ impl State {
             }
             Input::Terminals(change) => return self.change_terminals(change),
             Input::Panel(change) => return self.change_panels(change, now),
+            Input::Subagents(change) => return self.change_subagents(change),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
@@ -1399,6 +1431,8 @@ impl State {
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
             controls: self.controls().map(|controls| (self.place(), controls)),
+            beside: self.beside(),
+            beside_controls: self.beside_controls(),
             accounts: self.shown_accounts(),
             adding: self.shown_adding(),
             installing: self.shown_install(),
@@ -1445,9 +1479,13 @@ impl State {
 
     /// Its row, while the server lists it.
     pub fn selected_thread(&self) -> Option<&ThreadShell> {
-        let selected = self.selected()?;
+        self.row(self.selected()?)
+    }
+
+    /// The row of `thread`, while the server on screen lists it.
+    fn row(&self, thread: &ThreadId) -> Option<&ThreadShell> {
         let mut rows = self.servers.active()?.shell().threads.iter();
-        rows.find(|row| &row.id == selected)
+        rows.find(|row| &row.id == thread)
     }
 
     /// The models that the server on screen can run a thread on.

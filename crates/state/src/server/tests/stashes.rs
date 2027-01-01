@@ -87,6 +87,7 @@ impl Window {
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }
                 | Request::FollowConversation { .. }
+                | Request::FollowBeside { .. }
                 | Request::Limits { .. }
                 | Request::Accounts(_)
                 | Request::ClaudeSetup { .. }

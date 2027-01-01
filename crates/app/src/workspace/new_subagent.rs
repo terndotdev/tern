@@ -6,43 +6,25 @@
 //! Stop, and its tab turns into the subagent's once the shell lists it.
 //! tern's own: upstream's subagents come only from the agent (#1171).
 
-use tern_core::panel::{PanelTab, owners::Owner};
-use tern_protocol::command::{
-    CreatedBy, CreationSource, started_subagent_message, started_subagent_thread,
-};
-use tern_protocol::ids::{CommandId, MessageId};
+use tern_core::panel::PanelTab;
+use tern_protocol::ids::MessageId;
 use tern_thread_panel_view::subagent_tab::{self, NewSubagentTab};
 
 use super::*;
-use crate::state::TabChange;
+use crate::state::CannotStart;
 
 #[cfg(test)]
 mod tests;
-
-/// A subagent the user started that the shell does not list yet.
-pub(super) struct Starting {
-    /// The thread it starts from, whose panel holds its tab.
-    parent: ThreadId,
-    child: ThreadId,
-    /// Its first message, which comes back to its composer if the server
-    /// refuses it.
-    message: MessageId,
-}
 
 impl Workspace {
     /// Shows the tab that starts a subagent of the thread on screen, or the
     /// one it has open already. A new one starts from the new thread
     /// defaults.
     pub(super) fn open_new_subagent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.state.selected().cloned() else {
+        if self.state.selected().is_none() {
             return;
-        };
-        let slot = self.panel().slot();
-        if !self.has_tab(slot, &PanelTab::NewSubagent) {
-            self.subagent_overrides.remove(&parent);
         }
-        self.open_tab(slot, PanelTab::NewSubagent, cx);
-        self.sync_beside_view(cx);
+        self.take(Input::Subagents(SubagentChange::OpenNew), cx);
         self.stage
             .conversations
             .beside
@@ -50,115 +32,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lets go of what a new subagent's tab picked, once it closed.
-    pub(super) fn close_new_subagent_tab(&mut self) {
-        if let Some(parent) = self.state.selected() {
-            self.subagent_overrides.remove(parent);
-        }
-    }
-
-    /// The `subagent.start` that starts a subagent of `parent` with its
-    /// first message `text`, as `command`, or why it cannot start.
-    pub(super) fn subagent_start(
-        &self,
-        parent: &ThreadId,
-        command: CommandId,
-        text: &str,
-        cx: &App,
-    ) -> Result<Command, String> {
-        if self.backend().is_none() {
-            return Err(t(cx).not_connected.into());
-        }
-        let (model, runtime, interaction) = self
-            .current_settings(&Target::NewSubagent(parent.clone()))
-            .ok_or_else(|| t(cx).no_model_to_start_with.to_owned())?;
-        if !new_thread::permits_launch(&model, &runtime, self.providers()) {
-            return Err(crate::settings_page::new_thread_defaults::text(cx)
-                .unsupported_launch_permissions
-                .into());
-        }
-        Ok(Command::SubagentStart {
-            command_id: command,
-            parent_thread_id: parent.clone(),
-            model_selection: model,
-            runtime_mode: runtime,
-            interaction_mode: interaction,
-            text: text.to_owned(),
-            // The server names it from its message, as an agent's.
-            title: None,
-            created_by: CreatedBy::User,
-            creation_source: CreationSource::Web,
-        })
-    }
-
-    /// Waits for the subagent `command` starts from `parent` to be listed.
-    pub(super) fn note_starting_subagent(&mut self, parent: &ThreadId, command: &CommandId) {
-        self.starting_subagents.push(Starting {
-            parent: parent.clone(),
-            child: started_subagent_thread(command),
-            message: started_subagent_message(command),
-        });
-    }
-
-    /// Starts a subagent of `parent` with its first message `text`, as
-    /// `command`, or gives the message back to the composer with why it
-    /// cannot start.
-    pub(super) fn start_new_subagent(
+    /// Gives the first message of a subagent back to its composer, with why that cannot start.
+    pub(super) fn subagent_not_started(
         &mut self,
-        parent: &ThreadId,
-        command: &CommandId,
-        text: &str,
+        message: &MessageId,
+        why: CannotStart,
         cx: &mut Context<Self>,
     ) {
-        match self.subagent_start(parent, command.clone(), text, cx) {
-            // It starts only with a server, so there is a backend.
-            Ok(start) => {
-                self.note_starting_subagent(parent, command);
-                if let Some(backend) = self.backend() {
-                    backend.dispatch(start);
-                }
+        let reason = match why {
+            CannotStart::NotConnected => t(cx).not_connected,
+            CannotStart::NoModel => t(cx).no_model_to_start_with,
+            CannotStart::ModeNotAllowed => {
+                crate::settings_page::new_thread_defaults::text(cx).unsupported_launch_permissions
             }
-            Err(reason) => {
-                let message = started_subagent_message(command);
-                self.stage
-                    .conversations
-                    .beside
-                    .update(cx, |view, cx| view.send_failed(&message, reason, cx));
-            }
-        }
-    }
-
-    /// Forgets the subagent whose first message `message` the server
-    /// refused.
-    pub(super) fn subagent_refused(&mut self, message: &MessageId) {
-        self.starting_subagents
-            .retain(|starting| &starting.message != message);
-    }
-
-    /// Turns the tab of each new subagent the shell now lists into the
-    /// subagent's, on its thread's panel, where it was.
-    pub(super) fn sync_started_subagents(&mut self, cx: &mut Context<Self>) {
-        let shell = active_shell(&self.state);
-        let (listed, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.starting_subagents)
-            .into_iter()
-            .partition(|starting| shell.threads.iter().any(|row| row.id == starting.child));
-        self.starting_subagents = waiting;
-        if listed.is_empty() {
-            return;
-        }
-        for started in listed {
-            self.subagent_overrides.remove(&started.parent);
-            let child = PanelTab::Subagent(started.child);
-            let listed = TabChange::Replace {
-                old: PanelTab::NewSubagent,
-                new: child,
-            };
-            self.on_panel_of(Owner::Thread(started.parent), cx, |this, slot, cx| {
-                this.change_tabs(slot, listed, cx);
-            });
-        }
-        self.sync_beside_view(cx);
-        cx.notify();
+        };
+        let beside = &self.stage.conversations.beside;
+        beside.update(cx, |view, cx| view.send_failed(message, reason.into(), cx));
     }
 
     /// The new subagent's tab: a header that says what it starts from,

@@ -50,6 +50,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::FollowBeside { .. }
         | Request::Limits { .. }
         | Request::Accounts(_)
         | Request::ClaudeSetup { .. }
@@ -81,6 +82,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::PanelCame(_)
         | Effect::PanelTaken { .. }
         | Effect::TreesMoved
+        | Effect::BesideMoved
+        | Effect::SubagentNotStarted { .. }
         | Effect::VisitDue
         | Effect::DrawerClosed
         | Effect::Accounts(_)

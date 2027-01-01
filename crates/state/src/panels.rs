@@ -39,6 +39,8 @@ pub struct Panel {
     /// For a thread that the lists leave out, the one it was opened from, which it goes
     /// with.
     opened_from: Option<ThreadId>,
+    /// Which of the tabs that start a new subagent is open, as another can take its place.
+    new_subagent: Option<Unique>,
 }
 
 impl Keep for Panel {
@@ -51,6 +53,7 @@ impl Keep for Panel {
             files: OpenFiles::none(),
             device_tabs: DeviceTabs::default(),
             opened_from: None,
+            new_subagent: None,
         }
     }
 
@@ -108,6 +111,10 @@ impl Panel {
         self.opened_from.as_ref()
     }
 
+    pub(super) fn new_subagent(&self) -> Option<Unique> {
+        self.new_subagent
+    }
+
     pub(super) fn open_from(&mut self, parent: Option<ThreadId>) {
         self.opened_from = parent;
     }
@@ -126,7 +133,7 @@ impl Panel {
         self.tabs.show_terminals(terminals);
     }
 
-    fn change(&mut self, change: TabChange, hidden: &ToolLayout) {
+    pub(super) fn change(&mut self, change: TabChange, hidden: &ToolLayout) {
         match change {
             TabChange::Open(tab) => {
                 self.tabs.open(tab, hidden);
@@ -161,6 +168,11 @@ impl Panel {
             TabChange::Device(change) => self.change_device(change, hidden),
             // The state does it, as the edits of files go with that.
             TabChange::Files(_) => {}
+        }
+        if !self.tabs.contains(&PanelTab::NewSubagent) {
+            self.new_subagent = None;
+        } else if self.new_subagent.is_none() {
+            self.new_subagent = Some(Unique::fresh());
         }
     }
 
@@ -397,6 +409,11 @@ impl State {
                     | TabChange::Device(_)
                     | TabChange::Files(_) => None,
                 };
+                if matches!(change, TabChange::Close(PanelTab::NewSubagent))
+                    && let Some(Owner::Thread(parent)) = self.owner_at(slot).cloned()
+                {
+                    self.window.subagents_mut().tab_closed(&parent);
+                }
                 if let Some(panel) = self.panel_mut(slot) {
                     panel.change(change, &hidden);
                 }
@@ -458,6 +475,12 @@ impl State {
     pub fn panel_at(&self, slot: Slot) -> Option<&Panel> {
         let mut panels = self.panels().map(|(_, panel)| panel);
         panels.find(|panel| panel.slot == slot)
+    }
+
+    /// Whose that is.
+    fn owner_at(&self, slot: Slot) -> Option<&Owner> {
+        let mut panels = self.panels();
+        panels.find_map(|(owner, panel)| (panel.slot == slot).then_some(owner))
     }
 
     pub(super) fn panel_mut(&mut self, slot: Slot) -> Option<&mut Panel> {

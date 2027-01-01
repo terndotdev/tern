@@ -24,7 +24,8 @@ impl Window {
         let requests = self.take(input).requests.into_iter();
         let streamed = requests.filter_map(|request| match request {
             Request::FollowConversation { server, thread } => Some((server, thread)),
-            Request::Dispatch { .. }
+            Request::FollowBeside { .. }
+            | Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
