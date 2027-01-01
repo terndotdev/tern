@@ -302,32 +302,26 @@ fn the_picked_threads_are_those_that_the_server_on_screen_lists() {
 #[test]
 fn an_action_goes_for_the_picked_threads_that_it_changes() {
     let (mut window, home) = window();
-    let ended = "2026-12-01T11:00:00Z";
-    let unread = json!({
-        "status": "completed", "latestRunCompletedAt": ended,
-        "lastVisitedAt": "2026-12-01T10:00:00Z",
-    });
-    let settled = json!({ "settledOverride": "settled" });
-    let threads = [("a", unread), ("b", settled), ("c", json!({}))];
-    for (action, expected) in [
-        (PickedAction::MarkRead, vec![["thread.visit", "a"]]),
-        (PickedAction::MarkUnread, vec![]),
-        (
-            PickedAction::Settle,
-            vec![["thread.settle", "a"], ["thread.settle", "c"]],
-        ),
-        (
-            PickedAction::Archive,
-            vec![
-                ["thread.archive", "a"],
-                ["thread.archive", "b"],
-                ["thread.archive", "c"],
-            ],
-        ),
+    // One of each: with an answer that was not read, settled, with no answer, and read.
+    let answered = |visited: &str| {
+        let ended = "2026-12-01T11:00:00Z";
+        json!({ "status": "completed", "latestRunCompletedAt": ended, "lastVisitedAt": visited })
+    };
+    let threads = [
+        ("a", answered("2026-12-01T10:00:00Z")),
+        ("b", json!({ "settledOverride": "settled" })),
+        ("c", json!({})),
+        ("d", answered("2026-12-01T11:30:00Z")),
+    ];
+    for (action, sends, to) in [
+        (PickedAction::MarkRead, "thread.visit", "a"),
+        (PickedAction::MarkUnread, "thread.mark-unread", "d"),
+        (PickedAction::Settle, "thread.settle", "a c d"),
+        (PickedAction::Archive, "thread.archive", "a b c d"),
     ] {
         window.shell(home, listed(&threads));
         window.sidebar(SidebarChange::ClearPicked);
-        for thread in ["a", "b", "c"] {
+        for (thread, _) in &threads {
             window.take(Input::Select(None));
             window.click(thread, Click::Pick);
         }
@@ -337,11 +331,10 @@ fn an_action_goes_for_the_picked_threads_that_it_changes() {
                 return None;
             };
             let command = serde_json::to_value(command).unwrap();
-            let (kind, thread) = (&command["type"], &command["threadId"]);
-            Some([kind, thread].map(|text| text.as_str().unwrap().to_owned()))
+            assert_eq!(command["type"], sends);
+            Some(command["threadId"].as_str().unwrap().to_owned())
         });
-        let expected = expected.iter().map(|threads| threads.map(str::to_owned));
-        assert!(sent.eq(expected), "{action:?}");
+        assert_eq!(sent.collect::<Vec<_>>().join(" "), to, "{action:?}");
         assert!(window.picked().is_empty());
         // Each goes again, as another server would take it.
         window.take(Input::ServerLeft);

@@ -196,20 +196,29 @@ impl State {
         now: Instant,
         out: &mut Out,
     ) {
-        if click == Click::Open {
-            self.on_screen.sidebar_mut().picked.clear();
-            let found = self.message_found_in(&thread);
-            self.select(Some(thread), now, out);
-            out.reply = found.map(Reply::FindAt);
-            return;
-        }
-        let order: Vec<ThreadId> = self.sidebar_listing(time).threads().cloned().collect();
-        // The open thread counts only while the sidebar lists it.
-        let open = self.selected().filter(|open| order.contains(open)).cloned();
-        let picked = &mut self.on_screen.sidebar_mut().picked;
+        // The open thread counts as picked only while the sidebar lists it.
+        let listed = || {
+            let order: Vec<ThreadId> = self.sidebar_listing(time).threads().cloned().collect();
+            let open = self.selected().filter(|open| order.contains(open)).cloned();
+            (order, open)
+        };
         match click {
-            Click::PickTo => picked.extend_to(&thread, &order, open.as_ref()),
-            Click::Pick | Click::Open => picked.toggle(&thread, open.as_ref()),
+            Click::Open => {
+                self.on_screen.sidebar_mut().picked.clear();
+                let found = self.message_found_in(&thread);
+                self.select(Some(thread), now, out);
+                out.reply = found.map(Reply::FindAt);
+            }
+            Click::Pick => {
+                let (_, open) = listed();
+                let picked = &mut self.on_screen.sidebar_mut().picked;
+                picked.toggle(&thread, open.as_ref());
+            }
+            Click::PickTo => {
+                let (order, open) = listed();
+                let picked = &mut self.on_screen.sidebar_mut().picked;
+                picked.extend_to(&thread, &order, open.as_ref());
+            }
         }
     }
 
