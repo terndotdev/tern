@@ -226,6 +226,7 @@ impl Session {
         };
         turn.finalized_status = Some(settled.as_str());
         turn.finalized = true;
+        self.report_silence(state, None);
         // matches upstream on purpose (`finalizeTurn` settles them before `childTurnsContinue`
         // is read), revisit after the 18k switch: a failed turn fails its children too.
         if self.flavor.subagents_idle_on_turn_completion() {

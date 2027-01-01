@@ -16,7 +16,7 @@ use tokio::time::Instant;
 
 use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
-use super::state::State;
+use super::state::{ActiveTurn, State};
 use crate::tool_item::{ProjectedToolStatus, tool_status};
 
 /// `ACP_PROMPT_INACTIVITY_SLICE_MILLIS`: the watchdog looks again at least this often.
@@ -32,6 +32,26 @@ enum Retirement {
     Rearm,
     /// It was stopped: the turn ended and the agent is restarting.
     Retired,
+}
+
+/// The prompt a watch is for, until it ends or a steer's takes its place.
+#[derive(Clone)]
+pub(super) struct WatchedPrompt {
+    provider_turn_id: String,
+    epoch: u64,
+}
+
+impl WatchedPrompt {
+    /// The turn whose prompt it is, while the agent still has to answer that.
+    pub(super) fn turn<'a>(&self, state: &'a State) -> Option<&'a ActiveTurn> {
+        state.active_turn.as_ref().filter(|turn| {
+            turn.provider_turn_id == self.provider_turn_id
+                && turn.watchdog_epoch == self.epoch
+                && !turn.finalized
+                && !turn.interrupted
+                && !turn.prompt_wire_settled
+        })
+    }
 }
 
 /// `PROMPT_INACTIVITY`'s message: tern stopped a prompt the agent sent nothing on.
@@ -80,7 +100,7 @@ impl Session {
 
     /// `promptInactivityPaused`: something the prompt waits on is open, so its silence is not
     /// the agent's.
-    fn prompt_inactivity_paused(&self, state: &State) -> bool {
+    pub(super) fn prompt_inactivity_paused(&self, state: &State) -> bool {
         if !state.open_agent_requests.is_empty() || !state.pending_requests.is_empty() {
             return true;
         }
@@ -104,49 +124,55 @@ impl Session {
             })
     }
 
-    /// `watchPromptInactivity`: from the prompt's dispatch, the turn's prompt is stopped once
-    /// the agent has shown no progress for `timeout`.
-    pub(crate) fn watch_prompt_inactivity(
+    /// From the prompt's dispatch, says when the agent does not answer it, and stops it after
+    /// the flavor's `promptInactivityTimeout`, if it has one.
+    pub(crate) fn watch_prompt(
         &self,
         provider_turn_id: &str,
         generation: u64,
         check: Option<Arc<dyn PromptOutcomeCheck>>,
     ) {
-        let Some(timeout) = self.flavor.prompt_inactivity_timeout() else {
-            return;
-        };
         let Some(session) = self.me.upgrade() else {
             return;
         };
-        // A steer's prompt brings its own watchdog, which replaces this one.
-        let epoch = {
+        // A steer's prompt brings its own watches, which replace these.
+        let watched = {
             let mut state = session.lock();
             let Some(turn) = state.active_turn.as_mut() else {
                 return;
             };
             turn.last_progress_at = Instant::now();
             turn.watchdog_epoch += 1;
-            turn.watchdog_epoch
+            let epoch = turn.watchdog_epoch;
+            session.note_answer(&mut state);
+            WatchedPrompt {
+                provider_turn_id: provider_turn_id.to_owned(),
+                epoch,
+            }
         };
-        let provider_turn_id = provider_turn_id.to_owned();
+        tokio::spawn(Self::watch_silence(self.me.clone(), watched.clone()));
+        if let Some(timeout) = session.flavor.prompt_inactivity_timeout() {
+            session.watch_prompt_inactivity(watched, generation, timeout, check);
+        }
+    }
+
+    /// `watchPromptInactivity`: the turn's prompt is stopped once the agent has shown no
+    /// progress for `timeout`.
+    fn watch_prompt_inactivity(
+        self: Arc<Self>,
+        watched: WatchedPrompt,
+        generation: u64,
+        timeout: Duration,
+        check: Option<Arc<dyn PromptOutcomeCheck>>,
+    ) {
+        let session = self;
         tokio::spawn(async move {
             loop {
                 let remaining = {
                     let state = session.lock();
-                    let Some(turn) = state
-                        .active_turn
-                        .as_ref()
-                        .filter(|turn| turn.provider_turn_id == provider_turn_id)
-                    else {
+                    let Some(turn) = watched.turn(&state) else {
                         return;
                     };
-                    if turn.finalized
-                        || turn.interrupted
-                        || turn.prompt_wire_settled
-                        || turn.watchdog_epoch != epoch
-                    {
-                        return;
-                    }
                     (turn.last_progress_at + timeout).saturating_duration_since(Instant::now())
                 };
                 if !remaining.is_zero() {
@@ -155,7 +181,12 @@ impl Session {
                 }
                 let _permit = session.transition.lock().await;
                 let retirement = session
-                    .retire_inactive_prompt(&provider_turn_id, generation, timeout, check.as_ref())
+                    .retire_inactive_prompt(
+                        &watched.provider_turn_id,
+                        generation,
+                        timeout,
+                        check.as_ref(),
+                    )
                     .await;
                 if !matches!(retirement, Retirement::Rearm) {
                     return;

@@ -861,6 +861,9 @@ impl Reconcile<'_> {
                     Value::Null
                 },
             ));
+            let mut payload = with(session, &changes);
+            // Its turn ended with the server, before the agent could answer it.
+            payload.shift_remove("silentSince");
             events.push(Event {
                 driver: text(session, "driver").map(str::to_owned),
                 ..self.event(
@@ -868,7 +871,7 @@ impl Reconcile<'_> {
                     None,
                     None,
                     instance(session),
-                    with(session, &changes),
+                    payload,
                 )
             });
         }

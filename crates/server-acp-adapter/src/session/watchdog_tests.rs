@@ -132,6 +132,21 @@ async fn a_running_tool_pauses_the_watchdog() {
     assert!(ended.elapsed() >= TIMEOUT);
 }
 
+/// The notice of a silent agent does not count whitespace as an answer. This limit does, as
+/// upstream's: it stops the turn.
+#[tokio::test(start_paused = true)]
+async fn whitespace_alone_puts_the_watchdog_off() {
+    let mut harness = opened(Watching::default()).await;
+    start(&mut harness, "hi", "full-access").await;
+    let almost = TIMEOUT - Duration::from_secs(1);
+    assert!(harness.next_within("turn.terminal", almost).await.is_none());
+    let content = json!({ "type": "text", "text": "\n" });
+    let update = json!({ "sessionUpdate": "agent_message_chunk", "content": content });
+    harness.agent.update("s1", update).await.unwrap();
+    assert!(harness.next_within("turn.terminal", almost).await.is_none());
+    assert_eq!(timed_out(&mut harness).await["status"], "failed");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_prompt_the_agent_had_finished_completes() {
     let flavor = Watching::default();

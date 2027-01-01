@@ -635,6 +635,7 @@ fn invariant_live_sessions_stop_and_errored_ones_keep_their_error() {
             let event = events.next().unwrap();
             assert_eq!(event.kind, "provider-session.updated");
             assert_eq!(event.payload["extensionStatuses"], json!([]));
+            assert!(!event.payload.contains_key("silentSince"));
             if status(session) == "error" {
                 assert_eq!(status(&event.payload), "error");
                 assert_eq!(event.payload["lastError"], session["lastError"]);

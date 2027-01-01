@@ -193,7 +193,7 @@ impl Session {
         } else {
             None
         };
-        self.watch_prompt_inactivity(&provider_turn_id, generation, check.clone());
+        self.watch_prompt(&provider_turn_id, generation, check.clone());
         let outcome = self
             .send_prompt_when_idle(
                 &runtime,
@@ -221,7 +221,10 @@ impl Session {
             match turn {
                 Some(turn) if outcome.is_ok() && turn.prompt_sequence == sequence => {
                     turn.prompt_wire_settled = true;
-                    turn.interrupted
+                    let interrupted = turn.interrupted;
+                    // Work the prompt left running can hold the turn open past this answer.
+                    self.note_answer(&mut state);
+                    interrupted
                 }
                 Some(turn) => turn.interrupted,
                 None => true,

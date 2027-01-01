@@ -223,6 +223,7 @@ pub(super) fn projection(draw: &mut Draw) -> Projection {
                 "driver": draw.pick(DRIVERS),
                 "status": draw.pick(&["running", "ready", "stopped", "error"]),
                 "extensionStatuses": if draw.below(2) == 0 { json!([]) } else { json!([{ "id": "x" }]) },
+                "silentSince": "2026-12-01T00:00:00.000Z",
                 "lastError": maybe(draw, |_| json!("boom")),
             }))
         })

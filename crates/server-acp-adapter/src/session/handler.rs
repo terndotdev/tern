@@ -61,6 +61,7 @@ impl ClientHandler for Handler {
             let mut state = session.lock();
             if state.generation == generation {
                 state.open_agent_requests.insert(request_id.clone());
+                session.note_answer(&mut state);
             }
         }
         let updates = self.updates.clone();

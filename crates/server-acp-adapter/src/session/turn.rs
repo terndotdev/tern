@@ -338,6 +338,7 @@ impl Session {
             background_finalize_generation: 0,
             reply_open: false,
             last_progress_at: tokio::time::Instant::now(),
+            last_answer_at: tokio::time::Instant::now(),
             unawaited_tool_call_ids: HashSet::new(),
             prompt_wire_settled: false,
             prompt_usage: None,

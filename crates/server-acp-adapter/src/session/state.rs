@@ -152,6 +152,9 @@ pub(crate) struct ActiveTurn {
     pub reply_open: bool,
     /// `lastProgressAt`: when the agent last showed it was working.
     pub last_progress_at: Instant,
+    /// When the agent last answered, which the notice of its silence counts from: as
+    /// `last_progress_at`, except that a text of whitespace alone is no answer.
+    pub last_answer_at: Instant,
     /// `unawaitedToolCallIds`: outliving tools the agent chose not to wait for.
     pub unawaited_tool_call_ids: HashSet<String>,
     /// `promptWireSettled`: the agent answered the prompt.
