@@ -21,7 +21,6 @@ use super::usage;
 /// Long enough for a burst of folder switches; short, since it holds the user's binary open.
 const IDLE: Duration = Duration::from_secs(30);
 const DISCOVERY_MARGIN: Duration = Duration::from_millis(250);
-const CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What a warm app-server was started with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +43,8 @@ pub struct Helper {
     version: String,
     /// The skill folders its app-server gets beside its own (`crate::skill_roots`).
     skill_roots: Vec<PathBuf>,
+    /// How long `config/read` may take ([`probe::Waits::config`]).
+    pub config_timeout: Duration,
     warm: Arc<tokio::sync::Mutex<Option<Warm>>>,
     stamps: AtomicU64,
 }
@@ -60,11 +61,17 @@ pub struct UsageReading {
 type Use<T> = Box<dyn Fn(Arc<Opened>) -> BoxFuture<'static, Result<T, crate::Error>> + Send + Sync>;
 
 impl Helper {
-    pub fn new(cwd: PathBuf, version: String, skill_roots: Vec<PathBuf>) -> Self {
+    pub fn new(
+        cwd: PathBuf,
+        version: String,
+        skill_roots: Vec<PathBuf>,
+        config_timeout: Duration,
+    ) -> Self {
         Self {
             cwd,
             version,
             skill_roots,
+            config_timeout,
             warm: Arc::default(),
             stamps: AtomicU64::new(0),
         }
@@ -175,9 +182,12 @@ impl Helper {
             let checked_at = tern_server_wire::time::format_iso(jiff::Timestamp::now());
             let deadline = Instant::now() + timeout.saturating_sub(DISCOVERY_MARGIN);
             let stamp = checked_at.clone();
+            let config_timeout = self.config_timeout;
             let work: Use<Option<UsageReading>> = Box::new(move |opened| {
                 let checked_at = stamp.clone();
-                Box::pin(async move { read_usage(&opened, &checked_at, deadline).await })
+                Box::pin(
+                    async move { read_usage(&opened, &checked_at, deadline, config_timeout).await },
+                )
             });
             let read = tokio::time::timeout(timeout, self.with_client(&identity, work)).await;
             let failed = |message: String| UsageReading {
@@ -218,11 +228,12 @@ async fn read_usage(
     opened: &Opened,
     checked_at: &str,
     deadline: Instant,
+    config_timeout: Duration,
 ) -> Result<Option<UsageReading>, crate::Error> {
     let client = opened.client();
     let remaining = deadline
         .saturating_duration_since(Instant::now())
-        .min(CONFIG_TIMEOUT);
+        .min(config_timeout);
     let (account, config) = tokio::join!(
         client.request("account/read", json!({})),
         tokio::time::timeout(

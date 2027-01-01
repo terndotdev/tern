@@ -112,6 +112,10 @@ impl Fixture {
                 discovery_url: Some("http://127.0.0.1:1/.well-known/openid-configuration".into()),
                 resource: "https://api.openai.com/v1".into(),
             },
+            waits: Waits {
+                config: PATIENCE,
+                local: PATIENCE,
+            },
         })
     }
 

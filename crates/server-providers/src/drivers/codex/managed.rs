@@ -354,6 +354,7 @@ impl Managed {
             },
             Discovery {
                 timeout,
+                config_timeout: self.shared.services.waits.config,
                 skip_native_usage: true,
             },
             &self.initialized.host.server_version,

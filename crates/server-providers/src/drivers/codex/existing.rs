@@ -93,6 +93,7 @@ impl Existing {
             },
             Discovery {
                 timeout: self.timeout(),
+                config_timeout: self.helper.config_timeout,
                 skip_native_usage: false,
             },
             &self.host.server_version,

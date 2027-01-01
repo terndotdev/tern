@@ -32,6 +32,7 @@ use tern_server_codex::provider::install::Installs;
 use tern_server_codex::provider::launch::{self, Existing as Resolved};
 use tern_server_codex::provider::managed::{Access, EnvironmentId, ManagedRuntime};
 use tern_server_codex::provider::oauth::{ChatGptAuth, Endpoints};
+use tern_server_codex::provider::probe::Waits;
 use tern_server_codex::provider::settings::{HomeLayout, Settings};
 use tern_server_codex::provider::status::Identity;
 use tern_server_codex::{ExistingSpawn, ManagedSpawn, managed_token};
@@ -58,6 +59,8 @@ pub struct Services {
     pub models_url: String,
     /// Where ChatGPT sign-in is asked: OpenAI's, unless a test points it at a fake issuer.
     pub oauth: Endpoints,
+    /// How long a check waits where it can go on without an answer.
+    pub waits: Waits,
 }
 
 /// Stops the managed app-servers of an instance (`CodexAdapter::stop_managed_instance`).
@@ -96,6 +99,7 @@ impl Shared {
                 &host.base_dir,
                 &(host.environment)(),
                 supported,
+                self.services.waits.local,
             ));
             let environment = (host.environment)();
             let home_dir = PathBuf::from(programs::home(&environment).unwrap_or_default());
@@ -599,6 +603,7 @@ impl Driver for CodexDriver {
                     cwd.clone(),
                     host.server_version.clone(),
                     custom_skills::extra_roots(&host.state_dir),
+                    shared.services.waits.config,
                 ),
                 host: host.clone(),
                 cwd,

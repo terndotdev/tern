@@ -18,6 +18,8 @@ use super::{Executable, Target, blocking, probe_output};
 pub struct LocalCodex {
     directory: PathBuf,
     path: OsString,
+    /// How long it may take to say what it is.
+    timeout: Duration,
     last: Mutex<Option<(Candidate, Executable)>>,
 }
 
@@ -32,13 +34,14 @@ struct Candidate {
 }
 
 impl LocalCodex {
-    pub fn new(base_dir: &Path, environment: &HashMap<String, String>) -> Self {
+    pub fn new(base_dir: &Path, environment: &HashMap<String, String>, timeout: Duration) -> Self {
         Self {
             directory: base_dir.join("tools").join("codex"),
             path: environment
                 .get("PATH")
                 .map(OsString::from)
                 .unwrap_or_default(),
+            timeout,
             last: Mutex::new(None),
         }
     }
@@ -69,7 +72,7 @@ impl LocalCodex {
                 .current_dir(home.path());
             command
         };
-        let timeout = Duration::from_secs(5);
+        let timeout = self.timeout;
         let version = tokio::time::timeout(timeout, async {
             let output = probe_output(
                 command().arg("--version").stdout(Stdio::piped()),
