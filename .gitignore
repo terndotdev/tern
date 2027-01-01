@@ -8,3 +8,5 @@ __pycache__/
 /web/dist
 /web/dist-gallery
 /web/e2e-results
+/web/dist-state
+/web/src/state/pkg

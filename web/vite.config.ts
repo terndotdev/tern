@@ -110,12 +110,16 @@ function licenses(): Plugin {
 	};
 }
 
-export default defineConfig({
-	plugins: [pwa(), licenses()],
+// `--mode state` builds the page that runs the desktop's rules in the browser, and nothing that
+// ships (docs/web.md).
+export default defineConfig(({ mode }) => ({
+	plugins: mode === "state" ? [] : [pwa(), licenses()],
 	build: {
 		assetsInlineLimit: 0,
 		manifest: true,
+		...(mode === "state" && { outDir: "dist-state" }),
 		rolldownOptions: {
+			...(mode === "state" && { input: ["state.html"] }),
 			onLog(level, log, report) {
 				// Base UI marks its modules for React's server components, which tern has none of.
 				if (log.code !== "MODULE_LEVEL_DIRECTIVE") report(level, log);
@@ -134,4 +138,4 @@ export default defineConfig({
 			"^/ws(?:\\?|$)": { target: "ws://127.0.0.1:4319", ws: true },
 		},
 	},
-});
+}));
