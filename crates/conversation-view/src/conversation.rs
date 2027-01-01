@@ -16,6 +16,7 @@ use tern_conversation::mcp::MutedNotices;
 use tern_conversation::outbox::Sent;
 use tern_conversation::timeline::{self, Entry};
 use tern_conversation::{Thread, work_log};
+use tern_core::Unique;
 use tern_core::command::restart_continuation_message;
 use tern_l10n::Locale;
 use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
@@ -130,6 +131,10 @@ pub struct Conversation {
     /// images a step opened are found in.
     folder: Option<SharedString>,
     rows: Rc<[Row]>,
+    /// The threads that the rows and the queue name by their titles, and the titles they had.
+    named: Vec<(ThreadId, Option<String>)>,
+    /// The rows of the server that these titles are of, unless another thread is named since.
+    titled: Option<Unique>,
     rail: rail::Rail,
     /// Whether stream items changed the thread since the rows were built.
     /// Items that arrive together build them once.
@@ -210,6 +215,8 @@ impl Conversation {
             locale: text::locale(cx),
             folder: None,
             rows: Rc::from([]),
+            named: Vec::new(),
+            titled: None,
             rail: rail::Rail::default(),
             stale: false,
             scroller,
@@ -306,10 +313,46 @@ impl Conversation {
         self.settle_sent(cx);
         self.context = self.thread.context_usage();
         self.read(cx);
+        self.read_named();
         self.load_images(cx);
         (self.on_read)(&self.rows, cx);
         finding::refresh(self, cx);
         cx.notify();
+    }
+
+    /// The threads that it names by their titles, which are not in its own thread's items. None
+    /// while it has the titles that they had in `rows`, the server's rows as they are now.
+    pub fn named_threads(&self, rows: Unique) -> impl Iterator<Item = &ThreadId> {
+        let named = self.named.iter().filter(move |_| self.titled != Some(rows));
+        named.map(|(thread, _)| thread)
+    }
+
+    /// Takes the titles that the threads of [`Self::named_threads`] have in `rows`, in their
+    /// order, and is drawn again where one is another.
+    pub fn titles_are(
+        &mut self,
+        titles: Vec<Option<String>>,
+        rows: Unique,
+        cx: &mut Context<Self>,
+    ) {
+        self.titled = Some(rows);
+        for ((_, before), title) in self.named.iter_mut().zip(titles) {
+            if *before != title {
+                *before = title;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Takes note of the threads that are named now.
+    fn read_named(&mut self) {
+        let mut named = rows::named_threads(&self.rows, &self.thread.queued_messages());
+        self.named.retain(|(thread, _)| named.remove(thread));
+        if !named.is_empty() {
+            self.titled = None;
+            let named = named.into_iter().map(|thread| (thread, None));
+            self.named.extend(named);
+        }
     }
 
     /// Shows its text in `locale`, rebuilding what was built in another.

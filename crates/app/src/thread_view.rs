@@ -19,6 +19,8 @@ use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
+use tern_providers_view::host::AccountsShown;
+use tern_scheduled_view::host::ScheduledTasksShown;
 use tern_ui::Sends;
 use tern_ui::scroller::ScrollerState;
 
@@ -161,7 +163,14 @@ impl ThreadView {
                 conversation.set_muted_notices(&muted, cx);
                 conversation.set_look(look, cx);
             });
+            // The keys that it says are among them too.
+            cx.notify();
         });
+        // The rows say which accounts there are to switch to, and which task sent a message.
+        cx.observe_global::<AccountsShown>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<ScheduledTasksShown>(|_, cx| cx.notify())
+            .detach();
         let mut view = Self {
             talk: talk::Given::nothing(),
             open: None,
@@ -208,6 +217,10 @@ impl ThreadView {
             self.offers_no_project = *offers_no_project;
             cx.notify();
         }
+    }
+
+    pub fn conversation(&self) -> &Entity<Conversation> {
+        &self.conversation
     }
 
     /// What its images go by, which one that shows elsewhere goes by too.

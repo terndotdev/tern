@@ -103,10 +103,6 @@ impl ThreadView {
         self.asks.send(ask, cx);
     }
 
-    pub(crate) fn conversation(&self) -> &Entity<Conversation> {
-        &self.conversation
-    }
-
     /// Answers an approval, as a click on its button does.
     pub(crate) fn respond(
         &self,

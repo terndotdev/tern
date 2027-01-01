@@ -10,6 +10,7 @@ use gpui_kit::{
     point, px, size,
 };
 use serde_json::{Value, json};
+use tern_core::Unique;
 use tern_protocol::ids::{MessageId, ThreadId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 use tern_ui::Sends;
@@ -305,6 +306,44 @@ fn what_hides_the_selected_match_opens(cx: &mut TestAppContext) {
         assert!(expanded.contains("u1") && expanded.contains("full-u1"));
         assert!(!expanded.contains("note"));
     });
+}
+
+#[gpui_kit::test]
+fn the_titles_of_other_threads_are_asked_for_as_the_rows_or_the_threads_named_change(
+    cx: &mut TestAppContext,
+) {
+    let wrote = |position: usize, agent: &str| {
+        let mut wrote = asked(position, &format!("from-{agent}"), "Done");
+        wrote["item"]["createdBy"] = "agent".into();
+        wrote["item"]["senderThreadId"] = agent.into();
+        wrote
+    };
+    let (view, cx) = view(vec![wrote(0, "one")], None, cx);
+    let named = |rows, cx: &mut VisualTestContext| {
+        read(&view, cx, |this, _| {
+            let named = this.named_threads(rows);
+            named.map(|thread| thread.0.clone()).collect::<Vec<_>>()
+        })
+    };
+    let titled = |titles: &[&str], rows, cx: &mut VisualTestContext| {
+        let titles = titles.iter().map(|title| Some((*title).to_owned()));
+        change(&view, cx, |this, cx| {
+            this.titles_are(titles.collect(), rows, cx)
+        });
+    };
+    let (rows, later) = (Unique::fresh(), Unique::fresh());
+    assert_eq!(named(rows, cx), ["one"]);
+    titled(&["First"], rows, cx);
+    assert!(named(rows, cx).is_empty());
+    assert_eq!(named(later, cx), ["one"]);
+
+    // Another that is named has its title looked up though the rows are the same.
+    receive(&view, vec![wrote(0, "one"), wrote(1, "two")], None, cx);
+    assert_eq!(named(rows, cx), ["one", "two"]);
+    titled(&["First", "Second"], rows, cx);
+    receive(&view, vec![wrote(1, "two")], None, cx);
+    assert!(named(rows, cx).is_empty());
+    assert_eq!(named(later, cx), ["two"]);
 }
 
 #[gpui_kit::test]

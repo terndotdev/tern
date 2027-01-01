@@ -12,8 +12,8 @@ use std::rc::Rc;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_conversation::Author;
 use tern_conversation::user_message::{Attribution, SteerMark};
+use tern_conversation::{Author, QueuedMessage};
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::thread::{ApprovalOption, RuntimeRequestKind};
 use tern_ui::scroller::{HeightAt, Scroller, ScrollerState};
@@ -218,6 +218,26 @@ pub fn sent_prompts(rows: &[Row]) -> Vec<SharedString> {
             _ => None,
         })
         .collect()
+}
+
+/// The threads of this server that `rows` and the `queued` messages name by their titles:
+/// whose agent sent a message, and those in its text.
+pub(crate) fn named_threads(rows: &[Row], queued: &[QueuedMessage<'_>]) -> HashSet<ThreadId> {
+    let in_rows = rows.iter().flat_map(|row| {
+        let (sender, chips) = match row {
+            Row::Message { sender, chips, .. } => (sender.as_ref(), chips.as_ref()),
+            _ => (None, None),
+        };
+        let sender = sender.filter(|(_, _, linked)| !linked);
+        let sender = sender.map(|(thread, _, _)| thread);
+        sender
+            .into_iter()
+            .chain(chips.into_iter().flat_map(ChipText::threads))
+    });
+    let in_queue = queued.iter().filter_map(|message| message.sender.as_ref());
+    let in_queue = in_queue.filter(|sender| !sender.linked);
+    let in_queue = in_queue.map(|sender| sender.thread);
+    in_rows.chain(in_queue).cloned().collect()
 }
 
 /// The least room at each side of the conversation's rows and the composer,

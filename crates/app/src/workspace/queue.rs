@@ -722,6 +722,7 @@ impl Workspace {
             }
             self.shown = shown;
         }
+        self.follow_titles(cx);
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);

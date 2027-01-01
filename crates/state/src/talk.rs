@@ -198,6 +198,11 @@ pub struct ShownTalk {
     pub queue_notice: Option<QueueNotice>,
     /// What its first message starts, where there is no thread yet.
     pub starts: Option<Starts>,
+    /// While its thread is at work, another number each second, as it says for how long.
+    pub seconds: Option<u64>,
+    /// While a usage limit holds its thread, when the notice of it reads differently, and
+    /// another number each half minute, as the day that the notice names can be over.
+    pub limit: Option<(Option<Instant>, u64)>,
     /// The messages on their way that show in it.
     pub sending: Outbox,
     /// The previews of their images, by the ids they have there.
@@ -216,6 +221,8 @@ impl ShownTalk {
             responding: HashSet::new(),
             queue_notice: None,
             starts: None,
+            seconds: None,
+            limit: None,
             sending: Outbox::default(),
             previews: Vec::new(),
         }
@@ -651,7 +658,8 @@ impl State {
     /// What each conversation draws, the main one first.
     pub(super) fn shown_talks(&self) -> [ShownTalk; 2] {
         [Pane::Main, Pane::Beside].map(|pane| {
-            let talk = self.on_screen.talks().of(pane);
+            let (talk, clock) = (self.on_screen.talks().of(pane), self.window.clock());
+            let limit = talk.limit.says.as_ref();
             ShownTalk {
                 row: talk.thread().and_then(|thread| self.row(thread)).cloned(),
                 failure: talk.failure.clone(),
@@ -661,6 +669,8 @@ impl State {
                 responding: talk.on_stream.answers().responding(),
                 queue_notice: talk.queue_notice,
                 starts: self.starts(talk.of()),
+                seconds: self.is_working(pane).then(|| clock.seconds()),
+                limit: limit.map(|_| (talk.limit.changes, clock.half_minutes())),
                 sending: self.window.sending().shown(pane, talk.shows()),
                 previews: self.window.sending().previews(pane, talk.shows()),
             }

@@ -282,9 +282,13 @@ fn the_notice_of_a_limit_wakes_the_window_as_it_reads_differently() {
     window.now += minute * 2;
     window.take(select("a"));
     assert_eq!(window.state.on_screen.talks().limit_changes(), Some(due));
+    let notice = |window: &Window| window.state.shown_talks()[1].limit;
+    let before = notice(&window);
     let time = window.time();
     window.take(Input::Woke(time));
     assert_eq!(window.state.on_screen.talks().limit_changes(), None);
+    assert!(before.is_some() && notice(&window).is_some());
+    assert_ne!(notice(&window), before, "the conversation is drawn again");
     assert!(!window.state.limits_lag());
 
     // Another reset is another time to wake at, and none once the thread is gone.
@@ -383,6 +387,24 @@ fn a_conversation_has_the_seconds_counted_while_its_thread_or_a_message_to_it_wo
         // Nobody sees the conversation any more.
         window.take(Input::ServerLeft);
         assert!(!counts(&window), "{pane:?}");
+    }
+}
+
+#[test]
+fn a_conversation_is_another_one_each_second_while_its_thread_works_alone() {
+    for (at, pane) in PANES.into_iter().enumerate() {
+        let (mut window, _) = window_of_two();
+        let second = |window: &mut Window| {
+            window.now += Duration::from_secs(1);
+            let time = window.time();
+            window.take(Input::Woke(time));
+            window.state.shown_talks().map(|talk| talk.seconds)
+        };
+        assert_eq!(second(&mut window), [None, None]);
+        window.tells(window.stream(pane), facts(true, None));
+        let (before, after) = (second(&mut window), second(&mut window));
+        assert!(before[at].is_some() && before[at] != after[at], "{pane:?}");
+        assert_eq!(after[1 - at], None, "{pane:?}");
     }
 }
 
