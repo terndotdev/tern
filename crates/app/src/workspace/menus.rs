@@ -33,7 +33,7 @@ impl Workspace {
     ) {
         let toggle = crate::keymap::primary_modifier(modifiers);
         if toggle || modifiers.shift {
-            let order: Vec<ThreadId> = self.listing(cx).threads().cloned().collect();
+            let order: Vec<ThreadId> = self.listing().threads().cloned().collect();
             // The open thread counts only while the sidebar lists it.
             let open = self.state.selected().filter(|open| order.contains(open));
             if toggle {

@@ -122,6 +122,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
@@ -171,6 +172,7 @@ impl Window {
                 | Request::ReadArchive { .. }
                 | Request::Workflows { .. }
                 | Request::CloseTerminal { .. }
+                | Request::SearchMessages { .. }
                 | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,
             });

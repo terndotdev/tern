@@ -40,7 +40,7 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
             let threads = ["a", "b", "c"].map(thread).into();
             this.change_shell(|shell| shell.threads = threads, cx);
             this.select(Some(id("a")), cx);
-            let listing = this.listing(cx);
+            let listing = this.listing();
             assert_eq!(
                 listing.threads().cloned().collect::<Vec<_>>(),
                 ["a", "b", "c"].map(id)

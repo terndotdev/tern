@@ -35,7 +35,6 @@ use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::project::{ProjectMutation, SearchEntriesResult};
-use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::shell::ThreadShell;
@@ -49,7 +48,7 @@ use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
-use tern_sidebar::{ShellSidebar as _, pin_order, search};
+use tern_sidebar::{ShellSidebar as _, pin_order};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
@@ -225,7 +224,7 @@ pub struct Workspace {
     sidebar_focus: FocusHandle,
     /// Filters the thread list by title.
     search: Entity<InputState>,
-    _search_changes: Subscription,
+    _search_changes: [Subscription; 2],
     /// The sidebar's list and the rows it shows.
     sidebar: SidebarList<ServerKey>,
     /// Counts the servers' news that can change the sidebar's rows.
@@ -237,10 +236,6 @@ pub struct Workspace {
     text_panes: std::rc::Rc<TextPanes>,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
-    /// What the server found in messages, and the query it ran.
-    message_search: Option<(String, Vec<ThreadSearchMatch>)>,
-    /// Waits for typing to pause before searching messages.
-    _search_wait: Option<Task<()>>,
     /// The open folder browser, which the server's listings go to.
     /// The open file picker, which the server's searches go to.
     file_picker: WeakEntity<FilePicker<Workspace>>,
@@ -318,10 +313,17 @@ impl Workspace {
             // Such as the thread panel pinned or unpinned.
             cx.notify();
         });
-        let search_changes = cx.subscribe(&search, |this, _, event, cx| {
+        let search_changes = cx.subscribe(&search, |this, search, event, cx| {
             if let InputEvent::Change = event {
-                this.search_messages(cx);
-                cx.notify();
+                let query = search.read(cx).value().to_string();
+                this.change_sidebar(SidebarChange::Search(query), cx);
+            }
+        });
+        // The text that an input method composes has no event of its own.
+        let search_composing = cx.observe(&search, |this, search, cx| {
+            let query = search.read(cx).value();
+            if query != this.state.sidebar_query() {
+                this.change_sidebar(SidebarChange::Composing(query.to_string()), cx);
             }
         });
         let thread_view_events = cx.subscribe_in(&thread_view, window, Self::thread_view_event);
@@ -475,15 +477,13 @@ impl Workspace {
             picked: Selection::default(),
             sidebar_focus: cx.focus_handle(),
             search,
-            _search_changes: search_changes,
+            _search_changes: [search_changes, search_composing],
             sidebar: SidebarList::default(),
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
-            message_search: None,
             app_menu: None,
             text_panes: Default::default(),
             floating: Default::default(),
-            _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             _unseen_changes: [unseen_changes, mute_changes],
         };
@@ -909,8 +909,6 @@ impl Workspace {
         self.select(None, cx);
         self.picked.clear();
         self.take(Input::ServerLeft, cx);
-        self.message_search = None;
-        self._search_wait = None;
         self.close_panels(cx);
     }
 
@@ -918,7 +916,6 @@ impl Workspace {
     fn enter_server(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
         self.sync_project_search(cx);
-        self.search_messages(cx);
         self.show_workflows_anew(cx);
         cx.notify();
     }

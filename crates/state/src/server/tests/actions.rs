@@ -68,6 +68,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });

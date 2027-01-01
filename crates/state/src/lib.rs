@@ -102,7 +102,7 @@ pub use server::{
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
-pub use sidebar::{SidebarChange, SidebarPrefs};
+pub use sidebar::{FoundMessage, SidebarChange, SidebarPrefs};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::SubagentChange;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
@@ -625,6 +625,11 @@ pub enum Request {
     StopSearch {
         server: ServerId,
     },
+    /// To search the messages of its threads, which comes as [`SidebarChange::Found`].
+    SearchMessages {
+        server: ServerId,
+        query: String,
+    },
     /// To send its archived threads. The answer comes as [`Input::ArchiveRead`].
     ReadArchive {
         server: ServerId,
@@ -814,6 +819,8 @@ pub struct Wakes {
     limit_notice: Option<Instant>,
     /// As a composer goes on from the question that a single choice was picked for.
     choice: Option<Instant>,
+    /// As the messages are searched for what the user typed.
+    search: Option<Instant>,
 }
 
 impl Wakes {
@@ -832,6 +839,7 @@ impl Wakes {
             side_chat,
             limit_notice,
             choice,
+            search,
         } = self;
         let others = [
             news,
@@ -846,6 +854,7 @@ impl Wakes {
             side_chat,
             limit_notice,
             choice,
+            search,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -1040,7 +1049,7 @@ impl State {
             Input::RegenerateTitle { thread, origin } => {
                 return self.regenerate_title(thread, origin);
             }
-            Input::Sidebar(change) => return self.change_sidebar(change),
+            Input::Sidebar(change) => return self.change_sidebar(change, now),
             Input::CommandAnswered {
                 server,
                 command,
@@ -1094,7 +1103,11 @@ impl State {
                     self.finish_writes(server, now, &mut out);
                 }
                 self.end_forms_of(&key, &mut out);
+                let was_on_screen = self.servers.is_active(&key);
                 self.servers.remove(&key);
+                if was_on_screen {
+                    self.search_messages(now);
+                }
                 self.close_without_servers();
                 self.drop_install(&key);
                 self.give_back(key, Unsent::Disconnected, &mut out);
@@ -1103,6 +1116,7 @@ impl State {
             Input::ServerShown(key) => {
                 self.servers.activate(&key);
                 self.note_stashes_may_show();
+                self.search_messages(now);
             }
             Input::ServerLeft => {
                 let mut out = Out::nothing();
@@ -1355,6 +1369,7 @@ impl State {
                 self.save_paused(now, &mut out);
                 self.end_late_writes(now);
                 self.end_late_side_chat(now, &mut out);
+                self.ask_messages(now, &mut out);
                 self.on_screen.talks_mut().end_limits(now, time);
                 self.on_screen.talks_mut().end_choices(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
@@ -1759,6 +1774,7 @@ impl State {
             side_chat: self.on_screen.side_chats().until(),
             limit_notice: self.on_screen.talks().limit_changes(),
             choice: self.on_screen.talks().choice_ends(),
+            search: self.on_screen.sidebar().asks_at(),
         }
     }
 

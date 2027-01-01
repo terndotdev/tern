@@ -18,7 +18,7 @@ use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
 
 use super::*;
-use crate::state::LeftUnsavedChange;
+use crate::state::{FoundMessage, LeftUnsavedChange};
 
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
@@ -75,33 +75,6 @@ impl Workspace {
         }
     }
 
-    /// Asks the server for the threads whose messages match the search, once
-    /// typing pauses.
-    pub(super) fn search_messages(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = search::server_query(&self.search.read(cx).value()) else {
-            self.message_search = None;
-            self._search_wait = None;
-            return;
-        };
-        if self
-            .message_search
-            .as_ref()
-            .is_some_and(|(searched, _)| *searched == query)
-        {
-            return;
-        }
-        self._search_wait = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(search::DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |this, _| {
-                if let Some(backend) = this.backend() {
-                    backend.search_threads(query);
-                }
-            });
-        }));
-    }
-
     /// Opens find in `thread`, just opened from the sidebar, at the message
     /// the search listed it for, as upstream's sidebar opens a message match.
     pub(super) fn find_message_match(
@@ -110,44 +83,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let query = self.search.read(cx).value().to_string();
-        if !self
-            .found_in_messages(&query)
-            .iter()
-            .any(|listed| &listed.id == thread)
-        {
-            return;
-        }
-        let Some(found) = self
-            .message_search
-            .as_ref()
-            .and_then(|(_, matches)| matches.iter().find(|found| &found.thread_id == thread))
-        else {
+        let Some(FoundMessage { query, message }) = self.state.message_found_in(thread) else {
             return;
         };
-        let find = tern_conversation::find::query_for_snippet(&found.snippet, &query);
-        let message = found.message_id.clone();
-        self.stage
-            .conversations
-            .main
-            .update(cx, |view, cx| view.open_find_at(find, message, window, cx));
-    }
-
-    /// The threads to list for their messages under the current search.
-    fn found_in_messages(&self, query: &str) -> Vec<&ThreadShell> {
-        search::found(self.shell(), query, self.message_search.as_ref())
+        let view = self.stage.conversations.main.clone();
+        view.update(cx, |view, cx| view.open_find_at(query, message, window, cx));
     }
 
     /// The active server's list as the sidebar shows it now, for the
     /// shortcuts that step through it.
-    pub(super) fn listing(&self, cx: &App) -> tern_sidebar::Listing {
+    pub(super) fn listing(&self) -> tern_sidebar::Listing {
         let prefs = self.state.sidebar_prefs();
-        let query = self.search.read(cx).value();
+        let query = self.state.sidebar_query();
         self.shell().sidebar(&View {
             origin: self.servers().active_key().map_or("", ServerKey::origin),
             settings: &prefs.settings,
-            query: &query,
-            shelves: rows::shelves_shown(self.state.shelves(), &query),
+            query,
+            shelves: rows::shelves_shown(self.state.shelves(), query),
             collapsed: &prefs.collapsed,
             now: Timestamp::now(),
         })
@@ -160,19 +112,18 @@ impl Workspace {
             settings,
             collapsed,
         } = self.state.sidebar_prefs().clone();
-        // The state has heard of them by the time the window draws.
+        // The state has heard of both by the time the window draws.
+        debug_assert_eq!(self.search.read(cx).value(), self.state.sidebar_query());
         debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
-        let query = self.search.read(cx).value().to_string();
-        let found = self.found_in_messages(&query).into_iter();
-        let found = found.map(|thread| thread.id.clone()).collect();
+        let found = self.state.found_in_messages().into_iter();
         let key = rows::Key {
             epoch: self.sidebar_epoch,
             active: self.servers().active_key().cloned(),
-            query,
+            query: self.state.sidebar_query().to_owned(),
             shelves: self.state.shelves(),
             settings,
             collapsed,
-            found,
+            found: found.map(|thread| thread.id.clone()).collect(),
             minute: now.as_second() / 60,
         };
         if self.sidebar.is_of(&key) {

@@ -43,7 +43,7 @@ impl Workspace {
 
     /// Opens the thread `step` places from the selected one in the sidebar.
     pub(super) fn step_thread(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(thread) = self.listing(cx).step(self.state.selected(), step) {
+        if let Some(thread) = self.listing().step(self.state.selected(), step) {
             self.select(Some(thread), cx);
         }
     }
@@ -52,12 +52,12 @@ impl Workspace {
     /// a new thread in its project when no other is open.
     pub(super) fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
         let prefs = self.state.sidebar_prefs();
-        let query = self.search.read(cx).value();
+        let query = self.state.sidebar_query();
         let view = tern_sidebar::View {
             origin: self.servers().active_key().map_or("", ServerKey::origin),
             settings: &prefs.settings,
-            query: &query,
-            shelves: tern_sidebar::rows::shelves_shown(self.state.shelves(), &query),
+            query,
+            shelves: tern_sidebar::rows::shelves_shown(self.state.shelves(), query),
             collapsed: &prefs.collapsed,
             now: Timestamp::now(),
         };
@@ -79,7 +79,7 @@ impl Workspace {
         if self.step_agent_jump(index + 1, cx) {
             return;
         }
-        let thread = self.listing(cx).threads().nth(index).cloned();
+        let thread = self.listing().threads().nth(index).cloned();
         if thread.is_some() {
             self.select(thread, cx);
         }

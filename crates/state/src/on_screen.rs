@@ -18,6 +18,7 @@ use super::pages::OfServer;
 use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
 use super::side_chats::SideChatsBeside;
+use super::sidebar::PickedAndFound;
 use super::talk::Talks;
 
 /// What lasts until the window works on another server.
@@ -48,6 +49,7 @@ pub(super) struct OnScreen {
     docker: Option<DockerId>,
     /// The page that has the conversation's place, if that is of the server.
     page: Option<OfServer>,
+    sidebar: PickedAndFound,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -73,6 +75,7 @@ impl OnScreen {
             devices: Vec::new(),
             docker: None,
             page: None,
+            sidebar: PickedAndFound::default(),
             on_link: None,
         }
     }
@@ -246,6 +249,14 @@ impl OnScreen {
 
     pub(super) fn page_mut(&mut self) -> &mut Option<OfServer> {
         &mut self.page
+    }
+
+    pub(super) fn sidebar(&self) -> &PickedAndFound {
+        &self.sidebar
+    }
+
+    pub(super) fn sidebar_mut(&mut self) -> &mut PickedAndFound {
+        &mut self.sidebar
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

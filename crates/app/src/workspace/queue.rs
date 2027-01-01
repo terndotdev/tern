@@ -318,6 +318,11 @@ impl Workspace {
                     tern_terminal::server::close(backend, thread, terminal);
                 }
             }
+            Request::SearchMessages { server, query } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.search_threads(query);
+                }
+            }
             Request::LoadAttachment { server, attachment } => {
                 if let Some(backend) = self.runs.backend(server) {
                     backend.load_attachment(attachment);

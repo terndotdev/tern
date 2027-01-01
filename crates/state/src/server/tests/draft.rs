@@ -46,6 +46,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. }
             | Request::Stash(_)
             | Request::WriteFile(_)

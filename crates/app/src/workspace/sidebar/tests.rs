@@ -55,9 +55,9 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         let row = cx.debug_bounds("sidebar-thread-c").unwrap();
         assert_eq!(row.top(), if cancel { c.top() } else { b.top() });
-        workspace.read_with(cx, |this, cx| {
+        workspace.read_with(cx, |this, _| {
             assert!(this.state.selected().is_none());
-            let listing = this.listing(cx);
+            let listing = this.listing();
             let order: Vec<_> = listing.threads().map(|id| id.0.as_str()).collect();
             assert_eq!(
                 order,

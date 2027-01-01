@@ -300,13 +300,6 @@ impl Workspace {
                 return;
             }
             Event::MediaUrl(path, result) => self.media_url(path, result, cx),
-            Event::SearchResults(query, matches) => {
-                // A slower answer for an older query is out of date.
-                let current = search::server_query(&self.search.read(cx).value());
-                if current.as_ref() == Some(&query) {
-                    self.message_search = Some((query, matches));
-                }
-            }
             Event::CommandOutput(thread, item, frame) => {
                 let view = self.view_of(&thread, cx);
                 view.update(cx, |view, cx| {
@@ -353,6 +346,7 @@ impl Workspace {
             | Event::ContentsFound { .. }
             | Event::CommandTaken(..)
             | Event::PromptSuggestion(..)
+            | Event::SearchResults(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::GitStatus { .. }

@@ -60,6 +60,7 @@ impl Window {
             | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_)

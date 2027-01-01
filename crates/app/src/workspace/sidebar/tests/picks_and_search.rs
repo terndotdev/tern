@@ -35,9 +35,8 @@ fn picked(this: &Workspace) -> Vec<&str> {
 }
 
 /// The threads that the sidebar lists for their messages.
-fn found(this: &Workspace, cx: &Context<Workspace>) -> Vec<String> {
-    let query = this.search.read(cx).value();
-    let found = this.found_in_messages(&query).into_iter();
+fn found(this: &Workspace) -> Vec<String> {
+    let found = this.state.found_in_messages().into_iter();
     found.map(|thread| thread.id.0.clone()).collect()
 }
 
@@ -211,7 +210,7 @@ fn the_search_goes_along_to_another_server_and_a_late_answer_does_not_count() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn searched_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
-    let found = |desk: &mut Desk<'_>| desk.update(|this, _, cx| found(this, cx));
+    let found = |desk: &mut Desk<'_>| desk.update(|this, _, _| found(this));
     desk.search("needle");
     desk.receive([matched("needl", "b")]);
     assert_eq!(found(&mut desk), [""; 0]);
@@ -332,7 +331,7 @@ fn what_follows_a_settled_thread_goes_by_the_order_that_moved_with_its_project()
 fn moved_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     desk.update(|this, _, cx| {
-        let listing = this.listing(cx);
+        let listing = this.listing();
         tern_sidebar_view::prefs::update_sidebar(cx, |sidebar| {
             let moved = sidebar.move_thread(
                 SERVER,
@@ -393,8 +392,8 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
         this.receive(&home, taken, cx);
     });
     assert_eq!((desk.open().as_deref(), desk.picked()), (Some("z"), vec![]));
-    let listed: Vec<String> = desk.update(|this, _, cx| {
-        let listing = this.listing(cx);
+    let listed: Vec<String> = desk.update(|this, _, _| {
+        let listing = this.listing();
         listing.threads().map(|thread| thread.0.clone()).collect()
     });
     assert_eq!(listed, ["c", "y", "z"]);
