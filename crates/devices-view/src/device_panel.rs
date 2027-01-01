@@ -113,6 +113,8 @@ pub struct DevicePanel {
     /// The revision of the read on its way.
     reading: Option<usize>,
     settled: simulator::Settled,
+    /// Keeps the simulator's keyboard language the computer's.
+    language: simulator::Language,
     /// Why the device's settings could not be read or changed.
     settings_error: Option<SharedString>,
     screenshot_pending: bool,
@@ -172,6 +174,7 @@ pub struct DevicePanel {
     /// What the server says of the device's host, when it says anything.
     host_diagnostics: Option<String>,
     _prefs: Subscription,
+    _computer_language: Subscription,
 }
 
 /// A banner over the top of the screen.
@@ -209,6 +212,10 @@ impl DevicePanel {
             this.read_art(cx);
             cx.notify();
         });
+        let this = cx.weak_entity();
+        let computer_language = cx.on_keyboard_layout_change(move |cx| {
+            let _ = this.update(cx, |this, cx| this.computer_switched(cx));
+        });
         let mut panel = Self {
             name: name.into(),
             device,
@@ -221,6 +228,7 @@ impl DevicePanel {
             revision: 0,
             reading: None,
             settled: simulator::Settled::default(),
+            language: simulator::Language::default(),
             settings_error: None,
             screenshot_pending: false,
             note: None,
@@ -252,6 +260,7 @@ impl DevicePanel {
             ax_overlay: None,
             host_diagnostics,
             _prefs: prefs,
+            _computer_language: computer_language,
         };
         panel.read_art(cx);
         panel.read_settings(cx);
@@ -278,6 +287,7 @@ impl DevicePanel {
         if self.waiting != waiting {
             self.waiting = waiting;
             self.follow(cx);
+            self.forget_language(cx);
             // A simulator that restarted forgot its keyboard.
             if !waiting && self.platform == DevicePlatform::Ios {
                 self.settled = simulator::Settled::default();
@@ -543,7 +553,7 @@ impl DevicePanel {
             self.android_send(android_touch_message(phase, x, y), cx);
         } else {
             let (_, degrees) = self.sent();
-            cx.emit(DeviceInput(touch_message(degrees, phase, x, y)));
+            self.send(touch_message(degrees, phase, x, y), cx);
         }
         if phase == TouchPhase::End
             && let Some(overlay) = &self.ax_overlay
@@ -554,7 +564,7 @@ impl DevicePanel {
 
     /// Turns the device a quarter from the way it was last asked to face.
     fn turn(&mut self, cx: &mut Context<Self>) {
-        cx.emit(DeviceInput(turn_message(self.screen.as_ref())));
+        self.send(turn_message(self.screen.as_ref()), cx);
     }
 
     /// The picture alone, as big as fits `place` with `margin` around it,
@@ -1065,7 +1075,7 @@ impl DevicePanel {
         if self.platform == DevicePlatform::Android {
             self.android_send(message, cx);
         } else {
-            cx.emit(DeviceInput(message));
+            self.send(message, cx);
         }
         self.foreground_went_home(cx);
     }
@@ -1077,7 +1087,7 @@ impl DevicePanel {
         if self.platform == DevicePlatform::Ios
             && shown.is_some_and(|shown| shown != Orientation::Portrait)
         {
-            cx.emit(DeviceInput(orientation_message(Orientation::Portrait)));
+            self.send(orientation_message(Orientation::Portrait), cx);
         }
     }
 
@@ -1475,7 +1485,7 @@ impl DevicePanel {
         if let Some(fold) = self.screen.as_ref().and_then(ScreenConfig::fold)
             && fold != wanted
         {
-            cx.emit(DeviceInput(hinge_message(fold.toggled_angle())));
+            self.send(hinge_message(fold.toggled_angle()), cx);
         }
     }
 

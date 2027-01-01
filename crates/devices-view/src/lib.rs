@@ -10,6 +10,7 @@ pub mod device_art;
 pub mod device_list;
 pub mod device_panel;
 pub mod device_setup;
+mod input_language;
 #[cfg(target_os = "macos")]
 pub mod mac_app;
 #[cfg(target_os = "macos")]

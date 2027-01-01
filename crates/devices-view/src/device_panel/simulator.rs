@@ -5,6 +5,8 @@
 //! makes the text of them, as it does in Simulator (`tern_devices::simulator_keys`).
 //! An Android emulator takes text, which `android` sends.
 
+mod language;
+
 use std::collections::HashSet;
 
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -16,8 +18,10 @@ use tern_protocol::device::{
 };
 use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
-use super::{DeviceInput, DevicePanel};
-use crate::prefs;
+use super::DevicePanel;
+use crate::{input_language, prefs};
+
+pub(super) use language::Language;
 
 actions!(
     simulator,
@@ -37,6 +41,7 @@ const CONTEXT: &str = "Simulator";
 /// Binds the keys a simulator keeps for itself. They are not tern's commands,
 /// as a terminal's are not, so the keyboard settings leave them.
 pub fn init(cx: &mut App) {
+    input_language::init(cx);
     let paste = if PRIMARY_IS_CONTROL {
         "ctrl-v"
     } else {
@@ -83,9 +88,10 @@ struct Picked(HashSet<String>);
 
 impl Global for Picked {}
 
-/// Has the default apply again to each of `devices` that is off. Call with
-/// what a server lists, also while no panel shows them.
+/// Has the default apply again to each of `devices` that is off, and forgets
+/// its language. Call with what a server lists, also while no panel shows them.
 pub fn forget_turned_off(devices: &[DeviceSummary], cx: &mut App) {
+    language::forget_turned_off(devices, cx);
     let off = devices.iter().filter(|device| !device.booted);
     let picked = &mut cx.default_global::<Picked>().0;
     for device in off {
@@ -123,6 +129,12 @@ impl DevicePanel {
         picture
             .track_focus(&self.simulator_focus)
             .key_context(CONTEXT)
+            // Ahead of the press itself, which gives it the focus.
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !this.simulator_focus.is_focused(window) {
+                    this.focus_coming(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SimulatorPaste, _, cx| this.paste_clipboard(cx)))
             .on_action(cx.listener(|this, _: &SimulatorTab, _, cx| {
                 this.press_key("tab", KeyModifiers::default(), cx);
@@ -153,22 +165,20 @@ impl DevicePanel {
     }
 
     /// Presses the key `name`, and says whether a simulator has it.
-    fn press_key(&self, name: &str, modifiers: KeyModifiers, cx: &mut Context<Self>) -> bool {
+    fn press_key(&mut self, name: &str, modifiers: KeyModifiers, cx: &mut Context<Self>) -> bool {
         let Some(messages) = key_messages(name, modifiers) else {
             return false;
         };
-        for message in messages {
-            cx.emit(DeviceInput(message));
-        }
+        self.type_key(messages, cx);
         true
     }
 
-    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         let Some(text) = text.filter(|text| !text.is_empty()) else {
             return;
         };
-        cx.emit(DeviceInput(paste_message(&text)));
+        self.send(paste_message(&text), cx);
     }
 
     /// The keyboard the simulator uses, as last read.
