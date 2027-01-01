@@ -550,3 +550,6 @@ impl Workspace {
             .or_else(|| self.state.draft_root().map(str::to_owned))
     }
 }
+
+#[cfg(test)]
+mod tests;
