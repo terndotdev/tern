@@ -1,0 +1,16 @@
+main {
+	display: grid;
+	gap: 24px;
+	max-width: 40rem;
+	padding: 24px;
+}
+section {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+}
+h2 {
+	width: 100%;
+	color: var(--muted-foreground);
+}

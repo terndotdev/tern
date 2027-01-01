@@ -36,6 +36,17 @@ The shell uses the browser's language and color scheme. Its icons come from
 `assets/icons/` and its colors follow the desktop palettes in
 `crates/ui/themes/tern.json`.
 
+`web/src/controls/` has the controls that the coming screens are made of, each
+once, with the sizes and states of [the UI rules](ui.md#look). Their colors are
+the desktop's: `scripts/web-theme.py` writes `web/src/theme.css` from
+`crates/ui/themes/tern.json`, with a variable for each color, and
+[CI](ci.md#jobs) fails while the two differ. Their icons are Lucide's, as on the
+desktop, from `lucide-react`. Menus, dialogs, popovers, tooltips, tabs and toasts
+get their keyboard, focus and screen reader behavior from
+[Base UI](https://base-ui.com), which has no look of its own and works under the
+content security policy below. Of the libraries compared for #1910, Radix and
+React Aria add inline styles that the policy refuses.
+
 The [protocol generator](ci.md#typescript-protocol-types) owns
 `web/src/protocol/generated.ts`. TypeScript checks it together with the client.
 Biome skips it so formatting cannot change the generator's output.
@@ -54,7 +65,11 @@ Each thing is tested once, where it shows best:
   refuses fails its test.
 
 `web/e2e/fake.ts` stands in for the server with frames recorded from a real one
-(`crates/protocol/tests/fixtures`).
+(`crates/protocol/tests/fixtures`). `web/e2e/gallery/` is a page of every control,
+which [axe](https://github.com/dequelabs/axe-core) checks for WCAG A and AA in light
+and dark. No release has it. Two things are left out, each with its reason beside
+it: the hidden buttons with which Base UI keeps the focus in a dialog in Safari, and
+the themes' red button.
 
 ## Served by tern-server
 
