@@ -1,6 +1,6 @@
-//! What a thread's menu and the menu of picked threads offer, the commands
-//! that a thread's menu sends, and which threads an action on several applies
-//! to.
+//! What the menus of a thread, of the picked threads and of a project list, the
+//! commands that a thread's menu sends, and which threads an action on several
+//! applies to.
 
 use jiff::Timestamp;
 use tern_core::menus::thread_folder;
@@ -11,6 +11,13 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
 use crate::{command, pin_order, snooze};
+
+mod entries;
+
+pub use entries::{
+    Copied, PickedAction, PickedEntry, ProjectAction, ProjectEntry, ProjectMenu, ThreadAction,
+    ThreadEntry, ThreadMenu,
+};
 
 /// What a thread's menu offers, as its server has the thread now.
 #[derive(Debug, Clone, PartialEq, Eq)]

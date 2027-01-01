@@ -9,9 +9,9 @@ use tern_core::panel::PanelTab;
 use tern_protocol::shell::SettledOverride;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
+use tern_sidebar::menus::PickedAction;
 use tern_sidebar::undo::{Action, NOTICE_FOR};
 use tern_sidebar_view::footer::{Host as _, Page};
-use tern_sidebar_view::menus::PickedAction;
 
 use super::*;
 use crate::state::Layer;
