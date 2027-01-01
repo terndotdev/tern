@@ -5,6 +5,7 @@ use gpui_kit::component::input::{Enter, TextareaState};
 use gpui_kit::{Context, Window};
 
 use super::*;
+use crate::prefs;
 
 /// Does what an input method asks of the field of `view`.
 fn field<R>(
@@ -148,5 +149,118 @@ fn aside_in_scratch(cx: &mut TestAppContext) {
         let side = desk.list_side_chat();
         let said = desk.said_once();
         assert_eq!((said.thread, said.text.as_str()), (side, "정말"));
+    }
+}
+
+/// Where the caret of `view` is, in the text that it shows, and what is marked there.
+fn caret(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> (String, usize, Option<String>) {
+    let text = desk.shows(view).0;
+    field(desk, view, |field, window, cx| {
+        let marked = field.marked_text_range(window, cx);
+        let marked = marked.and_then(|range| field.text_for_range(range, &mut None, window, cx));
+        (text, field.cursor(), marked)
+    })
+}
+
+/// What happens beside an input method at work.
+type Meanwhile = (&'static str, fn(&mut Desk<'_>));
+
+const MEANWHILE: [Meanwhile; 9] = [
+    ("a queued message starts", |desk| {
+        desk.hears("a", [run_updated(2, "first", 2, "running")]);
+    }),
+    ("the run ends", |desk| {
+        desk.hears("a", [run_updated(3, "run", 1, "completed")]);
+    }),
+    ("an approval waits", |desk| {
+        let told = Told {
+            approvals: vec![("approval", true)],
+            ..queue(&[])
+        };
+        desk.hears("a", [snapshot("a", &told)]);
+    }),
+    ("the connection comes back", |desk| {
+        desk.reconnect();
+        desk.hears("a", [snapshot("a", &queue(&[]))]);
+    }),
+    ("the language is another", |desk| {
+        desk.cx
+            .update(|_, cx| prefs::set_language(prefs::Language::Korean, cx));
+        desk.draw();
+    }),
+    ("a subagent opens beside it", |desk| {
+        desk.update(|this, cx| {
+            this.change_shell(
+                |shell| shell.threads.push(test_support::thread("child")),
+                cx,
+            );
+            this.open_subagent_tab(id("child"), cx);
+        });
+    }),
+    ("the provider cannot run", |desk| {
+        desk.update(|this, cx| {
+            let mut providers = this.providers().to_vec();
+            providers[0].status = tern_protocol::server::ProviderStatus::Error;
+            receive(this, Event::Providers(providers), cx);
+        });
+    }),
+    ("a question waits", |desk| {
+        let told = Told {
+            questions: vec![("request", vec![question("first")])],
+            ..queue(&[])
+        };
+        desk.hears("a", [snapshot("a", &told)]);
+    }),
+    ("the question is over", |desk| {
+        desk.hears("a", [snapshot("a", &queue(&[]))]);
+    }),
+];
+
+#[test]
+fn what_is_composed_goes_on_whatever_happens_beside_it() {
+    run("composing::beside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn beside_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    desk.type_in(&view, "한 줄");
+    compose(&mut desk, &view, "글");
+    let text = "한 줄글";
+    let composed = (text.to_owned(), text.len(), Some("글".to_owned()));
+    assert_eq!(caret(&mut desk, &view), composed);
+    for (name, happens) in MEANWHILE {
+        happens(&mut desk);
+        assert_eq!(caret(&mut desk, &view), composed, "{name}");
+    }
+}
+
+#[test]
+fn to_another_thread_and_back_at_once_keeps_what_was_typed() {
+    run("composing::at_once_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn at_once_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    for composed in [false, true] {
+        desk.type_in(&view, "한 줄");
+        desk.attach(&view, "shot.png");
+        if composed {
+            compose(&mut desk, &view, "글");
+        }
+        let before = desk.shows(&view);
+        desk.update(|this, cx| {
+            this.select(Some(id("b")), cx);
+            this.select(Some(id("a")), cx);
+        });
+        assert_eq!(desk.shows(&view), before, "composed: {composed}");
+        assert!(!composes(&mut desk, &view));
+        view.update(desk.cx, |view, _| view.attachments().take());
     }
 }

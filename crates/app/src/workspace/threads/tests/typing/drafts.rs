@@ -1,5 +1,7 @@
 //! What is typed for a place waits for that place alone.
 
+use tern_composer::composer_attachments::State;
+
 use super::*;
 use crate::thread_view::ThreadViewEvent;
 
@@ -211,5 +213,60 @@ fn menu_in_scratch(cx: &mut TestAppContext) {
             .advance_clock(std::time::Duration::from_secs(1));
         desk.draw();
         assert_eq!(asked.take(), ["notes"], "{project}");
+    }
+}
+
+#[test]
+fn files_that_are_still_read_as_the_user_leaves_are_there_when_they_come_back() {
+    run("drafts::leaving_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn leaving_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| {
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    // Those of this process alone. No provider takes the second.
+    let folder = std::env::current_dir().unwrap();
+    let paths: Vec<_> = ["shot.png", "scan.tiff"]
+        .map(|name| folder.join(name))
+        .into();
+    std::fs::write(&paths[0], png()).unwrap();
+    std::fs::write(&paths[1], "").unwrap();
+    for to_server in [false, true] {
+        desk.type_in(&view, "Look at ");
+        let (workspace, paths) = (desk.workspace.clone(), paths.clone());
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let paths = gpui_kit::ExternalPaths(paths.into());
+                intake::drop_files(view, &paths, window, cx);
+            });
+            workspace.update(cx, |this, cx| match to_server {
+                true => this.switch_to(&server(OTHER), cx),
+                false => this.select(Some(id("b")), cx),
+            });
+        });
+        assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        assert_eq!(desk.attach_error(&view), None);
+        desk.update(|this, cx| {
+            if to_server {
+                this.switch_to(&server(SERVER), cx);
+            }
+            this.select(Some(id("a")), cx);
+        });
+        let (text, holds) = desk.shows(&view);
+        let both = [
+            ("shot.png".to_owned(), true),
+            ("scan.tiff".to_owned(), false),
+        ];
+        assert_eq!(holds, both, "to another server: {to_server}");
+        // Each keeps its chip in the text, and the one that failed says so.
+        let files = view.update(desk.cx, |view, _| view.attachments().take());
+        assert!(files.iter().all(|file| text.contains(&file.chip())));
+        assert!(matches!(files[0].state, State::Ready(_)));
+        assert!(matches!(files[1].state, State::Failed(_)));
     }
 }
