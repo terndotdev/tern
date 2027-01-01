@@ -23,17 +23,16 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_protocol::thread_links::ThreadLink;
 use tern_sidebar::SidebarSettings;
-use tern_sidebar::hover_card::Checkout;
-use tern_sidebar::menus::{bulk, offers};
+use tern_sidebar::card::Shows;
+use tern_sidebar::hover_card::{Branch, Checkout};
+use tern_sidebar::menus::{
+    PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu, bulk, offers,
+};
 use tern_sidebar::rows::{Key, Listed};
 use tern_sidebar::undo::Action;
-use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
-use tern_sidebar_view::hover_card::branch_label;
 use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
-use tern_sidebar_view::menus::{
-    self, Picked, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
-};
+use tern_sidebar_view::menus::{self, Picked};
 use tern_sidebar_view::prefs;
 use tern_sidebar_view::tabs::{self, Live, Tab};
 use tern_ui::text;
@@ -152,8 +151,8 @@ impl Example {
             })
             .collect();
         let rows = key.rows(&servers, now, |server, thread, grouped| {
-            let branch = branch_label(thread, self.checkout_of(server, thread), cx);
-            card_lines(&key.settings, thread, branch.is_some(), grouped)
+            let branch = Branch::of(thread, self.checkout_of(server, thread));
+            Shows::of(thread, branch.is_some()).line_count(&key.settings.row_layout, grouped)
         });
         self.list.show(key, rows);
     }
@@ -173,7 +172,7 @@ impl menus::Host for Example {
     fn thread_menu(&self, thread: &ThreadShell, _: &App) -> ThreadMenu {
         ThreadMenu {
             id: thread.id.clone(),
-            title: thread.title.clone().into(),
+            title: thread.title.clone(),
             offers: offers(&self.servers[self.active].shell, thread, Timestamp::now()),
             regenerating: false,
             link: ThreadLink {
@@ -201,8 +200,8 @@ impl menus::Host for Example {
         ProjectMenu {
             server: *server,
             id: project.id.clone(),
-            title: project.title.clone().into(),
-            folder: project.workspace_root.clone().into(),
+            title: project.title.clone(),
+            folder: project.workspace_root.clone(),
             local: true,
             movable: true,
         }

@@ -37,7 +37,8 @@ impl Workspace {
             .and_then(|setup| setup.install.as_ref())
             .and_then(|install| provider_settings::version_label(install.version.as_deref()));
         let name = (!local_server::is_loopback(server.origin())).then(|| {
-            self.server_name(&server)
+            self.state
+                .server_name(&server)
                 .unwrap_or_else(|| server.origin().to_owned())
         });
         let answers = self.sending(

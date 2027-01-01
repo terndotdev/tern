@@ -6,6 +6,7 @@
 //! first brings the name to NFKC form, which changes only compatibility
 //! characters such as full-width letters; tern reads the name as it is.
 
+use tern_protocol::shell::ProjectShell;
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory as _};
 use unicode_script::{Script, UnicodeScript as _};
 
@@ -13,6 +14,49 @@ use unicode_script::{Script, UnicodeScript as _};
 /// orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue,
 /// indigo, violet, purple, fuchsia, pink, rose.
 pub const COLORS: usize = 18;
+
+/// The colors of [`color`], each as Tailwind's 600 shade for a light window and
+/// its 400 for a dark one.
+pub const SHADES: [(u32, u32); COLORS] = [
+    (0x4b5563, 0x9ca3af),
+    (0xdc2626, 0xf87171),
+    (0xea580c, 0xfb923c),
+    (0xd97706, 0xfbbf24),
+    (0xca8a04, 0xfacc15),
+    (0x65a30d, 0xa3e635),
+    (0x16a34a, 0x4ade80),
+    (0x059669, 0x34d399),
+    (0x0d9488, 0x2dd4bf),
+    (0x0891b2, 0x22d3ee),
+    (0x0284c7, 0x38bdf8),
+    (0x2563eb, 0x60a5fa),
+    (0x4f46e5, 0x818cf8),
+    (0x7c3aed, 0xa78bfa),
+    (0x9333ea, 0xc084fc),
+    (0xc026d3, 0xe879f9),
+    (0xdb2777, 0xf472b6),
+    (0xe11d48, 0xfb7185),
+];
+
+/// What marks a project beside its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge<'a> {
+    /// The monogram of the project of this name, on its color.
+    Project(&'a str),
+    /// The icon of the No project (`tern_sidebar::no_project`), which has no
+    /// name to take a monogram from.
+    NoProject,
+}
+
+impl<'a> Badge<'a> {
+    pub fn of(project: &'a ProjectShell, no_project: bool) -> Self {
+        if no_project {
+            Self::NoProject
+        } else {
+            Self::Project(&project.title)
+        }
+    }
+}
 
 fn group(c: char) -> GeneralCategoryGroup {
     c.general_category_group()

@@ -10,60 +10,18 @@ use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::SidebarSettings;
-use tern_sidebar::badge;
+use tern_sidebar::badge::{self, Badge, SHADES};
+use tern_sidebar::card::{Shows, pull_request_label};
 use tern_sidebar::row_layout::Item;
 use tern_sidebar::status::{self, Status};
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::text;
-
-/// The badge colors upstream picks from, in its order, as Tailwind's 600
-/// shade for light and 400 for dark.
-const BADGE_COLORS: [(u32, u32); badge::COLORS] = [
-    (0x4b5563, 0x9ca3af),
-    (0xdc2626, 0xf87171),
-    (0xea580c, 0xfb923c),
-    (0xd97706, 0xfbbf24),
-    (0xca8a04, 0xfacc15),
-    (0x65a30d, 0xa3e635),
-    (0x16a34a, 0x4ade80),
-    (0x059669, 0x34d399),
-    (0x0d9488, 0x2dd4bf),
-    (0x0891b2, 0x22d3ee),
-    (0x0284c7, 0x38bdf8),
-    (0x2563eb, 0x60a5fa),
-    (0x4f46e5, 0x818cf8),
-    (0x7c3aed, 0xa78bfa),
-    (0x9333ea, 0xc084fc),
-    (0xc026d3, 0xe879f9),
-    (0xdb2777, 0xf472b6),
-    (0xe11d48, 0xfb7185),
-];
 
 /// A line of a card, the room between lines, and the space around them, as
 /// upstream's thread rows: 8px above and below, lines 2px apart.
 const LINE_HEIGHT: f32 = 20.;
 const LINE_GAP: f32 = 2.;
 const CARD_PADDING: f32 = 8.;
-
-/// What marks a project beside its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Badge<'a> {
-    /// The monogram of the project of this name, on its color.
-    Project(&'a str),
-    /// The icon of the No project (`tern_sidebar::no_project`), which has no
-    /// name to take a monogram from.
-    NoProject,
-}
-
-impl<'a> Badge<'a> {
-    pub fn of(project: &'a ProjectShell, no_project: bool) -> Self {
-        if no_project {
-            Self::NoProject
-        } else {
-            Self::Project(&project.title)
-        }
-    }
-}
 
 /// A project's badge.
 pub fn project_badge(badge: Badge<'_>, cx: &App) -> Div {
@@ -83,7 +41,7 @@ pub fn project_badge_sized(badge: Badge<'_>, size: f32, cx: &App) -> Div {
             );
         }
     };
-    let (light, dark) = BADGE_COLORS[badge::color(name)];
+    let (light, dark) = SHADES[badge::color(name)];
     let color: Hsla = rgb(if cx.theme().mode.is_dark() {
         dark
     } else {
@@ -103,38 +61,6 @@ pub fn project_badge_sized(badge: Badge<'_>, size: f32, cx: &App) -> Div {
         .font_weight(FontWeight::BOLD)
         .font_family(cx.theme().mono_font_family.clone())
         .child(badge::monogram(name))
-}
-
-/// The pull requests a row counts: those the user did not dismiss.
-fn shown_pull_requests(thread: &ThreadShell) -> usize {
-    thread
-        .pull_requests
-        .iter()
-        .filter(|link| link.source != "stack-dismissed")
-        .count()
-}
-
-/// Whether `thread` has something to show for `item`.
-fn shows(thread: &ThreadShell, has_branch: bool, item: Item) -> bool {
-    match item {
-        Item::Branch => has_branch,
-        Item::PullRequest => shown_pull_requests(thread) > 0,
-        Item::Spacer => false,
-        _ => true,
-    }
-}
-
-/// How many lines `thread`'s card shows.
-pub fn card_lines(
-    settings: &SidebarSettings,
-    thread: &ThreadShell,
-    has_branch: bool,
-    grouped: bool,
-) -> usize {
-    settings
-        .row_layout
-        .row_lines(grouped, |item| shows(thread, has_branch, item))
-        .count()
 }
 
 /// Where a row's content starts, upstream's `--sidebar-row-content-inset`.
@@ -204,11 +130,9 @@ pub fn card_with_pressure(
     let theme = cx.theme();
     let locale = text::locale(cx);
     let now = Timestamp::now();
-    let has_branch = branch.is_some();
-    let row_lines = settings
-        .row_layout
-        .row_lines(grouped, |item| shows(thread, has_branch, item));
     let pinned = thread.pinned_at.is_some();
+    let shows = Shows::of(thread, branch.is_some());
+    let row_lines = shows.lines(&settings.row_layout, grouped, pinned);
     let item = |item: Item, cx: &App| -> Option<AnyElement> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -267,16 +191,7 @@ pub fn card_with_pressure(
                 .child(div().min_w_0().truncate().child(branch.clone()?))
                 .into_any_element(),
             Item::PullRequest => {
-                let count = shown_pull_requests(thread);
-                let label = match count {
-                    0 => return None,
-                    1 => thread
-                        .pull_requests
-                        .iter()
-                        .find(|link| link.source != "stack-dismissed")
-                        .map_or_else(String::new, |link| format!("#{}", link.number)),
-                    _ => format!("+{count}"),
-                };
+                let label = pull_request_label(thread)?;
                 h_flex()
                     .flex_none()
                     .gap_0p5()
@@ -292,17 +207,9 @@ pub fn card_with_pressure(
         })
     };
     let line_elements: Vec<AnyElement> = row_lines
-        .shown()
+        .iter()
         .enumerate()
-        .map(|(index, items)| {
-            // A pin shows after the project's badge, or else first on
-            // the title's line.
-            let pin_first = pinned
-                && !items.contains(&Item::ProjectIcon)
-                && items.contains(&Item::Title)
-                && !row_lines
-                    .shown()
-                    .any(|line| line.contains(&Item::ProjectIcon));
+        .map(|(index, line)| {
             h_flex()
                 .h(px(LINE_HEIGHT))
                 .w_full()
@@ -311,7 +218,7 @@ pub fn card_with_pressure(
                 .items_center()
                 // Independent of the configured items and the status chip.
                 .when(index == 0 && unseen, |this| this.child(dot(theme.info)))
-                .when(pin_first, |this| {
+                .when(line.pin, |this| {
                     this.child(
                         Icon::empty()
                             .path("icons/pin.svg")
@@ -319,7 +226,7 @@ pub fn card_with_pressure(
                             .text_color(theme.muted_foreground),
                     )
                 })
-                .children(items.iter().filter_map(|&it| item(it, cx)))
+                .children(line.items.iter().filter_map(|&it| item(it, cx)))
                 .children(if index == 0 {
                     pressure
                         .clone()

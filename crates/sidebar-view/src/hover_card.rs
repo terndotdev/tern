@@ -9,10 +9,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::pull_request::{PullRequestState, ThreadPullRequestLink};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
-use tern_sidebar::hover_card::{self as facts, Checkout, Failure};
+use tern_sidebar::badge::Badge;
+use tern_sidebar::hover_card::{self as facts, Branch, Checkout, Failure};
 use tern_ui::hover_card::{HoverCard, line};
 
-use crate::card::{Badge, project_badge_sized};
+use crate::card::project_badge_sized;
 use crate::text::t;
 
 /// What a thread's card shows beyond the thread, read when it opens.
@@ -49,23 +50,16 @@ fn model_details(instance: Option<String>, effort: Option<String>) -> Option<Str
     }
 }
 
-/// The label for the actual checkout, or labeled context when only the
-/// recorded branch is available.
-pub fn branch_label(
-    thread: &ThreadShell,
-    checkout: Checkout<'_>,
-    cx: &App,
-) -> Option<SharedString> {
+/// What names `branch`: its own name, or words for one that is not known for certain.
+pub fn branch_label(branch: Branch<'_>, cx: &App) -> SharedString {
     let text = t(cx);
-    let has_branch_context = thread.worktree_path.is_some() || thread.branch.is_some();
-    Some(match checkout {
-        Checkout::Branch(branch) => branch.to_owned().into(),
-        Checkout::Detached => text.branch_detached.into(),
-        Checkout::Reading if has_branch_context => text.branch_checking.into(),
-        Checkout::Unavailable if has_branch_context => text.branch_unavailable.into(),
-        Checkout::RecordedOnly => (text.branch_recorded)(thread.branch.as_deref()?).into(),
-        _ => return None,
-    })
+    match branch {
+        Branch::CheckedOut(branch) => branch.to_owned().into(),
+        Branch::Detached => text.branch_detached.into(),
+        Branch::Reading => text.branch_checking.into(),
+        Branch::Unavailable => text.branch_unavailable.into(),
+        Branch::Recorded(branch) => (text.branch_recorded)(branch).into(),
+    }
 }
 
 /// The thread's recorded branch when it differs from the checkout.
@@ -114,8 +108,9 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
     if let Some(machine) = machine.filter(|machine| !machine.is_empty()) {
         card = card.line(line(icon("icons/laptop.svg"), machine, cx));
     }
-    if let Some(branch) = branch_label(thread, checkout, cx) {
-        card = card.line(line(icon("icons/git-branch.svg"), branch, cx));
+    if let Some(branch) = Branch::of(thread, checkout) {
+        let name = branch_label(branch, cx);
+        card = card.line(line(icon("icons/git-branch.svg"), name, cx));
     }
     if let Some(recorded) = branch_context(thread, checkout, cx) {
         card = card.line(line(

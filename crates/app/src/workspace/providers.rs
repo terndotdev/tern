@@ -28,7 +28,7 @@ impl Workspace {
             .map(|config| config.settings.provider_instances.clone())
             .unwrap_or_default();
         let providers = config.map(|config| config.providers.clone());
-        let server_name = (!local).then(|| self.server_name(key)).flatten();
+        let server_name = (!local).then(|| self.state.server_name(key)).flatten();
         let state = ProvidersState {
             session: run.backend.session(),
             scope: Default::default(),

@@ -426,7 +426,7 @@ impl Host for Workspace {
     }
 
     fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
-        self.checkout_for(thread, true).matching_branch(thread)
+        self.state.checkout(thread).matching_branch(thread)
     }
 
     fn jump_threads(&self, cx: &App) -> Vec<ThreadId> {

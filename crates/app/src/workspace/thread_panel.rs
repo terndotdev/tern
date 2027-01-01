@@ -6,6 +6,8 @@
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled_view::host::ScheduledState;
+use tern_sidebar::hover_card::Branch;
+use tern_sidebar_view::hover_card::{branch_context, branch_label};
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::Section;
 use tern_thread_panel_view::card::{self, Card, Content, Filled, Left, Opened, Pin, Toggle};
@@ -239,16 +241,15 @@ impl Workspace {
         let machine = self
             .servers()
             .active_key()
-            .and_then(|active| {
-                self.server_names()
-                    .into_iter()
-                    .find(|(key, _)| key == active)
-                    .map(|(_, name)| name)
-            })
+            .and_then(|active| self.state.server_name(active))
             .filter(|name| !name.is_empty());
         let (folder, worktree) = match self.selected_thread() {
             Some(thread) if self.state.draft().is_none() => match &thread.worktree_path {
-                Some(path) => (Some(path.clone()), !self.is_without_project(thread)),
+                Some(path) => {
+                    let server = self.servers().active();
+                    let is_plain = server.is_some_and(|server| server.is_without_project(thread));
+                    (Some(path.clone()), !is_plain)
+                }
                 None => (self.thread_folder(), false),
             },
             _ if self.state.draft().is_some() => {
@@ -266,10 +267,10 @@ impl Workspace {
     /// The branch, its pull request, the changes and the Git actions.
     fn render_git_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         let thread = self.selected_thread()?;
-        let checkout = self.checkout_for(thread, true);
+        let checkout = self.state.checkout(thread);
         let status = self.git_status().filter(|status| status.is_repo);
-        let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
-        let recorded = tern_sidebar_view::hover_card::branch_context(thread, checkout, cx);
+        let branch = branch_label(Branch::of(thread, checkout)?, cx);
+        let recorded = branch_context(thread, checkout, cx);
         let panel = git_panel::GitPanel {
             branch,
             recorded,

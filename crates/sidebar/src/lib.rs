@@ -18,6 +18,7 @@
 pub mod archive;
 pub mod awaited;
 pub mod badge;
+pub mod card;
 pub mod command;
 pub mod groups;
 pub mod hover_card;

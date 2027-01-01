@@ -22,13 +22,14 @@ use tern_core::Shell;
 use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
-use tern_sidebar::hover_card::Checkout;
+use tern_sidebar::badge::Badge;
+use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::rows::{self, Key, Row};
 use tern_sidebar::{Entry, Group, Heading};
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
 
-use crate::card::{self, Badge, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
+use crate::card::{self, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
 use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use crate::menus;
 use crate::text::t;
@@ -570,7 +571,7 @@ fn thread_row<H: Host>(
         Card {
             id: card_id.clone(),
             thread,
-            branch: branch_label(thread, checkout, cx),
+            branch: Branch::of(thread, checkout).map(|branch| branch_label(branch, cx)),
             project,
             no_project,
             machine: machine.clone().unwrap_or_default(),
@@ -607,7 +608,8 @@ fn thread_row<H: Host>(
         };
         Some(thread_hover_card(hover, cx).into_any_element())
     };
-    let card = hover_card_on(card, card_id, on_rest, hover_card, cx);
+    let card = hover_card_on(card, card_id, on_rest, hover_card, cx)
+        .debug_selector(|| format!("sidebar-thread-{}", thread.id));
     // A search shows just a subset of the group, and shelves have their
     // own ordering. Only a complete project group can be rearranged.
     let card = if place.grouped

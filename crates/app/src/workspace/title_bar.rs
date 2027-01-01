@@ -4,7 +4,8 @@
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::{Dock, Surface};
 use tern_panel_view::top_bar::{self, Panel, PanelTabs, Place, Project, Tool, Tools, TopBar};
-use tern_sidebar_view::card::{Badge, project_badge};
+use tern_sidebar::badge::Badge;
+use tern_sidebar_view::card::project_badge;
 
 use super::*;
 

@@ -22,7 +22,8 @@ use tern_scheduled_view::workflows::{
     Around, Drawn, Link, PageAsk, ServerChoice, WorkflowsPage, failure_note,
 };
 use tern_scheduled_view::{step_bar, thread_panel};
-use tern_sidebar_view::card::{Badge, project_badge};
+use tern_sidebar::badge::Badge;
+use tern_sidebar_view::card::project_badge;
 use tern_sidebar_view::footer::Shown;
 
 use super::*;
@@ -171,7 +172,7 @@ impl Workspace {
         if self.stage.pages.workflows().is_none() {
             return;
         }
-        let servers = self.server_names().into_iter();
+        let servers = self.state.server_names().into_iter();
         let servers = servers.map(|(key, name)| ServerChoice {
             active: self.servers().is_active(&key),
             key: key.0,
@@ -295,7 +296,7 @@ impl Workspace {
         if page.is_some_and(|page| page.read(cx).tells_of(sent.command(), workflows, cx)) {
             return;
         }
-        let name = (!active).then(|| self.server_name(key)).flatten();
+        let name = (!active).then(|| self.state.server_name(key)).flatten();
         let Some(note) = failure_note(sent, name.as_deref(), cx) else {
             return;
         };

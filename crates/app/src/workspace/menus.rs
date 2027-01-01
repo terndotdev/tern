@@ -8,11 +8,10 @@ use tern_conversation_view::images;
 use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
 use tern_protocol::shell::ProjectShell;
-use tern_sidebar::menus as thread_menus;
-use tern_sidebar_view::menus::{
-    self as sidebar_menus, Picked, PickedAction, ProjectAction, ProjectMenu, ThreadAction,
-    ThreadMenu,
+use tern_sidebar::menus::{
+    self as thread_menus, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
 };
+use tern_sidebar_view::menus::{self as sidebar_menus, Picked};
 
 use super::*;
 
@@ -84,14 +83,14 @@ impl sidebar_menus::Host for Workspace {
             .flatten();
         ThreadMenu {
             id: thread.id.clone(),
-            title: thread.title.clone().into(),
+            title: thread.title.clone(),
             offers: thread_menus::offers(self.shell(), thread, Timestamp::now()),
             regenerating: thread.title_regeneration.is_some() || self.state.asks_title(&thread.id),
             link: ThreadLink {
                 environment: self.environment().map(str::to_owned),
                 thread: thread.id.clone(),
             },
-            session: session.map(SharedString::from),
+            session,
             local: self.on_this_mac(),
         }
     }
@@ -112,8 +111,8 @@ impl sidebar_menus::Host for Workspace {
         ProjectMenu {
             server: server.clone(),
             id: project.id.clone(),
-            title: project.title.clone().into(),
-            folder: project.workspace_root.clone().into(),
+            title: project.title.clone(),
+            folder: project.workspace_root.clone(),
             local: self.on_this_mac(),
             movable: !self
                 .servers()
@@ -148,16 +147,24 @@ impl sidebar_menus::Host for Workspace {
                     mutes::toggle(thread.key(), cx);
                 }
             }
-            ThreadAction::Rename => {
-                rename_thread_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
-            }
+            ThreadAction::Rename => rename_thread_dialog(
+                id,
+                thread.title.clone().into(),
+                cx.weak_entity(),
+                window,
+                cx,
+            ),
             ThreadAction::RegenerateTitle => {
                 let (thread, origin) = (id, Origin::Sidebar);
                 self.take(Input::RegenerateTitle { thread, origin }, cx)
             }
-            ThreadAction::Delete => {
-                delete_dialog(id, thread.title.clone(), cx.weak_entity(), window, cx)
-            }
+            ThreadAction::Delete => delete_dialog(
+                id,
+                thread.title.clone().into(),
+                cx.weak_entity(),
+                window,
+                cx,
+            ),
         }
     }
 
@@ -206,7 +213,7 @@ impl sidebar_menus::Host for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (id, title) = (project.id.clone(), project.title.clone());
+        let (id, title) = (project.id.clone(), project.title.clone().into());
         match action {
             ProjectAction::NewThread => self.new_thread(id, cx),
             ProjectAction::NewThreadDefaults => {
@@ -351,3 +358,6 @@ impl Workspace {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

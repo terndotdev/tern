@@ -6,13 +6,13 @@
 use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
-use tern_sidebar::hover_card::{self as hover_facts, Checkout};
+use tern_sidebar::card::Shows;
+use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
 use tern_sidebar::rows::{self, Listed};
 use tern_sidebar::{View, width};
-use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
-use tern_sidebar_view::hover_card::{AgentModel, branch_label};
+use tern_sidebar_view::hover_card::AgentModel;
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
 use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
@@ -164,9 +164,9 @@ impl Workspace {
             })
             .collect();
         let rows = key.rows(&servers, now, |server, thread, grouped| {
-            let checkout = self.checkout_for(thread, self.servers().is_active(server));
-            let has_branch = branch_label(thread, checkout, cx).is_some();
-            card_lines(&key.settings, thread, has_branch, grouped)
+            let checkout = self.state.checkout_on(server, thread);
+            let shows = Shows::of(thread, Branch::of(thread, checkout).is_some());
+            shows.line_count(&key.settings.row_layout, grouped)
         });
         self.sidebar.show(key, rows);
     }
@@ -265,14 +265,14 @@ impl Workspace {
         cx: &App,
     ) -> Footer<ServerKey> {
         let lone = self.servers().len() < 2;
-        let color = self
-            .servers()
-            .active()
-            .map(|server| status_color(server, cx));
-        // The server that cannot start is not connecting either.
-        let connection = match self.state.lock_reason() {
-            Some(_) => (t(cx).not_connected.into(), Some(cx.theme().danger)),
-            None => (self.status_text(cx), color),
+        let connection = if self.state.lock_reason().is_some() {
+            // The server that cannot start is not connecting either.
+            (t(cx).not_connected.into(), Some(cx.theme().danger))
+        } else {
+            match self.servers().active().map(state::Server::status) {
+                Some(status) => (status_text(status, cx), Some(status_color(status, cx))),
+                None => (t(cx).not_connected.into(), None),
+            }
         };
         let undo = self.state.undo_notice();
         let notice = self.state.notice().map(|notice| {
@@ -289,11 +289,10 @@ impl Workspace {
             servers: footer::Servers {
                 connection: lone.then_some(connection),
                 any: !self.servers().is_empty(),
-                active: self
-                    .server_names()
-                    .into_iter()
-                    .find(|(key, _)| self.servers().is_active(key))
-                    .map(|(key, name)| (key, name.into())),
+                active: self.servers().active_key().and_then(|key| {
+                    let name = self.state.server_name(key)?;
+                    Some((key.clone(), name.into()))
+                }),
             },
             undo_shortcut: undo.and_then(|_| crate::keymap::symbols_for("thread.undo", cx)),
             undo,
@@ -400,10 +399,7 @@ impl list::Host for Workspace {
     }
 
     fn name_of(&self, server: &ServerKey) -> Option<String> {
-        self.server_names()
-            .into_iter()
-            .find(|(key, _)| key == server)
-            .map(|(_, name)| name)
+        self.state.server_name(server)
     }
 
     fn is_no_project(&self, server: &ServerKey, project: &ProjectShell) -> bool {
@@ -415,13 +411,13 @@ impl list::Host for Workspace {
     fn status_of(&self, server: &ServerKey, cx: &App) -> Option<SharedString> {
         self.servers()
             .get(server)
-            .map(|server| server_status(server, cx))
+            .map(|server| status_text(server.status(), cx))
     }
 
     fn status_color_of(&self, server: &ServerKey, cx: &App) -> Option<Hsla> {
         self.servers()
             .get(server)
-            .map(|server| status_color(server, cx))
+            .map(|server| status_color(server.status(), cx))
     }
 
     fn has_alert(&self, server: &ServerKey, thread: &ThreadId, cx: &App) -> bool {
@@ -444,7 +440,7 @@ impl list::Host for Workspace {
     }
 
     fn checkout_of(&self, server: &ServerKey, thread: &ThreadShell) -> Checkout<'_> {
-        self.checkout_for(thread, self.servers().is_active(server))
+        self.state.checkout_on(server, thread)
     }
 
     fn agent_mark(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> AnyElement {

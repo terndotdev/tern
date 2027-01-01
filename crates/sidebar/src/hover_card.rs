@@ -18,6 +18,8 @@ use tern_protocol::server::ServerProvider;
 use tern_protocol::shell::ThreadShell;
 use tern_providers_interface::instances::{instance, listed};
 
+use crate::card::linked;
+
 /// How many pull requests a card lists before it counts the rest,
 /// upstream's `LINKED_ITEMS_PREVIEW_LIMIT`.
 pub const PULL_REQUESTS_SHOWN: usize = 8;
@@ -34,10 +36,7 @@ pub struct PullRequests<'a> {
 /// the one updated last first. Upstream's stacks are left out, as tern reads
 /// none, so each pull request is a line of its own.
 pub fn pull_requests(links: &[ThreadPullRequestLink]) -> PullRequests<'_> {
-    let mut visible: Vec<&ThreadPullRequestLink> = links
-        .iter()
-        .filter(|link| link.source != "stack-dismissed")
-        .collect();
+    let mut visible: Vec<&ThreadPullRequestLink> = linked(links).collect();
     // A stable sort keeps the server's order among those updated together.
     visible.sort_by_key(|link| std::cmp::Reverse(updated_at(link)));
     let more = visible.len().saturating_sub(PULL_REQUESTS_SHOWN);
@@ -95,6 +94,36 @@ impl<'a> Checkout<'a> {
             Self::Branch(branch) if expected != branch => Some(expected),
             Self::Detached => Some(expected),
             _ => None,
+        }
+    }
+}
+
+/// What a card says of the branch that a thread works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Branch<'a> {
+    /// Its folder is on this one.
+    CheckedOut(&'a str),
+    /// Its folder is on a commit, and no branch.
+    Detached,
+    /// Its folder is being read.
+    Reading,
+    /// Its folder could not be read.
+    Unavailable,
+    /// Its server recorded this one, and its folder cannot be read now.
+    Recorded(&'a str),
+}
+
+impl<'a> Branch<'a> {
+    /// That of `thread`, whose folder has `checkout`. `None` where there is none to
+    /// tell of, as in a folder that no repository has.
+    pub fn of(thread: &'a ThreadShell, checkout: Checkout<'a>) -> Option<Self> {
+        let is_expected = thread.worktree_path.is_some() || thread.branch.is_some();
+        match checkout {
+            Checkout::Branch(branch) => Some(Self::CheckedOut(branch)),
+            Checkout::Detached => Some(Self::Detached),
+            Checkout::Reading => is_expected.then_some(Self::Reading),
+            Checkout::Unavailable => is_expected.then_some(Self::Unavailable),
+            Checkout::RecordedOnly => thread.branch.as_deref().map(Self::Recorded),
         }
     }
 }
@@ -320,6 +349,50 @@ mod tests {
         );
         assert_eq!(Checkout::Branch("main").mismatch(&thread), Some("feat/a"));
         assert_eq!(Checkout::Reading.mismatch(&thread), None);
+    }
+
+    #[test]
+    fn a_branch_shows_as_its_folder_has_it_and_else_as_it_was_recorded() {
+        let recorded = thread(json!({"branch": "feat/a"}));
+        let worktree = thread(json!({"worktreePath": "/w/feat-a"}));
+        let plain = thread(json!({}));
+        for (checkout, of_recorded, of_worktree, of_plain) in [
+            (
+                Checkout::Branch("main"),
+                Some(Branch::CheckedOut("main")),
+                Some(Branch::CheckedOut("main")),
+                Some(Branch::CheckedOut("main")),
+            ),
+            (
+                Checkout::Detached,
+                Some(Branch::Detached),
+                Some(Branch::Detached),
+                Some(Branch::Detached),
+            ),
+            // A folder that may be in no repository says nothing until it was read.
+            (
+                Checkout::Reading,
+                Some(Branch::Reading),
+                Some(Branch::Reading),
+                None,
+            ),
+            (
+                Checkout::Unavailable,
+                Some(Branch::Unavailable),
+                Some(Branch::Unavailable),
+                None,
+            ),
+            (
+                Checkout::RecordedOnly,
+                Some(Branch::Recorded("feat/a")),
+                None,
+                None,
+            ),
+        ] {
+            assert_eq!(Branch::of(&recorded, checkout), of_recorded);
+            assert_eq!(Branch::of(&worktree, checkout), of_worktree);
+            assert_eq!(Branch::of(&plain, checkout), of_plain);
+        }
     }
 
     #[test]
