@@ -10,6 +10,7 @@ mod modals;
 mod pages;
 mod panels;
 mod pickers;
+mod pictures;
 mod terminals;
 
 pub(super) use chrome::Chrome;
@@ -19,6 +20,7 @@ pub(super) use modals::Modals;
 pub(super) use pages::{Before, PageView, Pages};
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
+pub(super) use pictures::Pictures;
 pub(super) use terminals::Terminals;
 
 pub(super) struct Stage {

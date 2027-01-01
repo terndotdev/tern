@@ -1,0 +1,383 @@
+//! An answer or an approval goes once, and to the request it was given for.
+
+use std::sync::Arc;
+
+use tern_composer::composer_attachments::ComposerAttachments;
+use tern_conversation::facts::{Facts, WaitingApproval, WaitingQuestions};
+use tern_protocol::command::Command;
+use tern_protocol::ids::{MessageId, RuntimeRequestId};
+use tern_protocol::thread::ApprovalDecision;
+
+use super::super::super::{
+    AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, Reply, TalkAsk, TalkChange,
+};
+use super::beside::id;
+use super::talk::window_of_two;
+use super::*;
+
+const PICKED: Duration = Duration::from_millis(200);
+
+fn request(name: &str) -> RuntimeRequestId {
+    RuntimeRequestId(name.into())
+}
+
+fn key(request_id: &str, index: usize) -> QuestionKey {
+    (request(request_id), index)
+}
+
+/// The approvals that wait, each with whether an answer still reaches the provider.
+fn approvals(waiting: &[(&str, bool)]) -> Facts {
+    let waiting = waiting.iter().map(|(name, can_respond)| WaitingApproval {
+        request: request(name),
+        can_respond: *can_respond,
+    });
+    Facts {
+        working: true,
+        approvals: waiting.collect(),
+        ..Facts::none()
+    }
+}
+
+/// A request with a question for each of `names`, that takes `yes`, `no` or what is typed.
+fn questions(name: &str, names: &[&str]) -> Facts {
+    let option = |label: &str| json!({ "label": label, "description": "" });
+    let asked = names.iter().map(|name| {
+        let question = json!({
+            "id": name, "header": name, "question": name, "required": true,
+            "options": [option("yes"), option("no")],
+        });
+        serde_json::from_value(question).unwrap()
+    });
+    let waiting = WaitingQuestions {
+        request: request(name),
+        questions: asked.collect(),
+        can_respond: true,
+    };
+    Facts {
+        working: true,
+        questions: Arc::from([waiting]),
+        ..Facts::none()
+    }
+}
+
+/// A file of a composer, read to its end or not.
+fn file(name: &str, read: bool) -> File {
+    let mut files = ComposerAttachments::default();
+    let id = files.begin(name, false).id.clone();
+    if read {
+        let bytes = tern_composer::attachments::attach(name, name.into());
+        files.finish(&id, bytes, Some(PictureId::fresh()));
+    }
+    files.into_items().remove(0)
+}
+
+impl Window {
+    fn answers(&mut self, pane: Pane, ask: AnswerAsk) -> Out {
+        let (stream, ask) = (self.stream(pane), TalkAsk::Answer(ask));
+        self.take(Input::Talk(TalkChange::Asked { stream, ask }))
+    }
+
+    fn step(&mut self, question: QuestionKey, step: AnswerStep, files: Vec<File>) -> Out {
+        let step = AnswerAsk::Step {
+            question,
+            step,
+            composed: None,
+            files,
+        };
+        self.answers(Pane::Main, step)
+    }
+
+    fn types(&mut self, question: QuestionKey, text: &str) {
+        let text = text.to_owned();
+        self.answers(Pane::Main, AnswerAsk::Type { question, text });
+    }
+
+    fn shown_question(&self) -> Option<(QuestionKey, bool)> {
+        let shown = self.talk_shown(Pane::Main).question?;
+        Some((shown.active.key(), shown.moves_on))
+    }
+}
+
+/// What the composer is to hold by `out`: its text, and the names of its files.
+#[track_caller]
+fn composed(out: Out) -> (Option<String>, Option<Vec<String>>) {
+    let mut effects = out.effects.into_iter();
+    let (Some(Effect::Compose(Compose { pane, text, files })), None) =
+        (effects.next(), effects.next())
+    else {
+        panic!("the composer holds something else");
+    };
+    assert_eq!(pane, Pane::Main);
+    let names = |files: Vec<File>| files.into_iter().map(|file| file.name).collect();
+    (text, files.map(names))
+}
+
+/// The names of the files that go with the answer to each question.
+type Attached = Vec<(String, Vec<String>)>;
+
+/// The answers that go by `out`.
+fn sent(out: &Out) -> Option<(Command, Attached)> {
+    let [
+        Request::Answer {
+            command, attached, ..
+        },
+    ] = &out.requests[..]
+    else {
+        assert!(out.requests.is_empty());
+        return None;
+    };
+    let attached = attached.iter().map(|(question, files)| {
+        let files = files.iter().map(|file| file.attachment.name().to_owned());
+        (question.clone(), files.collect())
+    });
+    Some(((**command).clone(), attached.collect()))
+}
+
+fn decision(out: Out) -> Option<(ThreadIdOf, ApprovalDecision, Command)> {
+    let mut requests = out.requests.into_iter();
+    let request = requests.next()?;
+    assert!(requests.next().is_none());
+    let Request::Dispatch { command, .. } = request else {
+        panic!("only a command goes");
+    };
+    let Command::RuntimeRequestRespond {
+        thread_id,
+        request_id,
+        decision: Some(decision),
+        ..
+    } = &*command
+    else {
+        panic!("only a decision goes, not {command:?}");
+    };
+    Some((
+        (thread_id.0.clone(), request_id.0.clone()),
+        *decision,
+        (*command).clone(),
+    ))
+}
+
+/// A thread, and a request there.
+type ThreadIdOf = (String, String);
+
+#[test]
+fn an_approval_is_answered_once_and_only_while_it_waits() {
+    let (mut window, _) = window_of_two();
+    for (pane, thread) in [(Pane::Main, "a"), (Pane::Beside, "child")] {
+        let stream = window.stream(pane);
+        let waiting = [("one", true), ("two", true), ("late", false)];
+        window.tells(stream, approvals(&waiting));
+        let respond = |name: &str, decision| AnswerAsk::Respond {
+            request: request(name),
+            decision,
+        };
+        let accepted = decision(window.answers(pane, respond("one", ApprovalDecision::Accept)));
+        let (of, was, accept) = accepted.unwrap();
+        assert_eq!(of, (thread.to_owned(), "one".to_owned()));
+        assert_eq!(was, ApprovalDecision::Accept);
+        for (name, why) in [
+            ("one", "its answer is on its way"),
+            ("late", "nobody is there to take it"),
+            ("other", "it does not wait here"),
+        ] {
+            let again = window.answers(pane, respond(name, ApprovalDecision::Decline));
+            assert!(decision(again).is_none(), "{why}");
+        }
+
+        // The refusal of another answer leaves this one on its way.
+        let other = decision(window.answers(pane, respond("two", ApprovalDecision::Accept)));
+        window.refuse_talk(&other.unwrap().2);
+        let responding = |window: &Window| window.talk_shown(pane).responding;
+        assert_eq!(responding(&window), [request("one")].into());
+        window.refuse_talk(&accept);
+        assert!(responding(&window).is_empty());
+        window.answers(pane, respond("one", ApprovalDecision::Accept));
+
+        // Resolved, it takes no more, and the next of the same thread does.
+        window.tells(stream, approvals(&[("two", true)]));
+        assert!(responding(&window).is_empty());
+        let late = window.answers(pane, respond("one", ApprovalDecision::Decline));
+        assert!(decision(late).is_none());
+    }
+}
+
+#[test]
+fn a_message_declines_what_waits_in_its_own_thread() {
+    let (mut window, _) = window_of_two();
+    let (main, beside) = (window.stream(Pane::Main), window.stream(Pane::Beside));
+    window.tells(
+        main,
+        approvals(&[("answered", true), ("waits", true), ("late", false)]),
+    );
+    window.tells(beside, approvals(&[("other", true)]));
+    let accept = AnswerAsk::Respond {
+        request: request("answered"),
+        decision: ApprovalDecision::Accept,
+    };
+    window.answers(Pane::Main, accept);
+    let declines = |window: &mut Window, message: &str| {
+        let (thread, message) = (id("a"), MessageId(message.into()));
+        let out = window.take(Input::Talk(TalkChange::Declines { thread, message }));
+        let Some(Reply::Declines(declines)) = out.reply else {
+            panic!("it is told what goes first");
+        };
+        let declines = declines.into_iter().map(|decline| {
+            let Command::RuntimeRequestRespond { request_id, .. } = decline else {
+                panic!("only an answer declines, not {decline:?}");
+            };
+            request_id.0
+        });
+        declines.collect::<Vec<_>>()
+    };
+    assert_eq!(declines(&mut window, "first"), ["waits"]);
+    assert_eq!(declines(&mut window, "second"), [""; 0]);
+    let responding = |window: &Window| window.talk_shown(Pane::Main).responding.len();
+    assert_eq!(responding(&window), 2);
+    // Only the message that they went before has them wait again.
+    window.take(Input::MessageRefused(MessageId("second".into())));
+    assert_eq!(responding(&window), 2);
+    window.take(Input::MessageRefused(MessageId("first".into())));
+    assert_eq!(responding(&window), 1);
+}
+
+#[test]
+fn questions_keep_what_was_given_for_each_until_all_go() {
+    let (mut window, _) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, questions("request", &["first", "second"]));
+    assert_eq!(window.shown_question(), Some((key("request", 0), false)));
+    let nothing = window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    assert!(
+        nothing.effects.is_empty() && sent(&nothing).is_none(),
+        "it needs an answer"
+    );
+
+    window.types(key("request", 0), "Because");
+    assert_eq!(window.shown_question(), Some((key("request", 0), true)));
+    let out = window.step(
+        key("request", 0),
+        AnswerStep::Next,
+        vec![file("a.md", true)],
+    );
+    assert_eq!(composed(out), (Some(String::new()), Some(Vec::new())));
+    // A file answers on its own.
+    let shown = window.talk_shown(Pane::Main).question.unwrap();
+    assert!(!shown.moves_on && shown.moves_on_with_files);
+    let back = window.step(
+        key("request", 1),
+        AnswerStep::Previous,
+        vec![file("b.png", true)],
+    );
+    assert_eq!(
+        composed(back),
+        (Some("Because".into()), Some(vec!["a.md".into()]))
+    );
+    // What was clicked for the question before does nothing now.
+    let late = window.step(key("request", 1), AnswerStep::Next, Vec::new());
+    assert!(late.effects.is_empty());
+    let on = window.step(
+        key("request", 0),
+        AnswerStep::Next,
+        vec![file("a.md", true)],
+    );
+    assert_eq!(
+        composed(on),
+        (Some(String::new()), Some(vec!["b.png".into()]))
+    );
+
+    let files = vec![file("b.png", true)];
+    let out = window.step(key("request", 1), AnswerStep::Next, files.clone());
+    let (answer, attached) = sent(&out).unwrap();
+    let named = |question: &str, file: &str| (question.to_owned(), vec![file.to_owned()]);
+    assert_eq!(attached, [named("first", "a.md"), named("second", "b.png")]);
+    assert_eq!(composed(out), (Some(String::new()), Some(Vec::new())));
+    assert!(window.talk_shown(Pane::Main).question.unwrap().responding);
+    let again = window.step(key("request", 1), AnswerStep::Next, files);
+    assert!(sent(&again).is_none() && again.effects.is_empty());
+    assert_eq!(window.state.pictures().len(), 2, "they may come back");
+
+    // Refused, it comes back to a composer that holds nothing else.
+    let out = window.refuse_talk(&answer);
+    assert!(matches!(
+        out.effects[..],
+        [Effect::AnswerRefused(Pane::Main)]
+    ));
+    let back = window.answers(Pane::Main, AnswerAsk::BringBack { text: true });
+    assert_eq!(composed(back), (None, Some(vec!["b.png".into()])));
+    window.tells(stream, Facts::none());
+    assert_eq!(window.shown_question(), None);
+    assert!(window.state.pictures().is_empty(), "nothing waits for them");
+}
+
+#[test]
+fn an_answer_waits_for_the_files_that_are_still_read() {
+    let (mut window, _) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, questions("request", &["first", "second"]));
+    window.types(key("request", 0), "See the notes");
+    let read = file("notes.md", false);
+    let id = read.id.clone();
+    let stays = window.step(key("request", 0), AnswerStep::Next, vec![read.clone()]);
+    assert!(stays.effects.is_empty());
+
+    // It can also have been left by going back.
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    window.types(key("request", 1), "And these");
+    window.step(key("request", 1), AnswerStep::Previous, vec![read]);
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    let last = vec![file("other.md", true)];
+    // Now the first keeps one that is read, as the window has it.
+    let first = file("late.md", false);
+    let late = first.id.clone();
+    window.step(key("request", 1), AnswerStep::Previous, last.clone());
+    let kept = window.step(key("request", 0), AnswerStep::Previous, vec![first]);
+    assert!(kept.effects.is_empty(), "there is none before the first");
+    for file in [id, late] {
+        let result = tern_composer::attachments::attach("notes.md", b"# Notes".to_vec());
+        window.take(Input::Talk(TalkChange::FileRead {
+            file,
+            result,
+            preview: None,
+        }));
+    }
+    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    let out = window.step(key("request", 1), AnswerStep::Next, last);
+    assert!(sent(&out).is_some());
+}
+
+#[test]
+fn a_single_choice_moves_on_by_itself_while_its_question_shows() {
+    let (mut window, _) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, questions("request", &["first", "second"]));
+    let pick = |request: &str| AnswerAsk::Pick {
+        question: key(request, 0),
+        value: "yes".into(),
+    };
+    let wake = |window: &mut Window| {
+        let time = window.time();
+        window.take(Input::Woke(time)).effects.len()
+    };
+    let out = window.answers(Pane::Main, pick("request"));
+    assert_eq!(
+        composed(out),
+        (Some(String::new()), None),
+        "it takes the place of the text"
+    );
+    assert!(window.state.wakes().earliest() <= window.now + PICKED);
+    window.now += PICKED - Duration::from_millis(1);
+    assert_eq!(wake(&mut window), 0);
+    window.now += Duration::from_millis(1);
+    assert_eq!(wake(&mut window), 1);
+    assert_eq!(wake(&mut window), 0, "once");
+
+    // Another request shows by then.
+    window.answers(Pane::Main, pick("request"));
+    window.tells(stream, questions("next", &["first", "second"]));
+    window.now += PICKED;
+    assert_eq!(wake(&mut window), 0);
+    // Nor after the stream started over.
+    window.answers(Pane::Main, pick("next"));
+    window.take(Input::Select(Some(id("b"))));
+    window.now += PICKED;
+    assert_eq!(wake(&mut window), 0);
+}

@@ -6,7 +6,7 @@ use gpui_kit::component::input::Enter;
 use super::*;
 
 /// Has an input method compose `text` after what `view` holds.
-fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
+pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
         let field = view.read(cx).field().clone();
@@ -21,7 +21,7 @@ fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
 }
 
 /// Whether anything is marked in `view` as being composed.
-fn composes(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> bool {
+pub(super) fn composes(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> bool {
     desk.cx.update(|window, cx| {
         let field = view.read(cx).field().clone();
         field.update(cx, |field, cx| {

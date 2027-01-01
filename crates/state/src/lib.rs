@@ -15,6 +15,7 @@
 
 mod accounts;
 mod actions;
+mod answers;
 mod archive;
 mod beside;
 mod browsers;
@@ -39,6 +40,7 @@ mod open_files;
 mod openings;
 mod pages;
 mod panels;
+mod pictures;
 mod place;
 mod seen;
 mod server;
@@ -58,6 +60,7 @@ pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
+pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{
@@ -86,6 +89,7 @@ pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
 pub use openings::Made;
 pub use pages::{Layer, LayerId, ListingKind, PageChange};
 pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
+pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
@@ -97,7 +101,7 @@ pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::{CannotStart, SubagentChange};
-pub use talk::{OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
+pub use talk::{Compose, OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_connections::form::{Form, Step};
@@ -105,6 +109,7 @@ use tern_connections::node::NoNode;
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_conversation::side_chat::Fork;
+use tern_core::outgoing::Outgoing;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_core::{Answer, Ticket, Unique, is_settled};
@@ -412,7 +417,7 @@ pub struct Out {
 
 /// What the window does with the text or bytes it holds, which do not go through the state.
 /// Only the input that is about them has one, for whoever sent it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Reply {
     /// The user opened the attachment of [`Input::AttachmentCame`]. An image has none.
     Opening(OpeningFile),
@@ -436,6 +441,8 @@ pub enum Reply {
     Browser(OpenedBrowser),
     /// What goes with the device of [`DevicesChange::Closes`].
     DeviceClosed(ClosedDevice),
+    /// What goes before the message of [`TalkChange::Declines`].
+    Declines(Vec<Command>),
 }
 
 impl Out {
@@ -623,6 +630,13 @@ pub enum Request {
         server: ServerId,
         report: ReportInput,
     },
+    /// To take the answers to questions, with the files of each by question id. How that
+    /// went comes as that of a command does.
+    Answer {
+        server: ServerId,
+        command: Box<Command>,
+        attached: Vec<(String, Vec<Outgoing>)>,
+    },
     /// To write a file. The answer comes as [`SaveChange::Answered`].
     WriteFile(WriteRequest),
     /// This one is for this computer's `git`, not for a server.
@@ -693,6 +707,14 @@ pub enum Effect {
     Refocus(Refocus),
     Git(GitEffect),
     Save(SaveEffect),
+    /// A composer holds something else now.
+    Compose(Compose),
+    /// A single choice showed for long enough, so the user goes on from it with what the
+    /// composer holds.
+    AnswerOn(Pane),
+    /// The answer from this composer was refused. It gets back what it does not have
+    /// something else for by now ([`AnswerAsk::BringBack`]).
+    AnswerRefused(Pane),
 }
 
 /// What the views draw that the window does not draw itself. A view draws again
@@ -760,6 +782,8 @@ pub struct Wakes {
     side_chat: Option<Instant>,
     /// As the notice of a usage limit above a composer reads differently.
     limit_notice: Option<Instant>,
+    /// As a composer goes on from the question that a single choice was picked for.
+    choice: Option<Instant>,
 }
 
 impl Wakes {
@@ -777,6 +801,7 @@ impl Wakes {
             file_notice,
             side_chat,
             limit_notice,
+            choice,
         } = self;
         let others = [
             news,
@@ -790,6 +815,7 @@ impl Wakes {
             file_notice,
             side_chat,
             limit_notice,
+            choice,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -951,6 +977,7 @@ impl State {
             Input::Moving { from, first } => self.on_screen.openings_mut().moves(from, first),
             Input::MessageRefused(message) => {
                 self.on_screen.openings_mut().refuse(&message);
+                self.on_screen.talks_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
             }
             Input::StartWithoutProject { carries } => {
@@ -987,6 +1014,9 @@ impl State {
                     (None, Some(_)) => out.refused = actions.refused(&command, now),
                     // Nothing waits where there is no server.
                     (_, None) => {}
+                }
+                if taken.is_none() {
+                    self.on_screen.talks_mut().refused(&command, &mut out);
                 }
                 return out;
             }
@@ -1266,6 +1296,7 @@ impl State {
                 self.end_late_writes(now);
                 self.end_late_side_chat(now, &mut out);
                 self.on_screen.talks_mut().end_limits(now, time);
+                self.on_screen.talks_mut().end_choices(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, followed)) = self.keyed_mut(server)
@@ -1661,6 +1692,7 @@ impl State {
             file_notice: self.file_notice().map(FileNotice::until),
             side_chat: self.on_screen.side_chats().until(),
             limit_notice: self.on_screen.talks().limit_changes(),
+            choice: self.on_screen.talks().choice_ends(),
         }
     }
 

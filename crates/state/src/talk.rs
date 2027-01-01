@@ -2,22 +2,27 @@
 //! is, what failed there last and what its composer suggests. What goes with its stream is in
 //! [`OnStream`].
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use jiff::Timestamp;
+use tern_composer::attachments::AttachError;
 use tern_conversation::facts::Facts;
 use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_core::command::{Attempt, stop_thread};
+use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{ProjectId, RunId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
+use super::answers::{AnswerAsk, File, ShownQuestion, To};
 use super::beside::Beside;
 use super::on_stream::{OnStream, StreamId};
+use super::pictures::PictureId;
 use super::place::Place;
-use super::{Out, State};
+use super::{Effect, Out, Reply, Server, ServerId, State};
 
 /// Which of the two conversations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +85,28 @@ pub enum TalkChange {
     },
     /// The conversation says that this failed.
     Failed { pane: Pane, failure: TalkFailure },
-    /// The server on screen refused a command for this thread.
-    Refused(ThreadId),
+    /// This message goes to a thread, so the approvals that wait there are declined first
+    /// ([`Reply::Declines`](super::Reply::Declines)).
+    Declines {
+        thread: ThreadId,
+        message: MessageId,
+    },
+    /// A file that left its composer as it was still read is read to its end.
+    FileRead {
+        file: String,
+        result: Result<Attachment, AttachError>,
+        preview: Option<PictureId>,
+    },
+}
+
+/// What a composer is to hold now.
+#[derive(Debug)]
+pub struct Compose {
+    pub pane: Pane,
+    /// The text in place of the one there, or `None` to leave that.
+    pub text: Option<String>,
+    /// The same for the files.
+    pub files: Option<Vec<File>>,
 }
 
 /// What the user asks of a conversation.
@@ -99,6 +124,8 @@ pub enum TalkAsk {
     Dismiss(RunId),
     /// It cannot do this, and says why.
     Fail(Attempt, String),
+    /// Something about the approvals and the questions that wait there.
+    Answer(AnswerAsk),
 }
 
 /// What a conversation draws of that, besides the items of its thread.
@@ -111,6 +138,10 @@ pub struct ShownTalk {
     pub suggestion: Option<PromptSuggestion>,
     /// Whether a stop went out and the run has not ended yet.
     pub stopping: bool,
+    /// The question that waits for its answer in the composer.
+    pub question: Option<ShownQuestion>,
+    /// The requests whose answers are on their way.
+    pub responding: HashSet<RuntimeRequestId>,
 }
 
 impl ShownTalk {
@@ -121,6 +152,8 @@ impl ShownTalk {
             failure: None,
             suggestion: None,
             stopping: false,
+            question: None,
+            responding: HashSet::new(),
         }
     }
 }
@@ -199,9 +232,58 @@ impl Talks {
         }
     }
 
-    fn on(&mut self, stream: StreamId) -> Option<&mut Talk> {
-        let mut talks = [&mut self.main, &mut self.beside].into_iter();
-        talks.find(|talk| talk.on_stream.id() == stream)
+    fn both_mut(&mut self) -> [(Pane, &mut Talk); 2] {
+        [
+            (Pane::Main, &mut self.main),
+            (Pane::Beside, &mut self.beside),
+        ]
+    }
+
+    fn on(&mut self, stream: StreamId) -> Option<(Pane, &mut Talk)> {
+        let mut talks = self.both_mut().into_iter();
+        talks.find(|(_, talk)| talk.on_stream.id() == stream)
+    }
+
+    /// The server refused `command`. The composer whose answer that was gets it back.
+    pub(super) fn refused(&mut self, command: &CommandId, out: &mut Out) {
+        for (pane, talk) in self.both_mut() {
+            if talk.on_stream.refused(command) {
+                out.effects.push(Effect::AnswerRefused(pane));
+            }
+        }
+    }
+
+    pub(super) fn message_refused(&mut self, message: &MessageId) {
+        for (_, talk) in self.both_mut() {
+            talk.on_stream.answers_mut().0.message_refused(message);
+        }
+    }
+
+    /// When a composer goes on from the question that a single choice was picked for.
+    pub(super) fn choice_ends(&self) -> Option<Instant> {
+        let ends = [&self.main, &self.beside].map(|talk| talk.on_stream.answers().moves_on());
+        ends.into_iter().flatten().min()
+    }
+
+    pub(super) fn end_choices(&mut self, now: Instant, out: &mut Out) {
+        for (pane, talk) in self.both_mut() {
+            let (answers, facts) = talk.on_stream.answers_mut();
+            if answers.end_choice(facts, now) {
+                out.effects.push(Effect::AnswerOn(pane));
+            }
+        }
+    }
+
+    /// The files they keep off the screen.
+    pub(super) fn files(&self) -> impl Iterator<Item = &File> {
+        let talks = [&self.main, &self.beside].into_iter();
+        talks.flat_map(|talk| talk.on_stream.answers().files())
+    }
+
+    fn file_mut(&mut self, id: &str) -> Option<&mut File> {
+        let talks = [&mut self.main, &mut self.beside].into_iter();
+        let mut answers = talks.map(|talk| talk.on_stream.answers_mut().0);
+        answers.find_map(|answers| answers.file_mut(id))
     }
 
     /// The window is at `place`. A new thread keeps its conversation while the window is
@@ -260,18 +342,25 @@ fn next_change(says: Option<&Recovery>, now: Instant, time: Timestamp) -> Option
 }
 
 impl State {
+    /// The pictures that the window has to hold.
+    pub fn pictures(&self) -> HashSet<PictureId> {
+        let files = self.on_screen.talks().files();
+        files.filter_map(|file| file.preview).collect()
+    }
+
     pub(super) fn change_talk(&mut self, change: TalkChange, now: Instant) -> Out {
         let mut out = Out::nothing();
         let talks = self.on_screen.talks_mut();
         match change {
             TalkChange::Told { stream, facts } => {
-                if let Some(talk) = talks.on(stream) {
+                if let Some((_, talk)) = talks.on(stream) {
                     talk.on_stream.hear(facts);
                 }
             }
             TalkChange::Asked { stream, ask } => {
-                if let Some(talk) = talks.on(stream)
-                    && let Some(command) = talk.ask(ask)
+                let server = self.servers.active().map(Server::id);
+                if let Some((pane, talk)) = talks.on(stream)
+                    && let Some(command) = talk.ask(ask, pane, server, now, &mut out)
                 {
                     self.send(command, Origin::Conversation, now, &mut out);
                 }
@@ -283,12 +372,22 @@ impl State {
                 }
             }
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
-            TalkChange::Refused(thread) => {
-                for pane in [Pane::Main, Pane::Beside] {
-                    let talk = talks.of_mut(pane);
-                    if talk.thread() == Some(&thread) {
-                        talk.on_stream.refused();
-                    }
+            TalkChange::Declines { thread, message } => {
+                let mut on = talks.both_mut().into_iter().map(|(_, talk)| talk);
+                let talk = on.find(|talk| talk.thread() == Some(&thread));
+                let declines = talk.map_or_else(Vec::new, |talk| {
+                    let (answers, facts) = talk.on_stream.answers_mut();
+                    answers.decline(facts, &thread, &message)
+                });
+                out.reply = Some(Reply::Declines(declines));
+            }
+            TalkChange::FileRead {
+                file,
+                result,
+                preview,
+            } => {
+                if let Some(file) = talks.file_mut(&file) {
+                    file.complete(result, preview);
                 }
             }
         }
@@ -342,6 +441,8 @@ impl State {
                 failure: talk.failure.clone(),
                 suggestion: talk.offered().cloned(),
                 stopping: talk.on_stream.stopping(),
+                question: talk.on_stream.answers().shown(talk.on_stream.facts()),
+                responding: talk.on_stream.answers().responding(),
             }
         })
     }
@@ -349,15 +450,23 @@ impl State {
 
 impl Talk {
     /// Does what the user asks, and gives the command that calls for.
-    fn ask(&mut self, ask: TalkAsk) -> Option<Command> {
+    fn ask(
+        &mut self,
+        ask: TalkAsk,
+        pane: Pane,
+        server: Option<ServerId>,
+        now: Instant,
+        out: &mut Out,
+    ) -> Option<Command> {
         match ask {
             TalkAsk::Stop => {
-                let thread = self.thread()?.clone();
-                if !self.on_stream.stop() {
+                if self.on_stream.stopping() {
                     return None;
                 }
+                let stop = stop_thread(self.thread()?.clone());
+                self.on_stream.stop(stop.id().clone());
                 self.failure = None;
-                Some(stop_thread(thread))
+                Some(stop)
             }
             TalkAsk::Send(command) => {
                 self.failure = None;
@@ -379,6 +488,20 @@ impl Talk {
             TalkAsk::Fail(attempt, reason) => {
                 self.failure = Some(TalkFailure::Of(attempt, reason));
                 None
+            }
+            TalkAsk::Answer(ask) => {
+                let thread = self.thread()?.clone();
+                let to = To {
+                    pane,
+                    server: server?,
+                    thread: &thread,
+                };
+                let (answers, facts) = self.on_stream.answers_mut();
+                let answer = answers.ask(ask, facts, to, now, out);
+                if answer.is_some() || !out.requests.is_empty() {
+                    self.failure = None;
+                }
+                answer
             }
         }
     }

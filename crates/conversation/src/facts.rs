@@ -1,19 +1,57 @@
 //! What the window has to know of a conversation, whose items go from the server straight to
 //! its view: little enough to be told again each time that something of it is another.
 
-use tern_protocol::ids::RunId;
-use tern_protocol::thread::{RunStatus, ThreadChange, ThreadStreamItem, TurnItemContent};
+use std::sync::Arc;
 
-use crate::thread::Thread;
+use tern_protocol::ids::{RunId, RuntimeRequestId};
+use tern_protocol::thread::{
+    ResponseCapabilityKind, RunStatus, ThreadChange, ThreadStreamItem, TurnItemContent,
+    UserInputQuestion,
+};
+
+use crate::thread::{PendingQuestions, Thread};
 
 /// What a conversation says of itself to the window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Facts {
     /// Whether a run is under way or about to be ([`Thread::is_working`]).
     pub working: bool,
     /// The latest run, once it completed and nothing waits for the user: the one whose
     /// suggested prompt is of use.
+    ///
+    /// Ported from the checks around `usePromptSuggestion` in
+    /// `upstream/apps/web/src/components/chat/ChatComposer.tsx`.
     pub completed: Option<RunId>,
+    /// The approvals that wait, the oldest first.
+    pub approvals: Vec<WaitingApproval>,
+    /// The questions that wait, the oldest first.
+    pub questions: Arc<[WaitingQuestions]>,
+}
+
+/// An approval that the provider waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingApproval {
+    pub request: RuntimeRequestId,
+    /// Whether an answer can still reach the provider.
+    pub can_respond: bool,
+}
+
+/// [`PendingQuestions`] on their own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingQuestions {
+    pub request: RuntimeRequestId,
+    pub questions: Vec<UserInputQuestion>,
+    pub can_respond: bool,
+}
+
+impl WaitingQuestions {
+    pub fn as_pending(&self) -> PendingQuestions<'_> {
+        PendingQuestions {
+            request_id: &self.request,
+            questions: &self.questions,
+            can_respond: self.can_respond,
+        }
+    }
 }
 
 impl Facts {
@@ -22,16 +60,34 @@ impl Facts {
         Self {
             working: false,
             completed: None,
+            approvals: Vec::new(),
+            questions: Arc::from([]),
         }
     }
 
     pub fn of(thread: &Thread) -> Self {
         let working = thread.is_working();
+        let approvals = thread.waiting_approvals();
+        let approvals: Vec<_> = approvals
+            .map(|request| WaitingApproval {
+                request: request.id.clone(),
+                can_respond: request.response_capability.kind == ResponseCapabilityKind::Live,
+            })
+            .collect();
+        let questions = thread.pending_questions().into_iter();
+        let questions: Arc<[_]> = questions
+            .map(|pending| WaitingQuestions {
+                request: pending.request_id.clone(),
+                questions: pending.questions.to_vec(),
+                can_respond: pending.can_respond,
+            })
+            .collect();
+        let is_idle = !working && approvals.is_empty() && questions.is_empty();
         Self {
             working,
-            completed: (!working)
-                .then(|| thread.completed_run().cloned())
-                .flatten(),
+            completed: is_idle.then(|| thread.completed_run().cloned()).flatten(),
+            approvals,
+            questions,
         }
     }
 
@@ -65,16 +121,11 @@ impl Facts {
 }
 
 impl Thread {
-    /// The latest run, if it completed and no approval or question waits.
-    ///
-    /// Ported from the checks around `usePromptSuggestion` in
-    /// `upstream/apps/web/src/components/chat/ChatComposer.tsx`.
+    /// The latest run, if it completed.
     fn completed_run(&self) -> Option<&RunId> {
-        let projection = self.projection.as_ref()?;
-        let latest = projection.runs.iter().max_by_key(|run| run.ordinal)?;
-        let waits =
-            || self.waiting_approvals().next().is_some() || !self.pending_questions().is_empty();
-        (latest.status == RunStatus::Completed && !waits()).then_some(&latest.id)
+        let runs = &self.projection.as_ref()?.runs;
+        let latest = runs.iter().max_by_key(|run| run.ordinal)?;
+        (latest.status == RunStatus::Completed).then_some(&latest.id)
     }
 }
 

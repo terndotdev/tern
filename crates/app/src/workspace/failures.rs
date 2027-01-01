@@ -45,12 +45,6 @@ impl Workspace {
                 let refused = SideChatChange::Refused { side, reason };
                 self.take(Input::SideChats(refused), cx);
             }
-            if let Some(thread) = &thread {
-                let refused = TalkChange::Refused(thread.clone());
-                self.take(Input::Talk(refused), cx);
-                self.view_of(thread, cx)
-                    .update(cx, |view, cx| view.command_refused(thread, cx));
-            }
         }
         let reason = reason.into();
         if origin.is_some() && self.sidebar_hidden {

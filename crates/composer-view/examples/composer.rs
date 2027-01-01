@@ -19,6 +19,7 @@ use gpui_kit::component::input::{Escape, InputEvent, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
 use tern_composer::dispatch::{self, FollowUp};
 use tern_composer_view::card::{self, Composer, Follow, SendButton, Sending};
@@ -28,6 +29,7 @@ use tern_composer_view::menu::{self, Menu, Scope};
 use tern_composer_view::text::t;
 use tern_composer_view::{attachments, field, testing};
 use tern_core::command::Attempt;
+use tern_protocol::attachments::Attachment;
 use tern_ui::text;
 
 /// The prompt the provider suggests in its scene.
@@ -243,6 +245,15 @@ impl intake::Host for Example {
     /// The example keeps no drafts.
     fn put_away(&mut self, _: &str) -> Option<&mut Staged<Preview>> {
         None
+    }
+
+    fn finish_elsewhere(
+        &mut self,
+        _: &str,
+        _: Result<Attachment, AttachError>,
+        _: Option<Preview>,
+        _: &mut Context<Self>,
+    ) {
     }
 }
 

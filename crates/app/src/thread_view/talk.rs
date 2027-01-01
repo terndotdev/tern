@@ -5,7 +5,7 @@ use tern_protocol::command::Command;
 use tern_protocol::thread::PromptSuggestion;
 
 use super::*;
-use crate::state::{ShownTalk, TalkFailure};
+use crate::state::{ShownQuestion, ShownTalk, TalkFailure};
 
 pub(super) struct Given {
     shown: ShownTalk,
@@ -56,6 +56,19 @@ impl Given {
     pub(super) fn stopping(&self) -> bool {
         self.shown.stopping
     }
+
+    pub(super) fn question(&self) -> Option<&ShownQuestion> {
+        self.shown.question.as_ref()
+    }
+
+    /// Whether the answer to `request` is on its way.
+    pub(super) fn responding(&self, request: &RuntimeRequestId) -> bool {
+        self.shown.responding.contains(request)
+    }
+
+    pub(super) fn stream(&self) -> Option<StreamId> {
+        self.stream
+    }
 }
 
 impl ThreadView {
@@ -63,6 +76,27 @@ impl ThreadView {
     pub fn show_talk(&mut self, shown: ShownTalk, cx: &mut Context<Self>) {
         self.talk.shown = shown;
         cx.notify();
+    }
+
+    /// Has the composer hold what the state says, at once: what is typed next goes after it.
+    pub fn compose(
+        &mut self,
+        text: Option<String>,
+        files: Option<Vec<Staged<attach::Preview>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(files) = files {
+            self.held.attachments = attach::Attachments::from_items(files);
+        }
+        if let Some(text) = text {
+            self.held.put_text(text);
+        }
+        cx.notify();
+    }
+
+    /// Puts the text that waits for a window in the field, where one is at hand.
+    pub fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.held.show_waiting(window, cx);
     }
 
     /// Starts over where the state says that the thread is sent anew. It goes to another

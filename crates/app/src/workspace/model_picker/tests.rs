@@ -212,7 +212,7 @@ fn stale_confirmation_in_scratch(cx: &mut TestAppContext) {
             workspace.update(cx, |this, cx| match change {
                 "server" => this.activate(&other, cx),
                 "connection" => this.set_link(&key, Link::Connecting, cx),
-                "backend" => this.answer_by(replacement.clone()),
+                "backend" => drop(this.answer_by(replacement.clone())),
                 "target" => provider_called(this, "Replacement", cx),
                 "conversation" => load(this, projection("other"), cx),
                 "selection" => selected(this, "other", cx),

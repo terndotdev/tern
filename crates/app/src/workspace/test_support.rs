@@ -145,10 +145,11 @@ impl Workspace {
         self.servers().get(key).unwrap().id()
     }
 
-    /// Has the requests to the active server go to `backend`.
-    pub(super) fn answer_by(&mut self, backend: Backend) {
+    /// Has the requests to the active server go to `backend`, and gives the one before.
+    pub(super) fn answer_by(&mut self, backend: Backend) -> Backend {
         let server = self.state.servers().active().unwrap();
-        self.runs.of_mut(server).unwrap().backend = backend;
+        let run = self.runs.of_mut(server).unwrap();
+        std::mem::replace(&mut run.backend, backend)
     }
 
     /// Has the server at `key` hold another list of threads and projects.

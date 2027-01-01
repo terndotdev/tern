@@ -58,6 +58,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::Watch { .. }
         | Request::Stash(_)
         | Request::WriteFile(_)
+        | Request::Answer { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -95,7 +96,10 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::FormAnswered { .. }
         | Effect::Refocus(_)
         | Effect::Git(_)
-        | Effect::Save(_) => panic!("nothing else goes on"),
+        | Effect::Save(_)
+        | Effect::Compose(_)
+        | Effect::AnswerOn(_)
+        | Effect::AnswerRefused(_) => panic!("nothing else goes on"),
     });
     effects.collect()
 }

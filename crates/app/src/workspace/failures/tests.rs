@@ -6,7 +6,7 @@ use gpui_kit::{App, Context, Entity, Modifiers, TestAppContext, VisualTestContex
 use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
-use tern_conversation_view::approvals::Host as _;
+use tern_conversation::facts::{Facts, WaitingApproval};
 use tern_core::Shell;
 use tern_core::command::{Attempt, Refused};
 use tern_core::panel::{PanelTab, ToolTab};
@@ -17,7 +17,7 @@ use tern_protocol::thread::ApprovalDecision;
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use crate::prefs;
-use crate::state::{Input, Pane, TalkAsk, TalkChange, TalkFailure};
+use crate::state::{AnswerAsk, Input, Pane, TalkAsk, TalkChange, TalkFailure};
 use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
@@ -140,28 +140,53 @@ fn an_approval() -> RuntimeRequestId {
     RuntimeRequestId("approval".into())
 }
 
-/// Presses Stop and answers an approval in `pane`, whose buttons then wait
-/// for the server.
-fn begin(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) {
+/// Has the thread in `pane` run, and wait for an approval.
+fn wait_for_approval(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) {
     let stream = this.state.talk(pane).stream;
-    let ask = TalkAsk::Stop;
-    this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
-    this.stage.conversations.of(pane).update(cx, |view, cx| {
-        view.respond(an_approval(), ApprovalDecision::Accept, cx);
-    });
+    let approval = WaitingApproval {
+        request: an_approval(),
+        can_respond: true,
+    };
+    let facts = Facts {
+        working: true,
+        approvals: vec![approval],
+        ..Facts::none()
+    };
+    this.take(Input::Talk(TalkChange::Told { stream, facts }), cx);
+}
+
+/// Presses Stop and answers an approval in `pane`, whose buttons then wait
+/// for the server. Gives how the server refuses what went.
+fn begin(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) -> Vec<Refused> {
+    let (backend, mut sent) = Backend::record_dispatches();
+    let before = this.answer_by(backend);
+    wait_for_approval(this, pane, cx);
+    let stream = this.state.talk(pane).stream;
+    let answer = AnswerAsk::Respond {
+        request: an_approval(),
+        decision: ApprovalDecision::Accept,
+    };
+    for ask in [TalkAsk::Stop, TalkAsk::Answer(answer)] {
+        this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+    }
+    this.answer_by(before);
+    sent().iter().map(Refused::of).collect()
+}
+
+/// Has the server on screen refuse what [`begin`] sent.
+fn refuse_begun(this: &mut Workspace, begun: Vec<Refused>, cx: &mut Context<Workspace>) {
+    let from = this.servers().active_key().unwrap().clone();
+    for refused in begun {
+        refuse_from(this, &from, refused, cx);
+    }
 }
 
 /// Whether what [`begin`] pressed still waits.
-fn waits(this: &Workspace, pane: Pane, cx: &App) -> bool {
-    let stopping = this.talk_shown(pane).stopping;
-    let responding = this
-        .stage
-        .conversations
-        .of(pane)
-        .read(cx)
-        .responding(&an_approval());
-    assert_eq!(stopping, responding, "one goes with the other");
-    stopping
+fn waits(this: &Workspace, pane: Pane) -> bool {
+    let shown = this.talk_shown(pane);
+    let responding = shown.responding.contains(&an_approval());
+    assert_eq!(shown.stopping, responding, "both were pressed");
+    responding
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -359,16 +384,16 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             for (name, cover, uncover) in COVERS {
                 this.select(Some(id("a")), cx);
-                begin(this, Pane::Main, cx);
+                let begun = begin(this, Pane::Main, cx);
                 cover(this, window, cx);
-                refuse(this, Some("a"), Attempt::Action, cx);
+                refuse_begun(this, begun, cx);
                 assert_eq!(
                     said(this, cx),
                     Said::in_footer(Attempt::Action, cx),
                     "{name}"
                 );
                 // What the refusal ends is over all the same.
-                assert!(!waits(this, Pane::Main, cx), "{name}");
+                assert!(!waits(this, Pane::Main), "{name}");
 
                 // Back on it, the conversation does not say it as news.
                 uncover(this, window, cx);
@@ -606,8 +631,8 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 refuse_from(this, &server(SERVER), refused, cx);
                 assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
                 // Nothing under way on the server on screen ends with it.
-                assert!(waits(this, Pane::Main, cx));
-                assert!(waits(this, Pane::Beside, cx));
+                assert!(waits(this, Pane::Main));
+                assert!(waits(this, Pane::Beside));
                 this.dismiss_error(cx);
             }
 

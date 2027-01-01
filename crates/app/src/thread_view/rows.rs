@@ -286,7 +286,7 @@ impl changes_card::Host for ThreadView {
 /// What the approvals ask of the thread view.
 impl approvals::Host for ThreadView {
     fn responding(&self, request: &RuntimeRequestId) -> bool {
-        self.responding.contains(request)
+        self.talk.responding(request)
     }
 
     fn respond(

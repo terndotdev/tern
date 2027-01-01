@@ -6,7 +6,7 @@ use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
 use tern_conversation::side_chat::{self, Blocked};
-use tern_protocol::thread::{ApprovalDecision, PromptSuggestion};
+use tern_protocol::thread::PromptSuggestion;
 
 use crate::state::TalkFailure;
 use crate::{SendAlternate, keymap};
@@ -77,7 +77,7 @@ impl ThreadView {
         }
         // While a question waits, sending moves on to the next one, or
         // answers them all after the last, as upstream's composer does.
-        if self.active_question().is_some() {
+        if self.question().is_some() {
             self.advance_question(window, cx);
             return;
         }
@@ -88,7 +88,6 @@ impl ThreadView {
             }
             return;
         }
-        let mut declines = Vec::new();
         // What the composer held, to give back should the message not go.
         let items = self.held.attachments.items().to_vec();
         let (event, sent) = match &self.open {
@@ -105,24 +104,7 @@ impl ThreadView {
                     unreachable!("a message goes as a message dispatch");
                 };
                 let sent = (thread.clone(), message_id.clone(), text);
-                for approval in self
-                    .conversation
-                    .thread
-                    .pending_approvals(self.conversation.locale)
-                {
-                    // One the provider can no longer answer has nothing to decline.
-                    if approval.can_respond && self.responding.insert(approval.request_id.clone()) {
-                        declines.push(tern_core::command::respond_to_approval(
-                            thread.clone(),
-                            approval.request_id.clone(),
-                            ApprovalDecision::Decline,
-                        ));
-                    }
-                }
-                (
-                    ThreadViewEvent::Send(command, outgoing, std::mem::take(&mut declines)),
-                    sent,
-                )
+                (ThreadViewEvent::Send(command, outgoing), sent)
             }
             None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
                 // The server starts a subagent from its text alone.
@@ -172,8 +154,7 @@ impl ThreadView {
         self.attach_error = None;
         let (thread, message, text) = sent;
         let chips = match &event {
-            ThreadViewEvent::Send(_, outgoing, _)
-            | ThreadViewEvent::StartThread(_, outgoing, ..) => {
+            ThreadViewEvent::Send(_, outgoing) | ThreadViewEvent::StartThread(_, outgoing, ..) => {
                 outgoing.iter().map(|sent| sent.chip.clone()).collect()
             }
             _ => Vec::new(),
@@ -289,7 +270,7 @@ impl ThreadView {
             sending::intent(mode),
             cx,
         );
-        cx.emit(ThreadViewEvent::Send(command, outgoing, Vec::new()));
+        cx.emit(ThreadViewEvent::Send(command, outgoing));
         cx.notify();
     }
 
@@ -384,8 +365,8 @@ impl ThreadView {
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // While a question waits, the composer takes the typed answer.
         let question = self
-            .active_question()
-            .map(|active| question_banner::placeholder(&active, self.conversation.locale));
+            .question()
+            .map(|shown| question_banner::placeholder(&shown.active, self.conversation.locale));
         let approvals = self
             .conversation
             .thread
@@ -497,16 +478,15 @@ impl ThreadView {
 
     /// The button at the end of the composer's controls.
     fn send_button(&self, window: &Window, cx: &App) -> SendButton {
-        if let Some(active) = self.active_question() {
+        if let Some(shown) = self.question() {
             // While a question waits, the button moves on to the next one or
             // sends the answers, with a way back, as upstream's.
-            let responding = self.responding.contains(&active.request);
             return SendButton::Question {
-                previous: active.index > 0,
+                previous: shown.active.index > 0,
                 previous_label: t(cx).previous_question,
-                label: question_banner::next_label(&active, responding, cx),
-                responding,
-                can_advance: !responding && active.can_respond && self.question_can_advance(),
+                label: question_banner::next_label(&shown.active, shown.responding, cx),
+                responding: shown.responding,
+                can_advance: self.question_can_advance(shown),
                 working: self.conversation.thread.is_working(),
             };
         }

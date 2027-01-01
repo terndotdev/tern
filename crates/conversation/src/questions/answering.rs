@@ -153,6 +153,21 @@ impl<A> Answering<A> {
         advance(first.questions, drafts, active.index)
     }
 
+    /// Whether the user can move on from the question shown, or send the answers after the
+    /// last, with files `attached` to it or none.
+    pub fn moves_on(&self, pending: &[PendingQuestions<'_>], attached: bool) -> bool {
+        let (Some(active), Some(first)) = (self.active(pending), pending.first()) else {
+            return false;
+        };
+        let mut drafts = self
+            .drafts
+            .get(&active.request)
+            .cloned()
+            .unwrap_or_default();
+        drafts.entry(active.question.id).or_default().attached = attached;
+        advance(first.questions, &drafts, active.index) != Advance::Stay
+    }
+
     /// Shows the question at `index` of the request the user is on. `items`,
     /// the composer's files, stay with the question left and become those of
     /// the one shown. Returns what was typed for it, or `None` when nothing
@@ -199,7 +214,19 @@ impl<A> Answering<A> {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The files kept with every answer, to finish one that was on its way in
+    /// The files kept with the answers to `request`.
+    pub fn attached_to<'a>(&'a self, request: &'a RuntimeRequestId) -> impl Iterator<Item = &'a A> {
+        let kept = self.attached.iter();
+        kept.filter(move |((of, _), _)| of == request)
+            .flat_map(|(_, files)| files)
+    }
+
+    /// The files kept with every answer.
+    pub fn attached_files(&self) -> impl Iterator<Item = &A> {
+        self.attached.values().flatten()
+    }
+
+    /// The same, to finish one that was on its way in
     /// when its question was left.
     pub fn attached_mut(&mut self) -> impl Iterator<Item = &mut A> {
         self.attached.values_mut().flatten()
@@ -246,6 +273,11 @@ impl<A> Answering<A> {
 }
 
 impl ActiveQuestion {
+    /// Its request and its place there.
+    pub fn key(&self) -> (RuntimeRequestId, usize) {
+        (self.request.clone(), self.index)
+    }
+
     /// The value of the option the key `key` picks, the digits 1 to 9, as
     /// upstream's shortcuts.
     pub fn option_for_key(&self, key: &str) -> Option<&str> {
