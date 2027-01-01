@@ -12,18 +12,21 @@ use gpui_kit::{
     div, point, px, rems, size,
 };
 
-use super::{NumberSetting, width};
+use super::{NumberSetting, PAUSE, all_saved, save_all, width};
 use crate::look;
 
 /// How long the page takes to save a number.
 const SAVES_IN: Duration = Duration::from_secs(1);
 
 struct Page {
-    value: u32,
+    value: Option<u32>,
     /// Why it saves nothing.
     refuses: Option<&'static str>,
-    asked: Vec<u32>,
+    asked: Vec<Option<u32>>,
     shows: bool,
+    /// Whether it counts days and can be turned off.
+    days: bool,
+    step: u32,
 }
 
 impl Render for Page {
@@ -37,6 +40,10 @@ impl Render for Page {
                 help: "A number from 1 to 20.",
                 value: self.value,
                 range: 1..=20,
+                default: 2,
+                step: self.step,
+                unit: self.days.then_some(["day", "days"]),
+                can_be_off: self.days,
                 save: Rc::new(move |number, cx| {
                     page.update(cx, |page, _| page.asked.push(number));
                     let page = page.clone();
@@ -63,10 +70,12 @@ fn page(value: u32, cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestCo
         let made = made.clone();
         move |window, cx| {
             let page = cx.new(|_| Page {
-                value,
+                value: Some(value),
                 refuses: None,
                 asked: Vec::new(),
                 shows: true,
+                days: false,
+                step: 1,
             });
             *made.borrow_mut() = Some(page.clone());
             Root::new(page, window, cx)
@@ -129,8 +138,27 @@ fn saved(cx: &mut VisualTestContext) {
     draw(cx);
 }
 
+/// Stays at the number stepped to, until it is on its way.
+fn paused(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(PAUSE);
+    draw(cx);
+}
+
+/// The numbers it was asked to save.
 fn asked(page: &Entity<Page>, cx: &mut VisualTestContext) -> Vec<u32> {
-    page.read_with(cx, |page, _| page.asked.clone())
+    let asked = page.read_with(cx, |page, _| page.asked.clone());
+    asked.into_iter().flatten().collect()
+}
+
+fn value(page: &Entity<Page>, cx: &mut VisualTestContext) -> Option<u32> {
+    page.read_with(cx, |page, _| page.value)
+}
+
+/// Presses the row `x` from its left end.
+fn press_at(x: f32, cx: &mut VisualTestContext) {
+    let at = point(px(x), px(look::SETTING_ROW_HEIGHT / 2.));
+    cx.simulate_click(at, Modifiers::none());
+    draw(cx);
 }
 
 #[gpui_kit::test]
@@ -246,28 +274,69 @@ fn a_number_of_any_length_is_read_as_one(cx: &mut TestAppContext) {
     paste(&long, cx);
     cx.simulate_keystrokes("up");
     assert_eq!(shown(cx), "20");
-    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down enter");
     assert_eq!(asked(&page, cx).last(), Some(&19));
 }
 
+/// Lowering how long a thread may rest settled those of every day on the way,
+/// when each step was saved.
 #[gpui_kit::test]
-fn steps_hold_at_once_and_only_the_last_is_saved_after_one_under_way(cx: &mut TestAppContext) {
+fn only_the_number_the_user_stops_at_is_saved(cx: &mut TestAppContext) {
+    let (page, cx) = page(7, cx);
+    press(cx);
+    for left in (1..7).rev() {
+        cx.simulate_keystrokes("down");
+        assert_eq!(shown(cx), left.to_string());
+        cx.executor().advance_clock(PAUSE / 2);
+        draw(cx);
+        assert_eq!(asked(&page, cx), [0; 0], "{left}");
+    }
+    // Past the end of the range there is nothing to step to.
+    cx.simulate_keystrokes("down");
+    assert_eq!(shown(cx), "1");
+    paused(cx);
+    assert_eq!(asked(&page, cx), [1]);
+    saved(cx);
+    assert_eq!(value(&page, cx), Some(1));
+    // There and back is no change.
+    cx.simulate_keystrokes("up down");
+    paused(cx);
+    assert_eq!(asked(&page, cx), [1]);
+}
+
+#[gpui_kit::test]
+fn enter_and_leaving_the_field_save_a_step_at_once(cx: &mut TestAppContext) {
+    let (page, cx) = page(7, cx);
+    press(cx);
+    cx.simulate_keystrokes("up up enter");
+    draw(cx);
+    assert_eq!(asked(&page, cx), [9]);
+    saved(cx);
+    cx.simulate_keystrokes("up");
+    cx.update(|window, cx| window.blur(cx));
+    draw(cx);
+    assert_eq!(asked(&page, cx), [9, 10]);
+    saved(cx);
+    paused(cx);
+    assert_eq!(asked(&page, cx), [9, 10]);
+}
+
+#[gpui_kit::test]
+fn numbers_are_saved_one_at_a_time_and_only_the_last_of_those_meanwhile(cx: &mut TestAppContext) {
     let (page, cx) = page(18, cx);
     press(cx);
-    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("up enter");
     assert_eq!(shown(cx), "19");
-    assert_eq!(asked(&page, cx), [19]);
-    // Past the end of the range there is nothing to step to.
-    cx.simulate_keystrokes("up up down down down");
+    cx.simulate_keystrokes("down enter down enter");
     assert_eq!(shown(cx), "17");
     assert_eq!(asked(&page, cx), [19]);
     saved(cx);
     // The page has 19 by now, which the field has gone on from.
-    assert_eq!(page.read_with(cx, |page, _| page.value), 19);
+    assert_eq!(value(&page, cx), Some(19));
     assert_eq!(shown(cx), "17");
     assert_eq!(asked(&page, cx), [19, 17]);
     saved(cx);
-    assert_eq!(page.read_with(cx, |page, _| page.value), 17);
+    assert_eq!(value(&page, cx), Some(17));
     assert_eq!(shown(cx), "17");
 }
 
@@ -276,14 +345,14 @@ fn a_number_that_is_not_saved_gives_way_to_the_one_that_holds(cx: &mut TestAppCo
     let (page, cx) = page(2, cx);
     page.update(cx, |page, _| page.refuses = Some("The disk is full."));
     press(cx);
-    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("up enter");
     assert_eq!(shown(cx), "3");
     saved(cx);
     assert_eq!(shown(cx), "2");
     let says = |cx: &mut VisualTestContext| cx.debug_bounds("number-not-saved").is_some();
     assert!(says(cx));
     page.update(cx, |page, _| page.refuses = None);
-    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("up enter");
     draw(cx);
     assert!(!says(cx));
     saved(cx);
@@ -295,30 +364,178 @@ fn a_number_that_is_not_saved_gives_way_to_the_one_that_holds(cx: &mut TestAppCo
 fn what_changes_elsewhere_shows_and_esc_puts_back_what_holds(cx: &mut TestAppContext) {
     let (page, cx) = page(2, cx);
     press(cx);
-    page.update(cx, |page, cx| {
-        page.value = 9;
-        cx.notify();
-    });
+    let change = |value, cx: &mut VisualTestContext| {
+        page.update(cx, |page, cx| {
+            page.value = Some(value);
+            cx.notify();
+        })
+    };
+    change(9, cx);
     assert_eq!(shown(cx), "9");
     write("14", cx);
     cx.simulate_keystrokes("escape");
     assert_eq!(shown(cx), "9");
     assert_eq!(asked(&page, cx), [0; 0]);
+    // It does not take the number from under the user, who is on the way to another.
+    cx.simulate_keystrokes("up");
+    change(4, cx);
+    assert_eq!(shown(cx), "10");
+    paused(cx);
+    assert_eq!(asked(&page, cx), [10]);
 }
 
 #[gpui_kit::test]
-fn a_step_is_saved_though_its_row_goes_away_before_the_last_one_is(cx: &mut TestAppContext) {
+fn a_row_that_goes_away_saves_the_number_it_has(cx: &mut TestAppContext) {
     let (page, cx) = page(2, cx);
+    let show = |shows, cx: &mut VisualTestContext| {
+        page.update(cx, |page, cx| {
+            page.shows = shows;
+            cx.notify();
+        });
+        draw(cx);
+    };
+    // Stepped to and not saved yet, and while another is on its way.
+    for (keys, holds) in [("up up", 4), ("up enter up", 6)] {
+        press(cx);
+        cx.simulate_keystrokes(keys);
+        show(false, cx);
+        saved(cx);
+        saved(cx);
+        assert_eq!(value(&page, cx), Some(holds), "{keys}");
+        show(true, cx);
+    }
+    // Typed, and out of the range.
+    write("35", cx);
+    show(false, cx);
+    saved(cx);
+    assert_eq!(value(&page, cx), Some(20));
+    // With nothing new there is nothing to save.
+    let before = asked(&page, cx).len();
+    show(true, cx);
+    show(false, cx);
+    assert_eq!(asked(&page, cx).len(), before);
+}
+
+#[gpui_kit::test]
+fn tern_can_wait_for_the_last_number_before_it_ends(cx: &mut TestAppContext) {
+    let (page, cx) = page(2, cx);
+    assert!(cx.update(|_, cx| save_all(cx)));
     press(cx);
     cx.simulate_keystrokes("up up");
+    assert!(!cx.update(|_, cx| save_all(cx)));
+    assert_eq!(asked(&page, cx), [4]);
+    assert!(!cx.update(|_, cx| all_saved(cx)));
+    saved(cx);
+    assert!(cx.update(|_, cx| all_saved(cx)));
+    assert_eq!(value(&page, cx), Some(4));
+}
+
+#[gpui_kit::test]
+fn turned_off_it_keeps_its_number_for_when_it_is_on_again(cx: &mut TestAppContext) {
+    let (page, cx) = page(7, cx);
     page.update(cx, |page, cx| {
-        page.shows = false;
+        page.days = true;
         cx.notify();
     });
     draw(cx);
+    let switch = |cx: &mut VisualTestContext| {
+        press_at(590., cx);
+        saved(cx);
+    };
+    switch(cx);
+    assert_eq!(value(&page, cx), None);
+    switch(cx);
+    assert_eq!(value(&page, cx), Some(7));
+    // Turned off elsewhere, it has the number from before too.
+    page.update(cx, |page, cx| {
+        page.value = None;
+        cx.notify();
+    });
+    draw(cx);
+    switch(cx);
+    assert_eq!(value(&page, cx), Some(7));
+}
+
+#[gpui_kit::test]
+fn a_number_first_seen_off_is_the_default_once_it_is_on(cx: &mut TestAppContext) {
+    let (page, cx) = page(7, cx);
+    page.update(cx, |page, cx| {
+        (page.days, page.shows) = (true, false);
+        page.value = None;
+        cx.notify();
+    });
+    draw(cx);
+    page.update(cx, |page, cx| {
+        page.shows = true;
+        cx.notify();
+    });
+    draw(cx);
+    press_at(590., cx);
     saved(cx);
+    assert_eq!(value(&page, cx), Some(2));
+}
+
+/// Beside the field the button took room from the help, which then needed another line and moved
+/// the field down.
+#[gpui_kit::test]
+fn another_number_than_the_default_has_a_button_back_to_it_that_moves_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx) = page(2, cx);
+    // As narrow as makes the help fill its line.
+    for width in 200..260 {
+        cx.simulate_resize(size(px(width as f32), px(400.)));
+        draw(cx);
+        let field = cx.debug_bounds("number-field");
+        assert!(field.is_some());
+        assert_eq!(cx.debug_bounds("number-reset"), None);
+        let change = |value, cx: &mut VisualTestContext| {
+            page.update(cx, |page, cx| {
+                page.value = Some(value);
+                cx.notify();
+            });
+            draw(cx);
+        };
+        change(7, cx);
+        assert!(cx.debug_bounds("number-reset").is_some());
+        assert_eq!(cx.debug_bounds("number-field"), field, "{width}");
+        change(2, cx);
+    }
+    page.update(cx, |page, cx| {
+        page.value = Some(7);
+        cx.notify();
+    });
+    draw(cx);
+    let button = cx.debug_bounds("number-reset").unwrap().center();
+    cx.simulate_click(button, Modifiers::none());
+    draw(cx);
     saved(cx);
-    assert_eq!(page.read_with(cx, |page, _| page.value), 4);
+    assert_eq!(asked(&page, cx), [2]);
+    // At the default there is none.
+    assert_eq!(cx.debug_bounds("number-reset"), None);
+}
+
+#[gpui_kit::test]
+fn a_step_is_as_large_as_the_row_says_and_ends_at_the_range(cx: &mut TestAppContext) {
+    let (page, cx) = page(2, cx);
+    page.update(cx, |page, _| {
+        page.step = 8;
+        page.shows = false;
+    });
+    page.update(cx, |_, cx| cx.notify());
+    draw(cx);
+    page.update(cx, |page, cx| {
+        page.shows = true;
+        cx.notify();
+    });
+    draw(cx);
+    press(cx);
+    for holds in ["10", "18", "20"] {
+        cx.simulate_keystrokes("up");
+        assert_eq!(shown(cx), holds);
+    }
+    cx.simulate_keystrokes("down");
+    assert_eq!(shown(cx), "12");
 }
 
 #[test]
