@@ -3,9 +3,6 @@
 //! hit test even when rows have different heights or the list scrolls.
 
 use super::*;
-use crate::prefs;
-use tern_core::shell::Shelves;
-use tern_sidebar::{ShellSidebar as _, View, groups};
 
 struct Dragged<S> {
     server: S,
@@ -40,23 +37,23 @@ impl Render for Preview {
     }
 }
 
-pub(super) fn draggable<H: Host>(
+/// `card`, which the user can drag to another place in `group`. That asks to have a thread
+/// put there.
+pub(super) fn draggable<S: Clone + PartialEq + 'static>(
     card: Stateful<Div>,
-    server: &H::Server,
-    project: &ProjectShell,
-    thread: &ThreadShell,
-    cx: &mut Context<H>,
+    server: &S,
+    group: &str,
+    thread: &ThreadId,
+    title: SharedString,
+    asks: &Sends<Ask<S>>,
 ) -> Stateful<Div> {
-    let settings = &prefs::get(cx).sidebar;
-    let group = groups::group_key(project, settings);
     let source = Dragged {
         server: server.clone(),
-        group: group.clone(),
-        id: thread.id.clone(),
+        group: group.to_owned(),
+        id: thread.clone(),
     };
-    let title = SharedString::from(thread.title.clone());
     let targets = [false, true].map(|after| {
-        let (server, group, id) = (server.clone(), group.clone(), thread.id.clone());
+        let (server, group, id) = (server.clone(), group.to_owned(), thread.clone());
         div()
             .absolute()
             // Include the card's 1px selection border. Otherwise a drop
@@ -71,13 +68,11 @@ pub(super) fn draggable<H: Host>(
                 }
             })
             .can_drop(move |value, _, _| {
-                value
-                    .downcast_ref::<Dragged<H::Server>>()
-                    .is_some_and(|drag| {
-                        drag.server == server && drag.group == group && drag.id != id
-                    })
+                value.downcast_ref::<Dragged<S>>().is_some_and(|drag| {
+                    drag.server == server && drag.group == group && drag.id != id
+                })
             })
-            .drag_over::<Dragged<H::Server>>(move |style, _, _, cx| {
+            .drag_over::<Dragged<S>>(move |style, _, _, cx| {
                 let style = style.border_color(cx.theme().primary);
                 if after {
                     style.border_b_2()
@@ -85,35 +80,23 @@ pub(super) fn draggable<H: Host>(
                     style.border_t_2()
                 }
             })
-            .on_drop(cx.listener({
-                let target = thread.id.clone();
-                move |host, drag: &Dragged<H::Server>, _, cx| {
-                    let Some(shell) = host.shell_of(&drag.server) else {
-                        return;
+            .on_drop({
+                let (beside, asks) = (thread.clone(), asks.clone());
+                move |drag: &Dragged<S>, _, cx| {
+                    let ask = Ask::Reorder {
+                        server: drag.server.clone(),
+                        group: drag.group.clone(),
+                        thread: drag.id.clone(),
+                        beside: beside.clone(),
+                        after,
                     };
-                    let prefs = prefs::get(cx);
-                    let mut settings = prefs.sidebar.clone();
-                    let origin = H::origin(&drag.server);
-                    // Recheck the live group. A refresh during a drag may have
-                    // moved either thread to another group or a shelf.
-                    let listing = shell.sidebar(&View {
-                        origin,
-                        settings: &settings,
-                        query: "",
-                        shelves: Shelves::default(),
-                        collapsed: &Default::default(),
-                        now: jiff::Timestamp::now(),
-                    });
-                    if settings.move_thread(origin, &listing, &drag.group, &drag.id, &target, after)
-                    {
-                        (prefs.save_sidebar)(settings, cx);
-                    }
+                    asks.send(ask, cx);
                 }
-            }))
+            })
     });
     card.relative()
         // The selection ring would paint over half of the insertion line.
-        .drag_over::<Dragged<H::Server>>(|style, _, _, _| style.border_color(transparent_black()))
+        .drag_over::<Dragged<S>>(|style, _, _, _| style.border_color(transparent_black()))
         .on_drag(source, move |_, offset, window, cx| {
             let source_window = window.window_handle();
             let escape = cx.intercept_keystrokes(move |event, window, cx| {

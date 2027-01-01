@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use tern_connections::no_node::NoNode;
 use tern_core::Unique;
 use tern_protocol::shell::{
     PendingRuntimeRequestSummary, SettledOverride, ShellThreadStatus, ThreadLocation,
@@ -14,10 +15,16 @@ use tern_sidebar::search;
 use tern_sidebar::settings::{Grouping, ProjectSort, ThreadSort};
 use tern_sidebar::spot::{Around, Spots};
 
+use super::cards::{card_from_nothing, cards_of, weigh};
 use super::*;
 
 /// What a server sends of a thread, as the change of its rows with this number.
-fn updated(server: ServerId, sequence: u64, thread: ThreadShell, time: Timestamp) -> Input {
+pub(super) fn updated(
+    server: ServerId,
+    sequence: u64,
+    thread: ThreadShell,
+    time: Timestamp,
+) -> Input {
     Input::Shell {
         server,
         item: ShellStreamItem::ThreadUpdated {
@@ -54,16 +61,17 @@ fn many(count: usize) -> Value {
 }
 
 /// A window with a list, and as of when the order of each server's was worked out.
-struct Counted {
-    window: Window,
-    home: ServerId,
-    away: ServerId,
+pub(super) struct Counted {
+    pub(super) window: Window,
+    pub(super) home: ServerId,
+    pub(super) away: ServerId,
     orders: Vec<Unique>,
     sequence: u64,
+    count: usize,
 }
 
 impl Counted {
-    fn new(count: usize) -> Self {
+    pub(super) fn new(count: usize) -> Self {
         let mut window = Window::new();
         let home = window.follow(HOME, "token");
         let away = window.follow(AWAY, "token");
@@ -80,6 +88,7 @@ impl Counted {
             away,
             orders: Vec::new(),
             sequence: 1,
+            count,
         };
         counted.orders = counted.orders_now();
         counted
@@ -114,17 +123,32 @@ impl Counted {
 
     /// Changes the row of `thread` of the server on screen.
     #[track_caller]
-    fn changes(&mut self, expected: &[&str], thread: &str, change: impl FnOnce(&mut ThreadShell)) {
+    pub(super) fn changes(
+        &mut self,
+        expected: &[&str],
+        thread: &str,
+        change: impl FnOnce(&mut ThreadShell),
+    ) {
+        let input = self.changed(thread, change);
+        self.sorts(expected, input);
+    }
+
+    /// What the server on screen sends of `thread` after this `change`.
+    pub(super) fn changed(&mut self, thread: &str, change: impl FnOnce(&mut ThreadShell)) -> Input {
         let mut row = row(&self.window, HOME, thread);
         change(&mut row);
         self.sequence += 1;
-        let time = self.window.time();
-        let input = updated(self.home, self.sequence, row, time);
-        self.sorts(expected, input);
+        updated(self.home, self.sequence, row, self.window.time())
+    }
+
+    /// Whether the thread of this number is one of the settled half.
+    pub(super) fn is_settled(&self, thread: &str) -> bool {
+        let number = thread.rsplit('t').next().unwrap();
+        number.parse::<usize>().unwrap() >= self.count / 2 + 3
     }
 }
 
-const SIZES: [usize; 2] = [10, 1000];
+pub(super) const SIZES: [usize; 2] = [10, 1000];
 const NONE: &[&str] = &[];
 
 #[test]
@@ -341,7 +365,7 @@ fn the_branches_are_asked_for_once_where_the_sidebar_shows_them() {
     );
 }
 
-fn row_of(id: &str) -> ThreadShell {
+pub(super) fn row_of(id: &str) -> ThreadShell {
     tern_core::testing::thread(id, "project", id, BEGAN)
 }
 
@@ -423,7 +447,7 @@ fn happens(window: &mut Window, dice: &mut Dice, sequence: &mut u64) {
     let server = of.as_ref().map(|key| window.server(key.origin()).id());
     let time = window.time();
     let thread = format!("t{}", dice.roll(12));
-    let kind = dice.roll(28);
+    let kind = dice.roll(38);
     let (Some(key), Some(server)) = (of, server) else {
         let origin = dice.of(&ORIGINS);
         let id = window.follow(origin, "token");
@@ -459,11 +483,14 @@ fn happens(window: &mut Window, dice: &mut Dice, sequence: &mut u64) {
             window.take(Input::Language(locale));
         }
         7 => {
-            let folder = dice.of(&[SCRATCH, "/p0", "/p1"]);
-            window.config(
-                server,
-                json!({ "scratchWorkspaceRoot": folder, "providers": [] }),
-            );
+            let mut config = config();
+            config["scratchWorkspaceRoot"] = json!(dice.of(&[SCRATCH, "/p0", "/p1"]));
+            config["providers"][0]["driver"] = json!(dice.of(&["codex", "claudeAgent"]));
+            config["environment"] = json!({
+                "environmentId": "one", "label": dice.of(&["", "Studio", "Desk"]),
+                "platform": { "os": "darwin", "arch": "arm64" }, "serverVersion": "1"
+            });
+            window.config(server, config);
         }
         8 => {
             window.shell(server, json!({ "kind": "synchronized" }));
@@ -538,6 +565,34 @@ fn happens(window: &mut Window, dice: &mut Dice, sequence: &mut u64) {
                 matches: matches.collect(),
             });
         }
+        28 | 29 => {
+            window.take(Input::Select((dice.roll(4) > 0).then(|| id(&thread))));
+        }
+        30 | 31 => {
+            let click = dice.of(&[Click::Open, Click::Pick, Click::Pick, Click::PickTo]);
+            window.click(&thread, click);
+        }
+        // A server that is connected again says all it has.
+        36 => {
+            let threads: Vec<_> = (0..8).map(|nth| format!("t{nth}")).collect();
+            let threads = threads.iter().map(|id| {
+                let change = json!({ "title": dice.of(&["nap one", "two", "nap"]) });
+                (id.as_str(), change)
+            });
+            let threads: Vec<_> = threads.collect();
+            window.shell(server, listed(&threads));
+        }
+        32 => {
+            window.sidebar(SidebarChange::ClearPicked);
+        }
+        33 | 34 => {
+            window.update_ended();
+            weigh(window, (dice.roll(3) > 0).then_some(thread.as_str()));
+        }
+        35 => {
+            let lock = (dice.roll(3) == 0).then_some(NoNode::NotFound);
+            window.take(Input::Locked(lock));
+        }
         15 => window.now += Duration::from_secs(60 * dice.roll(40)),
         // The branches that wait are read.
         16 | 17 => {
@@ -597,8 +652,9 @@ fn happens(window: &mut Window, dice: &mut Dice, sequence: &mut u64) {
 }
 
 #[test]
-fn a_list_is_what_it_would_be_from_nothing_whatever_happened() {
+fn the_list_and_its_cards_are_what_they_would_be_from_nothing_whatever_happened() {
     let mut kinds = BTreeSet::new();
+    let mut told = BTreeSet::new();
     for seed in 1..=40 {
         let mut dice = Dice(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
         let mut window = Window::new();
@@ -610,9 +666,25 @@ fn a_list_is_what_it_would_be_from_nothing_whatever_happened() {
             }
             // A snooze that is over waits for the minute, so the clock goes by whole ones.
             let time = window.time();
-            let rows: Vec<Row<ServerKey>> = window.state.sidebar(time).rows();
+            let list = window.state.sidebar(time);
+            let rows: Vec<Row<ServerKey>> = list.rows();
             let expected = from_nothing(&window).rows();
             assert_eq!(rows, expected, "seed {seed}, step {step}");
+
+            for (server, thread, grouped) in cards_of(&list) {
+                let card = window.state.sidebar_card(&server, &thread, grouped);
+                let card = card.expect("the list has those alone that are there");
+                let expected = card_from_nothing(&window, &server, &thread, grouped);
+                assert_eq!(card, expected, "seed {seed}, step {step}, {server:?}");
+                told.extend([
+                    card.selected.then_some("selected"),
+                    card.pressure.as_ref().map(|_| "pressure"),
+                    card.branch.as_ref().map(|_| "branch"),
+                    card.no_project.then_some("no project"),
+                    (card.machine == "Studio").then_some("machine"),
+                    (card.driver.as_deref() == Some("claudeAgent")).then_some("driver"),
+                ]);
+            }
             kinds.extend(rows.iter().map(|row| match row {
                 Row::Server(_) => "server",
                 Row::ServerNote(_) => "note",
@@ -625,4 +697,5 @@ fn a_list_is_what_it_would_be_from_nothing_whatever_happened() {
         }
     }
     assert!(kinds.len() >= 6, "it saw too little: {kinds:?}");
+    assert_eq!(told.len(), 7, "some with each, and without: {told:?}");
 }

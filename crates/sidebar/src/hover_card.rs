@@ -98,11 +98,11 @@ impl<'a> Checkout<'a> {
     }
 }
 
-/// What a card says of the branch that a thread works on.
+/// What a card says of the branch that a thread works on. `N` holds its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Branch<'a> {
+pub enum Branch<N> {
     /// Its folder is on this one.
-    CheckedOut(&'a str),
+    CheckedOut(N),
     /// Its folder is on a commit, and no branch.
     Detached,
     /// Its folder is being read.
@@ -110,10 +110,10 @@ pub enum Branch<'a> {
     /// Its folder could not be read.
     Unavailable,
     /// Its server recorded this one, and its folder cannot be read now.
-    Recorded(&'a str),
+    Recorded(N),
 }
 
-impl<'a> Branch<'a> {
+impl<'a> Branch<&'a str> {
     /// That of `thread`, whose folder has `checkout`. `None` where there is none to
     /// tell of, as in a folder that no repository has.
     pub fn of(thread: &'a ThreadShell, checkout: Checkout<'a>) -> Option<Self> {
@@ -124,6 +124,16 @@ impl<'a> Branch<'a> {
             Checkout::Reading => is_expected.then_some(Self::Reading),
             Checkout::Unavailable => is_expected.then_some(Self::Unavailable),
             Checkout::RecordedOnly => thread.branch.as_deref().map(Self::Recorded),
+        }
+    }
+
+    pub fn owned(self) -> Branch<String> {
+        match self {
+            Self::CheckedOut(name) => Branch::CheckedOut(name.to_owned()),
+            Self::Detached => Branch::Detached,
+            Self::Reading => Branch::Reading,
+            Self::Unavailable => Branch::Unavailable,
+            Self::Recorded(name) => Branch::Recorded(name.to_owned()),
         }
     }
 }

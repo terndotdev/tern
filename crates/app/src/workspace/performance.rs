@@ -1,8 +1,6 @@
 //! What the window says of how short the active server's computer runs, and the settings
 //! page's section on it.
 
-use tern_thread_panel::performance::weighing_on;
-
 use super::*;
 
 impl Workspace {
@@ -29,9 +27,5 @@ impl Workspace {
                 page.update(cx, |page, cx| page.show_performance(window, cx));
             }
         })))
-    }
-
-    pub(super) fn thread_pressure(&self, id: &ThreadId) -> Option<SharedString> {
-        weighing_on(self.state.pressure()?, id).map(Into::into)
     }
 }

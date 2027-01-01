@@ -12,6 +12,7 @@
 //! workflow runs are not here.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
@@ -25,12 +26,14 @@ use tern_protocol::thread_links::ThreadLink;
 use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::menus::{ProjectMenu, ThreadAction, ThreadMenu, bulk, offers};
 use tern_sidebar::order::Arrangement;
-use tern_sidebar::rows::{List, ServerList};
+use tern_sidebar::rows::{List, Row, ServerList};
+use tern_sidebar::shown::AroundThread;
 use tern_sidebar::spot::{Around, Spots};
 use tern_sidebar::undo::Action;
-use tern_sidebar::{Shelf, SidebarSettings};
+use tern_sidebar::{Entry, SidebarSettings};
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
-use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
+use tern_sidebar_view::hover_card::{ThreadHover, thread_hover_card};
+use tern_sidebar_view::list::{self, At, Frame, Reads, ShownRow, SidebarList, ThreadRow};
 use tern_sidebar_view::menus::{self, OfThread};
 use tern_sidebar_view::prefs;
 use tern_sidebar_view::tabs::{self, Live, Tab};
@@ -45,6 +48,9 @@ const LIVE: Live = Live {
 /// The servers by their places in [`Example::servers`].
 type Server = usize;
 
+/// Their addresses.
+const ORIGINS: [&str; 2] = ["this-computer", "studio"];
+
 struct FakeServer {
     name: &'static str,
     connected: bool,
@@ -53,13 +59,14 @@ struct FakeServer {
 
 /// The window's content: the sidebar, as wide as the window.
 struct Example {
-    window: AnyWindowHandle,
     servers: [FakeServer; 2],
     active: Server,
     list: SidebarList<Server>,
     search: Entity<InputState>,
     focus: FocusHandle,
     shelves: Shelves,
+    /// The keys of the folded groups, which the app keeps in its settings.
+    folded: BTreeSet<String>,
     open: Option<ThreadId>,
     picked: Vec<ThreadId>,
     muted: Vec<ThreadId>,
@@ -73,11 +80,16 @@ struct Example {
     _search_changed: Subscription,
 }
 
-/// The keys of the folded groups, which the app keeps in its settings.
-#[derive(Default)]
-struct Folded(BTreeSet<String>);
+impl FakeServer {
+    fn thread(&self, id: &ThreadId) -> Option<&ThreadShell> {
+        self.shell.threads.iter().find(|thread| thread.id == *id)
+    }
 
-impl Global for Folded {}
+    fn project(&self, id: &ProjectId) -> Option<&ProjectShell> {
+        let mut projects = self.shell.projects.iter();
+        projects.find(|project| project.id == *id)
+    }
+}
 
 impl Example {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -85,7 +97,6 @@ impl Example {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(words.search_placeholder));
         let shell = tern_sidebar::testing::shell(Timestamp::now());
         Self {
-            window: window.window_handle(),
             _search_changed: cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -108,6 +119,7 @@ impl Example {
             search,
             focus: cx.focus_handle(),
             shelves: Shelves::default(),
+            folded: BTreeSet::new(),
             open: Some(ThreadId("approval".into())),
             picked: Vec::new(),
             muted: Vec::new(),
@@ -130,18 +142,16 @@ impl Example {
         let settings = &prefs::get(cx).sidebar;
         let arrangement = Arrangement {
             orders: settings.orders().cloned(),
-            collapsed: cx.global::<Folded>().0.clone(),
+            collapsed: self.folded.clone(),
             shelves: self.shelves,
             searching: !query.trim().is_empty(),
             layout: settings.row_layout.clone(),
         };
         let servers = self.servers.iter().enumerate().map(|(place, server)| {
-            let has_branch = |thread: &ThreadShell| {
-                let checkout = self.checkout_of(&place, thread);
-                Branch::of(thread, checkout).is_some()
-            };
+            let has_branch =
+                |thread: &ThreadShell| Branch::of(thread, Checkout::RecordedOnly).is_some();
             let around = Around {
-                origin: <Self as list::Host>::origin(&place),
+                origin: ORIGINS[place],
                 settings,
                 query: &query,
                 now: Timestamp::now(),
@@ -168,8 +178,228 @@ fn toggle(threads: &mut Vec<ThreadId>, thread: &ThreadId) {
     }
 }
 
+/// What the list shows.
 impl Example {
-    fn answer_menu(&mut self, ask: menus::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
+    fn reads(cx: &Context<Self>) -> Reads<Server> {
+        let example = cx.weak_entity();
+        let (hovers, threads, projects) = (example.clone(), example.clone(), example.clone());
+        Reads {
+            row: Rc::new(move |place, cx| {
+                let row = example.update(cx, |example, cx| example.row(place, cx));
+                row.ok().flatten()
+            }),
+            hover_card: Rc::new(move |server, thread, cx| {
+                let example = hovers.upgrade()?;
+                let server = &example.read(cx).servers[*server];
+                let thread = server.thread(thread)?;
+                let hover = ThreadHover {
+                    thread,
+                    project: server.project(&thread.project_id),
+                    no_project: false,
+                    machine: Some(server.name.into()),
+                    checkout: Checkout::RecordedOnly,
+                    agent: None,
+                    handed_off_from: Vec::new(),
+                    terminals: 0,
+                };
+                Some(thread_hover_card(hover, cx).into_any_element())
+            }),
+            thread_menu: Rc::new(move |server, thread, cx| {
+                let example = threads.upgrade()?;
+                example.read(cx).thread_menu(*server, thread)
+            }),
+            project_menu: Rc::new(move |server, project, cx| {
+                let example = projects.upgrade()?;
+                let project = example.read(cx).servers[*server].project(project)?;
+                Some(ProjectMenu {
+                    server: *server,
+                    id: project.id.clone(),
+                    title: project.title.clone(),
+                    folder: project.workspace_root.clone(),
+                    local: true,
+                    movable: true,
+                })
+            }),
+        }
+    }
+
+    fn row(&self, place: usize, cx: &App) -> Option<ShownRow<Server>> {
+        let at = |server: Server| At {
+            server,
+            origin: ORIGINS[server].into(),
+        };
+        let row = self.list.row(place)?.clone();
+        Some(match row {
+            Row::Server(server) => {
+                let theme = cx.theme();
+                let FakeServer {
+                    name, connected, ..
+                } = self.servers[server];
+                ShownRow::Server {
+                    at: at(server),
+                    name: name.into(),
+                    color: if connected {
+                        theme.success
+                    } else {
+                        theme.danger
+                    },
+                }
+            }
+            Row::ServerNote(_) => ShownRow::Note("Disconnected. Trying again…".into()),
+            Row::FoundHeading => ShownRow::FoundHeading,
+            // The messages are not searched here.
+            Row::Found { lines, .. } => ShownRow::Gone { lines },
+            Row::Entry {
+                server,
+                entry,
+                lines,
+            } => match entry {
+                Entry::Working(id) => self.thread_row(at(server), id, lines, false, true, cx),
+                Entry::Thread { id, grouped } => {
+                    self.thread_row(at(server), id, lines, grouped, false, cx)
+                }
+                Entry::Heading(heading) => ShownRow::Shelf {
+                    at: at(server),
+                    heading,
+                },
+                Entry::Group(group) => ShownRow::Group {
+                    at: at(server),
+                    group,
+                    no_project: false,
+                    has_menu: server == self.active,
+                },
+            },
+        })
+    }
+
+    fn thread_row(
+        &self,
+        at: At<Server>,
+        id: ThreadId,
+        lines: usize,
+        grouped: bool,
+        working: bool,
+        cx: &App,
+    ) -> ShownRow<Server> {
+        let server = &self.servers[at.server];
+        let Some(thread) = server.thread(&id) else {
+            return ShownRow::Gone { lines };
+        };
+        let on_screen = at.server == self.active;
+        let selected = match self.picked.as_slice() {
+            [] => self.open.as_ref() == Some(&id),
+            picked => picked.contains(&id),
+        };
+        let around = AroundThread {
+            thread,
+            project: server.project(&thread.project_id),
+            settings: &prefs::get(cx).sidebar,
+            no_project: false,
+            grouped,
+            machine: server.name.into(),
+            checkout: Checkout::RecordedOnly,
+            driver: None,
+            pressure: (id.0 == "working").then(|| "Codex (2.1 GB, 180%)".into()),
+            selected: on_screen && selected,
+        };
+        ShownRow::Thread(Box::new(ThreadRow {
+            shown: around.shown(),
+            at,
+            thread: id,
+            agent: div().size_3().into_any_element(),
+            unseen: false,
+            lines,
+            grouped,
+            working,
+            on_screen,
+        }))
+    }
+
+    fn thread_menu(&self, server: Server, thread: &ThreadId) -> Option<OfThread<Server>> {
+        let shell = &self.servers[server].shell;
+        if self.picked.contains(thread) {
+            let threads = shell.threads.iter();
+            return Some(OfThread::Picked {
+                count: self.picked.len(),
+                bulk: bulk(threads.filter(|row| self.picked.contains(&row.id))),
+            });
+        }
+        let thread = self.servers[server].thread(thread)?;
+        Some(OfThread::Thread {
+            server,
+            menu: ThreadMenu {
+                id: thread.id.clone(),
+                title: thread.title.clone(),
+                offers: offers(shell, thread, Timestamp::now()),
+                regenerating: false,
+                link: ThreadLink {
+                    environment: None,
+                    thread: thread.id.clone(),
+                },
+                session: None,
+                local: true,
+            },
+            muted: self.muted.contains(&thread.id),
+        })
+    }
+}
+
+/// What the user asks for.
+impl Example {
+    fn answer_list(&mut self, ask: list::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
+        use list::Ask;
+        match ask {
+            Ask::AddProject => self.say("Add a project", cx),
+            Ask::NewThread => self.say("Start a thread", cx),
+            Ask::NewThreadIn { project, .. } => {
+                self.say(format!("Start a thread in {project}"), cx)
+            }
+            Ask::ToggleShelf(shelf) => {
+                let open = shelf.of(&mut self.shelves);
+                *open = !*open;
+                cx.notify();
+            }
+            Ask::ToggleGroup(key) => {
+                let folded = &mut self.folded;
+                if !folded.remove(&key) {
+                    folded.insert(key);
+                }
+                cx.notify();
+            }
+            Ask::OpenServer(server) => {
+                self.active = server;
+                self.say("Switched servers", cx);
+            }
+            Ask::RemoveServer { name, .. } => self.say(format!("Ask before removing {name}"), cx),
+            Ask::Open {
+                server,
+                thread,
+                modifiers,
+            } => {
+                if modifiers.secondary(cx) && server == self.active {
+                    toggle(&mut self.picked, &thread);
+                    return self.say(format!("{} picked", self.picked.len()), cx);
+                }
+                self.active = server;
+                self.picked.clear();
+                self.say(format!("Opened {thread}"), cx);
+                self.open = Some(thread);
+            }
+            Ask::Rest(_) => {}
+            Ask::Reorder {
+                thread,
+                beside,
+                after,
+                ..
+            } => {
+                let place = if after { "after" } else { "before" };
+                self.say(format!("Put {thread} {place} {beside}"), cx);
+            }
+            Ask::OfMenu(ask) => self.answer_menu(ask, cx),
+        }
+    }
+
+    fn answer_menu(&mut self, ask: menus::Ask<Server>, cx: &mut Context<Self>) {
         use menus::Ask;
         match ask {
             Ask::Thread {
@@ -196,204 +426,7 @@ impl Example {
             Ask::Project { title, action, .. } => self.say(format!("{action:?} “{title}”"), cx),
         }
     }
-}
 
-impl list::Host for Example {
-    type Server = Server;
-
-    fn thread_menu(&self, server: &Server, thread: &ThreadId, _: &App) -> Option<OfThread<Server>> {
-        let shell = &self.servers[*server].shell;
-        if self.picked.contains(thread) {
-            let threads = shell.threads.iter();
-            return Some(OfThread::Picked {
-                count: self.picked.len(),
-                bulk: bulk(threads.filter(|row| self.picked.contains(&row.id))),
-            });
-        }
-        let thread = shell.threads.iter().find(|row| row.id == *thread)?;
-        Some(OfThread::Thread {
-            server: *server,
-            menu: ThreadMenu {
-                id: thread.id.clone(),
-                title: thread.title.clone(),
-                offers: offers(shell, thread, Timestamp::now()),
-                regenerating: false,
-                link: ThreadLink {
-                    environment: None,
-                    thread: thread.id.clone(),
-                },
-                session: None,
-                local: true,
-            },
-            muted: self.muted.contains(&thread.id),
-        })
-    }
-
-    fn project_menu(&self, server: &Server, project: &ProjectId) -> Option<ProjectMenu<Server>> {
-        let mut projects = self.servers[*server].shell.projects.iter();
-        let project = projects.find(|row| row.id == *project)?;
-        Some(ProjectMenu {
-            server: *server,
-            id: project.id.clone(),
-            title: project.title.clone(),
-            folder: project.workspace_root.clone(),
-            local: true,
-            movable: true,
-        })
-    }
-
-    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<Server>> {
-        asks(Self::answer_menu, self.window, cx)
-    }
-
-    fn origin(server: &Server) -> &str {
-        ["this-computer", "studio"][*server]
-    }
-
-    fn is_locked(&self) -> bool {
-        false
-    }
-
-    fn sidebar_list(&self) -> &SidebarList<Server> {
-        &self.list
-    }
-
-    fn search_input(&self) -> &Entity<InputState> {
-        &self.search
-    }
-
-    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
-        let open = shelf.of(&mut self.shelves);
-        *open = !*open;
-        cx.notify();
-    }
-
-    fn shell_of(&self, server: &Server) -> Option<&Shell> {
-        self.servers.get(*server).map(|server| &server.shell)
-    }
-
-    fn is_active(&self, server: &Server) -> bool {
-        self.active == *server
-    }
-
-    fn is_no_project(&self, _: &Server, _: &ProjectShell) -> bool {
-        false
-    }
-
-    fn name_of(&self, server: &Server) -> Option<String> {
-        self.servers.get(*server).map(|server| server.name.into())
-    }
-
-    fn status_of(&self, server: &Server, _: &App) -> Option<SharedString> {
-        self.servers.get(*server).map(|server| {
-            if server.connected {
-                "Connected".into()
-            } else {
-                "Disconnected. Trying again…".into()
-            }
-        })
-    }
-
-    fn status_color_of(&self, server: &Server, cx: &App) -> Option<Hsla> {
-        self.servers.get(*server).map(|server| {
-            if server.connected {
-                cx.theme().success
-            } else {
-                cx.theme().danger
-            }
-        })
-    }
-
-    fn has_alert(&self, _: &Self::Server, _: &ThreadId, _: &App) -> bool {
-        false
-    }
-
-    fn is_selected(&self, thread: &ThreadId) -> bool {
-        if self.picked.is_empty() {
-            self.open.as_ref() == Some(thread)
-        } else {
-            self.picked.contains(thread)
-        }
-    }
-
-    fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
-        (thread.0 == "working").then(|| "Codex (2.1 GB, 180%)".into())
-    }
-
-    fn checkout_of(&self, _: &Server, _: &ThreadShell) -> Checkout<'_> {
-        Checkout::RecordedOnly
-    }
-
-    fn agent_mark(&self, _: &Server, _: &ThreadShell, _: &App) -> AnyElement {
-        div().size_3().into_any_element()
-    }
-
-    fn hover_facts(&self, _: &Server, _: &ThreadShell, _: &App) -> HoverFacts {
-        HoverFacts::default()
-    }
-
-    fn add_project(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("Add a project", cx);
-    }
-
-    fn add_thread(&mut self, cx: &mut Context<Self>) {
-        self.say("Start a thread", cx);
-    }
-
-    fn add_thread_in(&mut self, _: &Server, project: &ProjectId, cx: &mut Context<Self>) {
-        self.say(format!("Start a thread in {project}"), cx);
-    }
-
-    fn open_server(&mut self, server: &Server, cx: &mut Context<Self>) {
-        self.active = *server;
-        self.say("Switched servers", cx);
-    }
-
-    fn ask_remove_server(
-        &mut self,
-        _: &Server,
-        name: SharedString,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.say(format!("Ask before removing {name}"), cx);
-    }
-
-    fn open_thread_on(&mut self, server: &Server, thread: &ThreadId, cx: &mut Context<Self>) {
-        self.active = *server;
-        self.open = Some(thread.clone());
-        self.say(format!("Opened {thread} on another server"), cx);
-    }
-
-    fn press_thread(
-        &mut self,
-        thread: &ThreadId,
-        modifiers: Modifiers,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if modifiers.secondary(cx) {
-            toggle(&mut self.picked, thread);
-            self.say(format!("{} picked", self.picked.len()), cx);
-        } else {
-            self.picked.clear();
-            self.open = Some(thread.clone());
-            self.say(format!("Opened {thread}"), cx);
-        }
-    }
-
-    fn rest_on_thread(&mut self, _: &ThreadId, _: &mut Context<Self>) {}
-
-    fn toggle_group(key: &str, cx: &mut App) {
-        let folded = &mut cx.global_mut::<Folded>().0;
-        if !folded.remove(key) {
-            folded.insert(key.to_owned());
-        }
-        cx.refresh_windows();
-    }
-}
-
-impl Example {
     fn answer_footer(&mut self, ask: footer::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
         use footer::Ask;
         match ask {
@@ -432,10 +465,10 @@ impl Example {
 /// Sends what the user asks for to `take`.
 fn asks<T: 'static>(
     take: fn(&mut Example, T, &mut Window, &mut Context<Example>),
-    window: AnyWindowHandle,
+    window: &Window,
     cx: &Context<Example>,
 ) -> Sends<T> {
-    Sends::new(cx.weak_entity(), window, |ask| ask, take)
+    Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take)
 }
 
 impl Render for Example {
@@ -449,9 +482,7 @@ impl Render for Example {
                 // The list says how each of the two servers is.
                 connection: None,
                 any: true,
-                active: self
-                    .name_of(&self.active)
-                    .map(|name| (self.active, name.into())),
+                active: Some((self.active, self.servers[self.active].name.into())),
             },
             undo: self.undo,
             undo_shortcut: None,
@@ -469,7 +500,6 @@ impl Render for Example {
             width: window.viewport_size().width,
             focus: self.focus.clone(),
             key_context: "Sidebar",
-            connected: true,
             // The app lists the workflows, which are another feature's.
             instead: (self.tab == Tab::Workflows).then(|| {
                 div()
@@ -478,7 +508,7 @@ impl Render for Example {
                     .into_any_element()
             }),
             banner: None,
-            footer: footer::footer(shown, &asks(Self::answer_footer, self.window, cx), cx)
+            footer: footer::footer(shown, &asks(Self::answer_footer, window, cx), cx)
                 .into_any_element(),
         };
         let example = cx.weak_entity();
@@ -488,7 +518,15 @@ impl Render for Example {
                 cx.notify();
             });
         };
-        let sidebar = list::sidebar(self, frame, cx);
+        let threads = list::Threads {
+            list: &self.list,
+            search: &self.search,
+            connected: true,
+            locked: false,
+            reads: Self::reads(cx),
+            asks: asks(Self::answer_list, window, cx),
+        };
+        let sidebar = list::sidebar(threads, frame, cx);
         // The app has them in the window's top bar.
         let tabs = tabs::tabs(self.tab, LIVE, false, show, cx);
         v_flex()
@@ -505,7 +543,6 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
-            cx.set_global(Folded::default());
             cx.set_global(prefs::Prefs {
                 sidebar: SidebarSettings::default(),
                 save_sidebar: |sidebar, cx| {

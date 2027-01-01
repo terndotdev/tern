@@ -8,14 +8,15 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
-use tern_protocol::shell::{ProjectShell, ThreadShell};
-use tern_sidebar::SidebarSettings;
 use tern_sidebar::badge::{self, Badge, SHADES};
-use tern_sidebar::card::{Shows, pull_request_label};
 use tern_sidebar::row_layout::Item;
-use tern_sidebar::status::{self, Status};
+use tern_sidebar::shown::{ShownThread, When};
+use tern_sidebar::status::Status;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::text;
+
+use crate::hover_card::branch_label;
+use crate::text::Text;
 
 /// A line of a card, the room between lines, and the space around them, as
 /// upstream's thread rows: 8px above and below, lines 2px apart.
@@ -77,63 +78,58 @@ pub fn card_height(lines: usize) -> Pixels {
     px(CARD_PADDING * 2. + LINE_HEIGHT * lines as f32 + LINE_GAP * gaps)
 }
 
-/// What a thread's card shows, read when its row is drawn.
+/// A thread's card as its row has it.
 pub struct Card<'a> {
     pub id: SharedString,
-    pub thread: &'a ThreadShell,
-    pub branch: Option<SharedString>,
-    /// The thread's project, whose badge and name it shows.
-    pub project: Option<&'a ProjectShell>,
-    /// Whether that is the No project.
-    pub no_project: bool,
-    /// The name of the machine the thread runs on.
-    pub machine: String,
+    pub shown: &'a ShownThread,
     /// The mark of the agent that runs the thread.
-    pub agent: &'a dyn Fn(&App) -> AnyElement,
-    pub settings: &'a SidebarSettings,
+    pub agent: AnyElement,
     /// Whether the card sits in a project group, under the group's name.
     pub grouped: bool,
     /// Whether the card is on the working shelf.
     pub working: bool,
     /// How many lines the card shows, which sets its height.
     pub lines: usize,
-    pub selected: bool,
+    /// Whether the user has not seen yet what it notified of.
+    pub unseen: bool,
 }
 
 /// A thread's card: the lines its row layout gives, as a shelf card when
-/// `working`.
+/// `working`. What it costs its computer has a mark at the end of the first line.
 pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
-    card_with_pressure(card, None, false, cx)
-}
-
-/// A thread card with a pressure mark at the end of its first line.
-pub fn card_with_pressure(
-    card: Card<'_>,
-    pressure: Option<SharedString>,
-    unseen: bool,
-    cx: &App,
-) -> Stateful<Div> {
     let Card {
         id,
-        thread,
-        branch,
-        project,
-        no_project,
-        machine,
+        shown,
         agent,
-        settings,
         grouped,
         working,
         lines,
-        selected,
+        unseen,
     } = card;
+    let ShownThread {
+        title,
+        pinned,
+        lines: row_lines,
+        project,
+        // The badge goes by it.
+        no_project: _,
+        // That of the row, which the drag of the card goes by.
+        group: _,
+        machine,
+        branch,
+        pull_request,
+        // The app gives its mark.
+        driver: _,
+        when,
+        pressure,
+        selected,
+    } = shown;
     let theme = cx.theme();
     let locale = text::locale(cx);
     let now = Timestamp::now();
-    let pinned = thread.pinned_at.is_some();
-    let shows = Shows::of(thread, branch.is_some());
-    let row_lines = shows.lines(&settings.row_layout, grouped, pinned);
-    let item = |item: Item, cx: &App| -> Option<AnyElement> {
+    // Each item is on one line alone.
+    let mut agent = Some(agent);
+    let mut item = |item: Item, cx: &App| -> Option<AnyElement> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         Some(match item {
@@ -144,16 +140,13 @@ pub fn card_with_pressure(
                 .text_sm()
                 .when(working, |this| this.font_semibold())
                 .when(!working, |this| this.font_medium())
-                .child(thread.title.clone())
+                .child(title.clone())
                 .into_any_element(),
             Item::ProjectIcon => h_flex()
                 .flex_none()
                 .gap_1()
-                .child(project_badge(
-                    project.map_or(Badge::Project(""), |project| Badge::of(project, no_project)),
-                    cx,
-                ))
-                .when(pinned, |this| {
+                .child(project_badge(shown.badge(), cx))
+                .when(*pinned, |this| {
                     this.child(
                         Icon::empty()
                             .path("icons/pin.svg")
@@ -167,7 +160,7 @@ pub fn card_with_pressure(
                 .truncate()
                 .text_xs()
                 .text_color(muted)
-                .child(project.map_or_else(String::new, |project| project.title.clone()))
+                .child(project.clone())
                 .into_any_element(),
             Item::Environment => h_flex()
                 .min_w_0()
@@ -188,10 +181,15 @@ pub fn card_with_pressure(
                         .size_3()
                         .flex_none(),
                 )
-                .child(div().min_w_0().truncate().child(branch.clone()?))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(branch_label(branch.as_ref()?, cx)),
+                )
                 .into_any_element(),
             Item::PullRequest => {
-                let label = pull_request_label(thread)?;
+                let label = pull_request.clone()?;
                 h_flex()
                     .flex_none()
                     .gap_0p5()
@@ -201,8 +199,8 @@ pub fn card_with_pressure(
                     .child(label)
                     .into_any_element()
             }
-            Item::Agents => div().flex_none().child(agent(cx)).into_any_element(),
-            Item::Time => time_chip(thread, now, locale, cx),
+            Item::Agents => div().flex_none().child(agent.take()?).into_any_element(),
+            Item::Time => time_chip(*when, now, locale, cx),
             Item::Spacer => div().flex_1().into_any_element(),
         })
     };
@@ -228,9 +226,8 @@ pub fn card_with_pressure(
                 })
                 .children(line.items.iter().filter_map(|&it| item(it, cx)))
                 .children(if index == 0 {
-                    pressure
-                        .clone()
-                        .map(|tip| crate::pressure::thread_mark(tip, cx))
+                    let tip = pressure.clone().map(SharedString::from);
+                    tip.map(|tip| crate::pressure::thread_mark(tip, cx))
                 } else {
                     None
                 })
@@ -250,7 +247,7 @@ pub fn card_with_pressure(
         .pl(px(if grouped { GROUPED_INSET } else { ROW_INSET } - 1.))
         .pr(px(ROW_INSET - 1.))
         .cursor_pointer()
-        .map(|this| look::picked(this, selected, cx))
+        .map(|this| look::picked(this, *selected, cx))
         .children(line_elements)
 }
 
@@ -284,81 +281,76 @@ pub fn heading_row(
         }))
 }
 
-/// The time's place on a card: a status chip, or how long ago the thread
-/// was active.
-fn time_chip(thread: &ThreadShell, now: Timestamp, locale: Locale, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let t = crate::text::text(locale);
-    let chip = |icon: Option<AnyElement>, label: String, color: Hsla| {
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .text_xs()
-            .text_color(color)
-            .children(icon)
-            .child(label)
-            .into_any_element()
+/// What the place of the time on a card says at `now`: the status, or how long ago the
+/// thread was active.
+fn says(when: When, now: Timestamp, t: &Text) -> String {
+    let says = match when {
+        When::Active(at) => return (t.ago)(at.map_or(Ago::Now, |at| Ago::between(at, now))),
+        When::Status(Status::Working(Some(since))) => {
+            let elapsed = (t.elapsed)(Elapsed::between(since, now));
+            return format!("{} {elapsed}", t.status_working);
+        }
+        When::Status(Status::Working(None)) => t.status_working,
+        When::Status(Status::SettingUp) => t.status_setting_up,
+        When::Status(Status::Waiting) => t.status_waiting,
+        When::Status(Status::Approval) => t.status_approval,
+        When::Status(Status::Input) => t.status_input,
+        When::Status(Status::Limited) => t.status_limited,
+        When::Status(Status::Failed) => t.status_failed,
+        When::Status(Status::Done) => t.status_done,
     };
-    match Status::of(thread) {
-        Some(Status::Working(since)) => {
-            let label = match since {
-                Some(since) => format!(
-                    "{} {}",
-                    t.status_working,
-                    (t.elapsed)(Elapsed::between(since, now))
-                ),
-                None => t.status_working.to_owned(),
-            };
-            chip(
-                Some(Spinner::new().xsmall().color(theme.info).into_any_element()),
-                label,
-                theme.info,
-            )
+    says.to_owned()
+}
+
+/// The place of the time on a card, with what a status has before its words.
+fn time_chip(when: When, now: Timestamp, locale: Locale, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let dotted = |color| (Some(dot(color).into_any_element()), color);
+    let (icon, color) = match when {
+        When::Active(_) | When::Status(Status::Waiting) => (None, theme.muted_foreground),
+        When::Status(Status::Working(_) | Status::SettingUp) => {
+            let spinner = Spinner::new().xsmall().color(theme.info);
+            (Some(spinner.into_any_element()), theme.info)
         }
-        Some(Status::SettingUp) => chip(
-            Some(Spinner::new().xsmall().color(theme.info).into_any_element()),
-            t.status_setting_up.into(),
-            theme.info,
-        ),
-        Some(Status::Waiting) => chip(None, t.status_waiting.into(), theme.muted_foreground),
-        Some(Status::Approval) => chip(
-            Some(dot(theme.warning).into_any_element()),
-            t.status_approval.into(),
-            theme.warning,
-        ),
-        Some(Status::Input) => chip(
-            Some(dot(theme.info).into_any_element()),
-            t.status_input.into(),
-            theme.info,
-        ),
-        // Upstream's `text-warning-foreground`, as the approval chip.
-        Some(Status::Limited) => chip(
-            Some(dot(theme.warning).into_any_element()),
-            t.status_limited.into(),
-            theme.warning,
-        ),
-        Some(Status::Failed) => chip(
-            Some(dot(theme.danger).into_any_element()),
-            t.status_failed.into(),
-            theme.danger,
-        ),
-        Some(Status::Done) => chip(
-            Some(Icon::new(IconName::Check).size_3().into_any_element()),
-            t.status_done.into(),
-            theme.success,
-        ),
-        None => {
-            let ago = status::active_at(thread).map_or(Ago::Now, |at| Ago::between(at, now));
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child((t.ago)(ago))
-                .into_any_element()
+        When::Status(Status::Input) => dotted(theme.info),
+        // Upstream's `text-warning-foreground`.
+        When::Status(Status::Approval | Status::Limited) => dotted(theme.warning),
+        When::Status(Status::Failed) => dotted(theme.danger),
+        When::Status(Status::Done) => {
+            let check = Icon::new(IconName::Check).size_3();
+            (Some(check.into_any_element()), theme.success)
         }
-    }
+    };
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .children(icon)
+        .child(says(when, now, crate::text::text(locale)))
+        .into_any_element()
 }
 
 fn dot(color: Hsla) -> impl IntoElement {
     div().flex_none().size_2().rounded_full().bg(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use tern_l10n::Locale;
+
+    use super::{Status, When, says};
+
+    #[test]
+    fn a_card_that_stays_the_same_says_another_time_as_that_passes() {
+        let t = crate::text::text(Locale::English);
+        let at = |time: &str| format!("2026-12-01T12:{time}Z").parse().unwrap();
+        let active = When::Active(Some(at("00:00")));
+        assert_eq!(says(active, at("05:00"), t), "5m");
+        assert_eq!(says(active, at("06:00"), t), "6m");
+        let working = When::Status(Status::Working(Some(at("00:00"))));
+        assert_ne!(says(working, at("00:05"), t), says(working, at("00:06"), t));
+        let done = When::Status(Status::Done);
+        assert_eq!(says(done, at("05:00"), t), t.status_done);
+    }
 }

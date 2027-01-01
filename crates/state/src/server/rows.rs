@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use tern_core::{Shell, Unique};
 use tern_l10n::Locale;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
+use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_sidebar::no_project;
 
 /// The projects and threads of a server, with which of them may be another since someone
@@ -12,6 +12,8 @@ pub(super) struct Rows {
     shell: Shell,
     /// Another one each time the server changes a row.
     revision: Unique,
+    /// Where each thread is in the shell.
+    places: HashMap<ThreadId, usize>,
     /// Since the sidebar's list was worked out.
     unlisted: Touched,
     /// Since the folders were read whose branches the list shows.
@@ -59,6 +61,7 @@ impl Rows {
         Self {
             shell: Shell::default(),
             revision: Unique::fresh(),
+            places: HashMap::new(),
             unlisted: Touched::All,
             unread: Touched::All,
         }
@@ -72,12 +75,20 @@ impl Rows {
         self.revision
     }
 
+    pub(super) fn thread(&self, thread: &ThreadId) -> Option<&ThreadShell> {
+        self.shell.threads.get(*self.places.get(thread)?)
+    }
+
     /// Takes in what the server sent, and tells whether a row changed.
     pub(super) fn apply(&mut self, item: ShellStreamItem) -> bool {
         let thread = self.updated_by(&item);
         let changed = self.shell.apply(item);
         if changed {
             self.revision = Unique::fresh();
+            if thread.is_none() {
+                let threads = self.shell.threads.iter().enumerate();
+                self.places = threads.map(|(at, row)| (row.id.clone(), at)).collect();
+            }
             self.touch(thread.as_ref());
         }
         changed
@@ -93,9 +104,7 @@ impl Rows {
         else {
             return None;
         };
-        let mut threads = self.shell.threads.iter();
-        let is_there = threads.any(|row| row.id == thread.id);
-        is_there.then(|| thread.id.clone())
+        self.thread(&thread.id).map(|row| row.id.clone())
     }
 
     fn touch(&mut self, thread: Option<&ThreadId>) {

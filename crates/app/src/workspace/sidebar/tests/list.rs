@@ -279,19 +279,78 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(card("a", cx).unwrap().0, top);
 
-    cx.simulate_event(ScrollEvent {
-        position: point(px(100.), px(300.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-400.))),
-        ..Default::default()
+    let scroll = |by: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        draw(cx);
+    };
+    // A little down, still within the first row, is no longer the top.
+    scroll(-10., cx);
+    assert_eq!(card("a", cx).unwrap().0, top - px(10.));
+    after(&workspace, cx, |this, cx| {
+        let pinned = with("pin", |thread| {
+            thread.pinned_at = Some("2026-12-02T00:00:00Z".into());
+        });
+        this.receive(&here(), row(2, pinned), cx);
     });
-    draw(cx);
+    assert_eq!(card("a", cx).unwrap().0, top - px(10.));
+
+    scroll(-390., cx);
     let read = (0..30).map(|nth| format!("m{nth:02}"));
     let read = read.filter_map(|id| Some((card(&id, cx)?.0, id)));
     let (at, read) = read.into_iter().find(|(at, _)| *at > px(200.)).unwrap();
     after(&workspace, cx, |this, cx| {
-        this.receive(&here(), row(2, newest("b", 2)), cx);
+        this.receive(&here(), row(3, newest("b", 2)), cx);
     });
     assert_eq!(card(&read, cx).unwrap().0, at);
+}
+
+#[test]
+fn only_the_cards_in_sight_are_drawn_however_many_there_are() {
+    run("many_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn many_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.simulate_resize(size(px(1000.), px(500.)));
+    let scroll = |by: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(100.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+    };
+    let drawn = [60, 1000].map(|count| {
+        let ids = || (0..count).map(|nth| format!("m{nth:04}"));
+        let drawn = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let cards = ids().filter(|id| card(id, cx).is_some());
+            cards.collect::<Vec<_>>()
+        };
+        workspace.update(cx, |this, cx| {
+            let many = ids().map(|id| thread(&id)).collect();
+            this.change_shell(|shell| shell.threads = many, cx);
+            this.receive(&here(), row(0, thread("m0000")), cx);
+        });
+        let top = drawn(cx);
+        scroll(-1500., cx);
+        let below = drawn(cx);
+        assert!(!below.contains(&top[0]));
+        scroll(1500., cx);
+        [top.len(), below.len()]
+    });
+    let [[top, below], with_more] = drawn;
+    assert_eq!([top, below], with_more);
+    // As many as the window is high, with 200 pixels above and below.
+    assert!(
+        (1..=25).contains(&top) && (1..=25).contains(&below),
+        "{drawn:?}"
+    );
 }
 
 #[test]

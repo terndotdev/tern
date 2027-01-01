@@ -269,7 +269,7 @@ impl Workspace {
         let thread = self.selected_thread()?;
         let checkout = self.state.checkout(thread);
         let status = self.git_status().filter(|status| status.is_repo);
-        let branch = branch_label(Branch::of(thread, checkout)?, cx);
+        let branch = branch_label(&Branch::of(thread, checkout)?, cx);
         let recorded = branch_context(thread, checkout, cx);
         let panel = git_panel::GitPanel {
             branch,

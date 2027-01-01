@@ -257,6 +257,10 @@ impl Server {
         self.rows.revision()
     }
 
+    pub fn thread(&self, thread: &ThreadId) -> Option<&ThreadShell> {
+        self.rows.thread(thread)
+    }
+
     pub fn config(&self) -> Option<&ServerConfig> {
         self.config.get().as_ref()
     }
