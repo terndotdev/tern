@@ -50,11 +50,11 @@ fn source_asked(
         line: None,
     };
     workspace.update(cx, |this, cx| {
-        // What nobody asked for opens where the user is, which is on no thread.
-        this.select(None, cx);
-        for owner in [Owner::Thread(id("a")), Owner::Nothing] {
-            let came = Input::Files(FileChange::Came(file.clone()));
-            assert_eq!(this.apply(came, cx).reply, Some(Reply::ReadFor(owner)));
+        let server = this.servers().active().unwrap().id();
+        for owner in [Some(Owner::Thread(id("a"))), None] {
+            let file = file.clone();
+            let came = Input::Files(FileChange::Came { server, file });
+            assert_eq!(this.apply(came, cx).reply, owner.map(Reply::ReadFor));
         }
     });
 }
@@ -228,5 +228,79 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
         answer(this, cx);
         assert_eq!(tabs("b", this), 0);
         assert!(this.state.file_notice().is_none());
+    });
+}
+
+/// The window goes to another server and comes back, here within one update.
+fn over_and_back(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    let (here, other) = (
+        ServerKey(SERVER.into()),
+        ServerKey("wss://other.invalid".into()),
+    );
+    if !this.servers().contains(&other) {
+        this.add_server(&other, Backend::unconnected(), Shell::default(), cx);
+    }
+    this.switch_to(&other, cx);
+    this.switch_to(&here, cx);
+    this.select(Some(id("b")), cx);
+}
+
+#[test]
+fn a_file_asked_for_before_a_look_at_another_server_opens_only_if_asked_for_again() {
+    run("back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn back_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let path = format!("{FOLDER}/one.rs");
+    let tab = PanelTab::File(path.clone());
+    let ask = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
+    };
+    let answer = |text: Option<&str>, this: &mut Workspace, cx: &mut Context<Workspace>| {
+        let result = text.map(|text| ReadFileResult {
+            relative_path: "one.rs".into(),
+            contents: text.into(),
+            truncated: false,
+            read_only: false,
+        });
+        let read = Event::FileRead {
+            cwd: FOLDER.into(),
+            path: path.clone(),
+            line: None,
+            result: result.ok_or_else(|| ReadFileError {
+                failure: None,
+                message: "It failed.".into(),
+            }),
+        };
+        this.receive(&ServerKey(SERVER.into()), read, cx);
+    };
+    let shown =
+        |this: &Workspace, cx: &Context<Workspace>| this.active_file().map(|file| file.text(cx));
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        ask(this, cx);
+        over_and_back(this, cx);
+        answer(Some("text"), this, cx);
+        assert!(this.panel().tabs().is_empty());
+
+        // Nor is it said there that it could not be read.
+        ask(this, cx);
+        over_and_back(this, cx);
+        answer(None, this, cx);
+        assert!(this.state.file_notice().is_none());
+
+        // Asked for again, it opens with its own answer.
+        ask(this, cx);
+        over_and_back(this, cx);
+        ask(this, cx);
+        answer(None, this, cx);
+        assert!(this.panel().tabs().is_empty());
+        assert!(this.state.file_notice().is_none());
+        answer(Some("text"), this, cx);
+        assert!(this.panel().tabs().is_active(&tab));
+        assert_eq!(shown(this, cx).as_deref(), Some("text"));
     });
 }

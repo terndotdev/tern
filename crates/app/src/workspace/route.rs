@@ -247,12 +247,13 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             result,
         } => {
             let asked = FileAsked { cwd, path, line };
-            let came = FileChange::Came(asked.clone());
+            let file = asked.clone();
+            let came = FileChange::Came { server, file };
             let left = Left::File {
                 file: asked,
                 result,
             };
-            (on_screen.then_some(Input::Files(came)), left)
+            (Some(Input::Files(came)), left)
         }
         Event::ContentsFound { ticket, result } => {
             let found = Input::Files(FileChange::Found(ticket));

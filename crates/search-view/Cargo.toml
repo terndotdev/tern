@@ -15,7 +15,6 @@ part = "view"
 [dependencies]
 gpui-kit.workspace = true
 jiff.workspace = true
-tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-search.workspace = true
@@ -24,9 +23,10 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
+# A test has the file picker in a test window.
+gpui-kit = { workspace = true, features = ["test-support"] }
 # The example answers the Search tab from a fake project and lists a fake
 # server's threads.
-tern-backend = { workspace = true, features = ["testing"] }
 tern-search = { workspace = true, features = ["testing"] }
 tern-sidebar = { workspace = true, features = ["testing"] }
 

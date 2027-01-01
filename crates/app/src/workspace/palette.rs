@@ -1,16 +1,20 @@
-//! What the command palette lists and does, and the file picker's folder:
-//! the workspace is the palette's host. The pickers themselves are in
-//! `tern_search_view::palette`.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+//! What the command palette lists and does, and the file picker's folder. The pickers
+//! themselves are in `tern_search_view::palette`.
 
-use tern_backend::Backend;
+use std::rc::Rc;
+
 use tern_conversation::file_links::OpenHtmlWith;
+use tern_core::panel::owners::Owner;
 use tern_preview::links::OpenLinksWith;
-use tern_search_view::palette::{self as pickers, Host, PaletteCommand, PickerTarget};
+use tern_search_view::palette::{
+    self as pickers, Ask, Content, FileAsk, PaletteCommand, PaletteThread, PickerTarget, Reads,
+};
 use tern_search_view::text::t as search_text;
 
+use super::stage::Files;
 use super::*;
 use crate::prefs::{Appearance, Language};
+use crate::state::{FileAsked, FileChange};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
@@ -388,21 +392,17 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
     commands
 }
 
-impl Host for Workspace {
-    fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
+impl Workspace {
+    pub(super) fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
         commands(self, cx)
     }
 
-    fn palette_shell(&self) -> &Shell {
-        self.shell()
-    }
-
-    fn palette_threads(&self, cx: &App) -> Vec<&ThreadShell> {
+    /// What the command palette finds something in.
+    fn palette_content(&self, cx: &App) -> Content<'_> {
         let shell = self.shell();
-        let prefs = prefs::get(cx);
         let everything = shell.sidebar(&tern_sidebar::View {
             origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.sidebar,
+            settings: &self.state.sidebar_prefs().settings,
             query: "",
             shelves: Shelves {
                 snoozed: true,
@@ -411,88 +411,174 @@ impl Host for Workspace {
             collapsed: &Default::default(),
             now: Timestamp::now(),
         });
-        everything
-            .threads()
-            .filter_map(|id| shell.threads.iter().find(|thread| &thread.id == id))
-            .collect()
-    }
-
-    /// All but the No project, which a command of its own opens one in.
-    fn palette_projects(&self) -> Vec<&tern_protocol::shell::ProjectShell> {
-        let projects = self.shell().projects.iter();
-        projects
-            .filter(|project| !self.is_no_project_here(project))
-            .collect()
-    }
-
-    fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
-        self.state.checkout(thread).matching_branch(thread)
-    }
-
-    fn jump_threads(&self, _: &App) -> Vec<ThreadId> {
-        self.state
-            .sidebar_listing(Timestamp::now())
-            .threads()
-            .take(9)
-            .cloned()
-            .collect()
-    }
-
-    fn palette_selected(&self) -> Option<&ThreadId> {
-        self.state.selected()
-    }
-
-    fn palette_focus(&self) -> &FocusHandle {
-        &self.stage.chrome.focus_handle
-    }
-
-    fn palette_backend(&self) -> Option<&Backend> {
-        self.backend()
-    }
-
-    /// Opens a thread chosen in the palette, telling the server the query
-    /// that picked it, so the thread ranks first for it next time.
-    fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>) {
-        self.change_pages(PageChange::Close(Layer::Settings), cx);
-        let picked = tern_search::palette::picked_query(query);
-        let query = (!picked.is_empty()).then_some(picked);
-        self.take(Input::SelectFound { thread, query }, cx);
-    }
-
-    fn open_picked_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        self.change_pages(PageChange::Close(Layer::Settings), cx);
-        self.new_thread(project, cx);
+        let threads = everything.threads().filter_map(|id| {
+            let mut threads = shell.threads.iter();
+            let thread = threads.find(|thread| &thread.id == id)?;
+            let checkout = self.state.checkout(thread);
+            Some(PaletteThread {
+                thread,
+                branch: checkout.matching_branch(thread),
+            })
+        });
+        let jumps = self.state.sidebar_listing(Timestamp::now());
+        let projects = shell.projects.iter();
+        Content {
+            commands: self.palette_commands(cx),
+            threads: threads.collect(),
+            projects: &shell.projects,
+            // The No project has a command of its own.
+            offered: projects
+                .filter(|project| !self.is_no_project_here(project))
+                .collect(),
+            jumps: jumps.threads().take(9).cloned().collect(),
+            selected: self.state.selected(),
+        }
     }
 
     /// Opens the command palette, unless there is no server to work on.
-    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.servers().is_empty() {
             return;
         }
         self.refresh_worktree_branches(Reread::Stale, cx);
-        pickers::open_palette(cx.weak_entity(), window, cx);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the palette reads the window outside every update"
+        )]
+        let (finds, offers) = (cx.weak_entity(), cx.weak_entity());
+        let reads = Reads {
+            find: Rc::new(move |query, cx| {
+                // The workspace outlives its palette.
+                let Some(this) = finds.upgrade() else {
+                    return Vec::new();
+                };
+                pickers::find(query, &this.read(cx).palette_content(cx), Timestamp::now())
+            }),
+            offers_files: Rc::new(move |cx| {
+                let commands = offers.upgrade();
+                let commands = commands.map(|this| this.read(cx).palette_commands(cx));
+                let mut commands = commands.into_iter().flatten();
+                commands.any(|command| command.action.partial_eq(&ToggleFilePicker))
+            }),
+        };
+        let asks = self.sending(|ask| ask, Self::answer_palette, cx);
+        let focus = self.stage.chrome.focus_handle.clone();
+        let palette = pickers::open_palette(reads, asks, focus, window, cx);
+        self.stage.modals.palette = palette.downgrade();
+    }
+
+    pub(super) fn answer_palette(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            // The server hears which words found it, so that it comes first for them next
+            // time.
+            Ask::Thread { thread, query } => {
+                self.change_pages(PageChange::Close(Layer::Settings), cx);
+                let picked = tern_search::palette::picked_query(&query);
+                let query = (!picked.is_empty()).then_some(picked);
+                self.take(Input::SelectFound { thread, query }, cx);
+            }
+            Ask::Project(project) => {
+                self.change_pages(PageChange::Close(Layer::Settings), cx);
+                self.new_thread(project, cx);
+            }
+            Ask::Files => self.open_file_picker(window, cx),
+        }
     }
 
     /// Opens the file picker on the folder the thread on screen works in, or
     /// the project of the new thread.
-    fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(backend) = self.backend().cloned() else {
+    pub(super) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.servers().active_key().cloned() else {
             return;
         };
         let project = self.screen_project();
         let cwd = self.composer_folder();
-        let target = cwd.map(|cwd| PickerTarget {
+        let target = cwd.clone().map(|cwd| PickerTarget {
             name: project.map_or_else(|| cwd.clone(), |project| project.title.clone()),
             cwd,
         });
         let local = self.on_this_mac();
-        let workspace = cx.weak_entity();
-        let picker = pickers::open_file_picker(workspace, backend, target, local, window, cx);
-        self.file_picker = picker.downgrade();
+        let asks = self.sending(|ask| ask, Self::answer_files, cx);
+        let picker = pickers::open_file_picker(asks, target, local, window, cx);
+        self.stage.modals.files = Some(Files {
+            picker: picker.downgrade(),
+            server,
+            folder: cwd,
+            owner: self.state.panel_owner().clone(),
+            title: self.state.unlisted_title().map(str::to_owned),
+        });
     }
-}
 
-impl Workspace {
+    fn answer_files(&mut self, ask: FileAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.stage.modals.files.as_ref();
+        match ask {
+            FileAsk::Search(query) => {
+                let Some(files) = files else {
+                    return;
+                };
+                if let Some((run, folder)) = self.run(&files.server).zip(files.folder.clone()) {
+                    run.backend.search_entries(folder, query);
+                }
+            }
+            FileAsk::Open(path) => self.open_picked_file(path, cx),
+            FileAsk::Palette => self.open_palette(window, cx),
+        }
+    }
+
+    /// Opens the file at `path` in the panel that the picker was opened for, and goes there
+    /// where the user went elsewhere meanwhile, so that they see it.
+    fn open_picked_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(files) = self.stage.modals.files.take() else {
+            return;
+        };
+        let Files {
+            picker: _,
+            server,
+            folder,
+            owner,
+            title,
+        } = files;
+        let Some(cwd) = folder else {
+            return;
+        };
+        if !self.servers().contains(&server) {
+            return self.say_server_gone(cx);
+        }
+        let open = move |this: &mut Self, cx: &mut Context<Self>| {
+            if this.go_back_to(&owner, title, cx) {
+                let line = None;
+                let file = FileAsked { cwd, path, line };
+                this.take(Input::Files(FileChange::Ask { owner, file }), cx);
+            }
+        };
+        self.switch_server(server, open, cx);
+    }
+
+    /// Goes to the thread or the new thread whose panel `owner` names, unless it is on screen,
+    /// and says so where there is none any more. An unlisted one goes by `title`.
+    fn go_back_to(&mut self, owner: &Owner, title: Option<String>, cx: &mut Context<Self>) -> bool {
+        if self.state.panel_owner() == owner {
+            return true;
+        }
+        let is_there = self.state.can_have_panel(owner);
+        match owner {
+            Owner::Thread(_) if !is_there => {
+                self.fail(conversation_text(cx).thread_link_not_found, cx);
+            }
+            Owner::Draft(_) if !is_there => {
+                self.fail(tern_listings_view::text::t(cx).project_gone, cx);
+            }
+            Owner::Thread(thread) => match title {
+                Some(title) => self.select_unlisted(thread.clone(), title.into(), None, cx),
+                None => self.select(Some(thread.clone()), cx),
+            },
+            Owner::Draft(project) => self.new_thread(project.clone(), cx),
+            // Without a thread there are no files to pick.
+            Owner::Nothing => {}
+        }
+        is_there
+    }
+
     /// The project of the thread or new thread on screen.
     pub(super) fn screen_project(&self) -> Option<&tern_protocol::shell::ProjectShell> {
         let id = self
@@ -512,3 +598,6 @@ impl Workspace {
             .or_else(|| self.state.draft_root().map(str::to_owned))
     }
 }
+
+#[cfg(test)]
+mod tests;

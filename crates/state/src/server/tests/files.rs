@@ -15,6 +15,10 @@ fn id(id: &str) -> ThreadId {
     ThreadId(id.into())
 }
 
+fn select(thread: &str) -> Input {
+    Input::Select(Some(id(thread)))
+}
+
 fn asked(path: &str, line: Option<u32>) -> FileAsked {
     FileAsked {
         cwd: "/project".into(),
@@ -46,13 +50,13 @@ impl Window {
         assert!(matches!(out.requests[..], [Request::ReadFile { .. }]));
     }
 
-    /// Whose panel `file` opens in as it comes now.
-    fn reader(&mut self, file: FileAsked) -> Owner {
-        let reply = self.files(FileChange::Came(file)).reply;
-        let Some(Reply::ReadFor(owner)) = reply else {
-            panic!("{reply:?} says nobody");
+    /// Whose panel `file` opens in as `server` sends it now, if anybody's.
+    fn reader(&mut self, server: ServerId, file: FileAsked) -> Option<Owner> {
+        let reply = self.files(FileChange::Came { server, file }).reply?;
+        let Reply::ReadFor(owner) = reply else {
+            panic!("{reply:?} is of something else");
         };
-        owner
+        Some(owner)
     }
 
     /// Has the Search tab on screen search, and gives the number of that.
@@ -100,7 +104,7 @@ impl Window {
 
 #[test]
 fn a_file_goes_to_who_asked_for_it_at_that_line_first() {
-    let (mut window, _) = window();
+    let (mut window, home) = window();
     window.take(new_thread("project"));
     window.ask_for(asked("one.rs", None));
     window.ask_for(asked("one.rs", Some(3)));
@@ -114,12 +118,48 @@ fn a_file_goes_to_who_asked_for_it_at_that_line_first() {
     window.ask_for(asked("one.rs", None));
 
     let (a, b) = (Owner::Thread(id("a")), Owner::Thread(id("b")));
-    assert_eq!(window.reader(asked("one.rs", None)), b);
-    assert_eq!(window.reader(asked("one.rs", None)), a);
-    assert_eq!(window.reader(asked("one.rs", Some(3))), b);
-    // One nobody waits for opens where the user is.
-    window.take(Input::Select(None));
-    assert_eq!(window.reader(asked("one.rs", Some(3))), Owner::Nothing);
+    let mut reader = |line| window.reader(home, asked("one.rs", line));
+    assert_eq!(reader(None), Some(b.clone()));
+    assert_eq!(reader(None), Some(a));
+    assert_eq!(reader(Some(3)), Some(b));
+    assert_eq!(reader(Some(3)), None);
+}
+
+#[test]
+fn a_file_is_for_nobody_once_the_window_left_its_server() {
+    let (mut window, home) = window();
+    let away = window.follow(AWAY, "token");
+    let go_to = |window: &mut Window, server: &str| {
+        window.take(Input::ServerLeft);
+        window.take(Input::ServerShown(key(server)));
+        window.take(select("b"));
+    };
+    let file = || asked("one.rs", None);
+    let b = Some(Owner::Thread(id("b")));
+    window.ask_for(file());
+    window.ask_for(file());
+    go_to(&mut window, AWAY);
+    window.ask_for(file());
+    // It comes while another server is on screen, whose own answer is still to come.
+    assert_eq!(window.reader(home, file()), None);
+    assert_eq!(window.reader(away, file()), b);
+    // What is asked for after that waits for its own answer.
+    window.ask_for(file());
+    go_to(&mut window, HOME);
+    window.ask_for(file());
+    assert_eq!(window.reader(away, file()), None);
+    assert_eq!(window.reader(home, file()), None);
+    assert_eq!(window.reader(home, file()), b);
+
+    // Nor does one of a server that is followed anew.
+    window.ask_for(file());
+    window.take(Input::ServerLeft);
+    let again = window.follow(HOME, "token");
+    window.take(Input::ServerShown(key(HOME)));
+    window.take(select("b"));
+    window.ask_for(file());
+    assert_eq!(window.reader(home, file()), None);
+    assert_eq!(window.reader(again, file()), b);
 }
 
 #[test]

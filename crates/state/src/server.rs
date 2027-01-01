@@ -20,6 +20,7 @@ use tern_sidebar::no_project;
 use tern_terminal::Sessions;
 
 use super::connected::Connected;
+use super::files::Reads;
 use super::terminals::{TerminalId, TerminalKey, Terminals};
 use super::workflows::OfWorkflows;
 use super::{Out, Request};
@@ -138,6 +139,8 @@ pub struct Server {
     /// Its devices and which thread has which open, once it said. They stay while the
     /// connection is down.
     devices: Option<DeviceServiceState>,
+    /// The files it was asked to read for a panel.
+    reads: Reads,
     /// Its Claude runs that a usage limit stopped, as its threads last said.
     limited_runs: LimitedRuns,
     workflows: OfWorkflows,
@@ -205,6 +208,7 @@ impl Server {
             terminals: Terminals::new(),
             limits: Limits::new(),
             devices: None,
+            reads: Reads::none(),
             limited_runs: LimitedRuns::default(),
             workflows: OfWorkflows::new(),
             scheduled: Kept::default(),
@@ -389,6 +393,10 @@ impl Server {
 
     pub fn devices(&self) -> Option<&DeviceServiceState> {
         self.devices.as_ref()
+    }
+
+    pub(super) fn reads_mut(&mut self) -> &mut Reads {
+        &mut self.reads
     }
 
     pub(super) fn take_devices(&mut self, devices: DeviceServiceState) {

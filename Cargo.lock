@@ -9653,7 +9653,6 @@ version = "1.20261231.1"
 dependencies = [
  "gpui-kit",
  "jiff",
- "tern-backend",
  "tern-core",
  "tern-l10n",
  "tern-protocol",

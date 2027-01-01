@@ -101,9 +101,16 @@ impl Workspace {
         thread: ThreadId,
         cx: &mut Context<Self>,
     ) {
-        if let Some(server) = self.servers().active_key() {
-            prefs::update_panel_sizes(|sizes| sizes.start(server.origin(), project, thread), cx);
+        let Some(server) = self.state.servers().active_key() else {
+            return;
+        };
+        if let Some(files) = &mut self.stage.modals.files
+            && files.server == *server
+            && files.owner == Owner::Draft(project.clone())
+        {
+            files.owner = Owner::Thread(thread.clone());
         }
+        prefs::update_panel_sizes(|sizes| sizes.start(server.origin(), project, thread), cx);
     }
 
     /// Runs `change` on the slot of `owner`'s panel, on screen or not, for what a

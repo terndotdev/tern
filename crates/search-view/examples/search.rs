@@ -5,20 +5,21 @@
 //! server answers. The Search tab finds the fake project's lines. A row the
 //! user picks only closes the picker.
 
+use std::rc::Rc;
+
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;
-use tern_backend::Backend;
 use tern_core::Shell;
 use tern_core::shell::Shelves;
-use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::shell::ThreadShell;
-use tern_search_view::palette::{self, Host, PaletteCommand, PickerTarget};
+use tern_search_view::palette::{
+    self, Ask, Content, FileAsk, PaletteCommand, PaletteThread, PickerTarget, Reads,
+};
 use tern_search_view::search_panel::{SearchEvent, SearchPanel};
 use tern_search_view::text::t;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar::{ShellSidebar as _, SidebarSettings, View};
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 const PALETTE: (&str, &str) = if cfg!(target_os = "linux") {
     ("ctrl-k", "Ctrl+K: command palette")
@@ -35,7 +36,6 @@ const FILES: (&str, &str) = if cfg!(target_os = "linux") {
 struct Example {
     shell: Shell,
     settings: SidebarSettings,
-    backend: Backend,
     focus: FocusHandle,
     search: Entity<SearchPanel>,
     _search_events: Subscription,
@@ -52,7 +52,6 @@ impl Example {
         Self {
             shell: tern_sidebar::testing::shell(Timestamp::now()),
             settings: SidebarSettings::default(),
-            backend: Backend::unconnected(),
             focus: cx.focus_handle(),
             search,
             _search_events: events,
@@ -84,8 +83,8 @@ impl Example {
     }
 }
 
-impl Host for Example {
-    fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
+impl Example {
+    fn commands(cx: &App) -> Vec<PaletteCommand> {
         let t = t(cx);
         vec![
             PaletteCommand {
@@ -103,39 +102,47 @@ impl Host for Example {
         ]
     }
 
-    fn palette_shell(&self) -> &Shell {
-        &self.shell
+    fn content(&self, cx: &App) -> Content<'_> {
+        let listing = self.listing();
+        let threads = listing.threads().filter_map(|id| {
+            let mut threads = self.shell.threads.iter();
+            let thread = threads.find(|thread| &thread.id == id)?;
+            Some(PaletteThread {
+                thread,
+                branch: thread.branch.as_deref(),
+            })
+        });
+        Content {
+            commands: Self::commands(cx),
+            threads: threads.collect(),
+            projects: &self.shell.projects,
+            offered: self.shell.projects.iter().collect(),
+            jumps: listing.threads().take(9).cloned().collect(),
+            selected: None,
+        }
     }
-
-    fn palette_threads(&self, _: &App) -> Vec<&ThreadShell> {
-        self.listing()
-            .threads()
-            .filter_map(|id| self.shell.threads.iter().find(|thread| &thread.id == id))
-            .collect()
-    }
-
-    fn jump_threads(&self, _: &App) -> Vec<ThreadId> {
-        self.listing().threads().take(9).cloned().collect()
-    }
-
-    fn palette_selected(&self) -> Option<&ThreadId> {
-        None
-    }
-
-    fn palette_focus(&self) -> &FocusHandle {
-        &self.focus
-    }
-
-    fn palette_backend(&self) -> Option<&Backend> {
-        Some(&self.backend)
-    }
-
-    fn open_picked_thread(&mut self, _: ThreadId, _: &str, _: &mut Context<Self>) {}
-
-    fn open_picked_project(&mut self, _: ProjectId, _: &mut Context<Self>) {}
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        palette::open_palette(cx.weak_entity(), window, cx);
+        let example = cx.weak_entity();
+        let reads = Reads {
+            find: Rc::new(move |query, cx| {
+                let Some(example) = example.upgrade() else {
+                    return Vec::new();
+                };
+                palette::find(query, &example.read(cx).content(cx), Timestamp::now())
+            }),
+            offers_files: Rc::new(|_| true),
+        };
+        let asks = asks(
+            |example, ask, window, cx| {
+                if ask == Ask::Files {
+                    example.open_file_picker(window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        palette::open_palette(reads, asks, self.focus.clone(), window, cx);
     }
 
     fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,9 +150,26 @@ impl Host for Example {
             cwd: tern_search::testing::FOLDER.to_owned(),
             name: "tern".to_owned(),
         };
-        let backend = self.backend.clone();
-        palette::open_file_picker(cx.weak_entity(), backend, Some(target), true, window, cx);
+        let asks = asks(
+            |example, ask, window, cx| {
+                if ask == FileAsk::Palette {
+                    example.open_palette(window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        palette::open_file_picker(asks, Some(target), true, window, cx);
     }
+}
+
+/// Sends what the user asks for to `take`.
+fn asks<T: 'static>(
+    take: fn(&mut Example, T, &mut Window, &mut Context<Example>),
+    window: &Window,
+    cx: &Context<Example>,
+) -> Sends<T> {
+    Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take)
 }
 
 impl Render for Example {

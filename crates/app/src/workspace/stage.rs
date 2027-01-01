@@ -16,7 +16,7 @@ mod terminals;
 pub(super) use chrome::{Chrome, Sidebar};
 pub(super) use conversations::Conversations;
 pub(super) use devices::{Devices, ShownDevice};
-pub(super) use modals::Modals;
+pub(super) use modals::{Files, Modals};
 pub(super) use pages::{Before, PageView, Pages};
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;

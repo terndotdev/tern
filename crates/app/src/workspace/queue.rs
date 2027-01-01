@@ -626,6 +626,17 @@ impl Workspace {
             self.take_quietly(Input::UpdateEnded(Timestamp::now()), cx);
         }
         self.tell_going_back(cx);
+        if let Some(palette) = self.stage.modals.palette.upgrade() {
+            // It lists what there is by now.
+            palette.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(files) = &self.stage.modals.files
+            && let Some(picker) = files.picker.upgrade()
+            && !self.servers().contains(&files.server)
+        {
+            let gone = tern_connections_view::text::t(cx).server_gone;
+            picker.update(cx, |picker, cx| picker.end(gone.into(), cx));
+        }
         self.stage
             .conversations
             .pictures

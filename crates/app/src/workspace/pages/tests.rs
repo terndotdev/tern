@@ -13,7 +13,7 @@ use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{GET_ARCHIVED_SHELL, ShellStreamItem, ThreadLocation};
 use tern_protocol::thread_links::ThreadLink;
-use tern_search_view::palette::Host as _;
+use tern_search_view::palette::Ask;
 use tern_sidebar_view::footer::Page;
 
 use crate::keymap;
@@ -428,7 +428,10 @@ const WAYS: [(&str, Way, bool, bool); 7] = [
     ),
     (
         "the palette",
-        |this, _, cx| this.open_picked_thread(id("b"), "", cx),
+        |this, window, cx| {
+            let (thread, query) = (id("b"), String::new());
+            this.answer_palette(Ask::Thread { thread, query }, window, cx);
+        },
         true,
         false,
     ),

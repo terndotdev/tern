@@ -1,13 +1,14 @@
 //! The command palette and the file picker: quick pickers that open near the
 //! top of the window, filter as the user types, and close with Esc.
 //!
-//! They open over a window that implements [`Host`]: the app's workspace,
-//! which lists the commands and the threads and does what a row says.
+//! The palette reads what it lists from the window as it draws ([`Reads`]). Both say what the
+//! user asks for there ([`Ask`], [`FileAsk`]).
 
 mod shortcut;
 
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::base::IndexPath;
 use gpui_kit::base::actions::Cancel;
@@ -17,14 +18,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use shortcut::Shortcut;
-use tern_backend::Backend;
-use tern_core::Shell;
 use tern_core::file_picker::{self, FileMatch};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{ProjectEntry, SearchEntriesResult};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_search::palette::{self, Candidate, Listed, Section, Subject, ThreadSubject};
 use tern_sidebar_interface::jump_action;
+use tern_ui::Sends;
 
 use crate::text::t;
 use crate::{RevealPickedFile, ToggleCommandPalette, ToggleFilePicker};
@@ -32,47 +32,91 @@ use crate::{RevealPickedFile, ToggleCommandPalette, ToggleFilePicker};
 /// The file picker's key context, where Command-Return reveals a file.
 pub const FILE_PICKER_CONTEXT: &str = "FilePicker";
 
-/// What the palette and the file picker ask of the window they open over.
-pub trait Host: Sized + 'static {
+/// What the palette finds something in, as the window has it now.
+pub struct Content<'a> {
     /// The commands that do something for what is on screen, in the menu
     /// bar's order.
-    fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand>;
-    /// The shell of the server on screen.
-    fn palette_shell(&self) -> &Shell;
-    /// The projects it can open a new thread in.
-    fn palette_projects(&self) -> Vec<&ProjectShell> {
-        self.palette_shell().projects.iter().collect()
-    }
+    pub commands: Vec<PaletteCommand>,
     /// Every thread, in the sidebar's order with every shelf and group open.
-    fn palette_threads(&self, cx: &App) -> Vec<&ThreadShell>;
-
-    fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
-        thread.branch.as_deref()
-    }
+    pub threads: Vec<PaletteThread<'a>>,
+    /// The projects of the server on screen.
+    pub projects: &'a [ProjectShell],
+    /// Those that it can open a new thread in.
+    pub offered: Vec<&'a ProjectShell>,
     /// The threads the sidebar lists first, in its order, which the jump
     /// shortcuts open.
-    fn jump_threads(&self, cx: &App) -> Vec<ThreadId>;
+    pub jumps: Vec<ThreadId>,
     /// The thread on screen.
-    fn palette_selected(&self) -> Option<&ThreadId>;
-    /// Where the window's shortcuts are bound.
-    fn palette_focus(&self) -> &FocusHandle;
-    /// The backend of the server on screen.
-    fn palette_backend(&self) -> Option<&Backend>;
-    /// Opens a thread chosen in the palette, telling the server the query
-    /// that picked it.
-    fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>);
-    /// Opens a new thread in a project chosen in the palette.
-    fn open_picked_project(&mut self, project: ProjectId, cx: &mut Context<Self>);
-    /// Opens the command palette.
-    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Opens the file picker.
-    fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    pub selected: Option<&'a ThreadId>,
+}
+
+/// A thread the palette lists, with the branch that it is known by.
+pub struct PaletteThread<'a> {
+    pub thread: &'a ThreadShell,
+    pub branch: Option<&'a str>,
+}
+
+/// The rows of the palette by section, in their order.
+pub type Sections = Vec<(Section, Vec<Found>)>;
+
+/// Gives the rows for these words.
+pub type Finds = Rc<dyn Fn(&str, &App) -> Sections>;
+
+/// Gives what the palette lists, as it draws.
+pub struct Reads {
+    /// What [`find`] finds for these words in what the window has now.
+    pub find: Finds,
+    /// Whether the file picker is one of the commands.
+    pub offers_files: Rc<dyn Fn(&App) -> bool>,
+}
+
+/// What the user asks for in the palette, once that has closed. A command it runs itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// To open this thread, which these words found.
+    Thread { thread: ThreadId, query: String },
+    /// To open a new thread in this project.
+    Project(ProjectId),
+    /// To pick a file.
+    Files,
 }
 
 /// What a row of the command palette does.
+enum Pick {
+    Command(Box<dyn Action>),
+    Thread(ThreadId),
+    Project(ProjectId),
+}
+
+impl Clone for Pick {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Command(action) => Self::Command(action.boxed_clone()),
+            Self::Thread(thread) => Self::Thread(thread.clone()),
+            Self::Project(project) => Self::Project(project.clone()),
+        }
+    }
+}
+
+/// A row of the palette, as [`find`] found it.
+pub struct Found {
+    pick: Pick,
+    title: SharedString,
+    /// Byte ranges of `title` that matched.
+    matched: Vec<Range<usize>>,
+    /// Muted words after the title, such as the project and the branch.
+    details: Vec<SharedString>,
+    /// Whether it is the thread on screen.
+    is_current: bool,
+    /// The place of a thread among those that the jump shortcuts open.
+    jump: Option<usize>,
+    checked: bool,
+}
+
+/// What a [`Candidate`] is.
 #[derive(Debug, Clone, PartialEq)]
 enum Key {
-    /// The command at this place in [`Host::palette_commands`].
+    /// The command at this place.
     Command(usize),
     Thread(ThreadId),
     Project(ProjectId),
@@ -96,8 +140,113 @@ fn candidate(key: Key, subject: Subject<'_>, secondary: bool) -> Candidate<'_, K
     }
 }
 
-/// A row as drawn: owned, since its element is built after the workspace is
-/// read.
+/// The rows that `query` finds in `content` at `now`, by section.
+pub fn find(query: &str, content: &Content<'_>, now: Timestamp) -> Sections {
+    let Content {
+        commands,
+        threads,
+        projects,
+        offered,
+        jumps,
+        selected,
+    } = content;
+    let project_title = |id: &ProjectId| {
+        let mut projects = projects.iter();
+        projects
+            .find(|project| &project.id == id)
+            .map(|project| project.title.as_str())
+    };
+    let sections = palette::search(
+        query,
+        commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                let terms = vec![command.label.as_ref(), command.keyword];
+                candidate(Key::Command(index), Subject::Terms(terms), false)
+            })
+            .collect(),
+        threads
+            .iter()
+            .map(|PaletteThread { thread, branch }| {
+                let subject = ThreadSubject {
+                    branch: *branch,
+                    ..ThreadSubject::new(thread, project_title(&thread.project_id))
+                };
+                let open = *selected == Some(&thread.id);
+                candidate(
+                    Key::Thread(thread.id.clone()),
+                    Subject::Thread(subject),
+                    open,
+                )
+            })
+            .collect(),
+        offered
+            .iter()
+            .map(|project| {
+                let terms = vec![project.title.as_str(), project.workspace_root.as_str()];
+                candidate(
+                    Key::Project(project.id.clone()),
+                    Subject::Terms(terms),
+                    false,
+                )
+            })
+            .collect(),
+        now.as_millisecond() as f64,
+    );
+    let found = |Listed { key, ranges }: Listed<Key>| {
+        Some(match key {
+            Key::Command(index) => {
+                let command = commands.get(index)?;
+                Found {
+                    pick: Pick::Command(command.action.boxed_clone()),
+                    title: command.label.clone(),
+                    matched: palette::byte_ranges(&command.label, &ranges),
+                    details: Vec::new(),
+                    is_current: false,
+                    jump: None,
+                    checked: command.checked,
+                }
+            }
+            Key::Thread(id) => {
+                let mut threads = threads.iter();
+                let PaletteThread { thread, branch } = threads.find(|row| row.thread.id == id)?;
+                let details = project_title(&thread.project_id).into_iter().chain(*branch);
+                Found {
+                    title: thread.title.clone().into(),
+                    matched: palette::byte_ranges(&thread.title, &ranges),
+                    details: details.map(|detail| detail.to_owned().into()).collect(),
+                    is_current: *selected == Some(&id),
+                    jump: jumps.iter().position(|jump| *jump == id),
+                    checked: false,
+                    pick: Pick::Thread(id),
+                }
+            }
+            Key::Project(id) => {
+                let project = projects.iter().find(|project| project.id == id)?;
+                let root = file_picker::shorten_folder(
+                    &project.workspace_root,
+                    file_picker::FOLDER_MAX_CHARS,
+                );
+                Found {
+                    title: project.title.clone().into(),
+                    matched: palette::byte_ranges(&project.title, &ranges),
+                    details: vec![root.into()],
+                    is_current: false,
+                    jump: None,
+                    checked: false,
+                    pick: Pick::Project(id),
+                }
+            }
+        })
+    };
+    sections
+        .into_iter()
+        .map(|(section, listed)| (section, listed.into_iter().filter_map(found).collect()))
+        .collect()
+}
+
+/// A row as drawn.
 #[derive(Clone)]
 struct Row {
     icon: IconName,
@@ -185,21 +334,29 @@ fn close_on_escape(element: Div) -> Div {
 }
 
 /// The command palette: commands, threads and projects.
-pub struct CommandPalette<H: Host> {
-    workspace: WeakEntity<H>,
+pub struct CommandPalette {
+    reads: Reads,
+    asks: Sends<Ask>,
+    /// Where the window's shortcuts are bound.
+    window_focus: FocusHandle,
     state: Entity<CommandState>,
     query: SharedString,
     /// What each listed row does, by section and row, as drawn last.
-    shown: Vec<Vec<Key>>,
+    shown: Vec<Vec<Pick>>,
 }
 
-impl<H: Host> CommandPalette<H> {
-    fn new(workspace: WeakEntity<H>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(owner) = workspace.upgrade() {
-            cx.observe(&owner, |_, _, cx| cx.notify()).detach();
-        }
+impl CommandPalette {
+    fn new(
+        reads: Reads,
+        asks: Sends<Ask>,
+        window_focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
-            workspace,
+            reads,
+            asks,
+            window_focus,
             state: cx.new(|cx| CommandState::new(window, cx)),
             query: SharedString::default(),
             shown: Vec::new(),
@@ -208,173 +365,82 @@ impl<H: Host> CommandPalette<H> {
 
     /// Does what the row at `index` says, once the palette has closed.
     fn confirm(&mut self, index: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self
-            .shown
-            .get(index.section)
-            .and_then(|rows| rows.get(index.row))
-            .cloned()
-        else {
+        let rows = self.shown.get(index.section);
+        let Some(pick) = rows.and_then(|rows| rows.get(index.row)) else {
             return;
         };
         window.close_dialog(cx);
-        let query = self.query.to_string();
-        let _ = self.workspace.update(cx, |workspace, cx| match key {
-            Key::Command(index) => {
-                let Some(command) = workspace.palette_commands(cx).into_iter().nth(index) else {
-                    return;
-                };
+        let ask = match pick {
+            Pick::Command(action) => {
                 // Focus is back where it was. When that was nowhere, or on
-                // what is no longer drawn, the workspace takes it to hear the
+                // what is no longer drawn, the window takes it to hear the
                 // command.
-                let host = workspace.palette_focus();
-                if !host.contains_focused(window, cx) {
-                    window.focus(host, cx);
+                if !self.window_focus.contains_focused(window, cx) {
+                    window.focus(&self.window_focus, cx);
                 }
-                window.dispatch_action(command.action, cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+                return;
             }
-            Key::Thread(thread) => workspace.open_picked_thread(thread, &query, cx),
-            Key::Project(project) => workspace.open_picked_project(project, cx),
-        });
+            Pick::Thread(thread) => Ask::Thread {
+                thread: thread.clone(),
+                query: self.query.to_string(),
+            },
+            Pick::Project(project) => Ask::Project(project.clone()),
+        };
+        self.asks.send(ask, cx);
     }
 
-    /// The rows for the query, by section, and what each does.
-    fn rows(&self, window: &Window, cx: &App) -> Vec<(Section, Vec<(Key, Row)>)> {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Vec::new();
-        };
-        let workspace = workspace.read(cx);
-        let t = t(cx);
-        let now = Timestamp::now();
-        let shell = workspace.palette_shell();
-        let commands = workspace.palette_commands(cx);
-        let focus = workspace.palette_focus();
+    /// How `found` draws, with the shortcut that does the same.
+    fn row(&self, found: Found, window: &Window, cx: &App) -> Row {
+        let Found {
+            pick,
+            title,
+            matched,
+            mut details,
+            is_current,
+            jump,
+            checked,
+        } = found;
         let shortcut = |action: &dyn Action| {
             window
-                .highest_precedence_binding_for_action_in(action, focus)
+                .highest_precedence_binding_for_action_in(action, &self.window_focus)
                 .or_else(|| window.highest_precedence_binding_for_action(action))
                 .and_then(Shortcut::from_binding)
         };
-        let project_title = |id: &ProjectId| {
-            shell
-                .projects
-                .iter()
-                .find(|project| &project.id == id)
-                .map(|project| project.title.as_str())
+        let (icon, shortcut) = match &pick {
+            Pick::Command(action) => (IconName::ChevronRight, shortcut(action.as_ref())),
+            Pick::Thread(_) => {
+                let jump = jump.and_then(jump_action);
+                (
+                    IconName::Bot,
+                    jump.and_then(|action| shortcut(action.as_ref())),
+                )
+            }
+            Pick::Project(_) => (IconName::Folder, None),
         };
-        let threads = workspace.palette_threads(cx);
-        let jumps = workspace.jump_threads(cx);
-        let sections = palette::search(
-            &self.query,
-            commands
-                .iter()
-                .enumerate()
-                .map(|(index, command)| {
-                    let terms = vec![command.label.as_ref(), command.keyword];
-                    candidate(Key::Command(index), Subject::Terms(terms), false)
-                })
-                .collect(),
-            threads
-                .iter()
-                .map(|thread| {
-                    let subject = ThreadSubject {
-                        branch: workspace.palette_branch(thread),
-                        ..ThreadSubject::new(thread, project_title(&thread.project_id))
-                    };
-                    let open = workspace.palette_selected() == Some(&thread.id);
-                    candidate(
-                        Key::Thread(thread.id.clone()),
-                        Subject::Thread(subject),
-                        open,
-                    )
-                })
-                .collect(),
-            workspace
-                .palette_projects()
-                .into_iter()
-                .map(|project| {
-                    let terms = vec![project.title.as_str(), project.workspace_root.as_str()];
-                    candidate(
-                        Key::Project(project.id.clone()),
-                        Subject::Terms(terms),
-                        false,
-                    )
-                })
-                .collect(),
-            now.as_millisecond() as f64,
-        );
-        sections
-            .into_iter()
-            .map(|(section, listed)| {
-                let rows = listed
-                    .into_iter()
-                    .filter_map(|Listed { key, ranges }| {
-                        let row = match &key {
-                            Key::Command(index) => {
-                                let command = commands.get(*index)?;
-                                Row {
-                                    matched: palette::byte_ranges(&command.label, &ranges),
-                                    shortcut: shortcut(command.action.as_ref()),
-                                    checked: command.checked,
-                                    ..Row::new(IconName::ChevronRight, command.label.clone())
-                                }
-                            }
-                            Key::Thread(id) => {
-                                let thread = threads.iter().find(|thread| &thread.id == id)?;
-                                let mut details: Vec<SharedString> =
-                                    project_title(&thread.project_id)
-                                        .map(|title| title.to_owned().into())
-                                        .into_iter()
-                                        .chain(
-                                            workspace
-                                                .palette_branch(thread)
-                                                .map(|branch| branch.to_owned().into()),
-                                        )
-                                        .collect();
-                                if workspace.palette_selected() == Some(id) {
-                                    details.push(t.current_thread.into());
-                                }
-                                let jump = jumps.iter().position(|jump| jump == id);
-                                Row {
-                                    matched: palette::byte_ranges(&thread.title, &ranges),
-                                    details,
-                                    shortcut: jump
-                                        .and_then(jump_action)
-                                        .and_then(|action| shortcut(action.as_ref())),
-                                    ..Row::new(IconName::Bot, thread.title.clone())
-                                }
-                            }
-                            Key::Project(id) => {
-                                let project =
-                                    shell.projects.iter().find(|project| &project.id == id)?;
-                                let root = file_picker::shorten_folder(
-                                    &project.workspace_root,
-                                    file_picker::FOLDER_MAX_CHARS,
-                                );
-                                Row {
-                                    matched: palette::byte_ranges(&project.title, &ranges),
-                                    details: vec![root.into()],
-                                    ..Row::new(IconName::Folder, project.title.clone())
-                                }
-                            }
-                        };
-                        Some((key, row))
-                    })
-                    .collect();
-                (section, rows)
-            })
-            .collect()
+        if is_current {
+            details.push(t(cx).current_thread.into());
+        }
+        Row {
+            matched,
+            details,
+            shortcut,
+            checked,
+            ..Row::new(icon, title)
+        }
     }
 }
 
-impl<H: Host> Render for CommandPalette<H> {
+impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = tern_ui::surfaces::palette_list_height(window, false);
         let t = t(cx);
-        let sections = self.rows(window, cx);
-        self.shown = sections
-            .iter()
-            .map(|(_, rows)| rows.iter().map(|(key, _)| key.clone()).collect())
-            .collect();
+        let sections = (self.reads.find)(&self.query, cx);
+        let picks = |(_, rows): &(Section, Vec<Found>)| {
+            let picks = rows.iter().map(|found| found.pick.clone());
+            picks.collect::<Vec<_>>()
+        };
+        self.shown = sections.iter().map(picks).collect();
         let groups = sections.into_iter().map(|(section, rows)| {
             let label = match section {
                 Section::Actions => t.palette_actions,
@@ -382,10 +448,12 @@ impl<H: Host> Render for CommandPalette<H> {
                 Section::Threads => t.palette_threads,
                 Section::Projects => t.palette_projects,
             };
+            let rows = rows.into_iter().map(|found| self.row(found, window, cx));
             CommandGroup::new()
                 .label(label)
-                .items(rows.into_iter().map(|(_, row)| row.item()))
+                .items(rows.map(Row::item).collect::<Vec<_>>())
         });
+        let groups: Vec<_> = groups.collect();
         let this = cx.weak_entity();
         let on_confirm = this.clone();
         // The palette's rounded surface draws the fill.
@@ -408,21 +476,15 @@ impl<H: Host> Render for CommandPalette<H> {
         for group in groups {
             command = command.group(group);
         }
-        let workspace = self.workspace.clone();
+        let asks = self.asks.clone();
         // Its shortcut does what its row does, and nothing while it has none.
-        let offers_files = workspace.upgrade().is_some_and(|workspace| {
-            let commands = workspace.read(cx).palette_commands(cx);
-            commands
-                .iter()
-                .any(|command| command.action.partial_eq(&ToggleFilePicker))
-        });
+        let offers_files = (self.reads.offers_files)(cx);
         close_on_escape(div())
             .on_action(|_: &ToggleCommandPalette, window, cx| window.close_dialog(cx))
             .when(offers_files, |this| {
                 this.on_action(move |_: &ToggleFilePicker, window, cx| {
                     window.close_dialog(cx);
-                    let _ = workspace
-                        .update(cx, |workspace, cx| workspace.open_file_picker(window, cx));
+                    asks.send(Ask::Files, cx);
                 })
             })
             .child(command)
@@ -438,6 +500,18 @@ fn empty_note(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// What the user asks for in the file picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileAsk {
+    /// To have the files listed that match these words.
+    Search(String),
+    /// To open the file at this path in the panel beside the conversation, once the picker
+    /// has closed.
+    Open(String),
+    /// The command palette in its place.
+    Palette,
+}
+
 /// The folder whose files the picker searches.
 #[derive(Debug, Clone)]
 pub struct PickerTarget {
@@ -447,9 +521,8 @@ pub struct PickerTarget {
 }
 
 /// The file picker: the files of the thread on screen, searched on the server.
-pub struct FilePicker<H: Host> {
-    workspace: WeakEntity<H>,
-    backend: Backend,
+pub struct FilePicker {
+    asks: Sends<FileAsk>,
     target: Option<PickerTarget>,
     /// Whether the server is on this Mac, so a file can show in Finder.
     local: bool,
@@ -457,6 +530,8 @@ pub struct FilePicker<H: Host> {
     query: String,
     /// The query last sent to the server.
     asked: Option<String>,
+    /// Why nothing can be searched any more.
+    gone: Option<SharedString>,
     /// The server's latest answer, with the query it answers.
     answer: Option<(String, Result<Vec<ProjectEntry>, String>)>,
     /// The paths listed, as drawn last.
@@ -465,42 +540,41 @@ pub struct FilePicker<H: Host> {
     _wait: Option<Task<()>>,
 }
 
-impl<H: Host> FilePicker<H> {
+impl FilePicker {
     fn new(
-        workspace: WeakEntity<H>,
-        backend: Backend,
+        asks: Sends<FileAsk>,
         target: Option<PickerTarget>,
         local: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
-            workspace,
-            backend,
+            asks,
             target,
             local,
             state: cx.new(|cx| CommandState::new(window, cx)),
             query: String::new(),
             asked: None,
+            gone: None,
             answer: None,
             shown: Vec::new(),
             _wait: None,
         };
         // The first files come at once, without waiting for typing.
-        this.ask();
+        this.ask(cx);
         this
     }
 
     /// Asks the server for the files that match the query, unless it was the
     /// one asked last.
-    fn ask(&mut self) {
-        let Some(target) = &self.target else {
+    fn ask(&mut self, cx: &mut App) {
+        if self.target.is_none() {
             return;
-        };
+        }
         let query = file_picker::server_query(&self.query);
         if self.asked.as_ref() != Some(&query) {
             self.asked = Some(query.clone());
-            self.backend.search_entries(target.cwd.clone(), query);
+            self.asks.send(FileAsk::Search(query), cx);
         }
     }
 
@@ -510,9 +584,17 @@ impl<H: Host> FilePicker<H> {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(file_picker::DEBOUNCE_MS))
                 .await;
-            let _ = this.update(cx, |this, _| this.ask());
+            let _ = this.update(cx, |this, cx| this.ask(cx));
         }));
         cx.notify();
+    }
+
+    /// Says `why` in place of the files, once nobody can search them any more.
+    pub fn end(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        if self.gone.as_ref() != Some(&why) {
+            self.gone = Some(why);
+            cx.notify();
+        }
     }
 
     /// Takes the server's answer. One for another folder, or for a query
@@ -532,24 +614,19 @@ impl<H: Host> FilePicker<H> {
     }
 
     /// The path of the file at `index`, under the project's folder.
-    fn path_at(&self, index: IndexPath) -> Option<(String, String)> {
+    fn path_at(&self, index: IndexPath) -> Option<String> {
         let target = self.target.as_ref()?;
         let path = self.shown.get(index.row)?;
-        let absolute = tern_core::paths::join(&target.cwd, path);
-        Some((target.cwd.clone(), absolute))
+        Some(tern_core::paths::join(&target.cwd, path))
     }
 
     /// Opens the file at `index` in the panel beside the conversation.
     fn confirm(&mut self, index: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((cwd, path)) = self.path_at(index) else {
+        let Some(path) = self.path_at(index) else {
             return;
         };
         window.close_dialog(cx);
-        let _ = self.workspace.update(cx, |workspace, _| {
-            if let Some(backend) = workspace.palette_backend() {
-                backend.read_file(cwd, path, None);
-            }
-        });
+        self.asks.send(FileAsk::Open(path), cx);
     }
 
     /// Shows the highlighted file in Finder, when the server is on this Mac,
@@ -562,7 +639,7 @@ impl<H: Host> FilePicker<H> {
             self.confirm(index, window, cx);
             return;
         }
-        let Some((_, path)) = self.path_at(index) else {
+        let Some(path) = self.path_at(index) else {
             return;
         };
         window.close_dialog(cx);
@@ -572,7 +649,7 @@ impl<H: Host> FilePicker<H> {
     /// What the list shows now: the latest answer, narrowed to the query
     /// typed since.
     fn matches(&self) -> Vec<FileMatch> {
-        let Some((query, Ok(entries))) = &self.answer else {
+        let (None, Some((query, Ok(entries)))) = (&self.gone, &self.answer) else {
             return Vec::new();
         };
         let fresh = *query == file_picker::server_query(&self.query);
@@ -581,6 +658,9 @@ impl<H: Host> FilePicker<H> {
 
     /// Why the list is empty.
     fn empty_text(&self, cx: &App) -> SharedString {
+        if let Some(why) = &self.gone {
+            return why.clone();
+        }
         let t = t(cx);
         let waiting = self.answer.as_ref().map(|(query, _)| query) != self.asked.as_ref()
             || self.query.trim() != self.asked.as_deref().unwrap_or("").trim();
@@ -593,17 +673,16 @@ impl<H: Host> FilePicker<H> {
     }
 }
 
-impl<H: Host> Render for FilePicker<H> {
+impl Render for FilePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = t(cx);
         let toggles = |element: Div| {
-            let workspace = self.workspace.clone();
+            let asks = self.asks.clone();
             element
                 .on_action(|_: &ToggleFilePicker, window, cx| window.close_dialog(cx))
                 .on_action(move |_: &ToggleCommandPalette, window, cx| {
                     window.close_dialog(cx);
-                    let _ =
-                        workspace.update(cx, |workspace, cx| workspace.open_palette(window, cx));
+                    asks.send(FileAsk::Palette, cx);
                 })
         };
         let Some(target) = self.target.clone() else {
@@ -713,27 +792,75 @@ fn open_picker<V: Render>(
     });
 }
 
-/// Opens the command palette over the window of `workspace`.
-pub fn open_palette<H: Host>(workspace: WeakEntity<H>, window: &mut Window, cx: &mut App) {
-    let palette = cx.new(|cx| CommandPalette::new(workspace, window, cx));
+/// Opens the command palette over the window, whose shortcuts are bound at `window_focus`.
+pub fn open_palette(
+    reads: Reads,
+    asks: Sends<Ask>,
+    window_focus: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<CommandPalette> {
+    let palette = cx.new(|cx| CommandPalette::new(reads, asks, window_focus, window, cx));
     let state = palette.read(cx).state.clone();
-    open_picker(palette, Some(state), window, cx);
+    open_picker(palette.clone(), Some(state), window, cx);
+    palette
 }
 
 /// Opens the file picker on `target`, the folder the thread on screen works
-/// in, over the window of `workspace`. `local` says the server is on this
+/// in, over the window. `local` says the server is on this
 /// Mac, so a file can show in Finder.
-pub fn open_file_picker<H: Host>(
-    workspace: WeakEntity<H>,
-    backend: Backend,
+pub fn open_file_picker(
+    asks: Sends<FileAsk>,
     target: Option<PickerTarget>,
     local: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<FilePicker<H>> {
-    let picker =
-        cx.new(|cx| FilePicker::new(workspace, backend, target.clone(), local, window, cx));
+) -> Entity<FilePicker> {
+    let picker = cx.new(|cx| FilePicker::new(asks, target.clone(), local, window, cx));
     let state = target.map(|_| picker.read(cx).state.clone());
     open_picker(picker.clone(), state, window, cx);
     picker
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use tern_protocol::project::{EntryKind, ProjectEntry, SearchEntriesResult};
+    use tern_ui::Sends;
+
+    use super::{FilePicker, PickerTarget};
+
+    #[gpui_kit::test]
+    fn a_picker_whose_files_are_gone_says_so_and_lists_none(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| gpui_kit::Empty);
+        let picker = cx.update(|window, cx| {
+            let target = PickerTarget {
+                cwd: "/project".into(),
+                name: "Project".into(),
+            };
+            cx.new(|cx| {
+                let asks = Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, {
+                    |_: &mut FilePicker, _, _, _| {}
+                });
+                FilePicker::new(asks, Some(target), false, window, cx)
+            })
+        });
+        let found = || SearchEntriesResult {
+            entries: vec![ProjectEntry {
+                path: "one.rs".into(),
+                kind: EntryKind::File,
+                ignored: false,
+            }],
+            truncated: false,
+        };
+        picker.update(cx, |picker, cx| {
+            picker.receive("/project".into(), String::new(), Ok(found()), cx);
+            assert_eq!(picker.matches().len(), 1);
+            picker.end("The server was removed.".into(), cx);
+            picker.receive("/project".into(), String::new(), Ok(found()), cx);
+            assert_eq!(picker.matches().len(), 0);
+            assert_eq!(picker.empty_text(cx), "The server was removed.");
+        });
+    }
 }

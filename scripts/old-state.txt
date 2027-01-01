@@ -6,7 +6,6 @@
 Workspace.app_menu
 Workspace.text_panes
 Workspace.floating
-Workspace.file_picker
 Workspace._unseen_changes
 
 
