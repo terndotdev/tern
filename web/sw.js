@@ -34,14 +34,14 @@ function offlinePage() {
 <title>tern</title>
 <style>
   :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
-  body { margin: 0; background: light-dark(#fcfcfc, #000); color: light-dark(#18181b, #f5f5f5); }
-  main { box-sizing: border-box; max-width: 390px; margin: 0 auto; padding: 12vh 24px 32px; }
-  h1 { font-size: 1.75rem; line-height: 1.2; letter-spacing: -.035em; margin: 0; }
-  p { color: light-dark(#5e5e68, #a1a1a1); margin: 12px 0 20px; }
-  a { display: inline-block; border: 1px solid light-dark(#e4e4e7, #ffffff20); border-radius: 8px;
-      padding: .45rem .9rem; background: light-dark(#fff, #0c0c0d); color: inherit; }
+  body { margin: 0; background: light-dark(#fcfcfc, #000000); color: light-dark(#18181b, #f5f5f5); }
+  main { box-sizing: border-box; max-width: 468px; margin: 0 auto; padding: 30vh 24px 32px; }
+  h1 { font-size: 1.125rem; font-weight: 400; margin: 0; }
+  p { color: light-dark(#71717b, #a1a1a1); margin: 12px 0 20px; }
+  a { display: inline-block; border: 1px solid light-dark(#d4d4d8, #ffffff1c); border-radius: 8px;
+      padding: .45rem .9rem; color: inherit; text-decoration: none; font-weight: 500; }
 </style>
-<main><h1>${title}</h1><p>${hint}</p><a href="/">${retry}</a></main>
+<main><h1>${title}</h1><p>${hint}</p><a href="">${retry}</a></main>
 </html>`,
 		{
 			status: 503,

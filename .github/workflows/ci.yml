@@ -396,8 +396,8 @@ jobs:
 
   # What a user does in the web client, in Chromium and WebKit on the built
   # files, under the content security policy tern-server sends: pairing,
-  # opening a thread, answering, replying, losing the connection and going
-  # back on a phone.
+  # opening a thread by its address, answering, replying, losing the
+  # connection, going back on a phone, and what axe finds of each screen.
   common-web-browser:
     needs: changes
     if: needs.changes.outputs.web == 'true'

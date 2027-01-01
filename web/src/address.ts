@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 /*
  * Every address of the client, both ways. It only says which screen an address is and which
  * address a screen has; where the user is stays the business of the state behind the screens.
+ * `docs/web.md` ("Addresses") lists the ones to come.
  */
 
 /** A screen with an address of its own. */

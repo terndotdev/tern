@@ -115,6 +115,12 @@ export default defineConfig({
 	build: {
 		assetsInlineLimit: 0,
 		manifest: true,
+		rolldownOptions: {
+			onLog(level, log, report) {
+				// Base UI marks its modules for React's server components, which tern has none of.
+				if (log.code !== "MODULE_LEVEL_DIRECTIVE") report(level, log);
+			},
+		},
 	},
 	server: {
 		host: "127.0.0.1",

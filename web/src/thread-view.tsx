@@ -1,6 +1,27 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+	ArrowDown,
+	ArrowUp,
+	Eye,
+	Hammer,
+	ListPlus,
+	type LucideIcon,
+	Shield,
+	SquarePen,
+	Terminal,
+	Wrench,
+} from "lucide-react";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Virtuoso } from "react-virtuoso";
 import { browserFetch } from "./auth";
+import { Button, IconButton } from "./controls/button";
+import { Menu } from "./controls/overlays";
+import { Problem } from "./controls/problem";
 import { useFollow } from "./follow";
 import {
 	type command$Command,
@@ -10,7 +31,7 @@ import {
 	type thread$ThreadHistoryPage,
 } from "./protocol/generated";
 import { type RpcConnection, RpcError } from "./rpc";
-import { activity, hasLiveRun } from "./shell";
+import { hasLiveRun } from "./shell";
 import type { messages } from "./status";
 import {
 	canAnswer,
@@ -51,6 +72,14 @@ function failure(error: unknown) {
 		? "failed"
 		: "uncertain";
 }
+
+/** As `approval_icon` in crates/conversation-view/src/approvals.rs. */
+const approvalIcons: Record<string, LucideIcon> = {
+	command: Terminal,
+	"file-change": SquarePen,
+	"file-read": Eye,
+	"mcp-elicitation": Hammer,
+};
 
 function Approval({
 	item,
@@ -124,64 +153,82 @@ function Approval({
 		}
 	}
 
+	const Icon = approvalIcons[item.requestKind] ?? Wrench;
 	return (
-		<section className="approval-card" aria-label={heading}>
-			<h2>{heading}</h2>
-			{item.prompt &&
-				(item.requestKind === "command" ? (
-					<pre>{item.prompt}</pre>
+		<section className="approval" aria-label={heading}>
+			<div className="step-line">
+				<Icon size={16} className="step-icon" />
+				{item.prompt ? (
+					item.requestKind === "command" ? (
+						<code>{item.prompt}</code>
+					) : (
+						<MessageMarkdown text={item.prompt} />
+					)
 				) : (
-					<MessageMarkdown text={item.prompt} />
-				))}
-			{item.reason && <MessageMarkdown text={item.reason} />}
-			<div className="approval-actions">
-				<p role="status">{busy ? text.submitting : text.waiting}</p>
-				{inline.map(({ decision, label }) => (
-					<button
-						key={decision}
-						type="button"
-						className={decision === "accept" ? "primary" : undefined}
-						disabled={disabled(decision)}
-						onClick={() => void answer(decision)}
-					>
-						{label}
-					</button>
-				))}
-				{others.length > 0 && (
-					<details className="approval-more">
-						<summary>{text.more}</summary>
-						{others.map((option) => (
-							<div key={option.decision}>
-								<button
-									type="button"
-									disabled={disabled(option.decision)}
-									onClick={() => void answer(option.decision)}
-								>
-									{option.label}
-								</button>
-								{"warning" in option && option.warning && (
-									<p>{option.warning}</p>
-								)}
-							</div>
-						))}
-					</details>
+					<span>{heading}</span>
 				)}
 			</div>
-			{(attempt?.state === "failed" || attempt?.state === "uncertain") && (
-				<p className="error" role="alert">
-					{text[attempt.state]}
-				</p>
-			)}
+			<div className="approval-under">
+				{item.reason && <MessageMarkdown text={item.reason} />}
+				<div className="approval-actions">
+					<p role="status">
+						<Shield size={12} />
+						{busy ? text.submitting : text.waiting}
+					</p>
+					{inline.map(({ decision, label }) => (
+						<button
+							key={decision}
+							type="button"
+							className={`inline-action ${decision === "accept" ? "strong" : ""}`}
+							disabled={disabled(decision)}
+							onClick={() => void answer(decision)}
+						>
+							{label}
+						</button>
+					))}
+					{others.length > 0 && (
+						<Menu
+							disabled={!enabled || busy}
+							trigger={
+								<button type="button" className="inline-action">
+									{text.more}
+								</button>
+							}
+							groups={[
+								others.map((option) => ({
+									label: option.label,
+									note: ("warning" in option && option.warning) || undefined,
+									disabled: disabled(option.decision),
+									act: () => void answer(option.decision),
+								})),
+							]}
+						/>
+					)}
+				</div>
+				{(attempt?.state === "failed" || attempt?.state === "uncertain") && (
+					<Problem role="alert">{text[attempt.state]}</Problem>
+				)}
+			</div>
 		</section>
 	);
 }
+
+type Ends = { older: ReactNode; asks: ReactNode };
+
+/**
+ * What the list has before its first row and after its last. They read the list's `context`:
+ * a component made anew at each render would be taken out and put in again every time.
+ */
+const ends = {
+	Header: ({ context }: { context: Ends }) => context.older,
+	Footer: ({ context }: { context: Ends }) => context.asks,
+};
 
 export function ThreadView({
 	thread,
 	rpc,
 	token,
 	operate,
-	back,
 	text,
 	labels,
 }: {
@@ -189,7 +236,6 @@ export function ThreadView({
 	rpc?: RpcConnection;
 	token: string;
 	operate: boolean;
-	back: () => void;
 	text: ThreadText;
 	labels: typeof messages.en;
 }) {
@@ -269,7 +315,6 @@ export function ThreadView({
 	const connected = Boolean(
 		rpc && loadedRpc === rpc && view.synchronized && !streamError,
 	);
-	const state = activity(thread);
 	// A thread that only waits on background work has no run to queue behind.
 	const running = !thread.pendingRuntimeRequest && hasLiveRun(thread);
 	const closed = view.closed || Boolean(thread.archivedAt || thread.deletedAt);
@@ -289,7 +334,13 @@ export function ThreadView({
 				: [],
 		),
 	);
-	const rows = view.rows;
+	// A pending approval shows at the end, where it can be answered.
+	const asked = new Set(
+		pending.map((request) => approvalItems.get(request.id)?.id),
+	);
+	const rows = view.rows.filter(
+		({ item, visibility }) => visibility !== "local" || !asked.has(item.id),
+	);
 
 	async function loadEarlier() {
 		const projection = model.current;
@@ -351,55 +402,72 @@ export function ThreadView({
 		}
 	}
 
-	return (
-		<section className="conversation">
-			<div className="conversation-heading">
-				<button type="button" onClick={back}>
-					← {text.back}
-				</button>
-				<div className="conversation-title">
-					<h1>{thread.title}</h1>
-					<span className={`thread-state ${state}`}>{labels[state]}</span>
-				</div>
-			</div>
-			{streamError && (
-				<div className="history-controls">
-					<p className="error" role="alert">
-						{text.loadError}
-					</p>
-					<button type="button" onClick={() => setRetry((value) => value + 1)}>
-						{labels.retry}
-					</button>
-				</div>
-			)}
+	const older = (
+		<div className="older">
 			{view.cursor && (
-				<div className="history-controls">
-					<button
-						type="button"
-						disabled={!connected || loading}
-						onClick={() => void loadEarlier()}
-					>
-						{loading ? text.loading : text.older}
-					</button>
-					{historyError && (
-						<p className="error" role="alert">
-							{text.historyError}
-						</p>
-					)}
-				</div>
+				<Button
+					look="ghost"
+					disabled={!connected || loading}
+					onClick={() => void loadEarlier()}
+				>
+					{loading ? text.loading : text.older}
+				</Button>
 			)}
+			{historyError && <Problem role="alert">{text.historyError}</Problem>}
+		</div>
+	);
+	const asks = (
+		<div className="row asks">
+			{pending.map((request) => {
+				const item = approvalItems.get(request.id);
+				return item ? (
+					<Approval
+						key={request.id}
+						item={item}
+						enabled={
+							connected &&
+							operate &&
+							!forbidden &&
+							!closed &&
+							canAnswer(request)
+						}
+						rpc={rpc}
+						text={text}
+						onForbidden={() => setForbidden(true)}
+					/>
+				) : null;
+			})}
+			{pending.some((request) => !canAnswer(request)) && (
+				<p className="aside">{text.unavailable}</p>
+			)}
+			{pending.some((request) => !approvalItems.has(request.id)) && (
+				<p className="aside">{text.desktopAnswer}</p>
+			)}
+		</div>
+	);
+	const underWay = attempt?.state === "pending";
+	const sendLabel = underWay
+		? text.sending
+		: attempt?.state === "uncertain"
+			? labels.retry
+			: running
+				? text.queue
+				: text.send;
+	return (
+		<section className="conversation" aria-label={thread.title}>
 			{rows.length ? (
 				<Virtuoso
 					{...follow}
 					key={`${retry}/${view.revision}/${loadedRpc === rpc}`}
 					className="conversation-scroll"
-					aria-label={thread.title}
 					data={rows}
 					firstItemIndex={view.firstIndex}
 					initialTopMostItemIndex={{ index: rows.length - 1, align: "end" }}
 					alignToBottom
 					increaseViewportBy={180}
 					computeItemKey={(_, row) => rowKey(row)}
+					context={{ older, asks }}
+					components={ends}
 					itemContent={(_, row) => (
 						<ConversationRow
 							row={row}
@@ -409,80 +477,54 @@ export function ThreadView({
 					)}
 				/>
 			) : (
-				<div className="conversation-scroll conversation-empty">
+				<div className="conversation-scroll empty-view">
 					<p role="status">{connected ? text.empty : text.loading}</p>
 				</div>
 			)}
-			{!atEnd && rows.length > 0 && (
-				<button className="latest-button" type="button" onClick={toEnd}>
-					{text.latest}
-				</button>
-			)}
-			<div className="conversation-footer">
-				{pending.map((request) => {
-					const item = approvalItems.get(request.id);
-					return item ? (
-						<Approval
-							key={request.id}
-							item={item}
-							enabled={
-								connected &&
-								operate &&
-								!forbidden &&
-								!closed &&
-								canAnswer(request)
-							}
-							rpc={rpc}
-							text={text}
-							onForbidden={() => setForbidden(true)}
-						/>
-					) : null;
-				})}
-				{pending.some((request) => !canAnswer(request)) && (
-					<p>{text.unavailable}</p>
+			<div className="composer-lane">
+				{!atEnd && rows.length > 0 && (
+					<IconButton
+						className="latest"
+						icon={ArrowDown}
+						label={text.latest}
+						onClick={toEnd}
+					/>
 				)}
-				{pending.some((request) => !approvalItems.has(request.id)) && (
-					<p>{text.desktopAnswer}</p>
+				{streamError && (
+					<div className="above-composer">
+						<Problem role="alert">{text.loadError}</Problem>
+						<Button look="ghost" onClick={() => setRetry((value) => value + 1)}>
+							{labels.retry}
+						</Button>
+					</div>
 				)}
-				<form className="reply-form" onSubmit={send}>
-					<label htmlFor="reply">{text.reply}</label>
+				{(attempt?.state === "failed" || attempt?.state === "uncertain") && (
+					<div className="above-composer">
+						<Problem role="alert">{text[attempt.state]}</Problem>
+					</div>
+				)}
+				<form className="composer" onSubmit={send}>
 					<textarea
-						id="reply"
+						aria-label={text.reply}
+						placeholder={text.placeholder}
 						value={draft}
 						rows={2}
 						onChange={(event) => setDraft(event.target.value)}
-						readOnly={
-							attempt?.state === "pending" || attempt?.state === "uncertain"
-						}
+						readOnly={underWay || attempt?.state === "uncertain"}
 						aria-describedby={reason ? "reply-reason" : undefined}
 					/>
-					<div className="reply-actions">
-						{reason && (
-							<p id="reply-reason" role="status">
-								{text[reason]}
-							</p>
-						)}
-						<button
-							className="primary"
-							type="submit"
-							disabled={
-								Boolean(reason) || !draft.trim() || attempt?.state === "pending"
-							}
-						>
-							{attempt?.state === "pending"
-								? text.sending
-								: attempt?.state === "uncertain"
-									? labels.retry
-									: running
-										? text.queue
-										: text.send}
-						</button>
-					</div>
-					{(attempt?.state === "failed" || attempt?.state === "uncertain") && (
-						<p className="error" role="alert">
-							{text[attempt.state]}
+					<div className="composer-controls">
+						<p id="reply-reason" role="status">
+							{reason && text[reason]}
 						</p>
-					)}
+						<IconButton
+							type="submit"
+							className="send"
+							icon={running ? ListPlus : ArrowUp}
+							label={sendLabel}
+							disabled={Boolean(reason) || !draft.trim() || underWay}
+						/>
+					</div>
 				</form>
 			</div>
 		</section>

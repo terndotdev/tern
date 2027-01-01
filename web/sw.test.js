@@ -57,7 +57,7 @@ test("a stalled launch offers a retry that fetches the current entry", async () 
 	const fallback = await launch;
 	expect(fallback.status).toBe(503);
 	expect(fallback.headers.get("Cache-Control")).toBe("no-store");
-	expect(await fallback.text()).toContain('<a href="/">다시 시도</a>');
+	expect(await fallback.text()).toContain('<a href="">다시 시도</a>');
 
 	expect(await navigate()).toBe(current);
 	expect(await current.text()).toContain("new build");
@@ -85,7 +85,7 @@ test("an immediate failure shows the localized page without waiting", async () =
 	vi.stubGlobal("navigator", { language: "en-US" });
 	vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("offline")));
 	const fallback = await navigate("/index.html");
-	expect(await fallback.text()).toContain('<a href="/">Try again</a>');
+	expect(await fallback.text()).toContain('<a href="">Try again</a>');
 	expect(vi.getTimerCount()).toBe(0);
 });
 

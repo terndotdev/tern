@@ -1,0 +1,232 @@
+/* The window: the top bar, the sidebar and what shows beside it, by docs/ui.md. */
+:root {
+	--bar: 3.25rem;
+}
+html,
+body {
+	height: 100%;
+}
+body {
+	/* Nothing but the frame's own parts scrolls. */
+	overflow: hidden;
+}
+.frame {
+	position: fixed;
+	top: var(--frame-top, 0);
+	right: 0;
+	left: 0;
+	display: flex;
+	flex-direction: column;
+	height: var(--frame-height, 100dvh);
+	padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+	/* A finger on the bar or the composer would pull the page, which has no more to show. */
+	touch-action: pinch-zoom;
+}
+.top-bar {
+	display: flex;
+	flex: none;
+	height: calc(var(--bar) + env(safe-area-inset-top));
+	padding-top: env(safe-area-inset-top);
+	border-bottom: 1px solid var(--title-bar-border);
+	background: var(--title-bar);
+}
+.top-bar > * {
+	align-self: center;
+}
+/* On its side, a phone with its keyboard up has room for the composer alone. */
+[data-keyboard="tight"] .top-bar {
+	display: none;
+}
+.lead {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	padding-left: 8px;
+}
+.wordmark {
+	margin-inline: 4px 12px;
+	font-weight: 600;
+}
+.breadcrumb {
+	display: flex;
+	flex: 1;
+	gap: 8px;
+	min-width: 0;
+	padding-inline: 12px;
+	font-weight: 500;
+}
+.breadcrumb > :not(.crumb-slash) {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.crumb-project,
+.crumb-slash {
+	color: var(--muted-foreground);
+}
+.top-bar > .thread-state {
+	margin-right: 16px;
+}
+.under-bar {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+}
+.main {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	outline: none;
+}
+.main > .connection {
+	flex: none;
+	padding: 4px 24px;
+	border-bottom: 1px solid var(--border);
+}
+.empty-view {
+	display: grid;
+	flex: 1;
+	place-items: center;
+	padding: 24px;
+	color: var(--muted-foreground);
+	text-align: center;
+}
+
+.sidebar {
+	position: relative;
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	width: var(--sidebar-width);
+	border-right: 1px solid var(--sidebar-border);
+	outline: none;
+	background: var(--sidebar);
+	color: var(--sidebar-foreground);
+}
+[data-sidebar="away"] .sidebar {
+	position: absolute;
+	visibility: hidden;
+}
+[data-sidebar="beside"] .lead {
+	align-self: stretch;
+	width: var(--sidebar-width);
+	border-right: 1px solid var(--sidebar-border);
+}
+.edge {
+	position: absolute;
+	z-index: 1;
+	inset: 0 -4px 0 auto;
+	width: 8px;
+	outline: none;
+	cursor: col-resize;
+	touch-action: none;
+}
+.edge::after {
+	content: "";
+	position: absolute;
+	inset: 0 3px;
+}
+.edge:hover::after,
+.edge:active::after,
+.edge:focus-visible::after {
+	background: var(--ring);
+}
+
+/* Between the two the sidebar lies over the conversation, under the buttons of the bar. */
+[data-sidebar="over"] .sidebar {
+	position: fixed;
+	z-index: 2;
+	top: var(--frame-top, 0);
+	bottom: 0;
+	left: 0;
+	width: calc(20rem + env(safe-area-inset-left));
+	padding-top: calc(var(--bar) + env(safe-area-inset-top));
+	padding-left: env(safe-area-inset-left);
+	box-shadow: 0 0 32px rgb(0 0 0 / 14%);
+}
+[data-sidebar="over"] .sidebar::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	height: calc(var(--bar) + env(safe-area-inset-top));
+	border-bottom: 1px solid var(--title-bar-border);
+	background: var(--title-bar);
+}
+[data-sidebar="over"] .lead {
+	z-index: 3;
+}
+.behind-sidebar {
+	position: fixed;
+	z-index: 1;
+	inset: 0;
+	background: var(--overlay);
+}
+
+[data-layout="phone"] .sidebar {
+	width: 100%;
+	border: 0;
+}
+[data-layout="phone"] .lead {
+	width: auto;
+	border: 0;
+	padding-left: 4px;
+}
+[data-layout="phone"] .wordmark {
+	font-size: 1.125rem;
+}
+[data-layout="phone"] .breadcrumb {
+	flex-direction: column;
+	gap: 0;
+	padding-left: 0;
+}
+[data-layout="phone"] .crumb-project {
+	font-size: var(--text-xs);
+	font-weight: 400;
+	line-height: 1rem;
+}
+[data-layout="phone"] .crumb-slash {
+	display: none;
+}
+[data-layout="phone"] .main > .connection {
+	padding-inline: 16px;
+}
+
+.app-menu {
+	width: 13rem;
+}
+
+/* Pairing, the desktop's form that fills the window. */
+.pairing {
+	display: grid;
+	place-items: center;
+	height: var(--frame-height, 100dvh);
+	overflow: auto;
+	padding: max(24px, env(safe-area-inset-top)) 24px
+		max(24px, env(safe-area-inset-bottom));
+}
+.pairing form {
+	display: grid;
+	gap: 12px;
+	width: 100%;
+	max-width: 420px;
+}
+.pairing img {
+	display: block;
+}
+.pairing h1 {
+	font-size: 1.125rem;
+	font-weight: 400;
+	line-height: 1.75rem;
+}
+.pairing form > p:not(.problem) {
+	color: var(--muted-foreground);
+	line-height: 1.6;
+}
+.pairing .problem:empty {
+	display: none;
+}
+.pairing .button {
+	justify-self: end;
+}

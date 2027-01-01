@@ -1,5 +1,18 @@
+import {
+	Brain,
+	ChevronRight,
+	Globe,
+	ListChecks,
+	LoaderCircle,
+	type LucideIcon,
+	Search,
+	SquarePen,
+	Terminal,
+	Wrench,
+} from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import Markdown, { defaultUrlTransform } from "react-markdown";
+import { Problem } from "./controls/problem";
 import type {
 	thread$ProjectedTurnItem,
 	thread$TurnItem,
@@ -174,8 +187,8 @@ function ToolOutput({
 									? JSON.stringify(body.results, null, 2)
 									: null;
 	return (
-		<div className="tool-output">
-			{failed && <p className="error">{text.outputError}</p>}
+		<div className="step-detail">
+			{failed && <Problem>{text.outputError}</Problem>}
 			{omitted && !running && !detail && !failed && rpc && (
 				<p>{text.loading}</p>
 			)}
@@ -185,6 +198,15 @@ function ToolOutput({
 		</div>
 	);
 }
+
+const stepIcons: Record<string, LucideIcon> = {
+	command_execution: Terminal,
+	file_change: SquarePen,
+	file_search: Search,
+	web_search: Globe,
+	reasoning: Brain,
+	todo_list: ListChecks,
+};
 
 export const ConversationRow = memo(function ConversationRow({
 	row,
@@ -203,10 +225,9 @@ export const ConversationRow = memo(function ConversationRow({
 			const user = item.type === "user_message";
 			return (
 				<article
-					className={user ? "message user-message" : "message agent-message"}
+					className={user ? "row user-message" : "row agent-message"}
 					aria-label={user ? text.you : text.agent}
 				>
-					<div className="message-byline">{user ? text.you : text.agent}</div>
 					<MessageMarkdown text={item.text} />
 					{user &&
 						item.attachments?.map((attachment, index) => (
@@ -225,19 +246,26 @@ export const ConversationRow = memo(function ConversationRow({
 		}
 		case "proposed_plan":
 			return (
-				<article className="message agent-message">
-					<h2>{text.plan}</h2>
-					<MessageMarkdown text={item.markdown} />
+				<article className="row plan">
+					<div>
+						<h2 className="plan-name">
+							<ListChecks size={14} />
+							{text.plan}
+						</h2>
+						<MessageMarkdown text={item.markdown} />
+					</div>
 				</article>
 			);
 		case "system_notice":
-			return <p className="conversation-notice">{item.message}</p>;
+			return <p className="row aside">{item.message}</p>;
 		case "error":
 			return (
-				<p className="conversation-notice error">{item.failure.message}</p>
+				<div className="row">
+					<Problem>{item.failure.message}</Problem>
+				</div>
 			);
 		case "notification":
-			return <p className="conversation-notice">{item.summary}</p>;
+			return <p className="row aside">{item.summary}</p>;
 		default: {
 			const label =
 				item.title ||
@@ -248,12 +276,21 @@ export const ConversationRow = memo(function ConversationRow({
 						: item.type === "approval_request" || item.type === "dynamic_tool"
 							? item.toolName
 							: null);
+			const Icon = stepIcons[item.type] ?? Wrench;
 			return (
 				<details
-					className={`tool-row ${item.status === "failed" ? "failed" : ""}`}
+					className={`row step ${item.status === "failed" ? "failed" : ""}`}
 					onToggle={(event) => setOpen(event.currentTarget.open)}
 				>
-					<summary>{label || text.tool}</summary>
+					<summary className="step-line">
+						{item.status === "running" ? (
+							<LoaderCircle size={16} className="step-icon spin" />
+						) : (
+							<Icon size={16} className="step-icon" />
+						)}
+						<span>{label || text.tool}</span>
+						<ChevronRight size={14} className="step-chevron" />
+					</summary>
 					{open && <ToolOutput item={row.item} rpc={rpc} text={text} />}
 				</details>
 			);
