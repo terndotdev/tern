@@ -68,7 +68,7 @@ pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
-pub use conversation::Conversation;
+pub use conversation::{CommandsOf, Conversation, ShownControls};
 pub use devices::{DevicesChange, DrawnDevice};
 pub use docker::{DockerId, ShownDocker};
 pub use drafts::{DraftPlace, EditAsk, QueueNotice};
@@ -136,7 +136,6 @@ use tern_protocol::shell::{ArchivedShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_install::Phase;
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
-use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
@@ -801,12 +800,12 @@ pub struct Shown {
     pub context: Option<ContextUsage>,
     /// What that one and the one beside it draw of themselves.
     pub talks: [ShownTalk; 2],
-    /// What the controls of its composer show, and the place that is of.
-    pub controls: Option<(PlaceId, Controls)>,
+    /// What the controls of their composers show and change.
+    pub controls: [Option<ShownControls>; 2],
+    /// What the menus of their composers offer.
+    pub commands: [Option<CommandsOf>; 2],
     /// What the conversation beside it is given.
     pub beside: BesideConversation,
-    /// What the controls of that one's composer show and change, and the place that is of.
-    pub beside_controls: Option<(PlaceId, Target, Controls)>,
     pub accounts: ShownAccounts,
     /// How far adding a Claude account is.
     pub adding: Option<ShownAdding>,
@@ -1836,15 +1835,16 @@ impl State {
 
     /// What the views are to draw now.
     pub fn shown(&self) -> Shown {
+        let controls = self.shown_controls();
         Shown {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
             context: self.context_usage().cloned(),
             talks: self.shown_talks(),
-            controls: self.controls().map(|controls| (self.place(), controls)),
+            commands: self.commands(&controls),
+            controls,
             beside: self.beside(),
-            beside_controls: self.beside_controls(),
             accounts: self.shown_accounts(),
             adding: self.shown_adding(),
             installing: self.shown_install(),

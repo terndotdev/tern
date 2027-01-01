@@ -1,5 +1,4 @@
 use std::ops::Range;
-use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -226,15 +225,16 @@ fn shift_enter_keeps_the_marked_text_and_adds_a_line_after_hangul(cx: &mut TestA
 #[gpui_kit::test]
 fn one_enter_picks_from_the_open_menu_with_marked_hangul(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
-    view.update(cx, |view, _| {
-        view.set_command_catalog(Rc::new(|_| CommandCatalog {
+    view.update(cx, |view, cx| {
+        let catalog = CommandCatalog {
             skills: serde_json::from_value(json!([
                 { "name": "배포", "enabled": true },
                 { "name": "変換", "enabled": true }
             ]))
             .expect("skills read as the server's"),
             ..CommandCatalog::default()
-        }));
+        };
+        view.offer_commands(catalog, cx);
     });
     set_draft(&view, "$", 1..1, cx);
     compose(&view, "배", cx);

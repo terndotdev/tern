@@ -196,7 +196,7 @@ impl Workspace {
         let trigger = match picker {
             Picker::Model => return,
             Picker::Mode => {
-                let controls = self.state.controls();
+                let controls = self.state.controls(Pane::Main);
                 if controls.is_none_or(|controls| controls.model.runtime.is_none()) {
                     return;
                 }

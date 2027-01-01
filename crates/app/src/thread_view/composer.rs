@@ -156,11 +156,7 @@ impl ThreadView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let parts = self
-            .composer_controls
-            .as_ref()
-            .map(|controls| controls(cx))
-            .unwrap_or_default();
+        let controls = self.controls.draw(cx);
         let composer = card::Composer {
             link_hover: self.composer_link_hover.clone(),
             somewhere: self.can_attach(),
@@ -168,12 +164,12 @@ impl ThreadView {
             send: self.send_button(window, cx),
             attachments: &self.held.attachments,
             locale: self.conversation.locale,
-            mode: parts.mode,
-            model: parts.model,
+            mode: controls.mode,
+            model: controls.model,
             limit_banner: self.render_limit_banner(cx),
             question_banner: self.render_question_banner(cx),
             bounds: self.composer_bounds.clone(),
-            notice: parts.notice,
+            notice: controls.notice,
             queue_notice: self.queue_notice(cx),
             attach_error: self.attach_error.clone(),
             command_error: self.failure_notice(cx),

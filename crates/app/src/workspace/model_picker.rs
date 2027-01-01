@@ -3,11 +3,11 @@
 
 use tern_composer::command::Setting;
 use tern_protocol::server::FavoriteChange;
-use tern_providers::controls::Controls;
 use tern_providers_view::model_picker::{Asks, Opened, Pick, SetMode, SetOption, Star};
 use tern_ui::Sends;
 
 use super::*;
+use crate::state::ShownControls;
 
 mod account;
 #[cfg(test)]
@@ -72,26 +72,19 @@ impl Workspace {
         )
     }
 
-    /// Gives the controls of the main composer what they show from now on.
-    pub(super) fn show_controls(&self, controls: Option<&Controls>, cx: &mut Context<Self>) {
-        let shown = controls.zip(self.settings_target());
-        let shown = shown
-            .map(|(controls, target)| (controls.model.clone(), self.model_asks(target, true, cx)));
-        let picker = &self.stage.pickers.model;
-        picker.update(cx, |picker, cx| picker.show(shown, cx));
-    }
-
-    /// Does so for the composer beside it, whose controls change `target`.
-    pub(super) fn show_beside_controls(
+    /// Gives the model picker of the composer in `pane` what it shows from now on, and what it
+    /// changes.
+    pub(super) fn show_models(
         &self,
-        shown: Option<(&Target, &Controls)>,
+        pane: Pane,
+        shown: Option<&ShownControls>,
         cx: &mut Context<Self>,
     ) {
-        let shown = shown.map(|(target, controls)| {
-            let asks = self.model_asks(target.clone(), false, cx);
-            (controls.model.clone(), asks)
+        let shown = shown.map(|shown| {
+            let asks = self.model_asks(shown.target.clone(), pane == Pane::Main, cx);
+            (shown.controls.model.clone(), asks)
         });
-        let picker = &self.stage.pickers.beside_model;
+        let picker = self.stage.pickers.model_in(pane);
         picker.update(cx, |picker, cx| picker.show(shown, cx));
     }
 
@@ -177,7 +170,7 @@ impl Workspace {
     /// Sets option `id` of the main view's current model to `value`.
     #[cfg(test)]
     pub(super) fn set_option(&mut self, id: &str, value: OptionValue, cx: &mut Context<Self>) {
-        if let Some(target) = self.settings_target() {
+        if let Some(target) = self.settings_target_in(Pane::Main) {
             self.set_option_of(target, id, value, cx);
         }
     }
@@ -206,14 +199,5 @@ impl Workspace {
             self.pick_model_choice(&choice, cx);
             cx.notify();
         }
-    }
-
-    /// The model control in the composer, opening the picker.
-    pub(super) fn render_model_control(&self, pane: Pane, cx: &App) -> Option<AnyElement> {
-        let picker = match pane {
-            Pane::Main => &self.stage.pickers.model,
-            Pane::Beside => &self.stage.pickers.beside_model,
-        };
-        picker.read(cx).render_control(picker.clone(), cx)
     }
 }

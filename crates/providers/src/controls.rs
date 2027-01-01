@@ -38,6 +38,13 @@ pub struct Controls {
     pub notice: Option<(Notice, Refresh)>,
 }
 
+impl Controls {
+    /// The provider instance that the model is of.
+    pub fn instance(&self) -> Option<&str> {
+        provider_status::instance_of(self.model.selection.as_ref()?)
+    }
+}
+
 impl Models {
     /// What the controls show of a thread with `settings`, which are its model, its runtime
     /// mode and its interaction mode, as far as they are known. `is_new` says that its

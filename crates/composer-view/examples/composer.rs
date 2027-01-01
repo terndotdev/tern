@@ -97,7 +97,7 @@ impl Example {
             }
         });
         let mut menu = Menu::new(field.clone());
-        menu.set_catalog(Rc::new(|_| testing::catalog()));
+        menu.offer(testing::catalog());
         let mut example = Self {
             scene: Scene::Attachments,
             field,

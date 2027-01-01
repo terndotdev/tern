@@ -1,4 +1,3 @@
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -69,12 +68,12 @@ fn composer(cx: &mut TestAppContext) -> (Entity<Composer>, &mut VisualTestContex
         let field = crate::field::new(window, cx);
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
         let mut menu = Menu::new(field.clone());
-        menu.set_catalog(Rc::new(|_| CommandCatalog {
+        menu.offer(CommandCatalog {
             commands: serde_json::from_value(json!([{ "name": "review" }, { "name": "compact" }]))
                 .expect("commands read as the server's"),
             skills: serde_json::from_value(json!([{ "name": "tidy", "enabled": true }]))
                 .expect("skills read as the server's"),
-        }));
+        });
         Composer {
             field,
             menu,

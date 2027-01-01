@@ -5,6 +5,8 @@ use gpui_kit::{Entity, FocusHandle};
 use tern_git_view::branch_toolbar::BranchToolbar;
 use tern_providers_view::model_picker::ModelPicker;
 
+use crate::state::Pane;
+
 pub(in crate::workspace) struct Pickers {
     /// Where a new thread works and on which branch.
     pub(in crate::workspace) branches: Entity<BranchToolbar>,
@@ -18,4 +20,14 @@ pub(in crate::workspace) struct Pickers {
     pub(in crate::workspace) mode_focus: FocusHandle,
     /// Where the focus was before a shortcut opened a picker, to go back to as it closes.
     pub(in crate::workspace) focus_before: Option<FocusHandle>,
+}
+
+impl Pickers {
+    /// The model picker of the composer in `pane`.
+    pub(in crate::workspace) fn model_in(&self, pane: Pane) -> &Entity<ModelPicker> {
+        match pane {
+            Pane::Main => &self.model,
+            Pane::Beside => &self.beside_model,
+        }
+    }
 }

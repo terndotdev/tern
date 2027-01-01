@@ -10,8 +10,10 @@ use super::*;
 use crate::ToggleModelPicker;
 
 impl ThreadView {
-    pub fn set_command_catalog(&mut self, source: CatalogSource) {
-        self.mention_menu.set_catalog(source);
+    /// Has the `/` and `$` menu offer `catalog` from now on.
+    pub fn offer_commands(&mut self, catalog: CommandCatalog, cx: &mut Context<Self>) {
+        self.mention_menu.offer(catalog);
+        cx.notify();
     }
 
     /// Takes the server's answer to a file search the menu asked for.

@@ -5,7 +5,9 @@ use tern_conversation::side_chat::Fork;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::ids::ThreadId;
 
-use super::super::super::{Beside, PanelChange, SideChatChange, SubagentChange, TabChange, Target};
+use super::super::super::{
+    Beside, Pane, PanelChange, SideChatChange, SubagentChange, TabChange, Target,
+};
 use super::*;
 
 const CHANGES: PanelTab = PanelTab::Tool(ToolTab::Changes);
@@ -160,13 +162,14 @@ fn a_new_subagent_shows_beside_the_thread_it_starts_from_while_that_is_listed() 
 fn the_composer_beside_changes_the_subagent_it_shows_and_no_side_chat() {
     let (mut window, _) = window();
     let target = |window: &Window| {
-        let controls = window.state.shown().beside_controls;
-        let shown = controls.map(|(place, target, controls)| {
-            assert_eq!(place, window.state.place());
-            assert_eq!(controls.model.runtime.unwrap().current, "full-access");
-            target
+        let [_, controls] = window.state.shown().controls;
+        let shown = controls.map(|shown| {
+            assert_eq!(shown.place, window.state.place());
+            let mode = shown.controls.model.runtime.unwrap();
+            assert_eq!(mode.current, "full-access");
+            shown.target
         });
-        assert_eq!(shown, window.state.beside_target());
+        assert_eq!(shown, window.state.target(Pane::Beside));
         shown
     };
     assert_eq!(target(&window), None);

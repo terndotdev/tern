@@ -23,7 +23,6 @@ ThreadView.show_message_rail
 ThreadView.card_room
 ThreadView.above
 ThreadView._prefs
-ThreadView.composer_controls
 ThreadView.mention_menu
 ThreadView._mcp_sign_ins
 ThreadView.viewer

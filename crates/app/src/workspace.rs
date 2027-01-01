@@ -61,7 +61,7 @@ use crate::state::{
     TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
-    CommandCatalog, ComposerParts, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
+    CommandCatalog, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
@@ -220,31 +220,11 @@ impl Workspace {
         let locale = text::locale(cx);
         let connect_fields = Fields::new(locale, window, cx);
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
-        // The composer shows the mode and model controls, which the
-        // workspace keeps.
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
-        let catalog_workspace = workspace.clone();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
         let branches =
             cx.new(|cx| BranchToolbar::new(std::rc::Rc::new(workspace_opened), window, cx));
-        thread_view.update(cx, |view, _| {
-            view.set_composer_controls(std::rc::Rc::new(move |cx: &mut App| {
-                workspace
-                    .update(cx, |this, cx| ComposerParts {
-                        mode: this.render_mode_control(Pane::Main, cx),
-                        model: this.render_model_control(Pane::Main, cx),
-                        notice: this.render_provider_notice(Pane::Main, cx),
-                    })
-                    .unwrap_or_default()
-            }));
-            view.set_command_catalog(std::rc::Rc::new(move |cx: &mut App| {
-                catalog_workspace
-                    .upgrade()
-                    .map(|workspace| workspace.read(cx).command_catalog(Pane::Main))
-                    .unwrap_or_default()
-            }));
-        });
         let mut model_picker =
             |anchor, cx: &mut Context<Self>| cx.new(|cx| ModelPicker::new(anchor, window, cx));
         let (model, beside_model) = (
@@ -305,28 +285,6 @@ impl Workspace {
             view.set_side_pane();
             view
         });
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let (side_catalog_workspace, side_controls_workspace) =
-            (cx.weak_entity(), cx.weak_entity());
-        side_view.update(cx, |view, _| {
-            // A subagent's composer has the mode and model controls of its
-            // own thread. A side chat's keeps what it forked with.
-            view.set_composer_controls(std::rc::Rc::new(move |cx: &mut App| {
-                side_controls_workspace
-                    .update(cx, |this, cx| ComposerParts {
-                        mode: this.render_mode_control(Pane::Beside, cx),
-                        model: this.render_model_control(Pane::Beside, cx),
-                        notice: this.render_provider_notice(Pane::Beside, cx),
-                    })
-                    .unwrap_or_default()
-            }));
-            view.set_command_catalog(std::rc::Rc::new(move |cx: &mut App| {
-                side_catalog_workspace
-                    .upgrade()
-                    .map(|workspace| workspace.read(cx).command_catalog(Pane::Beside))
-                    .unwrap_or_default()
-            }));
-        });
         let side_view_events = cx.subscribe_in(&side_view, window, Self::thread_view_event);
         let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {
             this.sync_changes(cx);
@@ -347,8 +305,9 @@ impl Workspace {
             this.show(cx);
             // The conversation is drawn from its cache unless it changed, so a
             // device's frames, a terminal's output or any other view drawing
-            // again does not lay its rows out again. It draws the workspace's
-            // composer controls, so it draws again whenever the workspace does.
+            // again does not lay its rows out again. It also shows some things
+            // that only the window hears of, such as the title of another
+            // thread, so it draws again whenever the workspace does.
             this.stage
                 .conversations
                 .main

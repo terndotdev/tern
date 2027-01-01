@@ -666,8 +666,8 @@ impl Workspace {
                 context,
                 talks,
                 controls,
+                commands,
                 beside,
-                beside_controls,
                 accounts,
                 adding,
                 installing,
@@ -705,15 +705,16 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_talk(talk.clone(), previews, cx));
                 }
             }
-            if *controls != self.shown.controls {
-                self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
+            for (at, pane) in [Pane::Main, Pane::Beside].into_iter().enumerate() {
+                if controls[at] != self.shown.controls[at] {
+                    self.show_controls(pane, controls[at].as_ref(), cx);
+                }
+                if commands[at] != self.shown.commands[at] {
+                    self.show_commands(pane, commands[at].as_ref(), cx);
+                }
             }
             if *beside != self.shown.beside {
                 self.show_beside(cx);
-            }
-            if *beside_controls != self.shown.beside_controls {
-                let beside = beside_controls.as_ref();
-                self.show_beside_controls(beside.map(|(_, target, shown)| (target, shown)), cx);
             }
             if *accounts != self.shown.accounts || *adding != self.shown.adding {
                 self.show_accounts(cx);

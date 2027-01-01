@@ -152,7 +152,10 @@ mod tests {
                 let active = this.servers().active_key().unwrap().clone();
                 this.receive(&active, config(json!({})), cx);
                 this.select(Some(tern_protocol::ids::ThreadId("a".into())), cx);
-                assert!(matches!(this.settings_target(), Some(Target::Thread(_))));
+                assert!(matches!(
+                    this.settings_target_in(crate::state::Pane::Main),
+                    Some(Target::Thread(_))
+                ));
                 this.set_option("effort", OptionValue::Choice("high".into()), cx);
             });
         });
