@@ -82,6 +82,8 @@ pub struct Server {
     link: Link,
     /// Its projects and threads, which stay while the connection is down.
     shell: Shell,
+    /// Another one each time a row of its changes.
+    rows_revision: Unique,
     /// What it can run, once it said.
     config: Kept<Option<ServerConfig>>,
     /// What its providers offer, worked out from the config while it is on screen.
@@ -158,6 +160,7 @@ impl Server {
             token,
             link: Link::Connecting,
             shell: Shell::default(),
+            rows_revision: Unique::fresh(),
             config: Kept::new(None),
             models: Memo::new(|config| {
                 config
@@ -209,6 +212,10 @@ impl Server {
 
     pub fn shell(&self) -> &Shell {
         &self.shell
+    }
+
+    pub(super) fn rows_revision(&self) -> Unique {
+        self.rows_revision
     }
 
     pub fn config(&self) -> Option<&ServerConfig> {
@@ -286,6 +293,9 @@ impl Server {
             Vec::new()
         };
         let changed = self.shell.apply(item);
+        if changed {
+            self.rows_revision = Unique::fresh();
+        }
         if of_projects {
             self.name_no_project(locale);
         }

@@ -92,6 +92,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
+        | Request::ReadArchive { .. }
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. } => None,
     });
@@ -366,6 +367,7 @@ fn led(out: Out) -> Led {
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
+            | Request::ReadArchive { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. } => {}
         }

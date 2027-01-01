@@ -6,79 +6,87 @@
 //! it from its menu once the question is answered, takes it off the fake
 //! server's archive. Esc, which goes back in the app, does nothing here.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ArchivedShellSnapshot, ProjectShell};
-use tern_sidebar_view::archive::{Answer, ArchivePage, Host};
+use tern_sidebar::archive::{self, ShownArchive};
+use tern_sidebar_view::archive::{ArchivePage, Asks, Close, Delete, Restore, Retry};
 use tern_sidebar_view::dialogs;
-use tern_ui::text;
-use tokio::sync::oneshot;
-
-/// The fake server's projects and archived threads, and the page that shows
-/// them, to read again after a change.
-struct FakeServer {
-    projects: Vec<ProjectShell>,
-    archived: ArchivedShellSnapshot,
-    page: Option<WeakEntity<ArchivePage>>,
-}
-
-impl Global for FakeServer {}
-
-impl FakeServer {
-    /// Takes `thread` off the archive, and has the page read it again as
-    /// the app does when the shell changes.
-    fn remove(thread: &ThreadId, cx: &mut App) {
-        let page = cx.update_global::<FakeServer, _>(|server, _| {
-            server
-                .archived
-                .threads
-                .retain(|archived| &archived.id != thread);
-            server.page.clone()
-        });
-        let answer = FakeHost.read(cx);
-        if let Some(page) = page.and_then(|page| page.upgrade()) {
-            page.update(cx, |page, cx| page.read(answer, cx));
-        }
-    }
-}
-
-/// The page's way to the fake server.
-struct FakeHost;
-
-impl Host for FakeHost {
-    fn projects<'a>(&self, cx: &'a App) -> &'a [ProjectShell] {
-        cx.try_global::<FakeServer>()
-            .map_or(&[], |server| server.projects.as_slice())
-    }
-
-    fn read(&self, cx: &App) -> Option<Answer> {
-        let archived = cx.try_global::<FakeServer>()?.archived.clone();
-        let (answer, receiver) = oneshot::channel();
-        let _ = answer.send(Ok(archived));
-        Some(receiver)
-    }
-
-    fn restore(&self, thread: ThreadId, cx: &mut App) {
-        FakeServer::remove(&thread, cx);
-    }
-
-    fn delete(&self, thread: ThreadId, title: SharedString, window: &mut Window, cx: &mut App) {
-        dialogs::delete_thread(title, window, cx, move |cx| {
-            FakeServer::remove(&thread, cx);
-        });
-    }
-
-    fn close(&self, _: &mut Window, _: &mut App) {}
-}
+use tern_ui::{Sends, text};
 
 /// The window's content: the page, as the workspace shows it beside the
 /// sidebar.
 struct Example {
+    projects: Vec<ProjectShell>,
+    archived: ArchivedShellSnapshot,
     page: Entity<ArchivePage>,
+}
+
+impl Example {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let now = Timestamp::now();
+        let projects = tern_sidebar::testing::shell(now).projects;
+        let archived = tern_sidebar::testing::archived(now);
+        let shown = shown(&projects, &archived);
+        let asks = Asks::new(
+            Self::sending(
+                |this, Restore(thread), _, cx| this.remove(&thread, cx),
+                window,
+                cx,
+            ),
+            Self::sending(
+                |_, Delete { thread, title }, window, cx| {
+                    let example = cx.weak_entity();
+                    dialogs::delete_thread(title.into(), window, cx, move |cx| {
+                        // The window can have closed meanwhile.
+                        let _ = example.update(cx, |this, cx| this.remove(&thread, cx));
+                    });
+                },
+                window,
+                cx,
+            ),
+            Self::sending(|_, Retry, _, _| {}, window, cx),
+            Self::sending(|_, Close, _, _| {}, window, cx),
+        );
+        Self {
+            projects,
+            archived,
+            page: cx.new(|cx| ArchivePage::new(shown, asks, cx)),
+        }
+    }
+
+    fn sending<T: 'static>(
+        take: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |asked| asked,
+            take,
+        )
+    }
+
+    /// Takes `thread` off the archive, which the page is given anew as it is once the app
+    /// has read it again.
+    fn remove(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        self.archived.threads.retain(|row| row.id != *thread);
+        let shown = shown(&self.projects, &self.archived);
+        self.page.update(cx, |page, cx| page.show(shown, cx));
+    }
+}
+
+fn shown(projects: &[ProjectShell], archived: &ArchivedShellSnapshot) -> ShownArchive {
+    ShownArchive {
+        projects: Some(Arc::new(archive::projects(archived, projects))),
+        error: None,
+        reads: false,
+    }
 }
 
 impl Render for Example {
@@ -99,12 +107,6 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
-            let now = Timestamp::now();
-            cx.set_global(FakeServer {
-                projects: tern_sidebar::testing::shell(now).projects,
-                archived: tern_sidebar::testing::archived(now),
-                page: None,
-            });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -116,12 +118,10 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                let page = cx.new(|cx| ArchivePage::new(Rc::new(FakeHost), cx));
-                let answer = FakeHost.read(cx);
-                page.update(cx, |page, cx| page.read(answer, cx));
-                cx.global_mut::<FakeServer>().page = Some(page.downgrade());
+                let example = cx.new(|cx| Example::new(window, cx));
+                let page = example.read(cx).page.clone();
                 page.focus_handle(cx).focus(window, cx);
-                cx.new(|_| Example { page })
+                example
             })
             .unwrap_or_else(|error| {
                 eprintln!(

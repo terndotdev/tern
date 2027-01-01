@@ -106,6 +106,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
+        | Request::ReadArchive { .. }
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
@@ -146,6 +147,7 @@ impl Window {
                 | Request::ReadFile { .. }
                 | Request::SearchFiles { .. }
                 | Request::StopSearch { .. }
+                | Request::ReadArchive { .. }
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,

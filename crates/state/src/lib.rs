@@ -15,6 +15,7 @@
 
 mod accounts;
 mod actions;
+mod archive;
 mod beside;
 mod browsers;
 mod claude_setup;
@@ -109,7 +110,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::preview_automation::ReportInput;
 use tern_protocol::project::SearchContentsInput;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
-use tern_protocol::shell::{ShellStreamItem, ThreadShell};
+use tern_protocol::shell::{ArchivedShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_install::Phase;
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
@@ -117,6 +118,7 @@ use tern_providers::controls::Controls;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
+use tern_sidebar::archive::ShownArchive;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_thread};
 use tern_sidebar::no_project::Refusal;
@@ -183,6 +185,8 @@ pub enum Input {
     /// Whether the user has the thread panel show how much the thread uses now.
     ShowsResources(bool),
     Pages(PageChange),
+    /// The server on screen sent its archived threads, or could not.
+    ArchiveRead(Answer<ArchivedShellSnapshot>),
     /// Tern is held to its start screen for this, or no longer is.
     Locked(Option<NoNode>),
     /// This thread starts on the server on screen for the user, and opens once that
@@ -584,6 +588,11 @@ pub enum Request {
     StopSearch {
         server: ServerId,
     },
+    /// To send its archived threads. The answer comes as [`Input::ArchiveRead`].
+    ReadArchive {
+        server: ServerId,
+        ticket: Ticket<ArchivedShellSnapshot>,
+    },
     Git {
         server: ServerId,
         request: GitRequest,
@@ -697,6 +706,7 @@ pub struct Shown {
     /// What the trees of the Files tabs on screen show, if there are any.
     pub trees: Option<Trees>,
     pub docker: Option<ShownDocker>,
+    pub archive: Option<(LayerId, ShownArchive)>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -805,6 +815,7 @@ impl State {
         self.follow_left_unsaved();
         self.follow_docker();
         self.follow_draft(out);
+        self.follow_archive(out);
         // By the tabs that all the others leave.
         self.follow_beside(out);
         let thread = self.selected().cloned();
@@ -932,6 +943,7 @@ impl State {
                 return out;
             }
             Input::Pages(change) => return self.change_pages(change),
+            Input::ArchiveRead(answer) => self.archive_came(answer),
             Input::Locked(lock) => {
                 let mut out = Out::nothing();
                 self.lock(lock, &mut out);
@@ -1512,6 +1524,7 @@ impl State {
             providers: self.servers.active().map(Server::providers_as_of),
             trees: self.trees(),
             docker: self.shown_docker(),
+            archive: self.shown_archive(),
         }
     }
 

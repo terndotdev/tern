@@ -1,42 +1,32 @@
-//! The archive, which `tern-sidebar-view` draws in place of the conversation,
-//! over the workspace's active server and its projects.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+//! The archive, which `tern-sidebar-view` draws in place of the conversation. What is in it,
+//! the state knows.
 
-use std::rc::Rc;
-
-use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL, ProjectShell};
-use tern_sidebar_view::archive::{Answer, ArchivePage, Host};
+use tern_sidebar_view::archive::{ArchivePage, Asks, Close, Delete, Restore, Retry};
 
 use super::stage::PageView;
 use super::*;
-use crate::state::Layer;
+use crate::state::{Layer, LayerId, PageChange};
 
 impl Workspace {
+    /// Opens the archive, or goes back from it.
+    pub(super) fn toggle_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_layer(Layer::Archive, window, cx) {
+            self.open_archive(window, cx);
+        }
+    }
+
     /// Shows the archive in place of the conversation and its panel.
     pub(super) fn open_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.open_layer(Layer::Archive, window, cx) else {
             return;
         };
-        let host = Rc::new(WorkspaceHost(cx.weak_entity()));
-        let page = cx.new(|cx| ArchivePage::new(host, cx));
+        let Some((_, shown)) = self.state.shown_archive() else {
+            return;
+        };
+        let asks = self.archive_asks(id, cx);
+        let page = cx.new(|cx| ArchivePage::new(shown, asks, cx));
         page.focus_handle(cx).focus(window, cx);
         self.stage.pages.insert(id, PageView::Archive(page));
-        self.read_archive(cx);
-    }
-
-    /// Asks the active server for its archived threads.
-    fn ask_archive(&self) -> Option<Answer> {
-        self.backend().map(|backend| {
-            backend.call::<_, ArchivedShellSnapshot>(GET_ARCHIVED_SHELL, serde_json::json!({}))
-        })
-    }
-
-    /// Reads it again if it is open, keeping the last snapshot in place.
-    pub(super) fn read_archive(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.stage.pages.archive() {
-            let answer = self.ask_archive();
-            page.update(cx, |page, cx| page.read(answer, cx));
-        }
     }
 
     /// Goes back from the archive to the view it replaced.
@@ -44,41 +34,40 @@ impl Workspace {
         self.close_layer(Layer::Archive, window, cx);
     }
 
-    /// Opens the archive, or goes back from it.
-    pub(super) fn toggle_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_layer(Layer::Archive, window, cx) {
-            self.open_archive(window, cx);
-        }
-    }
-}
-
-/// The page's way to the workspace that shows it.
-struct WorkspaceHost(WeakEntity<Workspace>);
-
-impl Host for WorkspaceHost {
-    fn projects<'a>(&self, cx: &'a App) -> &'a [ProjectShell] {
-        match self.0.upgrade() {
-            Some(workspace) => &workspace.read(cx).shell().projects,
-            None => &[],
-        }
-    }
-
-    fn read(&self, cx: &App) -> Option<Answer> {
-        self.0.upgrade()?.read(cx).ask_archive()
-    }
-
-    fn restore(&self, thread: ThreadId, cx: &mut App) {
-        dispatch(&self.0, sidebar_command::unarchive_thread(thread), cx);
-    }
-
-    fn delete(&self, thread: ThreadId, title: SharedString, window: &mut Window, cx: &mut App) {
-        delete_dialog(thread, title, self.0.clone(), window, cx);
-    }
-
-    fn close(&self, window: &mut Window, cx: &mut App) {
-        // The workspace outlives the page it shows.
-        let _ = self
-            .0
-            .update(cx, |workspace, cx| workspace.close_archive(window, cx));
+    /// What the archive `id` asks. It is of the server that it was opened on, so it does
+    /// nothing once it is closed.
+    fn archive_asks(&self, id: LayerId, cx: &Context<Self>) -> Asks {
+        Asks::new(
+            self.of_layer(
+                Layer::Archive,
+                id,
+                |this, Restore(thread), _, cx| {
+                    this.dispatch(sidebar_command::unarchive_thread(thread), cx);
+                },
+                cx,
+            ),
+            self.of_layer(
+                Layer::Archive,
+                id,
+                |_, Delete { thread, title }, window, cx| {
+                    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+                    let workspace = cx.weak_entity();
+                    delete_dialog(thread, title.into(), workspace, window, cx);
+                },
+                cx,
+            ),
+            self.of_layer(
+                Layer::Archive,
+                id,
+                |this, Retry, _, cx| this.change_pages(PageChange::ReadArchive, cx),
+                cx,
+            ),
+            self.of_layer(
+                Layer::Archive,
+                id,
+                |this, Close, window, cx| this.close_archive(window, cx),
+                cx,
+            ),
+        )
     }
 }

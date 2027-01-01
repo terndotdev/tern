@@ -1,9 +1,13 @@
 //! Which pages are open, which lies over which, and what of them ends with what.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use tern_connections::node::NoNode;
+use tern_core::Ticket;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::shell::ArchivedShellSnapshot;
+use tern_sidebar::archive::ShownArchive;
 
 use super::super::super::LayerId;
 use super::*;
@@ -271,4 +275,101 @@ fn what_a_reset_credit_did_shows_until_the_page_closes() {
     window.take(close(Layer::Usage));
     window.take(open(Layer::Usage));
     assert_eq!(window.state.usage_reset(), None);
+}
+
+fn read(out: Out) -> Option<(ServerId, Ticket<ArchivedShellSnapshot>)> {
+    out.requests.into_iter().find_map(|request| {
+        let Request::ReadArchive { server, ticket } = request else {
+            return None;
+        };
+        Some((server, ticket))
+    })
+}
+
+/// The archive with the thread `name` of the project.
+fn archived(name: &str) -> ArchivedShellSnapshot {
+    let mut row = rows("idle")["snapshot"]["threads"][0].clone();
+    row["id"] = json!(name);
+    row["title"] = json!(name);
+    serde_json::from_value(json!({ "threads": [row] })).unwrap()
+}
+
+impl Window {
+    fn archive(&self) -> ShownArchive {
+        self.state.shown().archive.unwrap().1
+    }
+
+    /// The threads that the archive shows, once it was read.
+    fn archived(&self) -> Option<Vec<String>> {
+        let projects = self.archive().projects?;
+        let threads = projects.iter().flat_map(|project| &project.threads);
+        Some(threads.map(|thread| thread.title.clone()).collect())
+    }
+}
+
+#[test]
+fn the_archive_is_read_with_each_change_of_the_rows_and_shows_the_last_answer() {
+    let (mut window, home) = window();
+    let (server, first) = read(window.take(open(Layer::Archive))).unwrap();
+    assert_eq!(server, home);
+    assert!(window.archive().reads && window.archived().is_none());
+
+    // One update can bring more than one change.
+    assert!(read(window.shell_out(home, step(2, true))).is_some());
+    let (_, last) = read(window.shell_out(home, step(3, false))).unwrap();
+    let synchronized = json!({ "kind": "synchronized" });
+    assert!(read(window.shell_out(home, synchronized)).is_none());
+    assert!(read(window.take(open(Layer::Settings))).is_none());
+
+    window.take(Input::ArchiveRead(first.answer(Ok(archived("first")))));
+    assert!(window.archive().reads && window.archived().is_none());
+    window.take(Input::ArchiveRead(last.answer(Ok(archived("last")))));
+    assert_eq!(window.archived().unwrap(), ["last"]);
+    assert!(!window.archive().reads);
+
+    // What was read stays as the next read fails, and the user can ask again.
+    let (_, fails) = read(window.shell_out(home, step(4, true))).unwrap();
+    window.take(Input::ArchiveRead(fails.answer(Err("no".into()))));
+    let shown = window.archive();
+    assert_eq!((shown.error.as_deref(), shown.reads), (Some("no"), false));
+    assert_eq!(window.archived().unwrap(), ["last"]);
+    let (_, again) = read(window.take(Input::Pages(PageChange::ReadArchive))).unwrap();
+    window.take(Input::ArchiveRead(again.answer(Ok(archived("again")))));
+    assert_eq!(window.archive().error, None);
+
+    // Closed, it is not read, and what still comes is no other one's.
+    let (_, late) = read(window.shell_out(home, step(5, false))).unwrap();
+    window.take(close(Layer::Archive));
+    assert!(read(window.shell_out(home, step(6, true))).is_none());
+    window.take(open(Layer::Archive));
+    window.take(Input::ArchiveRead(late.answer(Ok(archived("late")))));
+    assert_eq!(window.archived(), None);
+}
+
+#[test]
+fn what_the_archive_lists_is_worked_out_again_only_as_it_or_the_rows_change() {
+    let (mut window, home) = window();
+    let (_, first) = read(window.take(open(Layer::Archive))).unwrap();
+    window.take(Input::ArchiveRead(first.answer(Ok(archived("first")))));
+    let listed = |window: &Window| window.archive().projects.unwrap();
+    let before = listed(&window);
+    window.take(Input::Activated(false));
+    window.take(open(Layer::Settings));
+    window.shell(home, json!({ "kind": "synchronized" }));
+    assert!(Arc::ptr_eq(&before, &listed(&window)));
+
+    let (_, next) = read(window.shell_out(home, step(2, true))).unwrap();
+    let with_rows = listed(&window);
+    assert!(!Arc::ptr_eq(&before, &with_rows));
+    window.take(Input::ArchiveRead(next.answer(Ok(archived("next")))));
+    assert!(!Arc::ptr_eq(&with_rows, &listed(&window)));
+    assert_eq!(window.archived().unwrap(), ["next"]);
+}
+
+#[test]
+fn without_a_server_the_archive_says_so() {
+    let mut window = Window::new();
+    assert!(read(window.take(open(Layer::Archive))).is_none());
+    let shown = window.archive();
+    assert!(shown.error.is_some() && !shown.reads);
 }

@@ -127,6 +127,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::ReadFile { .. }
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
+        | Request::ReadArchive { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only terminals close"),
     });

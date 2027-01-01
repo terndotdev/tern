@@ -84,6 +84,7 @@ impl Window {
                 | Request::ReadFile { .. }
                 | Request::SearchFiles { .. }
                 | Request::StopSearch { .. }
+                | Request::ReadArchive { .. }
                 | Request::MakeNoProject { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
