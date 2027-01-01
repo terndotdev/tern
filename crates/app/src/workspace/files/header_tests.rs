@@ -213,8 +213,6 @@ fn a_palette_command_runs_with_nothing_focused_before_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn palette_in_scratch(cx: &mut TestAppContext) {
-    use tern_search_view::palette::Host as _;
-
     let (workspace, cx) = open_window(cx);
     unfocus(cx);
     assert!(!workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));

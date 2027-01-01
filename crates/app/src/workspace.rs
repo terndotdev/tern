@@ -78,7 +78,6 @@ use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
 use tern_devices_view::mini_player::Host as _;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
 use tern_git_view::text::t as git_text;
-use tern_search_view::palette::{FilePicker, Host as _};
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_interface::{
     JumpToThread1, JumpToThread2, JumpToThread3, JumpToThread4, JumpToThread5, JumpToThread6,
@@ -220,9 +219,6 @@ pub struct Workspace {
     text_panes: std::rc::Rc<TextPanes>,
     /// The screens the threads float over the conversation.
     floating: mini_player::Floating,
-    /// The open folder browser, which the server's listings go to.
-    /// The open file picker, which the server's searches go to.
-    file_picker: WeakEntity<FilePicker<Workspace>>,
     /// Desktop delivery can finish after the shell update drew the sidebar. The other tells
     /// the state what the user muted.
     _unseen_changes: [Subscription; 2],
@@ -468,7 +464,6 @@ impl Workspace {
             app_menu: None,
             text_panes: Default::default(),
             floating: Default::default(),
-            file_picker: WeakEntity::new_invalid(),
             _unseen_changes: [unseen_changes, mute_changes],
         };
         for endpoint in saved.endpoints {

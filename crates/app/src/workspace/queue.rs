@@ -626,6 +626,10 @@ impl Workspace {
             self.take_quietly(Input::UpdateEnded(Timestamp::now()), cx);
         }
         self.tell_going_back(cx);
+        if let Some(palette) = self.stage.modals.palette.upgrade() {
+            // It lists what there is by now.
+            palette.update(cx, |_, cx| cx.notify());
+        }
         self.stage
             .conversations
             .pictures

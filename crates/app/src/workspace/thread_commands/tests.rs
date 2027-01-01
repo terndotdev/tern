@@ -13,7 +13,6 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
-use tern_search_view::palette::Host as _;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_shortcuts_view::keybindings::Overrides;
 use tern_terminal_view::{
@@ -302,7 +301,7 @@ fn goes_to_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bo
     draw(cx);
     cx.simulate_keystrokes(primary_key!("p"));
     draw(cx);
-    let picks = workspace.read_with(cx, |this, _| this.file_picker.upgrade().is_some());
+    let picks = workspace.read_with(cx, |this, _| this.stage.modals.files.upgrade().is_some());
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     cx.update(|window, cx| window.close_all_dialogs(cx));
     draw(cx);

@@ -24,7 +24,6 @@ use tern_scheduled::workflows::server::{Answer, Answered};
 use tern_scheduled::workflows::{Command as Request, Done, Failure};
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::PageAsk;
-use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Page, Shown};
 use tern_ui::text::ChosenLocale;
 
