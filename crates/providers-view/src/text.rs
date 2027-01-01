@@ -81,6 +81,11 @@ pub struct Text {
     pub remove: &'static str,
     pub choose_ellipsis: &'static str,
     pub reset_to_automatic: &'static str,
+    /// The label of how often the server checks its agents, what it does, and
+    /// words it is also found by.
+    pub setting_check_every: [&'static str; 3],
+    /// What it counts, for one and for more.
+    pub minutes: [&'static str; 2],
     /// What a path field shows while tern finds the binary itself.
     pub automatic: &'static str,
 }
@@ -632,6 +637,12 @@ static EN: Text = Text {
     remove: "Remove",
     choose_ellipsis: "Choose…",
     reset_to_automatic: "Reset to Automatic",
+    setting_check_every: [
+        "Check agents every",
+        "Reads sign-ins, models and limits again while you use tern. Less often, limits lag behind. More often, it uses more battery. Up to 60, 5 by default.",
+        "refresh interval status usage limit health poll minutes battery",
+    ],
+    minutes: ["minute", "minutes"],
     automatic: "Automatic",
 };
 
@@ -949,6 +960,12 @@ static KO: Text = Text {
     remove: "제거",
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",
+    setting_check_every: [
+        "에이전트 상태 확인 간격",
+        "tern을 쓰는 동안 로그인, 모델, 사용량 한도를 다시 확인해요. 길면 한도가 늦게 바뀌고 짧으면 배터리를 더 써요. 최대 60분, 기본값은 5분이에요.",
+        "새로고침 주기 간격 사용량 한도 상태 분 배터리 refresh interval usage limit",
+    ],
+    minutes: ["분", "분"],
     automatic: "자동",
 };
 

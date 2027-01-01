@@ -11,6 +11,7 @@ pub mod branch_toolbar;
 pub mod changes_panel;
 pub mod checkout;
 pub mod cli_setting;
+pub mod fetch_setting;
 pub mod git_actions;
 pub mod github_star;
 pub mod prefs;

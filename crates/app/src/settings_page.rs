@@ -8,6 +8,7 @@
 
 mod custom_hooks;
 mod custom_skills;
+mod limits;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
 mod power;
@@ -27,6 +28,7 @@ use tern_protocol::server::{ServerSettings, SettingsPatch};
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
+use limits::ServerItem;
 use search::Searchable;
 use tern_backup_view::t as backup_text;
 use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
@@ -123,6 +125,8 @@ enum Item {
     /// have at work at once and what they do without a person, in their own
     /// section. `tern-scheduled-view` draws them.
     Workflows(WorkflowItem),
+    /// What the server goes by that the user can set ([`limits`]).
+    Server(ServerItem),
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
     PreventSleep,
@@ -329,7 +333,16 @@ impl Section {
                 Item::Composer(ComposerItem::ContinueMarkdownLists),
                 Item::Conversation(ConversationItem::ChatDiagrams),
             ],
-            Section::Sidebar => SidebarItem::all().map(Item::Sidebar).collect(),
+            // The server's comes before those that place a card's items.
+            Section::Sidebar => {
+                let mut items: Vec<Item> = SidebarItem::all().map(Item::Sidebar).collect();
+                let cards = items
+                    .iter()
+                    .position(|item| matches!(item, Item::Sidebar(SidebarItem::Row(_))))
+                    .unwrap_or(items.len());
+                items.insert(cards, Item::Server(ServerItem::SettleAfter));
+                items
+            }
             Section::Browser => vec![Item::BrowserData],
             Section::Files => {
                 let mut items = vec![
@@ -354,7 +367,11 @@ impl Section {
             Section::Backup => vec![Item::Backup],
             // The app's own row over the server's settings, so it shows
             // without a server too.
-            Section::SourceControl => vec![Item::ListingsOpenOn, Item::SourceControl],
+            Section::SourceControl => vec![
+                Item::ListingsOpenOn,
+                Item::Server(ServerItem::FetchRemotes),
+                Item::SourceControl,
+            ],
             Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
             Section::Performance => Vec::new(),
@@ -365,6 +382,7 @@ impl Section {
                 Item::ClaudeAccounts,
                 Item::AutoSwitchClaude,
                 Item::ClaudeReturnToHigher,
+                Item::Server(ServerItem::CheckAgents),
             ],
             Section::Skills => vec![Item::Skills],
             Section::McpServers => vec![Item::McpServers],
@@ -484,6 +502,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Devices(item) => item.texts(cx),
         Item::Limits(item) => item.texts(cx),
         Item::Workflows(item) => item.texts(cx),
+        Item::Server(item) => item.texts(cx),
         Item::PreventSleep => [
             t.setting_sleep,
             t.setting_sleep_help,
@@ -1189,6 +1208,7 @@ impl SettingsPage {
             Item::Workflows(item) => {
                 return workflows::row(item, server_settings(cx), cx);
             }
+            Item::Server(item) => return limits::row(item, cx),
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
             Item::PreventSleep => return power::row(cx),
             Item::GitCli => return self.git_cli.clone().into_any_element(),
@@ -1355,11 +1375,11 @@ impl Render for SettingsPage {
                 } else if section == Section::Performance {
                     vec![self.performance.clone().into_any_element()]
                 } else if section == Section::SourceControl {
-                    // The pages' row as the search finds it, then the
-                    // server's settings, which draw their own rows.
+                    // The rows the search finds, then the rest of the
+                    // server's settings, which draw their own.
                     let mut body: Vec<AnyElement> = items
                         .iter()
-                        .filter(|item| **item == Item::ListingsOpenOn)
+                        .filter(|item| **item != Item::SourceControl)
                         .map(|item| self.render_item(*item, cx))
                         .collect();
                     if items.contains(&Item::SourceControl) {
@@ -1369,7 +1389,11 @@ impl Render for SettingsPage {
                 } else if section == Section::NewThreads {
                     vec![self.new_threads.clone().into_any_element()]
                 } else if section == Section::Providers {
-                    vec![self.providers.clone().into_any_element()]
+                    let check = Item::Server(ServerItem::CheckAgents);
+                    let check = (items.contains(&check) && !provider_detail)
+                        .then(|| self.render_item(check, cx));
+                    let cards = self.providers.clone().into_any_element();
+                    [cards].into_iter().chain(check).collect()
                 } else if section == Section::Skills {
                     vec![self.skills.clone().into_any_element()]
                 } else if section == Section::McpServers {
@@ -1535,8 +1559,8 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 mod tests {
     use super::{
         ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Modifiers,
-        Section, ServerSettings, ServerSettingsShown, WorkflowItem, composer_settings, groups,
-        is_search_slash, search, searchable, themes, workspace,
+        Section, ServerItem, ServerSettings, ServerSettingsShown, WorkflowItem, composer_settings,
+        groups, is_search_slash, search, searchable, themes, workspace,
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
@@ -1658,6 +1682,40 @@ mod tests {
                             *section == Section::Power && items.contains(&Item::PreventSleep)
                         })
                 );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_the_server_goes_by_is_found_in_both_languages(cx: &mut TestAppContext) {
+        let (sidebar, git, agents) = (
+            (Section::Sidebar, ServerItem::SettleAfter),
+            (Section::SourceControl, ServerItem::FetchRemotes),
+            (Section::Providers, ServerItem::CheckAgents),
+        );
+        for (locale, queries) in [
+            (
+                tern_l10n::Locale::English,
+                [("inactive", sidebar), ("fetch", git), ("interval", agents)],
+            ),
+            (
+                tern_l10n::Locale::Korean,
+                [("완료됨", sidebar), ("페치", git), ("간격", agents)],
+            ),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    Section::ALL,
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                for (query, (section, item)) in queries {
+                    let found = search::find(query, &sections);
+                    let rows = found.iter().find(|(found, _)| *found == section);
+                    let found = rows.is_some_and(|(_, items)| items.contains(&Item::Server(item)));
+                    assert!(found, "{query}");
+                }
             });
         }
     }

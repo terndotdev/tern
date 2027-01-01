@@ -45,6 +45,11 @@ pub enum WorkflowItem {
     ConfirmPublishing,
 }
 
+/// Why a change that was asked with [`Ask`] was not made, in a sentence.
+pub fn not_saved(failure: &Failure, cx: &App) -> SharedString {
+    t(cx).not_saved(failure).into()
+}
+
 /// The title of the workflows' own section, and what it holds.
 pub fn section(cx: &App) -> [&'static str; 2] {
     let t = t(cx);
