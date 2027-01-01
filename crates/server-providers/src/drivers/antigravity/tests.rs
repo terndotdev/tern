@@ -26,8 +26,7 @@ directory = args[args.index("--app-data-dir") + 1] if "--app-data-dir" in args e
 token = os.path.join(home, directory, "antigravity-oauth-token")
 log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp.log")
 def note(text):
-    with open(log, "a") as file:
-        file.write(text + "\n")
+    append_line(log, text)
 note(" ".join(args))
 def signed_in():
     try:
