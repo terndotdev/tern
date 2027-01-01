@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 use tern_protocol::attachments::Attachment;
 use tern_protocol::context_links;
@@ -50,13 +51,14 @@ impl Kind {
 pub enum State {
     /// Being read and encoded.
     Preparing,
-    Ready(Attachment),
+    /// Shared, so that a draft that goes elsewhere does not copy its bytes.
+    Ready(Arc<Attachment>),
     /// Turned away, and why. It stays until removed, and is not sent.
     Failed(AttachError),
 }
 
 /// One attachment in the composer. `P` is the app's preview of an image.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Staged<P> {
     pub id: String,
     pub name: String,
@@ -294,7 +296,7 @@ impl<P> ComposerAttachments<P> {
     pub fn finish(
         &mut self,
         id: &str,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<P>,
     ) -> Finished {
         let Some(index) = self.items.iter().position(|item| item.id == id) else {
@@ -323,7 +325,7 @@ impl<P> ComposerAttachments<P> {
             return Finished::Duplicate;
         }
         let others = self.items.iter().filter_map(|item| match &item.state {
-            State::Ready(attachment) => Some(attachment),
+            State::Ready(attachment) => Some(&**attachment),
             _ => None,
         });
         if let Err(error) = attachments::check_more(others, &attachment) {
@@ -437,7 +439,7 @@ impl<P> ComposerAttachments<P> {
 impl<P> Staged<P> {
     /// Ends taking it in a draft that is not on screen, where nothing else
     /// is checked until it comes back.
-    pub fn complete(&mut self, result: Result<Attachment, AttachError>, preview: Option<P>) {
+    pub fn complete(&mut self, result: Result<Arc<Attachment>, AttachError>, preview: Option<P>) {
         if self.state != State::Preparing {
             return;
         }

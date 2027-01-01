@@ -14,7 +14,8 @@ use tern_conversation::outbox::Intent;
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
-use super::super::{Place, ThreadView, ThreadViewEvent, conversation};
+use super::super::{ThreadView, ThreadViewEvent, conversation};
+use crate::state::DraftPlace;
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -482,7 +483,7 @@ fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestApp
             "a message",
             |view, cx| {
                 view.show_sent_at(
-                    Place::Thread(ThreadId("thread".into())),
+                    DraftPlace::Thread(ThreadId("thread".into())),
                     ThreadId("thread".into()),
                     MessageId("sent".into()),
                     "Next".into(),

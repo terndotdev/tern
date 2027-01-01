@@ -5,6 +5,8 @@
 //! The composer makes them (`tern_composer::composer_attachments`) and the
 //! backend stores them before it sends the message.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::ContextRecord;
@@ -12,7 +14,7 @@ use tern_protocol::command::ContextRecord;
 /// An attachment as it goes with a message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
-    pub attachment: Attachment,
+    pub attachment: Arc<Attachment>,
     /// The record of its chip, when the text has one, short of the id the
     /// server gives the stored attachment.
     pub chip: Option<ChipRecord>,

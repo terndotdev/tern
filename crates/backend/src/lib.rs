@@ -2251,7 +2251,7 @@ async fn persist(
     endpoint: &Endpoint,
     outgoing: Vec<Outgoing>,
 ) -> Result<(Vec<serde_json::Value>, Vec<ContextRecord>), String> {
-    let (attachments, chips): (Vec<Attachment>, Vec<_>) = outgoing
+    let (attachments, chips): (Vec<Arc<Attachment>>, Vec<_>) = outgoing
         .into_iter()
         .map(|outgoing| (outgoing.attachment, outgoing.chip))
         .unzip();
@@ -2320,10 +2320,10 @@ async fn asset_bytes(target: String, endpoint: &Endpoint, limit: u64) -> Result<
 async fn upload(
     connection: &Connection,
     endpoint: &Endpoint,
-    attachment: Attachment,
+    attachment: Arc<Attachment>,
 ) -> Result<serde_json::Value, String> {
     let name = attachment.name().to_owned();
-    let (input, image) = match &attachment {
+    let (input, image) = match &*attachment {
         Attachment::Image(image) => (
             CreateUploadUrlInput::image(image),
             Some(image_bytes(image).ok_or_else(|| format!("{name}: the image could not be read"))?),
@@ -2338,7 +2338,7 @@ async fn upload(
     let token = endpoint.bearer_token.clone();
     // ureq blocks, so the upload runs off the runtime's threads.
     let attachment = tokio::task::spawn_blocking(move || {
-        let (mime_type, bytes) = match &attachment {
+        let (mime_type, bytes) = match &*attachment {
             Attachment::Image(upload) => (&upload.mime_type, image.as_deref().unwrap_or_default()),
             Attachment::File(file) => (&file.mime_type, &file.bytes[..]),
         };
@@ -2357,7 +2357,7 @@ async fn upload(
     })
     .await
     .map_err(|error| error.to_string())??;
-    Ok(match &attachment {
+    Ok(match &*attachment {
         Attachment::Image(image) => image_attachment(&url.attachment_id, image),
         Attachment::File(file) => file_attachment(&url.attachment_id, file),
     })

@@ -1,5 +1,7 @@
 //! The messages waiting behind a run, and whether one can join it now.
 
+use tern_protocol::thread::ConversationMessage;
+
 use super::*;
 use crate::user_message;
 
@@ -15,20 +17,9 @@ impl Thread {
         let starts_now = active_run(projection).is_none()
             && projection.thread.archived_at.is_none()
             && projection.thread.deleted_at.is_none();
-        let mut queued: Vec<((u64, u64), QueuedMessage<'_>)> = projection
-            .messages
-            .iter()
-            .filter(|message| message.role == MessageRole::User)
-            .filter_map(|message| {
-                let run = projection
-                    .runs
-                    .iter()
-                    .find(|run| Some(&run.id) == message.run_id.as_ref())?;
-                // As `deriveThreadQueueWorkflowState` in
-                // `upstream/packages/client-runtime/src/state/threadWorkflows.ts`.
-                if run.status != RunStatus::Queued {
-                    return None;
-                }
+        queued(projection)
+            .into_iter()
+            .map(|(run, message)| {
                 let (_, attribution) = user_message::presentation(
                     &message.text,
                     &message.id.0,
@@ -38,32 +29,42 @@ impl Thread {
                 );
                 let automatic_delivery =
                     message.delegated_completion.is_some() || message.notification.is_some();
-                Some((
-                    (run.queue_position.unwrap_or(run.ordinal), run.ordinal),
-                    QueuedMessage {
-                        run: &run.id,
-                        text: &message.text,
-                        attachments: message
-                            .attachments
-                            .iter()
-                            .filter_map(SentAttachment::from_value)
-                            .collect(),
-                        steer_into: steer_target
-                            .filter(|_| !run.fresh_context && !automatic_delivery),
-                        starts_now,
-                        attribution,
-                        scheduled_task: message.scheduled_task_id.as_ref(),
-                        sender: user_message::sender(
-                            message.linked_sender.as_ref(),
-                            message.sender_thread_id.as_ref(),
-                        )
-                        .filter(|_| attribution == Some(Attribution::Agent)),
-                    },
-                ))
+                QueuedMessage {
+                    run: &run.id,
+                    text: &message.text,
+                    attachments: message
+                        .attachments
+                        .iter()
+                        .filter_map(SentAttachment::from_value)
+                        .collect(),
+                    steer_into: steer_target.filter(|_| !run.fresh_context && !automatic_delivery),
+                    starts_now,
+                    attribution,
+                    scheduled_task: message.scheduled_task_id.as_ref(),
+                    sender: user_message::sender(
+                        message.linked_sender.as_ref(),
+                        message.sender_thread_id.as_ref(),
+                    )
+                    .filter(|_| attribution == Some(Attribution::Agent)),
+                }
             })
-            .collect();
-        queued.sort_by_key(|(order, _)| *order);
-        queued.into_iter().map(|(_, message)| message).collect()
+            .collect()
+    }
+
+    /// What an edit has to know of them.
+    pub(crate) fn queued_texts(&self) -> Vec<QueuedText> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        let queued = queued(projection).into_iter();
+        queued
+            .map(|(run, message)| QueuedText {
+                run: run.id.clone(),
+                text: message.text.clone(),
+                has_attachments: (message.attachments.iter())
+                    .any(|attachment| SentAttachment::from_value(attachment).is_some()),
+            })
+            .collect()
     }
 
     /// Whether a run is under way that a message sent now would meet, as
@@ -247,4 +248,29 @@ pub(super) fn provider_session<'a>(
             .rev()
             .find(|session| session.status != "stopped" && session.status != "error"),
     }
+}
+
+/// The user's messages that wait in the queue with the runs they start, in the order they go.
+/// It looks for the runs first: few wait in a thread of many, and mostly none.
+fn queued(projection: &ThreadProjection) -> Vec<(&Run, &ConversationMessage)> {
+    // As `deriveThreadQueueWorkflowState` in
+    // `upstream/packages/client-runtime/src/state/threadWorkflows.ts`.
+    let runs = projection.runs.iter();
+    let runs: Vec<&Run> = runs.filter(|run| run.status == RunStatus::Queued).collect();
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let mut queued: Vec<_> = projection
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::User)
+        .filter_map(|message| {
+            let run = runs
+                .iter()
+                .find(|run| Some(&run.id) == message.run_id.as_ref())?;
+            Some((*run, message))
+        })
+        .collect();
+    queued.sort_by_key(|(run, _)| (run.queue_position.unwrap_or(run.ordinal), run.ordinal));
+    queued
 }

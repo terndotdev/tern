@@ -80,7 +80,7 @@ fn effects(out: Out) -> Vec<String> {
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
-        | Effect::DraftOpened { .. }
+        | Effect::DraftOpened
         | Effect::NoProjectRefused(_)
         | Effect::Moved
         | Effect::PanelCame(_)
@@ -98,6 +98,9 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Git(_)
         | Effect::Save(_)
         | Effect::Compose(_)
+        | Effect::ComposeOver(..)
+        | Effect::DraftBack(_)
+        | Effect::EditOvertaken(_)
         | Effect::AnswerOn(_)
         | Effect::AnswerRefused(_) => panic!("nothing else goes on"),
     });
@@ -119,6 +122,7 @@ impl Window {
 
     fn answer(&mut self, command: &CommandId, taken: bool) -> Out {
         self.take(Input::CommandAnswered {
+            server: self.state.servers().active().unwrap().id(),
             command: command.clone(),
             taken: taken.then_some(2),
         })

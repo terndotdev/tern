@@ -125,15 +125,10 @@ impl intake::Host for ThreadView {
         self.attach_error = reason;
     }
 
-    /// One in the draft of another thread.
-    fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>> {
-        self.held.put_away().find(|staged| staged.id == id)
-    }
-
     fn finish_elsewhere(
         &mut self,
         id: &str,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) {

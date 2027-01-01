@@ -20,7 +20,7 @@ impl ThreadView {
     ) {
         if self.open.is_none()
             || self.held.text_waits()
-            || self.queued_edit.is_some()
+            || self.talk.editing().is_some()
             || self.question().is_some()
         {
             return;

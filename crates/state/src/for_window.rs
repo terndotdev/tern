@@ -20,6 +20,7 @@ use tern_providers::model_options::RememberedOptions;
 use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
+use super::drafts::Composers;
 use super::file_saves::{Finishing, Writer};
 use super::files::FileNotice;
 use super::left_unsaved::LeftUnsaved;
@@ -132,6 +133,7 @@ pub(super) struct ForWindow {
     /// The install of Claude Code under way, on the server that it began on.
     claude_install: Option<Installing>,
     held_messages: HeldMessages,
+    composers: Composers,
     subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
     google_sign_in: SignInWatch,
@@ -201,6 +203,7 @@ impl ForWindow {
             claude: ClaudeAccounts::new(claude_homes, accounts),
             claude_install: None,
             held_messages: HeldMessages::default(),
+            composers: Composers::none(),
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
             user_devices: UserDevices::default(),
@@ -395,6 +398,14 @@ impl ForWindow {
 
     pub(super) fn held_messages_mut(&mut self) -> &mut HeldMessages {
         &mut self.held_messages
+    }
+
+    pub(super) fn composers(&self) -> &Composers {
+        &self.composers
+    }
+
+    pub(super) fn composers_mut(&mut self) -> &mut Composers {
+        &mut self.composers
     }
 
     pub(super) fn subagents(&self) -> &Subagents {

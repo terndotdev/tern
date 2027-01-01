@@ -31,8 +31,6 @@ ThreadView.draft
 ThreadView.conversation
 ThreadView.held
 ThreadView.attach_error
-ThreadView.queued_edit
-ThreadView.queue_notice
 ThreadView.sent_images
 ThreadView.pages
 ThreadView.outbox

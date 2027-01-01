@@ -45,6 +45,6 @@ pub mod width;
 pub mod work_log;
 
 pub use thread::{
-    Author, Message, PendingApproval, PendingQuestions, QueuedMessage, RestartRetry, Sender,
-    SentAttachment, Thread,
+    Author, Message, PendingApproval, PendingQuestions, QueuedMessage, QueuedText, RestartRetry,
+    Sender, SentAttachment, Thread,
 };

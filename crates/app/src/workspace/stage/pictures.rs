@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::Image;
 use tern_composer::composer_attachments::Staged;
+use tern_composer::drafts::Draft;
 use tern_composer_view::intake::Preview;
 
 use crate::state::{File, PictureId};
@@ -28,6 +29,17 @@ impl Pictures {
         files
             .map(|file| file.with_preview(|preview| Some(self.hold(preview))))
             .collect()
+    }
+
+    /// The same of a draft.
+    pub(in crate::workspace) fn give_draft(
+        &mut self,
+        draft: Draft<Staged<Preview>>,
+    ) -> Draft<File> {
+        Draft {
+            text: draft.text,
+            attachments: self.give(draft.attachments),
+        }
     }
 
     /// Those of the state, as a composer holds them.

@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use tern_composer::drafts::Draft;
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
@@ -14,8 +15,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Compose, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Layer, LayerId, Open,
-    Out, Reply, Request, Shown, WorkflowsChange,
+    Compose, Counts, DraftChange, DraftPlace, Effect, GitChange, GitEffect, GitRequest, Layer,
+    LayerId, Open, Out, Reply, Request, Shown, WorkflowsChange,
 };
 
 #[cfg(test)]
@@ -115,7 +116,18 @@ impl Workspace {
     /// Takes in what a conversation says of itself, before the next event. The conversation
     /// draws itself again, and the rest of the window only what is another then.
     pub(super) fn hear(&mut self, told: TalkChange, cx: &mut Context<Self>) {
-        self.take_quietly(Input::Talk(told), cx);
+        let After {
+            effects,
+            refused,
+            changed,
+            moved,
+            reply,
+        } = self.apply(Input::Talk(told), cx);
+        debug_assert!(refused.is_none() && reply.is_none());
+        debug_assert!(!changed && moved.is_empty());
+        for effect in effects {
+            self.carry_out(effect, cx);
+        }
     }
 
     /// Changes the state by `input`, keeps the connections and the views there have
@@ -150,8 +162,10 @@ impl Workspace {
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
-        for (view, talk) in self.stage.conversations.views().into_iter().zip(&talks) {
-            view.update(cx, |view, cx| view.follow_stream(talk, cx));
+        for (pane, talk) in [Pane::Main, Pane::Beside].into_iter().zip(talks) {
+            let view = self.stage.conversations.of(pane);
+            view.update(cx, |view, cx| view.follow_stream(&talk, cx));
+            self.turn_composer(pane, talk.place, cx);
         }
         for request in requests {
             self.ask(request, cx);
@@ -163,6 +177,26 @@ impl Workspace {
             moved,
             reply,
         }
+    }
+
+    /// Has the composer of `pane` be at `place`, where it holds what was typed there. What it
+    /// held until then stays where it was.
+    fn turn_composer(&mut self, pane: Pane, place: Option<DraftPlace>, cx: &mut Context<Self>) {
+        let view = self.stage.conversations.of(pane).clone();
+        let Some((from, held)) = view.update(cx, |view, cx| view.leave_place(place, cx)) else {
+            return;
+        };
+        let held = self.stage.conversations.pictures.give_draft(held);
+        let turned = Input::Talk(TalkChange::Turned { pane, from, held });
+        let out = self.state.apply(turned, cx.background_executor().now());
+        let Some(Reply::Draft(Draft { text, attachments })) = out.reply else {
+            unreachable!("a composer that goes elsewhere gets what is kept there");
+        };
+        let draft = Draft {
+            text,
+            attachments: self.stage.conversations.pictures.take_back(attachments),
+        };
+        view.update(cx, |view, cx| view.hold(draft, cx));
     }
 
     /// Lets a view send what the user asks by it: `wrap` says for whom as they do, and
@@ -447,7 +481,7 @@ impl Workspace {
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Tell(tell) => self.tell(&tell, cx),
-            Effect::DraftOpened { carries } => self.draft_opened(carries, cx),
+            Effect::DraftOpened => self.draft_opened(cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
             Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {
@@ -477,6 +511,18 @@ impl Workspace {
                 let files = files.map(|files| conversations.pictures.take_back(files));
                 let view = conversations.of(pane);
                 view.update(cx, |view, cx| view.compose(text, files, cx));
+            }
+            Effect::ComposeOver(pane, text) => {
+                let view = self.stage.conversations.of(pane);
+                view.update(cx, |view, cx| view.compose_over(text, cx));
+            }
+            Effect::DraftBack(pane) => {
+                let room = self.stage.conversations.of(pane).read(cx).has_room(cx);
+                self.take(Input::Talk(TalkChange::BringBack { pane, room }), cx);
+            }
+            Effect::EditOvertaken(pane) => {
+                let text = self.stage.conversations.of(pane).read(cx).typed(cx);
+                self.take(Input::Talk(TalkChange::EditOvertaken { pane, text }), cx);
             }
             Effect::AnswerOn(pane) => self.go_on_from(pane, cx),
             Effect::AnswerRefused(pane) => {

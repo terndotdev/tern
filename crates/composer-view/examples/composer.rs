@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -243,14 +244,10 @@ impl intake::Host for Example {
     }
 
     /// The example keeps no drafts.
-    fn put_away(&mut self, _: &str) -> Option<&mut Staged<Preview>> {
-        None
-    }
-
     fn finish_elsewhere(
         &mut self,
         _: &str,
-        _: Result<Attachment, AttachError>,
+        _: Result<Arc<Attachment>, AttachError>,
         _: Option<Preview>,
         _: &mut Context<Self>,
     ) {

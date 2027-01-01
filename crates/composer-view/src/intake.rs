@@ -53,15 +53,11 @@ pub trait Host: Sized + 'static {
     /// Shows above the card why a file was turned away, or takes that away.
     fn set_attach_error(&mut self, reason: Option<SharedString>);
 
-    /// The attachment `id` of what the composer put away, such as the draft
-    /// of another thread.
-    fn put_away(&mut self, id: &str) -> Option<&mut Staged<Preview>>;
-
     /// Ends taking in `id`, which the composer does not hold any more, wherever that is.
     fn finish_elsewhere(
         &mut self,
         id: &str,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     );
@@ -235,17 +231,13 @@ pub fn drop_files<V: Host>(
 fn finish<V: Host>(
     view: &mut V,
     id: &str,
-    result: Result<Attachment, AttachError>,
+    result: Result<Arc<Attachment>, AttachError>,
     preview: Option<Preview>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) {
-    // Its draft may have been put away meanwhile.
-    if let Some(staged) = view.put_away(id) {
-        staged.complete(result, preview);
-        return;
-    }
     let attachments = view.attachments();
+    // Its draft may have been put away meanwhile.
     if !attachments.holds(id) {
         view.finish_elsewhere(id, result, preview, cx);
         return;
@@ -303,7 +295,7 @@ fn file_sources(paths: &ExternalPaths) -> Vec<Source> {
 
 /// Reads and encodes a file named `name`, with a preview when it is an
 /// image. Slow for large images, so it runs off the UI thread.
-fn prepare(name: &str, source: Source) -> (Result<Attachment, AttachError>, Option<Preview>) {
+fn prepare(name: &str, source: Source) -> (Result<Arc<Attachment>, AttachError>, Option<Preview>) {
     let bytes = match source.read(name) {
         Ok(bytes) => bytes,
         Err(error) => return (Err(error), None),

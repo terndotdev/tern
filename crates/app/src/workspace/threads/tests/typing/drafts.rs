@@ -1,0 +1,169 @@
+//! What is typed for a place waits for that place alone.
+
+use super::*;
+
+/// Begins a new thread in `project` of the server `key`.
+fn begin(desk: &mut Desk<'_>, key: &str, project: &str) {
+    desk.update(|this, cx| {
+        if !this.servers().is_active(&server(key)) {
+            this.switch_to(&server(key), cx);
+        }
+        this.new_thread(ProjectId(project.into()), cx);
+    });
+}
+
+#[test]
+fn a_new_thread_has_its_draft_by_its_server_and_project() {
+    run("drafts::projects_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn projects_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    // All of the same title, and one also of the same id on another server.
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| {
+                let mut twin = shell.projects[0].clone();
+                twin.id = ProjectId("twin".into());
+                shell.projects.push(twin);
+            },
+            cx,
+        );
+        let shell = this.shell().clone();
+        this.add_server(&server(OTHER), Backend::unconnected(), shell, cx);
+    });
+    let places = [(SERVER, "project"), (SERVER, "twin"), (OTHER, "project")];
+    for (key, project) in places {
+        begin(&mut desk, key, project);
+        assert_eq!(desk.shows(&view).0, "", "{project} of {key}");
+        desk.type_in(&view, &format!("For {project} of {key}"));
+    }
+
+    // Another title makes no other project of it.
+    begin(&mut desk, SERVER, "project");
+    desk.update(|this, cx| {
+        this.change_shell(|shell| shell.projects[0].title = "Renamed".into(), cx);
+    });
+    for (key, project) in places {
+        begin(&mut desk, key, project);
+        assert_eq!(desk.shows(&view).0, format!("For {project} of {key}"));
+    }
+}
+
+#[test]
+fn what_was_typed_goes_along_to_a_thread_without_a_project() {
+    run("drafts::carried_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn carried_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    // The project that stands for none is as any other here.
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| {
+                let mut none = shell.projects[0].clone();
+                none.id = ProjectId("none".into());
+                shell.projects.push(none);
+            },
+            cx,
+        );
+    });
+    let leave_project = |desk: &mut Desk<'_>| {
+        let (project, carries) = (ProjectId("none".into()), true);
+        desk.update(|this, cx| this.take(Input::Draft { project, carries }, cx));
+    };
+    begin(&mut desk, SERVER, "project");
+    desk.type_in(&view, "Sketch a parser");
+    desk.attach(&view, "shot.png");
+    leave_project(&mut desk);
+    let sketch = ("Sketch a parser".to_owned(), files(&["shot.png"]));
+    assert_eq!(desk.shows(&view), sketch);
+    begin(&mut desk, SERVER, "project");
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+
+    // What waits there already stays, and the other is not lost.
+    desk.type_in(&view, "Fix the build");
+    leave_project(&mut desk);
+    assert_eq!(desk.shows(&view), sketch);
+    begin(&mut desk, SERVER, "project");
+    assert_eq!(desk.shows(&view).0, "Fix the build");
+}
+
+#[test]
+fn a_file_is_read_to_its_end_while_a_queued_message_is_edited() {
+    run("drafts::file_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn file_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    // That of this process alone.
+    let path = std::env::current_dir().unwrap().join("shot.png");
+    std::fs::write(&path, png()).unwrap();
+    desk.cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let paths = gpui_kit::ExternalPaths(vec![path].into());
+            intake::drop_files(view, &paths, window, cx);
+            view.begin_queued_edit(RunId("first".into()), window, cx);
+        });
+    });
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.cancel_queued_edit(cx)));
+    desk.type_in(&view, "Look");
+    // The picture is there with its preview, and goes with the message.
+    assert_eq!(desk.shows(&view), ("Look".into(), files(&["shot.png"])));
+    desk.press(&view, false);
+    assert_eq!(desk.said_once().files, ["shot.png"]);
+}
+
+#[test]
+fn an_edit_that_the_server_refused_comes_back() {
+    run("drafts::refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| {
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    for away in [false, true] {
+        desk.type_in(&view, "Mine");
+        begin_edit(&mut desk, &view, "first");
+        desk.type_in(&view, "One, at length");
+        desk.press(&view, false);
+        assert_eq!(desk.shows(&view).0, "Mine");
+        let sent = (desk.sent)();
+        let Some(RecordedSaid::Dispatch { command, .. }) = sent.last() else {
+            panic!("the edit goes: {sent:?}");
+        };
+        let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
+        desk.update(|this, cx| {
+            if away {
+                this.switch_to(&server(OTHER), cx);
+            }
+            this.receive(&server(SERVER), refused, cx);
+            if away {
+                this.switch_to(&server(SERVER), cx);
+                this.select(Some(id("a")), cx);
+            }
+        });
+        assert_eq!(desk.shows(&view).0, "One, at length\n\nMine", "{away}");
+        if !away {
+            assert_eq!(desk.failure(&view).as_deref(), Some(REFUSED));
+        }
+    }
+}

@@ -50,6 +50,16 @@ impl<'a> SentAttachment<'a> {
     }
 }
 
+/// What an edit has to know of a [`QueuedMessage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedText {
+    /// The run it starts.
+    pub run: RunId,
+    pub text: String,
+    /// Whether it carries anything, so that it can go without text.
+    pub has_attachments: bool,
+}
+
 /// A message waiting for the run under way to end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedMessage<'a> {

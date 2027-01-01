@@ -5,7 +5,7 @@
 //! Ported from `dispatchThreadMessage` in
 //! `upstream/packages/client-runtime/src/operations/commands.ts`.
 
-use tern_conversation_interface::QueuedMessage;
+use tern_conversation_interface::{QueuedMessage, QueuedText};
 use tern_protocol::command::{Command, CreatedBy, CreationSource, DeliveryIntent, DispatchMode};
 use tern_protocol::ids::{CommandId, MessageId, RunId, ThreadId};
 use tern_protocol::shell::ModelSelection;
@@ -107,8 +107,8 @@ pub fn resume_queue(thread: ThreadId) -> Command {
 /// The command that changes a queued message's text to `text`, or `None` when
 /// it is the same, or blank with nothing attached to send instead. The text
 /// goes as typed, as a new message's does.
-pub fn edit_queued(thread: ThreadId, message: &QueuedMessage<'_>, text: &str) -> Option<Command> {
-    if text == message.text || (text.trim().is_empty() && message.attachments.is_empty()) {
+pub fn edit_queued(thread: ThreadId, message: &QueuedText, text: &str) -> Option<Command> {
+    if text == message.text || (text.trim().is_empty() && !message.has_attachments) {
         return None;
     }
     Some(Command::QueuedRunEdit {
@@ -186,21 +186,10 @@ mod tests {
 
     #[test]
     fn an_edit_needs_new_text_or_something_attached() {
-        let run = RunId("run".into());
-        let image = tern_conversation_interface::SentAttachment {
-            id: "a",
-            name: "a.png",
-            image: true,
-        };
-        let queued = |attached: bool| QueuedMessage {
-            run: &run,
-            text: "old",
-            attachments: if attached { vec![image] } else { Vec::new() },
-            steer_into: None,
-            starts_now: false,
-            attribution: None,
-            scheduled_task: None,
-            sender: None,
+        let queued = |has_attachments| QueuedText {
+            run: RunId("run".into()),
+            text: "old".into(),
+            has_attachments,
         };
         assert_eq!(edit_queued(thread(), &queued(false), "old"), None);
         assert_eq!(edit_queued(thread(), &queued(false), " \n "), None);
