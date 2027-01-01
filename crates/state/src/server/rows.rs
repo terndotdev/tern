@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use tern_core::{Shell, Unique};
 use tern_l10n::Locale;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
+use tern_protocol::shell::{ProjectShell, ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_sidebar::no_project;
 
 /// The projects and threads of a server, with which of them may be another since someone
@@ -18,6 +18,9 @@ pub(super) struct Rows {
     unlisted: Touched,
     /// Since the folders were read whose branches the list shows.
     unread: Touched,
+    /// How often someone took the whole of it, as one that goes through the threads does.
+    #[cfg(test)]
+    taken_whole: std::cell::Cell<usize>,
 }
 
 /// Which rows may be another than they were.
@@ -64,11 +67,24 @@ impl Rows {
             places: HashMap::new(),
             unlisted: Touched::All,
             unread: Touched::All,
+            #[cfg(test)]
+            taken_whole: std::cell::Cell::new(0),
         }
     }
 
     pub(super) fn shell(&self) -> &Shell {
+        #[cfg(test)]
+        self.taken_whole.update(|times| times + 1);
         &self.shell
+    }
+
+    #[cfg(test)]
+    pub(super) fn taken_whole(&self) -> usize {
+        self.taken_whole.get()
+    }
+
+    pub(super) fn projects(&self) -> &[ProjectShell] {
+        &self.shell.projects
     }
 
     pub(super) fn revision(&self) -> Unique {
@@ -86,8 +102,11 @@ impl Rows {
         if changed {
             self.revision = Unique::fresh();
             if thread.is_none() {
-                let threads = self.shell.threads.iter().enumerate();
-                self.places = threads.map(|(at, row)| (row.id.clone(), at)).collect();
+                self.places.clear();
+                for (at, row) in self.shell.threads.iter().enumerate() {
+                    // One that is there twice is changed at its first place alone.
+                    self.places.entry(row.id.clone()).or_insert(at);
+                }
             }
             self.touch(thread.as_ref());
         }

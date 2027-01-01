@@ -257,6 +257,10 @@ impl Server {
         self.rows.shell()
     }
 
+    pub(super) fn projects(&self) -> &[ProjectShell] {
+        self.rows.projects()
+    }
+
     pub(super) fn rows_revision(&self) -> Unique {
         self.rows.revision()
     }
