@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 
 /** How close to the end still counts as being there, for who comes down to it. */
@@ -7,7 +7,7 @@ const near = 56;
 const upLasts = 500;
 /** How long after it grew or shrank the list may still move by itself. */
 const settles = 300;
-/** How far a finger goes back before it means to, as it never goes quite straight. */
+/** How far a finger turns back before it means to, as it never goes quite straight. */
 const slip = 8;
 
 /** Where a list is scrolled to, how high it is, and how much of it shows. */
@@ -27,13 +27,16 @@ export type Mover = "up" | "user" | "itself";
 
 /**
  * Whether the list follows its end after it went from `last` to `now`. Who scrolls up reads, also
- * a little above the end.
+ * a little above the end. `goesUp` says that the wheel or the finger went up last. Coming closer
+ * to the end is then not their doing: Virtuoso takes what an answer grows by while they scroll up
+ * for something above them, and moves the list down by as much.
  */
 export function follows(
 	following: boolean,
 	last: Spot,
 	now: Spot,
 	mover: Mover,
+	goesUp = false,
 ) {
 	if (mover === "up") return false;
 	const rest = untilEnd(now);
@@ -43,7 +46,7 @@ export function follows(
 	const top = now.height - now.room - rest;
 	const before = last.height - last.room - untilEnd(last);
 	if (top < before && mover === "user") return false;
-	return following || (rest <= near && top > before);
+	return following || (!goesUp && rest <= near && top > before);
 }
 
 /** Whether what is under the pointer scrolls up in itself, and leaves `list` where it is. */
@@ -67,13 +70,29 @@ export function useFollow() {
 	const last = useRef<Spot>({ top: 0, height: 0, room: 0 });
 	/** A finger is on the list, which then stays where the finger has it. */
 	const held = useRef(false);
+	/** Which way the wheel or the finger went last, and when it was up. */
+	const goesUp = useRef(false);
 	const wentUpAt = useRef(Number.NEGATIVE_INFINITY);
 	const changedAt = useRef(Number.NEGATIVE_INFINITY);
 	const settled = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const [atEnd, setAtEnd] = useState(true);
 
+	// The keys and the scrollbar take the list either way, whatever the wheel did before.
+	useEffect(() => {
+		const other = () => {
+			goesUp.current = false;
+		};
+		window.addEventListener("keydown", other);
+		window.addEventListener("mousedown", other);
+		return () => {
+			window.removeEventListener("keydown", other);
+			window.removeEventListener("mousedown", other);
+		};
+	}, []);
+
 	const toEnd = useCallback(() => {
 		following.current = true;
+		goesUp.current = false;
 		// Past what follows the last row too, which no row's index reaches.
 		list.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER });
 	}, []);
@@ -94,7 +113,13 @@ export function useFollow() {
 				: time - changedAt.current > settles
 					? "user"
 					: "itself");
-		following.current = follows(following.current, last.current, now, mover);
+		following.current = follows(
+			following.current,
+			last.current,
+			now,
+			mover,
+			goesUp.current,
+		);
 		last.current = now;
 		setAtEnd(untilEnd(now) <= near);
 	}, []);
@@ -131,8 +156,9 @@ export function useFollow() {
 			const list = scroller.current;
 			if (!list) return;
 			const passive = { passive: true };
-			/** Where the finger was last, but for a slip. */
+			/** Where the finger was last, but for a slip, and whether it takes the list up. */
 			let finger = 0;
+			let fingerUp: boolean | undefined;
 			const go = (up: boolean, target: EventTarget | null) => {
 				// The list may be up there by now, as browsers scroll before they say so.
 				if (
@@ -140,6 +166,7 @@ export function useFollow() {
 					(list.scrollHeight <= list.clientHeight || takesUp(target, list))
 				)
 					return;
+				goesUp.current = up;
 				wentUpAt.current = up ? performance.now() : Number.NEGATIVE_INFINITY;
 				if (!up) return;
 				following.current = false;
@@ -166,6 +193,7 @@ export function useFollow() {
 				({ target, touches }) => {
 					held.current = true;
 					finger = touches[0].clientY;
+					fingerUp = undefined;
 					// On what was touched: the list may take that row out meanwhile, and its events
 					// no longer reach the list then.
 					target?.addEventListener("touchend", letGo, passive);
@@ -177,10 +205,12 @@ export function useFollow() {
 				"touchmove",
 				({ target, touches }) => {
 					// A finger that goes down the screen takes the list up.
-					const { clientY } = touches[0];
-					if (clientY > finger && clientY < finger + slip) return;
-					if (clientY !== finger) go(clientY > finger, target);
-					finger = clientY;
+					const moved = touches[0].clientY - finger;
+					const up = moved > 0;
+					if (!moved || (up !== fingerUp && Math.abs(moved) < slip)) return;
+					fingerUp = up;
+					finger += moved;
+					go(up, target);
 				},
 				passive,
 			);
