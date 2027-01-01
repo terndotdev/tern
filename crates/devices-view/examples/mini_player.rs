@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_devices::DeviceKey;
-use tern_devices::apart::Screens;
+use tern_devices::apart::{CardAct, Screens};
 use tern_devices::mini_player::{Player, Source};
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Ask, CardShown, MiniPlayer, Opening, PlayerDrag, Screen};
@@ -54,14 +54,17 @@ impl Example {
         match ask {
             Ask::Drag(press) => self.player.press(press),
             // There is no panel here, so going back to it puts the card away.
-            Ask::ToPanel | Ask::Close => {
+            Ask::OfCard {
+                act: CardAct::ToPanel | CardAct::Close,
+                ..
+            } => {
                 self.screens.close_window();
                 self.screens.cards.close(&THREAD);
             }
-            Ask::ToggleWindow(source) if self.screens.in_window(&source) => {
+            Ask::OfCard { source, .. } if self.screens.in_window(&source) => {
                 self.screens.close_window();
             }
-            Ask::ToggleWindow(source) => self.screens.open_window(source),
+            Ask::OfCard { source, .. } => self.screens.open_window(source),
             Ask::WindowClosed(id) => {
                 self.player.window_closed(id);
                 if self.screens.window().is_some_and(|open| open.id == id) {

@@ -11,13 +11,13 @@ use tern_core::Instant;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
-use tern_devices::apart::{Apart, ScreenWindow, WindowId};
+use tern_devices::apart::{Apart, CardAct, ScreenWindow, WindowId};
 use tern_devices::mini_player::{self, Left, Player, Source};
 use tern_devices::{self as devices, DeviceKey};
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
-use super::panels::{Slot, TabChange};
+use super::panels::Slot;
 use super::{Out, Server, ServerId, State};
 
 /// What becomes of the devices. Where nothing else is said, it is about the thread on screen
@@ -41,17 +41,19 @@ pub enum DevicesChange {
     Show,
     /// The user asks for the list, to pick a device from.
     ShowList,
-    /// The user has this one come forward in the panel, also off the card. The list shows in
-    /// place of one that is not open, until it is back if it restarts on the card.
-    ToPanel(Source),
     /// An agent of this thread has its devices come forward in its panel, which is this one.
     ShowForAgent { thread: ThreadId, panel: Slot },
     /// An agent is about to open a tab in this panel.
     AgentOpens(Slot),
     /// The user has this one on the card, off the panel.
     Float(Source),
-    /// The user closes what the card shows, as closing its tab would.
-    CloseCard,
+    /// The user pressed a button on the card of this thread, which showed this. It is for that
+    /// one alone: another that took its place since is not drawn yet.
+    OfCard {
+        thread: ServerThread,
+        source: Source,
+        act: CardAct,
+    },
     /// The user dragged the card of this thread to there.
     Dragged { thread: ServerThread, left: Left },
     /// The user has this one in a window of its own, or closes that where it is there.
@@ -266,40 +268,24 @@ impl State {
                 }
             }
             DevicesChange::ShowList => self.show_device_list(&mut out),
-            DevicesChange::ToPanel(Source::Device(device)) => self.show_device(&device, &mut out),
-            DevicesChange::ToPanel(Source::MacApp) => {
-                if let Some(thread) = self.thread_key() {
-                    self.window.screens_mut().cards.close(&thread);
-                    self.change_tab_here(TabChange::Open(PanelTab::MacApp));
-                }
-            }
             DevicesChange::ShowForAgent { thread, panel } => {
                 self.show_for_agent(&thread, panel, &mut out);
             }
             DevicesChange::AgentOpens(panel) => self.let_go_of_kept(panel),
             DevicesChange::Float(source) => self.float(source),
-            DevicesChange::CloseCard => match self.card().map(|card| card.source.clone()) {
-                Some(Source::Device(device)) => self.close_device(&device, &mut out),
-                Some(Source::MacApp) => {
-                    if let Some(thread) = self.thread_key() {
-                        self.window.screens_mut().cards.close(&thread);
-                    }
-                    self.close_everywhere(&PanelTab::MacApp);
+            DevicesChange::OfCard {
+                thread,
+                source,
+                act,
+            } => {
+                if self.thread_key().as_ref() == Some(&thread) && self.floats(&source) {
+                    self.act_on_card(&thread, source, act, &mut out);
                 }
-                None => {}
-            },
+            }
             DevicesChange::Dragged { thread, left } => {
                 self.window.screens_mut().cards.place(&thread, left);
             }
-            DevicesChange::ToggleWindow(source) => {
-                if self.in_window(&source) {
-                    self.close_waiting_device();
-                    self.window.screens_mut().close_window();
-                } else if self.is_drawn(&source) {
-                    self.window.screens_mut().open_window(source);
-                }
-                self.follow_devices();
-            }
+            DevicesChange::ToggleWindow(source) => self.toggle_window(source),
             DevicesChange::WindowClosed(id) => {
                 let window = self.window.screens().window();
                 if window.is_some_and(|window| window.id == id) {

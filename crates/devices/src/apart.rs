@@ -22,6 +22,17 @@ pub enum Apart {
     Window,
 }
 
+/// What the user does with the card of a thread by the buttons on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardAct {
+    /// Shows what the card shows in the panel again.
+    ToPanel,
+    /// Shows it in a window of its own, or closes that window when it is open.
+    ToggleWindow,
+    /// Puts the card away, and lets go of what it shows as closing its tab would.
+    Close,
+}
+
 /// One window that a screen opened in, also as it closes and opens again with its device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowId(Unique);

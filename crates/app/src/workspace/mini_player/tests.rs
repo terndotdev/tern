@@ -214,7 +214,7 @@ fn press_on_old_card(button: Button, workspace: &Entity<Workspace>, cx: &mut Vis
 }
 
 #[test]
-fn a_press_on_a_card_that_just_changed_does_what_it_says_to_the_new_one() {
+fn a_press_on_a_card_that_just_changed_does_nothing() {
     run("old_card_in_scratch");
 }
 
@@ -233,25 +233,24 @@ fn old_card_in_scratch(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         press_on_old_card(button, &workspace, cx);
-        let (card, window, tabs) = workspace.read_with(cx, |this, _| {
-            let card = this.state.card().map(|card| card.source.clone());
-            (
-                card,
-                this.state.in_window(&phone()),
-                this.panel().tabs().tabs().to_vec(),
-            )
+        workspace.read_with(cx, |this, _| {
+            // The user has not seen yet that it is on the card.
+            let tablet = Source::Device(device("tablet"));
+            assert!(this.state.floats(&tablet), "{button:?}");
+            assert_eq!(this.state.open().screen_window, None, "{button:?}");
+            let tabs = this.panel().tabs().tabs();
+            assert_eq!(tabs, [device(PHONE).tab()], "{button:?}");
         });
-        let tablet = Source::Device(device("tablet"));
-        match button {
-            Button::Window => assert!(window && card == Some(tablet)),
-            Button::Panel => {
-                assert_eq!(card, None);
-                assert!(tabs.contains(&device("tablet").tab()));
-            }
-            Button::Close => {
-                assert_eq!(card, None);
-                assert!(!tabs.contains(&device("tablet").tab()));
-            }
-        }
+    }
+    // The same press once it is drawn.
+    for button in [Button::Window, Button::Close] {
+        let at = cards::button(button as usize, cx);
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        workspace.read_with(cx, |this, _| {
+            let card = this.state.card().is_some();
+            let window = this.state.open().screen_window.is_some();
+            assert!(window && card == (button == Button::Window), "{button:?}");
+        });
     }
 }

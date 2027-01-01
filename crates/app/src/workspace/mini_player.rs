@@ -45,12 +45,15 @@ impl Workspace {
                 // Another card can have come since that one was drawn.
                 return self.end_drag_of_gone(cx);
             }
-            Ask::ToPanel => match self.state.card() {
-                Some(card) => DevicesChange::ToPanel(card.source.clone()),
-                None => return,
+            Ask::OfCard {
+                thread,
+                source,
+                act,
+            } => DevicesChange::OfCard {
+                thread,
+                source,
+                act,
             },
-            Ask::ToggleWindow(source) => DevicesChange::ToggleWindow(source),
-            Ask::Close => DevicesChange::CloseCard,
             Ask::WindowClosed(id) => {
                 self.stage.devices.player.window_closed(id);
                 DevicesChange::WindowClosed(id)

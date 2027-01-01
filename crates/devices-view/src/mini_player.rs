@@ -18,7 +18,7 @@ use std::rc::Rc;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_devices::apart::{ScreenWindow, WindowId};
+use tern_devices::apart::{CardAct, ScreenWindow, WindowId};
 use tern_devices::mini_player::{self, Card, Edge, Left, Player, Source};
 use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
@@ -59,12 +59,12 @@ pub const RELEASE_DELAY: std::time::Duration = std::time::Duration::from_millis(
 pub enum Ask<T> {
     /// To drag the card, which they pressed.
     Drag(Press<T>),
-    /// To show what the card shows in the panel again.
-    ToPanel,
-    /// To show this in a window of its own, or to close that window when it is open.
-    ToggleWindow(Source),
-    /// To put the card away, and to let go of what it shows as closing its tab would.
-    Close,
+    /// To do this with the card, which showed this as they pressed it.
+    OfCard {
+        thread: T,
+        source: Source,
+        act: CardAct,
+    },
     /// They closed the separate window itself.
     WindowClosed(WindowId),
 }
@@ -422,6 +422,7 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
             .map(|edge| render_handle(edge, press(Some(edge)), asks))
             .collect();
         let pill = render_pill(
+            &thread,
             &player.source,
             in_window,
             press(None),
@@ -632,7 +633,8 @@ impl Screen {
 /// The actions over the screen's top right corner, shown while the pointer
 /// is on the card. Dragging the pill moves the card. It keeps its size
 /// whatever the card's, clear of the screen's rounded corner.
-fn render_pill<T: 'static>(
+fn render_pill<T: Clone + 'static>(
+    thread: &T,
     source: &Source,
     in_window: bool,
     press: impl Fn(Point<Pixels>) -> Press<T> + 'static,
@@ -644,9 +646,17 @@ fn render_pill<T: 'static>(
     let theme = cx.theme();
     let inset = px(PILL_INSET.max((radius * 0.3).round()));
     let pressed = asks.clone();
-    let on_click = |ask: fn(Source) -> Ask<T>| {
-        let (asks, source) = (asks.clone(), source.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| asks.send(ask(source.clone()), cx)
+    let on_click = |act| {
+        let (asks, thread, source) = (asks.clone(), thread.clone(), source.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let (thread, source) = (thread.clone(), source.clone());
+            let of_card = Ask::OfCard {
+                thread,
+                source,
+                act,
+            };
+            asks.send(of_card, cx);
+        }
     };
     let mark = div()
         .absolute()
@@ -693,7 +703,7 @@ fn render_pill<T: 'static>(
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     look::icon_button("mini-player-panel", Lucide::PanelRight, t.back_to_panel)
-                        .on_click(on_click(|_| Ask::ToPanel)),
+                        .on_click(on_click(CardAct::ToPanel)),
                 )
                 .child({
                     let label = if in_window {
@@ -703,11 +713,11 @@ fn render_pill<T: 'static>(
                     };
                     look::icon_button("mini-player-window", Lucide::AppWindow, label)
                         .selected(in_window)
-                        .on_click(on_click(Ask::ToggleWindow))
+                        .on_click(on_click(CardAct::ToggleWindow))
                 })
                 .child(
                     look::icon_button("mini-player-close", Lucide::X, t.close_floating)
-                        .on_click(on_click(|_| Ask::Close)),
+                        .on_click(on_click(CardAct::Close)),
                 ),
         );
     div()

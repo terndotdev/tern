@@ -1,9 +1,27 @@
 //! The card of a device over the conversation, as the user moves it.
 
 use gpui_kit::{
-    App, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
-    VisualTestContext, Window, point, px,
+    App, Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, VisualTestContext, Window, point, px,
 };
+use tern_devices::apart::CardAct;
+
+use crate::state::DevicesChange;
+use crate::workspace::Workspace;
+
+impl Workspace {
+    /// The user presses a button on the card as it is now.
+    pub(in crate::workspace) fn press_card(&mut self, act: CardAct, cx: &mut Context<Self>) {
+        let source = self.state.card().unwrap().source.clone();
+        let thread = self.state.thread_key().unwrap();
+        let pressed = DevicesChange::OfCard {
+            thread,
+            source,
+            act,
+        };
+        self.change_devices(pressed, cx);
+    }
+}
 
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();

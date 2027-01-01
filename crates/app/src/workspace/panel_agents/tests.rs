@@ -3,7 +3,7 @@ use tern_backend::{Backend, Recorded};
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
-use tern_devices::apart::Apart;
+use tern_devices::apart::{Apart, CardAct};
 use tern_devices::mini_player::Source;
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
@@ -215,7 +215,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
                 );
             }
             // In a window of its own, with its tab put away.
-            this.change_devices(DevicesChange::ToPanel(phone.clone()), cx);
+            this.press_card(CardAct::ToPanel, cx);
             this.change_devices(DevicesChange::ToggleWindow(phone.clone()), cx);
             this.change_devices(DevicesChange::AutoFloat(false), cx);
             this.toggle_right_panel(window, cx);
