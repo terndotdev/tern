@@ -50,7 +50,7 @@ pub struct DockerPanel {
     looking: bool,
     containers: Vec<Container>,
     /// The thread's worktree and its project's folder, whose compose
-    /// projects come first.
+    /// projects are marked.
     folders: Vec<String>,
     /// The container whose log shows, by id.
     selected: Option<String>,
@@ -142,6 +142,11 @@ impl DockerPanel {
             self.folders = folders;
             cx.notify();
         }
+    }
+
+    /// The folders it was last told.
+    pub fn folders(&self) -> &[String] {
+        &self.folders
     }
 
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {

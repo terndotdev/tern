@@ -22,6 +22,7 @@ mod clock;
 mod connected;
 mod conversation;
 mod devices;
+mod docker;
 mod failure;
 mod file_saves;
 mod files;
@@ -58,6 +59,7 @@ pub use claude_setup::{
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
+pub use docker::{DockerId, ShownDocker};
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
@@ -473,6 +475,8 @@ pub struct Open {
     pub panels: Vec<OpenPanel>,
     /// The devices of the thread on screen, each with something that draws it.
     pub devices: Vec<DeviceKey>,
+    /// What draws the containers of this computer.
+    pub docker: Option<DockerId>,
 }
 
 /// What a panel shows of files, and its browser tabs.
@@ -680,6 +684,7 @@ pub struct Shown {
     pub providers: Option<ProvidersAsOf>,
     /// What the trees of the Files tabs on screen show, if there are any.
     pub trees: Option<Trees>,
+    pub docker: Option<ShownDocker>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -786,6 +791,7 @@ impl State {
         self.follow_files(now, out);
         self.follow_finishing();
         self.follow_left_unsaved();
+        self.follow_docker();
         self.follow_draft(out);
         // By the tabs that all the others leave.
         self.follow_beside(out);
@@ -1460,6 +1466,7 @@ impl State {
                 })
                 .collect(),
             devices: self.on_screen.devices().to_vec(),
+            docker: self.on_screen.docker(),
         }
     }
 
@@ -1477,6 +1484,7 @@ impl State {
             installing: self.shown_install(),
             providers: self.servers.active().map(Server::providers_as_of),
             trees: self.trees(),
+            docker: self.shown_docker(),
         }
     }
 

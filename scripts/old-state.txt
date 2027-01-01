@@ -28,7 +28,6 @@ Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
 Workspace.app_menu
-Workspace.docker
 Workspace.text_panes
 Workspace.floating
 Workspace.message_search

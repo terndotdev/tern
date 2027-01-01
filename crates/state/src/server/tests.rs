@@ -23,6 +23,7 @@ mod claude_setup;
 mod controls;
 mod conversation;
 mod devices;
+mod docker;
 mod draft;
 mod file_saves;
 mod files;

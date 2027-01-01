@@ -653,67 +653,43 @@ impl Group<'_> {
     }
 }
 
-/// How closely a project's folder matches the thread's folders: by the
-/// place of the first folder it is, or is inside of.
-fn closeness(working_dir: Option<&str>, folders: &[&str]) -> Option<usize> {
-    let working_dir = Path::new(working_dir?);
-    folders
-        .iter()
-        .position(|folder| !folder.is_empty() && working_dir.starts_with(folder))
+/// Whether a project was started in one of `folders`, or in a folder inside one.
+fn is_inside(working_dir: Option<&str>, folders: &[&str]) -> bool {
+    working_dir.map(Path::new).is_some_and(|working_dir| {
+        folders
+            .iter()
+            .any(|folder| !folder.is_empty() && working_dir.starts_with(folder))
+    })
 }
 
-/// `containers` grouped by compose project. Projects started in one of
-/// `folders`, the thread's worktree and then its project's folder, come
-/// first and are marked, the closest match first; then the other projects
-/// by name; then containers of no project. Containers go by name in each.
+/// `containers` grouped by compose project: the projects by name, then the containers of
+/// no project. Containers go by name in each. Projects started in one of `folders`, the
+/// thread's worktree and its project's folder, are marked and stay in their place, so no
+/// group moves as the user goes to another thread.
 pub fn group<'a>(containers: &'a [Container], folders: &[&str]) -> Vec<Group<'a>> {
-    let mut groups: Vec<(Option<usize>, Group<'a>)> = Vec::new();
+    let mut groups: Vec<Group<'a>> = Vec::new();
     for container in containers {
         let project = container.project.as_deref();
-        match groups
-            .iter_mut()
-            .find(|(_, group)| group.project == project)
-        {
-            Some((closest, group)) => {
-                let close = closeness(container.working_dir.as_deref(), folders);
-                if project.is_some() && close.is_some() && (closest.is_none() || close < *closest) {
-                    *closest = close;
-                }
+        let here = project.is_some() && is_inside(container.working_dir.as_deref(), folders);
+        match groups.iter_mut().find(|group| group.project == project) {
+            Some(group) => {
+                group.here |= here;
                 group.containers.push(container);
             }
-            None => {
-                let close = project.and(closeness(container.working_dir.as_deref(), folders));
-                groups.push((
-                    close,
-                    Group {
-                        project,
-                        here: false,
-                        containers: vec![container],
-                    },
-                ));
-            }
+            None => groups.push(Group {
+                project,
+                here,
+                containers: vec![container],
+            }),
         }
     }
-    groups.sort_by(|(a_close, a), (b_close, b)| {
-        let rank = |close: &Option<usize>, group: &Group| match (close, group.project) {
-            (Some(close), _) => (0, *close),
-            (None, Some(_)) => (1, 0),
-            (None, None) => (2, 0),
-        };
-        rank(a_close, a)
-            .cmp(&rank(b_close, b))
-            .then_with(|| a.project.cmp(&b.project))
-    });
+    groups.sort_by_key(|group| (group.project.is_none(), group.project));
+    for group in &mut groups {
+        group
+            .containers
+            .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    }
     groups
-        .into_iter()
-        .map(|(close, mut group)| {
-            group.here = close.is_some();
-            group
-                .containers
-                .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-            group
-        })
-        .collect()
 }
 
 /// How much of a container's log is kept, in UTF-16 units: older output is
@@ -848,42 +824,43 @@ mod tests {
     }
 
     #[test]
-    fn the_threads_project_comes_first_and_is_marked() {
+    fn the_threads_projects_are_marked_where_they_are() {
         let containers = [
-            container("api-db", Some(("api", "/code/api"))),
             container("shop-db", Some(("shop", "/code/shop/docker"))),
             container("loose", None),
+            container("feature-db", Some(("feature", "/wt/shop/feature"))),
+            container("api-db", Some(("api", "/code/api"))),
         ];
+        // The projects that are marked with these folders, in an order that never changes.
+        let marked = |folders: &[&str]| {
+            let groups = group(&containers, folders);
+            let order: Vec<_> = groups.iter().map(|group| group.project).collect();
+            assert_eq!(order, [Some("api"), Some("feature"), Some("shop"), None]);
+            let here = groups.into_iter().filter(|group| group.here);
+            here.map(|group| group.project.unwrap()).collect::<Vec<_>>()
+        };
+        assert!(marked(&[]).is_empty());
+        assert_eq!(marked(&["/code/api"]), ["api"]);
         // The compose file sits in a folder inside the thread's.
+        assert_eq!(marked(&["/code/shop/"]), ["shop"]);
+        // A worktree, and the folder of its project.
         assert_eq!(
-            shown(&group(&containers, &["/code/shop/"])),
-            [
-                (Some("shop"), true, vec!["shop-db"]),
-                (Some("api"), false, vec!["api-db"]),
-                (None, false, vec!["loose"]),
-            ]
+            marked(&["/wt/shop/feature", "/code/shop"]),
+            ["feature", "shop"]
         );
         // A folder that only shares a prefix is not the project's.
-        assert_eq!(
-            shown(&group(&containers, &["/code/sho"]))[0],
-            (Some("api"), false, vec!["api-db"])
-        );
+        assert!(marked(&["/code/sho"]).is_empty());
     }
 
     #[test]
-    fn the_worktree_comes_before_the_projects_folder() {
+    fn a_project_is_the_threads_by_any_of_its_containers() {
         let containers = [
-            container("main-db", Some(("main", "/code/app"))),
-            container("feature-db", Some(("feature", "/wt/app/feature"))),
-            container("other-db", Some(("other", "/code/other"))),
+            container("shop-db", Some(("shop", "/elsewhere"))),
+            container("shop-web", Some(("shop", "/code/shop"))),
         ];
         assert_eq!(
-            shown(&group(&containers, &["/wt/app/feature", "/code/app"])),
-            [
-                (Some("feature"), true, vec!["feature-db"]),
-                (Some("main"), true, vec!["main-db"]),
-                (Some("other"), false, vec!["other-db"]),
-            ]
+            shown(&group(&containers, &["/code/shop"])),
+            [(Some("shop"), true, vec!["shop-db", "shop-web"])]
         );
     }
 

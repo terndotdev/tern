@@ -265,10 +265,9 @@ impl Workspace {
                     this.show_agents_device(slot, &thread, cx);
                 }
             }
-            ToolTab::SourceControl => {
+            ToolTab::SourceControl | ToolTab::Docker => {
                 this.open_tab(slot, PanelTab::Tool(tool), cx);
             }
-            ToolTab::Docker => this.place_docker(slot, cx),
             ToolTab::Explorer => {
                 this.place_files_tab(slot, window, cx);
             }
@@ -276,12 +275,8 @@ impl Workspace {
                 this.place_project_search(slot, window, cx);
             }
         });
-        if on_screen {
-            match tool {
-                ToolTab::Docker => self.sync_docker(cx),
-                ToolTab::Search => self.sync_project_search(cx),
-                _ => {}
-            }
+        if on_screen && tool == ToolTab::Search {
+            self.sync_project_search(cx);
         }
         Ok(())
     }

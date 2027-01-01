@@ -188,7 +188,7 @@ impl Workspace {
             }
             PanelTab::Tool(ToolTab::Changes) => self.views_mut().changes = None,
             PanelTab::Tool(ToolTab::PullRequest) => self.views_mut().pull_request = None,
-            // The CLI it runs stops once no thread's panel has the tab.
+            // The state has the CLI it runs stop once no thread's panel has the tab.
             PanelTab::Tool(ToolTab::Docker) => {}
             PanelTab::Tool(ToolTab::Search) => self.views_mut().project_search = None,
             // Files opens as [`PanelTab::Files`].
@@ -408,7 +408,7 @@ impl Workspace {
                     .clone()
                     .into_any_element()
             }
-            PanelTab::Tool(ToolTab::Docker) => self.docker.clone()?.into_any_element(),
+            PanelTab::Tool(ToolTab::Docker) => self.docker_panel()?.clone().into_any_element(),
             PanelTab::Preview(_) => self
                 .preview(self.panel().slot(), &active)?
                 .into_any_element(),

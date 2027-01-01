@@ -130,10 +130,12 @@ impl Workspace {
             awake,
             panels,
             devices,
+            docker,
         } = self.state.open();
         self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
         self.keep_devices(devices, cx);
+        self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {
@@ -460,6 +462,7 @@ impl Workspace {
                 installing,
                 providers,
                 trees,
+                docker,
             } = &shown;
             if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
@@ -494,6 +497,9 @@ impl Workspace {
             }
             if *trees != self.shown.trees {
                 self.show_trees(cx);
+            }
+            if *docker != self.shown.docker {
+                self.show_docker(docker.as_ref(), cx);
             }
             self.shown = shown;
         }
