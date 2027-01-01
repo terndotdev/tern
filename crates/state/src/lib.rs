@@ -863,6 +863,21 @@ impl Wakes {
     }
 }
 
+/// Whether a server says something by `input`, or the window of it, after which the sidebar's
+/// list may be another.
+fn is_news_of_the_list(input: &Input) -> bool {
+    matches!(
+        input,
+        Input::Language(_)
+            | Input::ServerFollowed { .. }
+            | Input::ServerDropped(_)
+            | Input::Linked { .. }
+            | Input::Shell { .. }
+            | Input::Config { .. }
+            | Input::Providers { .. }
+    )
+}
+
 /// What the window knows, grouped by how long it lasts.
 pub struct State {
     window: ForWindow,
@@ -894,6 +909,9 @@ impl State {
         let (on_view, place) = (self.on_view(), self.place());
         // The rows say when a thread was last changed, and by what the user saw of it.
         let rows = matches!(&input, Input::Shell { server, .. } if self.on_screen_is(*server));
+        if is_news_of_the_list(&input) {
+            self.window.sidebar_mut().note_news();
+        }
         let mut found_by = None;
         if let Input::SelectFound { query, .. } = &input {
             found_by.clone_from(query);

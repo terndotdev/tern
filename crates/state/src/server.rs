@@ -25,6 +25,7 @@ use super::workflows::OfWorkflows;
 use super::{Out, Request};
 
 mod limits;
+mod listed;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,8 @@ mod tests;
 pub(super) use limits::Access;
 use limits::Limits;
 pub use limits::{AccessId, LimitsChange, LimitsRequest};
+pub(super) use listed::AroundLists;
+use listed::Listed;
 use rows::Rows;
 pub(super) use rows::Touched;
 
@@ -104,6 +107,8 @@ pub struct Server {
     link: Link,
     /// Its projects and threads, which stay while the connection is down.
     rows: Rows,
+    /// How the sidebar lists them.
+    listed: Listed,
     /// What it can run, once it said.
     config: Kept<Option<ServerConfig>>,
     /// What its providers offer, worked out from the config while it is on screen.
@@ -182,6 +187,7 @@ impl Server {
             token,
             link: Link::Connecting,
             rows: Rows::new(),
+            listed: Listed::new(),
             config: Kept::new(None),
             models: Memo::new(|config| {
                 config

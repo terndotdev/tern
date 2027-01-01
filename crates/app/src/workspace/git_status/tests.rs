@@ -19,6 +19,7 @@ use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedActi
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_protocol::vcs::{VCS_REFRESH_STATUS, VcsStatus};
+use tern_sidebar::hover_card::Checkout;
 
 use crate::prefs;
 use crate::state::{Ask, GitAsk, Input};
@@ -411,10 +412,12 @@ fn disagrees_in_scratch(cx: &mut TestAppContext) {
     desk.reads_nothing();
     let read = desk.branch_reads.remove(0);
     assert_eq!((&*read.folder, desk.branch_reads.len()), (FOLDER, 0));
-    let epoch = desk.read(|this| this.sidebar_epoch);
     desk.answer_as(&read, true, Ok(on("another")));
     // The rows show it at once, and the old status no more.
-    assert_ne!(desk.read(|this| this.sidebar_epoch), epoch);
+    desk.read(|this| {
+        let thread = this.selected_thread().expect("one is open");
+        assert_eq!(this.state.checkout(thread), Checkout::Branch("another"));
+    });
     assert_eq!(desk.shown(), (None, Some(Reason::NoStatus)));
     let read = desk.read_once(FOLDER);
     desk.answer(&read, Ok(on("another")));

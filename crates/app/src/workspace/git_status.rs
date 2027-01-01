@@ -62,7 +62,6 @@ impl Workspace {
 
     /// What goes by the branches is drawn again, as one is another now.
     pub(super) fn branch_moved(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_epoch += 1;
         self.notify_listing_branches(cx);
     }
 }

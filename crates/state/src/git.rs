@@ -8,7 +8,7 @@ use tern_core::menus::thread_folder;
 use tern_core::{Answer, Instant, Ticket};
 use tern_git::branches::Refs;
 use tern_git::git_actions::{Failed, Reason};
-use tern_git::status_reads::{Head, Reread, request_id};
+use tern_git::status_reads::{Reread, request_id};
 use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
@@ -173,6 +173,7 @@ impl State {
                     self.reread_git();
                 }
                 if answered.head_changed {
+                    self.window.sidebar_mut().note_news();
                     out.effects.push(Effect::Git(GitEffect::BranchMoved));
                 }
                 self.ask_branches(&mut out);
@@ -362,10 +363,5 @@ impl State {
             Some(link) => link.git().unsettled(folder),
             None => Some(Reason::NoStatus),
         }
-    }
-
-    /// What `folder` has checked out, once that was read over this connection.
-    pub(super) fn git_head(&self, folder: &str) -> Option<&Head> {
-        self.on_screen.on_link()?.git().head(folder)
     }
 }

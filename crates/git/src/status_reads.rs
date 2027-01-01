@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tern_core::Instant;
+use tern_core::{Instant, Unique};
 use tern_protocol::vcs::VcsStatus;
 
 use crate::git_actions::Reason;
@@ -45,6 +45,8 @@ pub struct GitReads {
     /// nothing until it answers.
     status: Option<(String, VcsStatus)>,
     heads: HashMap<String, HeadRead>,
+    /// Another one each time a folder shows something else as checked out.
+    heads_as_of: Option<Unique>,
     queued: VecDeque<(String, u64)>,
     local_running: HashSet<u64>,
 }
@@ -126,6 +128,7 @@ impl GitReads {
             return false;
         }
         read.head = Some(head);
+        self.heads_as_of = Some(Unique::fresh());
         true
     }
 
@@ -137,6 +140,11 @@ impl GitReads {
     /// The read under way for `cwd`, if any.
     fn pending(&self, cwd: &str) -> Option<u64> {
         self.heads.get(cwd).and_then(|read| read.pending)
+    }
+
+    /// Another value each time [`Self::head`] gives something else for a folder.
+    pub fn heads_as_of(&self) -> Option<Unique> {
+        self.heads_as_of
     }
 
     /// What `cwd` shows as checked out: its last answer, `None` before the

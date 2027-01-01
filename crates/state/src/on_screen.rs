@@ -75,7 +75,7 @@ impl OnScreen {
             devices: Vec::new(),
             docker: None,
             page: None,
-            sidebar: PickedAndFound::default(),
+            sidebar: PickedAndFound::none(),
             on_link: None,
         }
     }

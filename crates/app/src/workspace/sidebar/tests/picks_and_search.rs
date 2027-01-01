@@ -36,9 +36,9 @@ fn picked(this: &Workspace) -> Vec<&str> {
 }
 
 /// The threads that the sidebar lists for their messages.
-fn found(this: &Workspace) -> Vec<String> {
-    let found = this.state.found_in_messages().into_iter();
-    found.map(|thread| thread.id.0.clone()).collect()
+fn found(this: &mut Workspace) -> Vec<String> {
+    let found = this.state.sidebar(Timestamp::now()).found;
+    found.iter().map(|row| row.id.0.clone()).collect()
 }
 
 /// The window on a server that lists `a`, `b` and `c` in this order, with another server

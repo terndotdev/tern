@@ -75,7 +75,6 @@ impl Workspace {
                 self.shell_came(&from, of_projects, changed, moved, effects, cx);
             }
             Left::Config => self.config_came(&from, cx),
-            Left::Providers => self.providers_came(&from),
             Left::Nothing => {}
             // A terminal keeps running while its server or thread is not on screen.
             Left::TerminalStream {
@@ -197,7 +196,6 @@ impl Workspace {
                 let unencrypted = status == ConnectionStatus::Unencrypted;
                 let usage_changed =
                     link_changed || unencrypted || status == ConnectionStatus::Unauthorized;
-                self.sidebar_epoch += 1;
                 if active
                     && link_changed
                     && let Some(listing) = self.stage.pages.listing()
@@ -398,7 +396,6 @@ impl Workspace {
         let present: Option<std::collections::HashSet<ThreadId>> = (changed && shell.synchronized)
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
-        self.sidebar_epoch += 1;
         // A server off screen has some of these too: it has news, and stops at the same limit.
         let is_early = |effect: &Effect| matches!(effect, Effect::Tell(_) | Effect::Accounts(_));
         let (early, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(is_early);
@@ -447,20 +444,9 @@ impl Workspace {
             return;
         }
         self.sync_model_options(from);
-        self.sidebar_epoch += 1;
         if self.servers().is_active(from) {
             self.apply_config(cx);
         }
-    }
-
-    /// What follows once the state has a server's providers.
-    fn providers_came(&mut self, from: &ServerKey) {
-        let server = self.servers().get(from);
-        if server.and_then(state::Server::config).is_none() {
-            // Its config says them again.
-            return;
-        }
-        self.sidebar_epoch += 1;
     }
 
     fn rejected_cleanup_failed(

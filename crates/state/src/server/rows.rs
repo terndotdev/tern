@@ -12,6 +12,8 @@ pub(super) struct Rows {
     shell: Shell,
     /// Another one each time the server changes a row.
     revision: Unique,
+    /// Since the sidebar's list was worked out.
+    unlisted: Touched,
     /// Since the folders were read whose branches the list shows.
     unread: Touched,
 }
@@ -57,6 +59,7 @@ impl Rows {
         Self {
             shell: Shell::default(),
             revision: Unique::fresh(),
+            unlisted: Touched::All,
             unread: Touched::All,
         }
     }
@@ -96,6 +99,7 @@ impl Rows {
     }
 
     fn touch(&mut self, thread: Option<&ThreadId>) {
+        self.unlisted.add(thread);
         self.unread.add(thread);
     }
 
@@ -104,6 +108,11 @@ impl Rows {
         if no_project::name_in(&mut self.shell.projects, folder, locale) {
             self.touch(None);
         }
+    }
+
+    /// What the sidebar's list has to take in, once.
+    pub(super) fn take_unlisted(&mut self) -> Touched {
+        self.unlisted.take()
     }
 
     pub(super) fn unread(&self) -> &Touched {

@@ -2,20 +2,16 @@
 //! server's entries, under its name while there are several, then the threads
 //! the active one found by their messages. `S` names a server.
 //!
-//! The rows are plain data, worked out again only when their [`Key`] changes,
-//! and [`change`] says which of them differ, so the rows around those keep
-//! their place.
+//! The rows are plain data, and [`change`] says which of them differ, so the
+//! rows around those keep their place.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
-use jiff::Timestamp;
-use tern_core::Shell;
-use tern_core::shell::Shelves;
+use tern_core::Shared;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::shell::ThreadShell;
 
-use crate::{Entry, ShellSidebar as _, SidebarSettings, View};
+use crate::Entry;
+use crate::order::ListRow;
 
 /// One row of the list, apart from how it draws, so a list that did not
 /// change keeps its rows.
@@ -40,111 +36,87 @@ pub enum Row<S> {
     },
 }
 
-/// What the rows depend on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Key<S> {
-    /// Counts the servers' news.
-    pub epoch: u64,
+/// The lists of all servers, and what the one on screen found in its messages.
+///
+/// Two are equal where each part is the one that was worked out before. So to compare them
+/// costs as little as there are servers, however long their lists are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List<S> {
+    /// The server on screen, which searches its messages.
     pub active: Option<S>,
-    pub query: String,
-    /// The shelves the user opened.
-    pub shelves: Shelves,
-    pub settings: SidebarSettings,
-    /// The keys of the groups the user folded.
-    pub collapsed: BTreeSet<String>,
-    /// The threads of the active server found by their messages.
-    pub found: Vec<ThreadId>,
-    /// The minute, for snoozes that end.
-    pub minute: i64,
+    pub servers: Vec<ServerList<S>>,
+    pub found: Shared<Vec<FoundRow>>,
 }
 
-/// A server to list.
-#[derive(Debug, Clone, Copy)]
-pub struct Listed<'a, S> {
-    pub server: &'a S,
-    pub origin: &'a str,
-    pub shell: &'a Shell,
-    pub connected: bool,
+/// The list of one server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerList<S> {
+    pub server: S,
+    /// Whether its name is over it.
+    pub named: bool,
+    /// Whether a note says there why it may be missing something.
+    pub noted: bool,
+    pub rows: Shared<Vec<ListRow>>,
 }
 
-/// The shelves the list opens: those the user opened, or every one while
-/// searching, since their threads stay searchable.
-pub fn shelves_shown(opened: Shelves, query: &str) -> Shelves {
-    if query.trim().is_empty() {
-        opened
-    } else {
-        Shelves {
-            snoozed: true,
-            settled: true,
+/// A thread that was found by its messages, and how many lines its card has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundRow {
+    pub id: ThreadId,
+    pub lines: usize,
+}
+
+impl<S> Default for List<S> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            servers: Vec::new(),
+            found: Shared::default(),
         }
     }
 }
 
-impl<S: Clone + PartialEq> Key<S> {
-    /// The rows of `servers` at `now`. `lines` is how many lines the card of
-    /// a server's thread shows, in a group or not.
-    pub fn rows(
-        &self,
-        servers: &[Listed<'_, S>],
-        now: Timestamp,
-        lines: impl Fn(&S, &ThreadShell, bool) -> usize,
-    ) -> Vec<Row<S>> {
-        let shelves = shelves_shown(self.shelves, &self.query);
-        let several = servers.len() > 1;
+impl<S: Clone> ServerList<S> {
+    /// Its name shows while there are `several`. With one server, the footer already says
+    /// how its connection is, so nothing is noted either.
+    pub fn new(server: &S, several: bool, is_whole: bool, rows: Shared<Vec<ListRow>>) -> Self {
+        Self {
+            server: server.clone(),
+            named: several,
+            noted: several && !is_whole,
+            rows,
+        }
+    }
+}
+
+impl<S: Clone> List<S> {
+    /// The rows to draw, top first.
+    pub fn rows(&self) -> Vec<Row<S>> {
+        let Self {
+            active: _,
+            servers,
+            found,
+        } = self;
         let mut rows = Vec::new();
-        for listed in servers {
-            let (server, shell) = (listed.server, listed.shell);
-            if several {
-                rows.push(Row::Server(server.clone()));
-            }
-            // With one server, the footer already says how its connection is.
-            if several && !(listed.connected && shell.synchronized) {
-                rows.push(Row::ServerNote(server.clone()));
-            }
-            let listing = shell.sidebar(&View {
-                origin: listed.origin,
-                settings: &self.settings,
-                query: &self.query,
-                shelves,
-                collapsed: &self.collapsed,
-                now,
-            });
-            let lines = |id: &ThreadId, grouped| {
-                thread(shell, id).map_or(0, |thread| lines(server, thread, grouped))
-            };
-            rows.extend(listing.entries.into_iter().map(|entry| {
-                let lines = match &entry {
-                    Entry::Working(id) => lines(id, false),
-                    Entry::Thread { id, grouped } => lines(id, *grouped),
-                    Entry::Heading(_) | Entry::Group(_) => 0,
-                };
-                Row::Entry {
-                    server: server.clone(),
-                    entry,
-                    lines,
-                }
+        for list in servers {
+            let server = || list.server.clone();
+            rows.extend(list.named.then(|| Row::Server(server())));
+            rows.extend(list.noted.then(|| Row::ServerNote(server())));
+            rows.extend(list.rows.iter().map(|ListRow { entry, lines }| Row::Entry {
+                server: server(),
+                entry: entry.clone(),
+                lines: *lines,
             }));
         }
-        if !self.found.is_empty() {
-            let active = servers
-                .iter()
-                .find(|listed| Some(listed.server) == self.active.as_ref());
+        if !found.is_empty() {
             rows.push(Row::FoundHeading);
-            rows.extend(self.found.iter().map(|id| {
-                Row::Found {
-                    id: id.clone(),
-                    lines: active
-                        .and_then(|active| Some((active.server, thread(active.shell, id)?)))
-                        .map_or(0, |(server, thread)| lines(server, thread, false)),
-                }
+            rows.extend(found.iter().map(|FoundRow { id, lines }| Row::Found {
+                id: id.clone(),
+                lines: *lines,
             }));
         }
         rows
     }
-}
-
-fn thread<'a>(shell: &'a Shell, id: &ThreadId) -> Option<&'a ThreadShell> {
-    shell.threads.iter().find(|thread| &thread.id == id)
 }
 
 /// Whether a search for `query` left `rows` without a thread.
@@ -211,49 +183,8 @@ pub fn change<T: PartialEq>(old: &[T], new: &[T]) -> Option<Change> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Heading, groups};
+    use crate::{Group, Heading};
     use tern_protocol::ids::ProjectId;
-    use tern_protocol::shell::ProjectShell;
-
-    const NOW: &str = "2026-12-01T00:00:00Z";
-
-    fn shell(threads: &[&str]) -> Shell {
-        let project = ProjectShell {
-            id: ProjectId("project".into()),
-            title: "Project".into(),
-            workspace_root: "/project".into(),
-            created_at: NOW.into(),
-            updated_at: NOW.into(),
-            archived_at: None,
-            default_model_selection: None,
-            default_thread_env_mode: None,
-            fallback_model_selection: None,
-            default_runtime_mode: None,
-            repository_identity: None,
-        };
-        Shell {
-            projects: vec![project],
-            threads: threads
-                .iter()
-                .map(|id| tern_core::testing::thread(id, "project", id, NOW))
-                .collect(),
-            synchronized: true,
-            ..Shell::default()
-        }
-    }
-
-    fn key(active: &'static str, query: &str) -> Key<&'static str> {
-        Key {
-            epoch: 0,
-            active: Some(active),
-            query: query.into(),
-            shelves: Shelves::default(),
-            settings: SidebarSettings::default(),
-            collapsed: BTreeSet::new(),
-            found: Vec::new(),
-            minute: 0,
-        }
-    }
 
     /// The rows in short: a server, its note, a heading or a thread with the
     /// lines of its card.
@@ -274,107 +205,106 @@ mod tests {
             .collect()
     }
 
-    fn listed<'a>(
-        server: &'a &'static str,
-        shell: &'a Shell,
-        connected: bool,
-    ) -> Listed<'a, &'static str> {
-        Listed {
-            origin: server,
-            server,
-            shell,
-            connected,
+    /// The list of a server with a group of these threads, whose cards have two lines.
+    fn list(
+        server: &'static str,
+        several: bool,
+        is_whole: bool,
+        threads: &[&str],
+    ) -> ServerList<&'static str> {
+        let group = Entry::Group(Group {
+            key: "folder:/project".into(),
+            project: ProjectId("project".into()),
+            title: "Project".into(),
+            count: threads.len(),
+            collapsed: false,
+        });
+        let threads = threads.iter().map(|id| ListRow {
+            entry: Entry::Thread {
+                id: ThreadId((*id).into()),
+                grouped: true,
+            },
+            lines: 2,
+        });
+        let rows = [ListRow {
+            entry: group,
+            lines: 0,
+        }];
+        let rows = Shared::new(rows.into_iter().chain(threads).collect());
+        ServerList::new(&server, several, is_whole, rows)
+    }
+
+    fn lists_of(servers: Vec<ServerList<&'static str>>, found: &[&str]) -> List<&'static str> {
+        let found = found.iter().map(|id| FoundRow {
+            id: ThreadId((*id).into()),
+            lines: 3,
+        });
+        List {
+            active: Some("two"),
+            servers,
+            found: Shared::new(found.collect()),
         }
     }
 
     #[test]
     fn servers_show_their_names_only_when_there_are_several() {
-        let (one, two) = (shell(&["a"]), shell(&["b"]));
-        let mut loading = shell(&[]);
-        loading.synchronized = false;
-        let now = NOW.parse().unwrap();
-        // How a card's lines are asked for: by its server, in a group.
-        let lines = |server: &&str, _: &ThreadShell, grouped: bool| server.len() + grouped as usize;
-
         // The footer says how a lone server's connection is.
-        let alone = key("one", "").rows(&[listed(&"one", &one, false)], now, lines);
-        assert_eq!(short(&alone), ["group Project", "a 4", "settled false"]);
+        let alone = lists_of(vec![list("one", false, false, &["a"])], &[]);
+        assert_eq!(short(&alone.rows()), ["group Project", "a 2"]);
 
-        let several = key("one", "").rows(
-            &[
-                listed(&"one", &one, true),
-                listed(&"second", &two, false),
-                listed(&"third", &loading, true),
-            ],
-            now,
-            lines,
-        );
+        let several = vec![
+            list("one", true, true, &["a"]),
+            list("two", true, false, &[]),
+        ];
         assert_eq!(
-            short(&several),
+            short(&lists_of(several, &[]).rows()),
             [
                 "server one",
                 "group Project",
-                "a 4",
-                "settled false",
-                "server second",
-                "note second",
+                "a 2",
+                "server two",
+                "note two",
                 "group Project",
-                "b 7",
-                "settled false",
-                "server third",
-                "note third",
-                "group Project",
-                "settled false",
             ]
         );
     }
 
     #[test]
     fn threads_found_by_their_messages_close_the_list() {
-        let (one, two) = (shell(&["a"]), shell(&["b"]));
-        let mut key = key("two", "words");
-        key.found = vec![ThreadId("b".into()), ThreadId("gone".into())];
-        let servers = [listed(&"one", &one, true), listed(&"two", &two, true)];
-        let rows = key.rows(&servers, NOW.parse().unwrap(), |_, _, _| 2);
-        // The active server found them, and one it no longer lists stays
-        // without a card until the next search.
+        let servers = vec![
+            list("one", true, true, &["a"]),
+            list("two", true, true, &[]),
+        ];
+        let rows = lists_of(servers, &["b"]).rows();
         assert_eq!(
-            short(&rows),
-            [
-                "server one",
-                "server two",
-                "found",
-                "found b 2",
-                "found gone 0"
-            ]
+            short(&rows[3..]),
+            ["server two", "group Project", "found", "found b 3"][..]
         );
+        // The server on screen found it.
+        let b = ThreadId("b".into());
+        assert!(lists(&rows, &"two", &b));
+        assert!(!lists(&rows[..5], &"two", &b));
+        assert!(lists(&rows, &"one", &ThreadId("a".into())));
+        assert!(!lists(&rows, &"two", &ThreadId("a".into())));
         assert!(!none_match(&rows, "words"));
-        assert!(none_match(&rows[..2], "words"));
-        assert!(!none_match(&rows[..2], " "));
-        assert!(lists(&rows, &"two", &ThreadId("b".into())));
-        assert!(!lists(&rows[..2], &"two", &ThreadId("b".into())));
+        assert!(!none_match(&rows[3..], "words"));
+        assert!(none_match(&rows[3..5], "words"));
+        assert!(!none_match(&rows[3..5], " "));
     }
 
     #[test]
-    fn a_folded_group_keeps_its_header() {
-        let shell = shell(&["a"]);
-        let mut key = key("one", "");
-        let a = ThreadId("a".into());
-        let open = key.rows(
-            &[listed(&"one", &shell, true)],
-            NOW.parse().unwrap(),
-            |_, _, _| 1,
-        );
-        assert!(lists(&open, &"one", &a));
-        assert!(!lists(&open, &"two", &a));
-        key.collapsed = [groups::group_key(&shell.projects[0], &key.settings)].into();
-        let rows = key.rows(
-            &[listed(&"one", &shell, true)],
-            NOW.parse().unwrap(),
-            |_, _, _| 1,
-        );
-        assert_eq!(short(&rows), ["group Project", "settled false"]);
-        assert!(!lists(&rows, &"one", &a));
+    fn a_list_is_the_same_while_each_part_is_the_one_from_before() {
+        let servers = vec![list("one", true, true, &["a"])];
+        let first = lists_of(servers, &[]);
+        assert_eq!(first, first.clone());
+        // Also one with the same rows is another, as no one compares those.
+        let again = list("one", true, true, &["a"]);
+        let second = List {
+            servers: vec![again],
+            ..first.clone()
+        };
+        assert_ne!(first, second);
+        assert_eq!(change(&first.rows(), &second.rows()), None);
     }
 
     #[test]

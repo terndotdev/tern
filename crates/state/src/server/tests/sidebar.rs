@@ -4,19 +4,20 @@
 use tern_git::status_reads::Reread;
 use tern_protocol::ids::{MessageId, ThreadId};
 use tern_protocol::search::ThreadSearchMatch;
-use tern_protocol::shell::{ThreadLocation, ThreadShell};
+use tern_protocol::shell::ThreadShell;
 use tern_protocol::vcs::VcsStatus;
 use tern_sidebar::Shelf;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::hover_card::Checkout;
 use tern_sidebar::menus::PickedAction;
-use tern_sidebar::row_layout::{Item, Line};
 use tern_sidebar::search::DEBOUNCE_MS;
 
 use super::super::super::{
     Click, GitChange, GitRequest, Reply, ServerStatus, SidebarChange, SidebarPrefs, Threads,
 };
 use super::*;
+
+mod list;
 
 /// The row of the thread `id` of the server at `origin`.
 fn row(window: &Window, origin: &str, id: &str) -> ThreadShell {
@@ -271,8 +272,8 @@ fn only_the_answer_of_the_server_on_screen_to_what_is_typed_now_counts() {
         (found(home, "needle"), true),
     ] {
         window.sidebar(late);
-        let listed = window.state.found_in_messages().into_iter();
-        assert_eq!(listed.map(|row| &row.id).eq([&id("b")]), is_listed);
+        let found = window.state.sidebar(window.time()).found;
+        assert_eq!(found.iter().map(|row| &row.id).eq([&id("b")]), is_listed);
     }
     // What was just answered is not asked for again.
     window.sidebar(SidebarChange::Search("needle ".into()));
@@ -418,84 +419,4 @@ fn the_thread_after_a_settled_one_opens_with_the_answer() {
     window.take(Input::Select(Some(id("z"))));
     window.take(command_answered(home, settle, Some(3)));
     assert_eq!(window.selected(), Some("z"));
-}
-
-/// What a server sends of a thread, as the change of its rows with this number.
-fn updated(server: ServerId, sequence: u64, thread: ThreadShell, time: Timestamp) -> Input {
-    Input::Shell {
-        server,
-        item: ShellStreamItem::ThreadUpdated {
-            sequence,
-            location: ThreadLocation::Active,
-            thread: Box::new(thread),
-        },
-        time,
-    }
-}
-
-#[test]
-fn the_branches_are_asked_for_once_where_the_sidebar_shows_them() {
-    let (mut window, home) = window();
-    let asks = |window: &mut Window| -> Vec<String> {
-        if !window.state.lags() {
-            return Vec::new();
-        }
-        let requests = window.update_ended().requests.into_iter();
-        let folders = requests.filter_map(|request| {
-            let Request::Git { request, .. } = request else {
-                return None;
-            };
-            let GitRequest::ReadStatus { folder, .. } = request else {
-                return None;
-            };
-            Some(folder)
-        });
-        folders.collect()
-    };
-    let shown = |line| {
-        let mut prefs = SidebarPrefs::default();
-        prefs.settings.row_layout.move_item(Item::Branch, line);
-        SidebarChange::Prefs(prefs)
-    };
-    window.sidebar(shown(Line::Bottom));
-    // That of the thread on screen was asked for as it opened.
-    assert_eq!(asks(&mut window), [""; 0]);
-    let worktree = |id: &str, path: &str| {
-        let mut row = row_of(id);
-        row.worktree_path = Some(path.into());
-        row
-    };
-    let time = window.time();
-    window.take(updated(home, 2, worktree("b", "/worktrees/b"), time));
-    assert_eq!(asks(&mut window), ["/worktrees/b"]);
-    window.take(updated(home, 3, worktree("c", "/worktrees/b"), time));
-    assert_eq!(asks(&mut window), [""; 0]);
-
-    // Nothing is asked for what does not show. It is once it does.
-    window.sidebar(SidebarChange::Hidden(true));
-    window.take(updated(home, 4, worktree("c", "/worktrees/c"), time));
-    assert_eq!(asks(&mut window), [""; 0]);
-    window.sidebar(SidebarChange::Hidden(false));
-    assert_eq!(asks(&mut window), ["/worktrees/c"]);
-    window.sidebar(shown(Line::Hidden));
-    window.take(updated(home, 5, worktree("d", "/worktrees/d"), time));
-    assert_eq!(asks(&mut window), [""; 0]);
-    window.sidebar(shown(Line::Bottom));
-    assert_eq!(asks(&mut window), ["/worktrees/d"]);
-
-    // Another connection knows none of them.
-    window.link(home, Link::Disconnected("It went.".into()));
-    assert_eq!(asks(&mut window), [""; 0]);
-    window.link(home, Link::Connected);
-    let mut asked = asks(&mut window);
-    asked.sort();
-    assert_eq!(
-        asked.len(),
-        3,
-        "as many as are read at once beside that on screen: {asked:?}"
-    );
-}
-
-fn row_of(id: &str) -> ThreadShell {
-    tern_core::testing::thread(id, "project", id, BEGAN)
 }

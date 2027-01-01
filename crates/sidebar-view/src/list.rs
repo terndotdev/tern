@@ -23,7 +23,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::badge::Badge;
 use tern_sidebar::hover_card::{Branch, Checkout};
-use tern_sidebar::rows::{self, Key, Row};
+use tern_sidebar::rows::{self, List, Row};
 use tern_sidebar::{Entry, Group, Heading, Shelf};
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
@@ -31,13 +31,15 @@ use tern_ui::look;
 use crate::card::{self, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
 use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use crate::menus;
+use crate::prefs;
 use crate::text::t;
 
 /// The rows the list shows and how far it is scrolled. `S` names a server.
 pub struct SidebarList<S> {
     state: ListState,
     rows: Rc<Vec<Row<S>>>,
-    key: Option<Key<S>>,
+    /// What they are of.
+    list: List<S>,
 }
 
 impl<S> Default for SidebarList<S> {
@@ -45,26 +47,24 @@ impl<S> Default for SidebarList<S> {
         Self {
             state: ListState::new(0, ListAlignment::Top, px(200.)),
             rows: Rc::default(),
-            key: None,
+            list: List::default(),
         }
     }
 }
 
-impl<S: PartialEq> SidebarList<S> {
-    /// Whether the rows are those of `key`, so there is nothing to show anew.
-    pub fn is_of(&self, key: &Key<S>) -> bool {
-        self.key.as_ref() == Some(key)
-    }
-
+impl<S: Clone + PartialEq> SidebarList<S> {
     /// Whether the list has a card of `thread`, one of the active server's.
     pub fn lists(&self, thread: &ThreadId) -> bool {
-        let active = self.key.as_ref().and_then(|key| key.active.as_ref());
+        let active = self.list.active.as_ref();
         active.is_some_and(|active| rows::lists(&self.rows, active, thread))
     }
 
-    /// Shows `rows`, worked out from `key`, splicing in only those that
-    /// differ.
-    pub fn show(&mut self, key: Key<S>, rows: Vec<Row<S>>) {
+    /// Shows the rows of `list`, splicing in only those that differ.
+    pub fn show(&mut self, list: List<S>) {
+        if list == self.list {
+            return;
+        }
+        let rows = list.rows();
         if let Some(change) = rows::change(&self.rows, &rows) {
             // The list keeps the row at its top in view, so rows put in
             // above it would scroll the list down. A list at its top stays
@@ -80,7 +80,7 @@ impl<S: PartialEq> SidebarList<S> {
             }
         }
         self.rows = Rc::new(rows);
-        self.key = Some(key);
+        self.list = list;
     }
 }
 
@@ -304,7 +304,7 @@ fn row<H: Host>(host: &H, index: usize, cx: &mut Context<H>) -> AnyElement {
                 .into_any_element()
         }
         Row::Found { id, lines } => {
-            let Some(active) = list.key.as_ref().and_then(|key| key.active.as_ref()) else {
+            let Some(active) = &list.list.active else {
                 return div().into_any_element();
             };
             let place = Place {
@@ -539,8 +539,7 @@ fn thread_row<H: Host>(
     place: Place,
     cx: &mut Context<H>,
 ) -> AnyElement {
-    let key = host.sidebar_list().key.as_ref();
-    let Some((key, shell)) = key.zip(host.shell_of(server)) else {
+    let Some(shell) = host.shell_of(server) else {
         return div().into_any_element();
     };
     let Some(thread) = shell.threads.iter().find(|thread| &thread.id == id) else {
@@ -564,7 +563,7 @@ fn thread_row<H: Host>(
             no_project,
             machine: machine.clone().unwrap_or_default(),
             agent: &|cx| host.agent_mark(server, thread, cx),
-            settings: &key.settings,
+            settings: &prefs::get(cx).sidebar,
             grouped: place.grouped,
             working: place.working,
             lines: place.lines,
@@ -601,7 +600,7 @@ fn thread_row<H: Host>(
     // A search shows just a subset of the group, and shelves have their
     // own ordering. Only a complete project group can be rearranged.
     let card = if place.grouped
-        && key.query.trim().is_empty()
+        && host.search_input().read(cx).value().trim().is_empty()
         && let Some(project) = project
     {
         reorder::draggable(card, server, project, thread, cx)

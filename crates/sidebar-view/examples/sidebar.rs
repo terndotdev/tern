@@ -17,17 +17,18 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;
-use tern_core::Shell;
 use tern_core::shell::Shelves;
+use tern_core::{Shared, Shell};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_protocol::thread_links::ThreadLink;
-use tern_sidebar::card::Shows;
 use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::menus::{
     PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu, bulk, offers,
 };
-use tern_sidebar::rows::{Key, Listed};
+use tern_sidebar::order::Arrangement;
+use tern_sidebar::rows::{List, ServerList};
+use tern_sidebar::spot::{Around, Spots};
 use tern_sidebar::undo::Action;
 use tern_sidebar::{Shelf, SidebarSettings};
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
@@ -123,38 +124,39 @@ impl Example {
         cx.notify();
     }
 
-    /// Works the rows out again when what they depend on changed.
+    /// Works the rows out again. The app does that only where they may be others.
     fn sync(&mut self, cx: &App) {
-        let now = Timestamp::now();
-        let key = Key {
-            epoch: 0,
-            active: Some(self.active),
-            query: self.search.read(cx).value().to_string(),
-            shelves: self.shelves,
-            settings: prefs::get(cx).sidebar.clone(),
+        let query = self.search.read(cx).value();
+        let settings = &prefs::get(cx).sidebar;
+        let arrangement = Arrangement {
+            orders: settings.orders().cloned(),
             collapsed: cx.global::<Folded>().0.clone(),
-            found: Vec::new(),
-            minute: now.as_second() / 60,
+            shelves: self.shelves,
+            searching: !query.trim().is_empty(),
+            layout: settings.row_layout.clone(),
         };
-        if self.list.is_of(&key) {
-            return;
-        }
-        let places = [0, 1];
-        let servers: Vec<_> = places
-            .iter()
-            .zip(&self.servers)
-            .map(|(place, server)| Listed {
-                server: place,
-                origin: <Self as list::Host>::origin(place),
-                shell: &server.shell,
-                connected: server.connected,
-            })
-            .collect();
-        let rows = key.rows(&servers, now, |server, thread, grouped| {
-            let branch = Branch::of(thread, self.checkout_of(server, thread));
-            Shows::of(thread, branch.is_some()).line_count(&key.settings.row_layout, grouped)
+        let servers = self.servers.iter().enumerate().map(|(place, server)| {
+            let has_branch = |thread: &ThreadShell| {
+                let checkout = self.checkout_of(&place, thread);
+                Branch::of(thread, checkout).is_some()
+            };
+            let around = Around {
+                origin: <Self as list::Host>::origin(&place),
+                settings,
+                query: &query,
+                now: Timestamp::now(),
+                has_branch: &has_branch,
+            };
+            let rows = Spots::of(&server.shell, &around).rows(&arrangement);
+            let is_whole = server.connected && server.shell.synchronized;
+            ServerList::new(&place, true, is_whole, Shared::new(rows))
         });
-        self.list.show(key, rows);
+        let list = List {
+            active: Some(self.active),
+            servers: servers.collect(),
+            found: Shared::default(),
+        };
+        self.list.show(list);
     }
 }
 

@@ -10,22 +10,28 @@ use tern_core::{Shell, matches_query};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 
+use crate::card::Shows;
 use crate::groups::{group_key, is_at_root, project_time, thread_time};
 use crate::settings::{ProjectSort, SidebarSettings, ThreadSort};
 use crate::status::is_working;
 
 /// What the spots go by besides the rows.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Around<'a> {
+    /// The server, whose threads the user has in an order of their own.
+    pub origin: &'a str,
     pub settings: &'a SidebarSettings,
     /// What the user searches for.
     pub query: &'a str,
     pub now: Timestamp,
+    /// Whether the card of a thread has a branch to show, which its folder says.
+    pub has_branch: &'a dyn Fn(&ThreadShell) -> bool,
 }
 
 /// What places the threads and the projects of a server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spots {
+    pub origin: String,
     /// Those that are not archived, in the server's order.
     pub projects: Vec<ProjectSpot>,
     /// Those that lists show, in the server's order, whether the search finds them or not.
@@ -42,6 +48,8 @@ pub struct Spot {
     /// The time by which it counts for its project's group.
     pub group_time: Option<Timestamp>,
     pub place: Place,
+    /// By which its card is as tall as it is.
+    pub shows: Shows,
 }
 
 /// Where a thread is in the list, with what it is sorted by there. Of two in the same part
@@ -92,6 +100,7 @@ impl Spots {
         let projects = shell.projects.iter();
         let threads = shell.threads.iter();
         Self {
+            origin: around.origin.to_owned(),
             projects: projects
                 .filter_map(|project| ProjectSpot::of(project, around.settings))
                 .collect(),
@@ -106,9 +115,11 @@ impl Spot {
     /// That of `thread`, or `None` for one that no list shows, such as a subagent's.
     pub fn of(thread: &ThreadShell, around: &Around<'_>) -> Option<Self> {
         let Around {
+            origin: _,
             settings,
             query,
             now,
+            has_branch,
         } = *around;
         let counts_by = match settings.project_sort {
             ProjectSort::UpdatedAt => ThreadSort::UpdatedAt,
@@ -120,6 +131,7 @@ impl Spot {
             found: matches_query(&thread.title, query),
             group_time: thread_time(thread, counts_by),
             place: Place::of(thread, settings, now),
+            shows: Shows::of(thread, has_branch(thread)),
         })
     }
 }

@@ -334,7 +334,6 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         let gone = ThreadId("a".into());
         this.change_shell(|shell| shell.threads.retain(|row| row.id != gone), cx);
-        this.sidebar_epoch += 1;
         cx.notify();
     });
     draw(cx);

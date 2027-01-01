@@ -4,10 +4,8 @@
 //! and `messageSearchTokens` in `upstream/packages/shared/src/paletteSearch.ts`.
 
 use tern_protocol::search::{QUERY_MAX_LENGTH, ThreadSearchMatch};
-use tern_protocol::shell::ThreadShell;
 
-use tern_core::Shell;
-use tern_core::shell::matches_query;
+use crate::spot::{Spot, Spots};
 
 /// How long typing must pause before the query goes to the server.
 pub const DEBOUNCE_MS: u64 = 120;
@@ -33,55 +31,36 @@ fn is_cjk(c: char) -> bool {
         | 0x3400..=0x4dbf | 0x4e00..=0x9fff) // Han
 }
 
-/// The threads to list for their messages: those the server matched that the
-/// sidebar knows and that the title search does not already list, in the
-/// server's order, each with the snippet of its best match.
-pub fn message_matches<'a>(
-    shell: &'a Shell,
+/// The threads to list for their messages under `query`: those that the server matched, in
+/// its order, which the sidebar knows and the title search does not list already.
+/// `searched` is the last search that the server answered with what it found, which counts
+/// once it is the one for `query`.
+pub fn found<'a>(
+    spots: &'a Spots,
     query: &str,
-    matches: &'a [ThreadSearchMatch],
-) -> Vec<(&'a ThreadShell, &'a str)> {
-    let mut listed: Vec<(&ThreadShell, &str)> = Vec::new();
+    searched: Option<&(String, Vec<ThreadSearchMatch>)>,
+) -> Vec<&'a Spot> {
+    let (Some((searched, matches)), Some(current)) = (searched, server_query(query)) else {
+        return Vec::new();
+    };
+    if *searched != current {
+        return Vec::new();
+    }
+    let mut listed: Vec<&Spot> = Vec::new();
     for found in matches {
-        let Some(thread) = shell
-            .threads
-            .iter()
-            .find(|thread| thread.id == found.thread_id && thread.lineage.is_listed())
-        else {
-            continue;
-        };
-        if matches_query(&thread.title, query)
-            || listed.iter().any(|(seen, _)| seen.id == thread.id)
-        {
-            continue;
-        }
-        listed.push((thread, found.snippet.as_str()));
+        let mut threads = spots.threads.iter();
+        let spot = threads.find(|spot| spot.id == found.thread_id && !spot.found);
+        listed.extend(spot.filter(|spot| !listed.iter().any(|seen| seen.id == spot.id)));
     }
     listed
-}
-
-/// The threads to list for their messages under `query`: those of
-/// `searched`, the last search the server answered and what it found, once it
-/// is the one for `query`.
-pub fn found<'a>(
-    shell: &'a Shell,
-    query: &str,
-    searched: Option<&'a (String, Vec<ThreadSearchMatch>)>,
-) -> Vec<&'a ThreadShell> {
-    match (searched, server_query(query)) {
-        (Some((searched, matches)), Some(current)) if *searched == current => {
-            message_matches(shell, query, matches)
-                .into_iter()
-                .map(|(thread, _)| thread)
-                .collect()
-        }
-        _ => Vec::new(),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SidebarSettings;
+    use crate::spot::Around;
+    use tern_core::Shell;
     use tern_protocol::ids::{ProjectId, ThreadId};
     use tern_protocol::rpc::{ServerMessage, decode_frame};
 
@@ -101,7 +80,7 @@ mod tests {
         shell
     }
 
-    fn found(thread: &ThreadId, snippet: &str) -> ThreadSearchMatch {
+    fn matched(thread: &ThreadId, snippet: &str) -> ThreadSearchMatch {
         ThreadSearchMatch {
             thread_id: thread.clone(),
             project_id: ProjectId("project".into()),
@@ -126,17 +105,31 @@ mod tests {
         let shell = shell();
         let (first, second) = (shell.threads[0].id.clone(), shell.threads[1].id.clone());
         let unknown = ThreadId("gone".into());
-        let matches = [
-            found(&unknown, "a thread the sidebar does not have"),
-            found(&second, "best"),
-            found(&first, "in a title match"),
-            found(&second, "worse"),
+        let matches = vec![
+            matched(&unknown, "a thread the sidebar does not have"),
+            matched(&second, "best"),
+            matched(&first, "in a title match"),
+            matched(&second, "worse"),
         ];
+        let spots = Spots::of(
+            &shell,
+            &Around {
+                origin: "one",
+                settings: &SidebarSettings::default(),
+                query: "first",
+                now: "2026-12-01T00:00:00Z".parse().unwrap(),
+                has_branch: &|_| false,
+            },
+        );
+        let searched = ("first".to_owned(), matches);
+        let listed = |query| {
+            let found = found(&spots, query, Some(&searched)).into_iter();
+            found.map(|spot| spot.id.clone()).collect::<Vec<_>>()
+        };
         // "First" matches the first thread's title, so it is listed already.
-        let listed: Vec<_> = message_matches(&shell, "first", &matches)
-            .into_iter()
-            .map(|(thread, snippet)| (thread.id.clone(), snippet))
-            .collect();
-        assert_eq!(listed, [(second, "best")]);
+        assert_eq!(listed(" first "), [second]);
+        // What was found for other words does not count.
+        assert!(listed("firs").is_empty());
+        assert!(found(&spots, "first", None).is_empty());
     }
 }
