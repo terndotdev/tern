@@ -328,6 +328,8 @@ mod tests {
 
         assert!(limited(path(&secret)).is_err());
         assert!(limited(path(&folder.join("../secret.txt"))).is_err());
+        tern_server_paths::testing::link(base.path(), &folder.join("out")).unwrap();
+        assert!(limited(path(&folder.join("out/secret.txt"))).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&secret, folder.join("link.txt")).unwrap();

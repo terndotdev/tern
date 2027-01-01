@@ -1309,13 +1309,12 @@ mod tests {
         });
     }
 
+    // Not on macOS: its shortcuts use Command, which no shell reads.
+    #[cfg(any(target_os = "linux", windows))]
     #[gpui_kit::test]
     fn ctrl_desktops_keep_terminal_editing_chords_and_the_shell_interrupt(cx: &mut TestAppContext) {
         use gpui_kit::{Action, KeyContext, Keystroke};
 
-        if !super::PRIMARY_IS_CONTROL {
-            return;
-        }
         cx.update(|cx| {
             gpui_kit::component::init(cx);
             super::init(cx);

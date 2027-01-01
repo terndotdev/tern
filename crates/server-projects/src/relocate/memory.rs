@@ -280,8 +280,8 @@ mod tests {
         let (_home, home, projects) = config();
         let unreadable = projects.join("-w-old/memory/notes/a.md");
         let _kept = keep_from_user(&unreadable, Right::Read).unwrap();
-        if std::fs::read(&unreadable).is_ok() {
-            // Root reads every file.
+        if cfg!(unix) && std::fs::read(&unreadable).is_ok() {
+            // Root reads every file. Windows refuses this one to an administrator too.
             return;
         }
         let left = bring_one(&home);

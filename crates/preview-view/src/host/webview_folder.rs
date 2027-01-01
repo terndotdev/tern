@@ -252,7 +252,6 @@ mod tests {
         assert!(!named.root().exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_redirected_store_is_left_alone() {
         let root = tempfile::tempdir().unwrap();
@@ -261,7 +260,7 @@ mod tests {
         let keep = root.path().join("keep");
         fs::write(&keep, "test").unwrap();
         fs::remove_dir(folder.data()).unwrap();
-        std::os::unix::fs::symlink(root.path(), folder.data()).unwrap();
+        tern_preview::testing::link_folder(root.path(), &folder.data()).unwrap();
         assert!(folder.remove(|_| true).is_err());
         assert!(keep.exists());
     }

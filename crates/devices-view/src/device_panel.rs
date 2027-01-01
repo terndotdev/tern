@@ -10,6 +10,7 @@
 mod android;
 mod look;
 mod simulator;
+// Not on Linux, Windows: only macOS draws the frame into pictures it keeps.
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 mod tools;

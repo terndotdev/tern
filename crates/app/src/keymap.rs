@@ -1076,6 +1076,7 @@ mod tests {
         }
     }
 
+    // Not on macOS: its default shortcuts use Command, not Control.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn control_defaults_yield_to_saved_shortcuts() {

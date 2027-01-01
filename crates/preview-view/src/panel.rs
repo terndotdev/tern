@@ -1038,6 +1038,7 @@ fn listed(
     listing::ordered(servers, thread)
 }
 
+// Not on macOS, Windows: it drives a page of WebKitGTK by hand.
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests;
 

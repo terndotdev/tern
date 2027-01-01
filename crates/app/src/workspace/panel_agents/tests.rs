@@ -247,11 +247,13 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+// Not on Linux, Windows: only macOS shows another app's window in tern.
 #[cfg(target_os = "macos")]
 fn the_mac_apps_window_stays_where_the_user_put_it_too() {
     run("mac_app_apart_in_scratch");
 }
 
+// Not on Linux, Windows: only macOS shows another app's window in tern.
 #[cfg(target_os = "macos")]
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]

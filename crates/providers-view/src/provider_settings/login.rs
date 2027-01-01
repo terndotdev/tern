@@ -305,6 +305,47 @@ mod tests {
         }
     }
 
+    // Not on macOS, Linux: they start the CLI without PowerShell.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_takes_a_custom_cli_as_data_and_reports_cancellation() {
+        use std::fs;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let root = std::env::temp_dir().join(tern_core::command::new_id().0);
+        fs::create_dir(&root).unwrap();
+        let binary = root.join("fake 'CLI' $HOME; false & 도구.cmd");
+        fs::write(
+            &binary,
+            "@echo %*>\"%~dp0args\"\r\n@exit /b %TERN_CODE%\r\n",
+        )
+        .unwrap();
+        let terminal = Terminal::find().unwrap();
+        let signs_in = async |binary: &Path, service: Service, code: &str| {
+            let args = service.login_args().unwrap();
+            let mut command = terminal.command(binary, args).unwrap();
+            // The console of its own would show on the screen.
+            command
+                .creation_flags(CREATE_NO_WINDOW)
+                .env("TERN_CODE", code)
+                .kill_on_drop(true);
+            // Only stops one that hangs.
+            tokio::time::timeout(Duration::from_secs(60), command.status())
+                .await
+                .expect("PowerShell ends")
+                .unwrap()
+                .success()
+        };
+        for (service, args) in [(Service::Codex, "login"), (Service::Google, "acp --login")] {
+            assert!(signs_in(&binary, service, "0").await);
+            assert_eq!(fs::read_to_string(root.join("args")).unwrap().trim(), args);
+        }
+        assert!(!signs_in(&binary, Service::Google, "130").await);
+        fs::remove_file(&binary).unwrap();
+        assert!(!signs_in(&binary, Service::Codex, "0").await);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Not on macOS, Windows: macOS has Terminal open a script, and the test above covers Windows.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn terminal_passes_a_custom_cli_as_one_argument_and_reports_cancellation() {

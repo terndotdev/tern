@@ -1,8 +1,9 @@
 //! A web view that records what it is told, for tests and examples that
-//! run without a platform's web view.
+//! run without a platform's web view, and a link to a folder for tests.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::address::Target;
@@ -20,6 +21,45 @@ pub type Page = Box<dyn FnMut(&str, World) -> Result<String, String>>;
 
 /// What a page heard of the files it asked for, each time.
 pub type Heard = Rc<RefCell<Vec<Vec<PathBuf>>>>;
+
+/// Makes the folder at `link` lead to `target`: a symlink, or on Windows, where a symlink needs
+/// Developer Mode, a junction.
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([link, target])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Only stops one that hangs. What it says of an error fits in the pipe.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::other("mklink /J did not end"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let made = child.wait_with_output()?;
+    if made.status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("mklink /J failed: {made:?}")))
+    }
+}
 
 /// A page's request for several files, whose answers go to `heard`.
 pub fn asks_for_files(heard: &Heard) -> Rc<FileRequest> {

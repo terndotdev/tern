@@ -520,6 +520,7 @@ impl Workspace {
 #[cfg(test)]
 mod edit_tests;
 
+// Not on macOS, Windows: only Linux's close button is tern's own, and `edit_tests` covers the rest.
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use gpui_kit::component::Root;

@@ -182,11 +182,12 @@ pub(crate) async fn open_image(_: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(test)]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// Not on Windows: `desktop/windows.rs` has tests of its own.
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
+    // Not on macOS, Windows: only Linux's launcher takes the file as a URI.
     #[cfg(target_os = "linux")]
     #[::core::prelude::v1::test]
     fn the_default_browser_receives_an_encoded_file_uri() {
@@ -203,7 +204,6 @@ mod tests {
         assert!(linux_browser_args(b"/tmp/fixture-browser.desktop", path).is_err());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[::core::prelude::v1::test]
     fn the_image_launcher_passes_a_path_as_one_argument() {
         let path = Path::new("/project/image with spaces.png");
