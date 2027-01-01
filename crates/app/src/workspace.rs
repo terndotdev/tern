@@ -75,7 +75,6 @@ use crate::{
 use tern_backend::{Backend, ConnectionStatus, Event, Sink};
 use tern_conversation_view::file_panel::{self, FilePanel};
 use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
-use tern_devices_view::mini_player::Host as _;
 use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
 use tern_git_view::text::t as git_text;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
@@ -401,6 +400,7 @@ impl Workspace {
             auto_float: prefs::get(cx).auto_float,
         };
         let door = Door::new(window, cx);
+        let player = mini_player::Player::new(thread_view.read(cx).composer_cell());
         let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
@@ -452,7 +452,7 @@ impl Workspace {
                     cx.focus_handle(),
                     cx.focus_handle(),
                 ),
-                devices: stage::Devices::new(),
+                devices: stage::Devices::new(player),
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
                 modals: Modals::new(),
@@ -1320,7 +1320,7 @@ impl Render for Workspace {
             (thread_view.render_viewer(), thread_view.render_menu())
         });
         // A separate window opens on the main window's display.
-        self.stage.devices.floating.display = window.display(cx).map(|display| display.id());
+        self.stage.devices.player.display = window.display(cx).map(|display| display.id());
         let conversation = (show_workspace && conversation_visible).then(|| {
             let main = self.render_main(cx).into_any_element();
             let conversation = self.with_player(main, cx);

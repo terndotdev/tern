@@ -1,7 +1,7 @@
 use gpui_kit::{AnyWindowHandle, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use tern_devices::device::ScreenConfig;
 use tern_devices::mini_player::{self, Left, Source};
-use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
+use tern_devices_view::mini_player::RELEASE_DELAY;
 use tern_protocol::ids::ThreadId;
 
 use crate::state::DevicesChange;
@@ -21,7 +21,7 @@ fn phone() -> Source {
 
 /// The separate window the workspace holds now.
 fn separate(this: &Workspace) -> Option<AnyWindowHandle> {
-    this.stage.devices.floating.window()
+    this.stage.devices.player.window()
 }
 
 /// Whether `window` is still open.
@@ -42,7 +42,7 @@ fn phone_in_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) ->
     tell_devices(workspace, devices(&[("a", PHONE)], &[]), cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_window(phone(), cx);
+            this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
             separate(this).unwrap()
         })
     })
@@ -61,7 +61,7 @@ fn close_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             // The panel's button closes it, and tern forgets it at once.
-            this.toggle_window(phone(), cx);
+            this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
             assert!(separate(this).is_none());
         })
     });
@@ -84,8 +84,8 @@ fn quick_toggles_in_scratch(cx: &mut TestAppContext) {
     // Closed and opened again before the first window goes.
     let second = cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            this.toggle_window(phone(), cx);
-            this.toggle_window(phone(), cx);
+            this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
+            this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
             separate(this).unwrap()
         })
     });
@@ -96,7 +96,7 @@ fn quick_toggles_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             assert_eq!(separate(this), Some(second));
-            this.toggle_window(phone(), cx);
+            this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
         })
     });
     settle(cx);
@@ -115,8 +115,8 @@ fn close_released_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let first = phone_in_window(&workspace, cx);
     workspace.update(cx, |this, cx| {
-        this.toggle_window(phone(), cx);
-        this.toggle_window(phone(), cx);
+        this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
+        this.change_devices(DevicesChange::ToggleWindow(phone()), cx);
     });
     let now = |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| separate(this));
     let second = now(cx).unwrap();
@@ -158,7 +158,7 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
             };
             let panel = this.stage.devices.shown[0].panel.clone();
             panel.update(cx, |panel, cx| panel.set_screen(screen, cx));
-            let thread = this.thread_key().unwrap();
+            let thread = this.state.thread_key().unwrap();
             let left = Left::Resized(mini_player::Frame::default());
             this.change_devices(DevicesChange::Dragged { thread, left }, cx);
         });

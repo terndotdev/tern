@@ -163,8 +163,7 @@ impl Workspace {
         self.keep_devices(devices, cx);
         self.keep_mac_app(mac_app, cx);
         self.keep_device_lists(&panels, cx);
-        self.keep_window(screen_window.as_ref(), cx);
-        self.sync_window_label(cx);
+        self.keep_screen_window(screen_window.as_ref(), cx);
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
