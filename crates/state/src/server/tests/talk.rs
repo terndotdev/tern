@@ -1,7 +1,7 @@
 //! What of a conversation lasts how long: until it is of another thread, until its stream
 //! starts over, or until the user goes on.
 
-use tern_conversation::facts::Facts;
+use tern_conversation::facts::{Facts, Silence};
 use tern_core::command::Attempt;
 use tern_core::panel::PanelTab;
 use tern_protocol::command::Command;
@@ -322,5 +322,41 @@ fn an_empty_conversation_says_what_its_first_message_starts_as_that_is_now() {
             panic!("a subagent of a thread starts");
         };
         assert_eq!((parent.id, parent.title.as_str()), (id("a"), title));
+    }
+}
+
+#[test]
+fn a_silent_agent_goes_by_the_name_the_user_gave_it() {
+    let (mut window, server) = window_of_two();
+    let named = |name: Option<&str>| {
+        json!({ "providers": [{
+            "instanceId": "omp", "driver": "acpRegistry", "displayName": name, "enabled": true,
+            "installed": true, "status": "ready", "models": [],
+        }] })
+    };
+    for pane in PANES {
+        window.config(server, named(Some("Oh My Pi")));
+        let silence = Silence {
+            agent: "omp".into(),
+            since: "2026-12-01T09:00:00.000Z".into(),
+        };
+        let silent = Facts {
+            silence: Some(silence.clone()),
+            ..facts(true, None)
+        };
+        window.tells(window.stream(pane), silent);
+        let shown = window.talk_shown(pane).silence.unwrap();
+        assert_eq!(
+            (shown.agent.as_str(), &shown.since),
+            ("Oh My Pi", &silence.since)
+        );
+        // The user gives it another name, and then none.
+        window.config(server, named(Some("Pi")));
+        assert_eq!(window.talk_shown(pane).silence.unwrap().agent, "Pi");
+        window.config(server, named(None));
+        assert_eq!(window.talk_shown(pane).silence, Some(silence));
+
+        window.tells(window.stream(pane), facts(true, None));
+        assert_eq!(window.talk_shown(pane).silence, None);
     }
 }

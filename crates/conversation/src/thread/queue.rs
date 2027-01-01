@@ -3,6 +3,7 @@
 use tern_protocol::thread::ConversationMessage;
 
 use super::*;
+use crate::facts::Silence;
 use crate::user_message;
 
 impl Thread {
@@ -100,6 +101,17 @@ impl Thread {
             active,
             turns.is_some_and(|turns| turns.active_steering_during_compaction),
         )
+    }
+
+    /// The agent of the run under way, while the server says that it does not answer.
+    pub(crate) fn silence(&self) -> Option<Silence> {
+        let projection = self.projection.as_ref()?;
+        let active = active_run(projection)?;
+        let session = provider_session(projection, active)?;
+        Some(Silence {
+            agent: active.provider_instance_id.clone()?,
+            since: session.silent_since.clone()?,
+        })
     }
 
     /// Whether queued messages wait for the user to resume the queue, as they

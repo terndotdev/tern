@@ -18,6 +18,7 @@ use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure}
 
 use super::Session;
 use super::finalize::{FinalizeOptions, TurnEnd};
+use super::silence::is_blank_text;
 use super::state::{ActiveTurn, State};
 use crate::tool_item::{ProjectedToolStatus, tool_status};
 
@@ -427,13 +428,9 @@ impl Session {
     }
 
     /// `notePromptProgress`: the agent showed it works on the turn, its own session or a
-    /// subagent's.
+    /// subagent's. Every flavor notes it, unlike upstream's, as the notice of a silent agent
+    /// goes by it.
     pub(crate) fn note_prompt_progress(&self, state: &mut State, notification: Option<&Value>) {
-        if self.flavor.post_settle_command_hold().is_none()
-            && self.flavor.prompt_inactivity_timeout().is_none()
-        {
-            return;
-        }
         if let Some(notification) = notification {
             let kind = notification["update"]["sessionUpdate"]
                 .as_str()
@@ -454,6 +451,9 @@ impl Session {
             }
         }
         turn.last_progress_at = tokio::time::Instant::now();
+        if !notification.is_some_and(|notification| is_blank_text(&notification["update"])) {
+            self.note_answer(state);
+        }
     }
 
     /// `awaitBackgroundTasks`: the agent waits again for the outliving tools running on the

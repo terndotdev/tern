@@ -60,7 +60,7 @@ fn invariant_an_idle_session_stays_as_set_else_as_long_as_its_resume_allows() {
 }
 
 #[test]
-fn invariant_a_released_session_is_stopped_with_nothing_of_its_startup_left() {
+fn invariant_a_released_session_is_stopped_with_nothing_of_its_startup_or_silence_left() {
     let mut draw = Draw::new(0x5E55_0002);
     for _ in 0..CASES {
         let mut opened = record(json!({ "id": "s", "status": "ready", "capabilities": {},
@@ -68,6 +68,7 @@ fn invariant_a_released_session_is_stopped_with_nothing_of_its_startup_left() {
         for (key, value) in [
             ("startupPhase", json!("ready")),
             ("startupPhaseThreadId", json!("t")),
+            ("silentSince", json!("2026-12-01T00:00:00.000Z")),
             ("extensionStatuses", json!([{ "id": "x" }])),
             ("lastError", json!("old")),
         ] {
@@ -81,6 +82,7 @@ fn invariant_a_released_session_is_stopped_with_nothing_of_its_startup_left() {
         assert_eq!(payload["lastError"], Value::Null);
         assert!(!payload.contains_key("startupPhase"));
         assert!(!payload.contains_key("startupPhaseThreadId"));
+        assert!(!payload.contains_key("silentSince"));
         // Extension statuses empty only where the session reported them.
         assert_eq!(
             payload.get("extensionStatuses"),

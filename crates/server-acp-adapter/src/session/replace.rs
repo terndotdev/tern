@@ -99,7 +99,7 @@ impl Session {
             }
             guard.runtime = None;
             let previous = state.runtime.replace(runtime);
-            state.generation = generation;
+            state.turn_to_generation(generation);
             self.commit_replacement_session(&mut state, &started);
             self.note_agent_start(&mut state, models);
             for notification in &candidate.staged {

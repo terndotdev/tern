@@ -56,13 +56,12 @@ impl ClientHandler for Handler {
     ) -> BoxFuture<'static, Result<Value, AcpError>> {
         let session = self.session.upgrade();
         let generation = self.generation;
-        // `onIncomingRequest`: an open request pauses the prompt's inactivity watchdog.
-        if let Some(session) = &session
-            && session.flavor.prompt_inactivity_timeout().is_some()
-        {
+        // `onIncomingRequest`: while a request is open, silence is not the agent's.
+        if let Some(session) = &session {
             let mut state = session.lock();
             if state.generation == generation {
                 state.open_agent_requests.insert(request_id.clone());
+                session.note_answer(&mut state);
             }
         }
         let updates = self.updates.clone();
@@ -149,6 +148,8 @@ impl ClientHandler for Handler {
             let mut state = session.lock();
             if state.generation == generation {
                 state.runtime_restart_required = true;
+                // Their answers can no longer go out, so nothing else would close them.
+                state.open_agent_requests.clear();
                 session.runtime_terminated(&mut state);
                 session.report_runtime_gone(&mut state);
             } else if let Some(candidate) = state

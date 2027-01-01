@@ -3,8 +3,8 @@
 //! - **Idle release.** A session is released after it stayed idle for `idleTimeoutFor`: 2
 //!   minutes for a driver with native resume, 30 for one without, such as the ACP agents, or the
 //!   time the server set for every driver (`idle_timeout`).
-//! - **The record.** A released session is recorded `stopped`, without its startup phase or its
-//!   last error (`released`).
+//! - **The record.** A released session is recorded `stopped`, without its startup phase, since
+//!   when its agent was silent or its last error (`released`).
 //! - **Requests.** The approvals and questions it asked that nobody answered expire, no longer
 //!   answerable, with their nodes and items cancelled (`expired`).
 //! - **Background work.** When its background tasks and tool calls end with its process, its
@@ -54,6 +54,7 @@ pub fn idle_timeout(set: Option<Duration>, native_resume: impl FnOnce() -> bool)
 pub fn released(mut payload: Record, now: &str) -> Record {
     payload.shift_remove("startupPhase");
     payload.shift_remove("startupPhaseThreadId");
+    payload.shift_remove("silentSince");
     payload.insert("status".into(), json!("stopped"));
     if payload.contains_key("extensionStatuses") {
         payload.insert("extensionStatuses".into(), json!([]));

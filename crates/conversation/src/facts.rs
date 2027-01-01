@@ -30,6 +30,18 @@ pub struct Facts {
     pub questions: Arc<[WaitingQuestions]>,
     /// The messages that wait in the queue, in the order they go.
     pub queued: Arc<[QueuedText]>,
+    /// The agent of the run under way, while it does not answer.
+    pub silence: Option<Silence>,
+}
+
+/// An agent that has not answered for a while. The server says so, and nobody knows why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Silence {
+    /// What the agent goes by: the id of its provider instance, until the window puts the name
+    /// the user gave it in its place.
+    pub agent: String,
+    /// ISO 8601.
+    pub since: String,
 }
 
 /// An approval that the provider waits on.
@@ -68,6 +80,7 @@ impl Facts {
             approvals: Vec::new(),
             questions: Arc::from([]),
             queued: Arc::from([]),
+            silence: None,
         }
     }
 
@@ -96,6 +109,7 @@ impl Facts {
             approvals,
             questions,
             queued: thread.queued_texts().into(),
+            silence: thread.silence(),
         }
     }
 
@@ -108,7 +122,10 @@ impl Facts {
             ThreadStreamItem::Event { event, .. } => event,
         };
         match &event.change {
-            ThreadChange::Run(_) | ThreadChange::RuntimeRequest(_) => true,
+            // A session says when its agent falls silent.
+            ThreadChange::Run(_)
+            | ThreadChange::RuntimeRequest(_)
+            | ThreadChange::ProviderSession(_) => true,
             // A question waits only once its item says what is asked.
             ThreadChange::TurnItem(item) => {
                 matches!(item.content, TurnItemContent::UserInputRequest { .. })
@@ -117,7 +134,6 @@ impl Facts {
             ThreadChange::Message(message) => message.role == MessageRole::User,
             ThreadChange::RunAttempt(_)
             | ThreadChange::Thread(_)
-            | ThreadChange::ProviderSession(_)
             | ThreadChange::ProviderSessionDetached(_)
             | ThreadChange::ProviderThread(_)
             | ThreadChange::ProviderTurn { .. }

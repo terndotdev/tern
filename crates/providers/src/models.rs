@@ -88,6 +88,13 @@ impl Models {
         }
     }
 
+    /// What the provider instance `id` goes by, while the server lists it.
+    pub fn provider_name(&self, id: &str) -> Option<&str> {
+        let mut providers = self.providers.iter();
+        let provider = providers.find(|provider| provider.instance_id == id);
+        provider.map(provider_status::name)
+    }
+
     /// Whether a conversation on `model` can go back to an earlier message. Only a
     /// provider that says so cannot.
     pub fn can_rewind(&self, model: &ModelSelection) -> bool {

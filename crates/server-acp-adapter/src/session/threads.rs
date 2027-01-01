@@ -408,7 +408,8 @@ impl Session {
             }
             // `closeNativeTransport`: callbacks of this runtime are ignored from now on, and
             // answers still on their way fail.
-            state.generation = state.allocate_generation();
+            let generation = state.allocate_generation();
+            state.turn_to_generation(generation);
             // A replacement still starting never commits: its start finds no candidate and
             // its guard stops the agent.
             state.candidate = None;

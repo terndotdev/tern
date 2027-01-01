@@ -13,7 +13,7 @@ use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::{self, Draft};
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
-use tern_conversation::facts::Facts;
+use tern_conversation::facts::{Facts, Silence};
 use tern_conversation::outbox::Outbox;
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};

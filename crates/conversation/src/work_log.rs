@@ -1012,10 +1012,7 @@ pub fn format_duration(ms: u64, locale: Locale) -> String {
 /// How long the turn under way has worked, from `since` to `now`, as
 /// upstream's working timer: whole seconds, then minutes and seconds.
 pub fn working_for(since: &str, now: Timestamp, locale: Locale) -> String {
-    let elapsed = parse(since)
-        .map(|since| (now.as_millisecond() - since.as_millisecond()).max(0) as u64)
-        .unwrap_or(0);
-    let seconds = elapsed / 1_000;
+    let seconds = seconds_since(since, now);
     if seconds < 60 {
         return match locale {
             Locale::English => format!("{seconds}s"),
@@ -1023,6 +1020,27 @@ pub fn working_for(since: &str, now: Timestamp, locale: Locale) -> String {
         };
     }
     format_duration(seconds * 1_000, locale)
+}
+
+/// How long an agent has not answered, from `since` to `now`, in whole minutes. At least one,
+/// as the clock of the server that said so can be ahead of this computer's.
+pub fn silent_for(since: &str, now: Timestamp, locale: Locale) -> String {
+    let minutes = (seconds_since(since, now) / 60).max(1);
+    match (locale, minutes / 60, minutes % 60) {
+        (Locale::English, 0, m) => format!("{m}m"),
+        (Locale::English, h, 0) => format!("{h}h"),
+        (Locale::English, h, m) => format!("{h}h {m}m"),
+        (Locale::Korean, 0, m) => format!("{m}분"),
+        (Locale::Korean, h, 0) => format!("{h}시간"),
+        (Locale::Korean, h, m) => format!("{h}시간 {m}분"),
+    }
+}
+
+/// Whole seconds from `since`, ISO 8601, to `now`, never below zero.
+fn seconds_since(since: &str, now: Timestamp) -> u64 {
+    parse(since)
+        .map(|since| (now.as_millisecond() - since.as_millisecond()).max(0) as u64 / 1_000)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1734,6 +1752,22 @@ mod tests {
             working_for("2026-12-01T08:58:56Z", now, Locale::Korean),
             "1분 16초"
         );
+    }
+
+    #[test]
+    fn silence_reads_in_whole_minutes() {
+        let now: Timestamp = "2026-12-01T09:00:00Z".parse().unwrap();
+        for (since, korean, english) in [
+            ("2026-12-01T08:58:00Z", "2분", "2m"),
+            ("2026-12-01T08:56:01Z", "3분", "3m"),
+            ("2026-12-01T08:00:00Z", "1시간", "1h"),
+            ("2026-12-01T07:55:00Z", "1시간 5분", "1h 5m"),
+            // The server's clock is ahead.
+            ("2026-12-01T09:00:30Z", "1분", "1m"),
+        ] {
+            assert_eq!(silent_for(since, now, Locale::Korean), korean, "{since}");
+            assert_eq!(silent_for(since, now, Locale::English), english, "{since}");
+        }
     }
 
     #[test]

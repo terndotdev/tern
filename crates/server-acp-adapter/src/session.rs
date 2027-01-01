@@ -42,6 +42,7 @@ mod replace;
 mod requests;
 mod retry;
 mod runtime;
+mod silence;
 pub(crate) mod state;
 mod steer;
 mod subagents;
@@ -75,6 +76,9 @@ mod wake_tests;
 
 #[cfg(test)]
 mod watchdog_tests;
+
+#[cfg(test)]
+mod silence_tests;
 
 #[cfg(test)]
 mod model_restart_tests;

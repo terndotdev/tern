@@ -397,6 +397,8 @@ const PROVIDER_SESSION: &[&str] = &[
     "extensionStatuses",
     "startupPhase",
     "startupPhaseThreadId",
+    // tern's own: since when the agent has not answered the turn under way.
+    "silentSince",
     "createdAt",
     "updatedAt",
     "lastError",

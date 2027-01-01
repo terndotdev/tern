@@ -167,7 +167,8 @@ impl Session {
             let mut state = self.lock();
             let previous = state.runtime.take();
             if previous.is_some() {
-                state.generation = state.allocate_generation();
+                let generation = state.allocate_generation();
+                state.turn_to_generation(generation);
             }
             previous
         };
@@ -498,24 +499,24 @@ impl Session {
 
     /// `reportStartupPhase`: `launch` while the next turn has to start a new agent.
     pub(crate) fn report_startup_phase(&self, state: &mut State, requested: Option<&str>) {
-        if state.provider_session.is_empty() {
-            return;
-        }
         let phase = requested.map(str::to_owned).or_else(|| {
             (state.runtime_restart_required && state.active_turn.is_none())
                 .then(|| "launch".to_owned())
         });
-        let current = state
-            .provider_session
-            .get("startupPhase")
-            .and_then(Value::as_str);
-        if current == phase.as_deref() {
+        self.report_on_session(state, "startupPhase", phase.as_deref());
+    }
+
+    /// Reports the provider session with `value` in `field`, or without the field for `None`.
+    /// One that says so already is not reported again.
+    pub(super) fn report_on_session(&self, state: &mut State, field: &str, value: Option<&str>) {
+        let current = state.provider_session.get(field).and_then(Value::as_str);
+        if state.provider_session.is_empty() || current == value {
             return;
         }
         let mut session = state.provider_session.clone();
-        session.remove("startupPhase");
-        if let Some(phase) = phase {
-            session.insert("startupPhase".into(), json!(phase));
+        session.remove(field);
+        if let Some(value) = value {
+            session.insert(field.into(), json!(value));
         }
         session.insert("updatedAt".into(), json!(now()));
         state.provider_session = schema::provider_session(&session);
