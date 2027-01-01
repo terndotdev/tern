@@ -605,18 +605,16 @@ impl State {
     /// Has the conversation in `pane`, whose thread just came, look for what went to it by a
     /// connection that is no more.
     pub(super) fn look_for_lost(&self, pane: Pane, out: &mut Out) {
-        let (Some(server), Some(thread)) = (
-            self.servers.active().map(Server::id),
-            self.on_screen.talks().of(pane).thread(),
-        ) else {
+        let Some(thread) = self.on_screen.talks().of(pane).thread() else {
             return;
         };
         let sent = self.window.sending().sent.iter();
         let lost = sent.filter(|sent| {
-            sent.sent.thread == *thread && sent.typed.is_some() && is_lost(sent.went, server)
+            sent.sent.thread == *thread && sent.typed.is_some() && self.is_lost(sent.went)
         });
         let messages = lost.map(|sent| Sought::Message(sent.sent.message.clone()));
-        let edits = self.window.composers().lost_edits(thread, server);
+        let is_lost = |went| self.is_lost(went);
+        let edits = self.window.composers().lost_edits(thread, is_lost);
         let sought: Vec<Sought> = messages.chain(edits).collect();
         if !sought.is_empty() {
             out.effects.push(Effect::LookFor(pane, sought));
@@ -649,14 +647,14 @@ impl State {
         let Some(server) = self.servers.get(key) else {
             return;
         };
-        let (id, shell) = (server.id(), server.shell());
+        let shell = server.shell();
         if !shell.synchronized {
             return;
         }
         let sent = self.window.sending().sent.iter();
         let lost = sent.filter(|sent| {
             let starts = !matches!(sent.place, DraftPlace::Thread(_));
-            starts && sent.server == *key && sent.typed.is_some() && is_lost(sent.went, id)
+            starts && sent.server == *key && sent.typed.is_some() && self.is_lost(sent.went)
         });
         let lists = |thread: &ThreadId| shell.threads.iter().any(|row| row.id == *thread);
         let (started, missing): (Vec<_>, Vec<_>) = lost
@@ -674,6 +672,13 @@ impl State {
         self.tell_lost(|sent| is_in(&missing, sent), out);
     }
 
+    /// Whether nobody hears any more how what `went` by a connection ended, as the window does
+    /// not follow that now. One that it follows still answers, also while another server is on
+    /// screen, or the same one by another address.
+    fn is_lost(&self, went: Option<ServerId>) -> bool {
+        went.is_some_and(|went| self.key_of(went).is_none())
+    }
+
     /// Has the window say that these messages did not go, which has them come back.
     fn tell_lost(&self, is_it: impl Fn(&OnItsWay) -> bool, out: &mut Out) {
         let sent = self.window.sending().sent.iter();
@@ -686,11 +691,6 @@ impl State {
                 })
             }));
     }
-}
-
-/// Whether what `went` by a connection was not by the one that `server` has now.
-pub(super) fn is_lost(went: Option<ServerId>, server: ServerId) -> bool {
-    went.is_some_and(|went| went != server)
 }
 
 /// What goes with `text` of what a composer held, and the text as it goes.

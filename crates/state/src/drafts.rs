@@ -11,7 +11,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, RunId, ThreadId};
 
 use super::answers::File;
-use super::sending::{Sought, is_lost};
+use super::sending::Sought;
 use super::talk::Of;
 use super::{Compose, Effect, Out, Pane, Reply, Server, ServerId, State};
 
@@ -89,17 +89,16 @@ impl Composers {
         self.drafts.attachments_mut().find(|file| file.id == id)
     }
 
-    /// The edits of messages of `thread` that went by another connection than that of
-    /// `server` now.
+    /// The edits of messages of `thread` that went by a connection which `is_lost`.
     pub(super) fn lost_edits(
         &self,
         thread: &ThreadId,
-        server: ServerId,
+        is_lost: impl Fn(Option<ServerId>) -> bool,
     ) -> impl Iterator<Item = Sought> {
         let place = DraftPlace::Thread(thread.clone());
         let saved = self.saved.iter();
         saved
-            .filter(move |(_, saved)| saved.place == place && is_lost(saved.went, server))
+            .filter(move |(_, saved)| saved.place == place && is_lost(saved.went))
             .map(|(command, saved)| Sought::Edit {
                 command: command.clone(),
                 run: saved.run.clone(),

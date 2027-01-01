@@ -762,6 +762,74 @@ fn an_edit_by_a_connection_that_is_no_more_is_looked_for_too() {
     }
 }
 
+/// Goes to the server at [`AWAY`], which is the one at [`HOME`] by another address: it lists
+/// the same threads, and that at [`HOME`] is still followed. Opens `a` there, and gives what
+/// follows as that came.
+fn goes_to_the_same_by_another_address(window: &mut Window) -> Out {
+    let from = window.state.talk(MAIN).place;
+    let away = window.follow(AWAY, "away");
+    window.take(Input::ServerLeft);
+    window.turned(MAIN, from, text(""));
+    window.take(Input::ServerShown(key(AWAY)));
+    window.link(away, Link::Connected);
+    window.shell(away, listing(&[("a", "/a")]));
+    window.shell(away, json!({ "kind": "synchronized" }));
+    window.take(select("a"));
+    window.turned(MAIN, None, text(""));
+    let stream = window.stream(MAIN);
+    window.tells(stream, came())
+}
+
+#[test]
+fn a_message_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
+    let held = with_file("Look", "shot.png");
+    for taken in [true, false] {
+        let (mut window, home) = window();
+        let out = window.sends_held(MAIN, held.clone());
+        let looked = goes_to_the_same_by_another_address(&mut window);
+        assert!(looked.effects.is_empty(), "nothing is lost");
+        assert_eq!(window.state.pictures().len(), 1);
+        if taken {
+            window.take(Input::CommandAnswered {
+                server: home,
+                command: command_of(&out).id().clone(),
+                taken: Some(9),
+            });
+            assert!(window.state.pictures().is_empty());
+        } else {
+            let back = window.refuses(&message_of(&out), MAIN, true);
+            assert_eq!(back, Some(held.clone()));
+        }
+    }
+}
+
+#[test]
+fn an_edit_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
+    for taken in [true, false] {
+        let (mut window, home) = window();
+        let stream = window.stream(MAIN);
+        window.tells(stream, queue(&[("one", "One")]));
+        let ask = EditAsk::Begin {
+            run: RunId("one".into()),
+            held: text(""),
+        };
+        window.take(Input::Talk(TalkChange::Edit { stream, ask }));
+        let out = window.sends(MAIN, "One, at length");
+        let [Request::Dispatch { command, .. }] = &out.requests[..] else {
+            panic!("the edit goes");
+        };
+        let looked = goes_to_the_same_by_another_address(&mut window);
+        assert!(looked.effects.is_empty(), "nothing is lost");
+        let out = window.take(Input::CommandAnswered {
+            server: home,
+            command: command.id().clone(),
+            taken: taken.then_some(9),
+        });
+        let back = matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]);
+        assert_eq!(back, !taken);
+    }
+}
+
 #[test]
 fn an_answer_from_a_server_that_is_not_on_screen_ends_what_waits_for_it_alone() {
     let (mut window, home) = window();
