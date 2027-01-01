@@ -30,7 +30,7 @@ pub fn home_origin(home_port: u16) -> String {
 
 /// Whether an origin is a server on this Mac: the rule that lets tern reach
 /// one without encryption.
-pub use tern_core::transport::is_loopback;
+pub use tern_core::address::is_loopback;
 
 /// How long a server that ran this long counts as having run well, so its
 /// next crash starts the count again.

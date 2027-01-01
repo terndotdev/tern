@@ -12,6 +12,7 @@
 //! `DeviceSetup.tsx`.
 
 pub mod android;
+pub mod call_error;
 pub mod controls;
 pub mod device;
 pub mod device_frame;

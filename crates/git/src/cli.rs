@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use tern_core::cli::{self, CheckError, is_executable};
+use tern_core::cli::{self, CheckError, candidates, is_executable};
 use tern_core::dirs;
 
 use crate::stash::{self, Done, Failure, Op, Stash};
@@ -19,11 +19,53 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long checking a chosen CLI may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(unix)]
+mod platform {
+    use std::path::PathBuf;
+
+    /// Where Homebrew and the Command Line Tools put `git`, for a Mac where
+    /// it is not on `PATH`, as when tern starts from Finder.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/usr/bin/git",
+        ]
+        .map(PathBuf::from)
+        .into()
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::path::PathBuf;
+
+    use tern_core::dirs;
+
+    /// Where Git for Windows puts `git`, installed for everyone or for one
+    /// user.
+    pub(super) fn known_binaries() -> Vec<PathBuf> {
+        let programs = dirs::local_app_data().map(|folder| folder.join("Programs"));
+        [Some(dirs::program_files()), programs]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join(r"Git\cmd\git.exe"))
+            .collect()
+    }
+}
+
+/// The places to look for the `git` CLI, in the order to try them: the path
+/// the user chose, then each folder on `PATH`, then where the usual
+/// installers put it. A place named twice is tried once.
+fn git_candidates(chosen: Option<&str>, path: Option<&str>, home: Option<&Path>) -> Vec<PathBuf> {
+    candidates("git", chosen, path, home, platform::known_binaries())
+}
+
 /// The `git` CLI to run: the `chosen` path when it can run, else the first
 /// found on `PATH` or where the usual installers put it.
 pub fn locate(chosen: Option<&str>) -> Option<PathBuf> {
     let path = std::env::var("PATH").ok();
-    stash::git_candidates(chosen, path.as_deref(), dirs::home().as_deref())
+    git_candidates(chosen, path.as_deref(), dirs::home().as_deref())
         .into_iter()
         .find(|candidate| is_executable(candidate))
 }
@@ -184,4 +226,51 @@ pub fn perform(git: &Path, cwd: &str, op: &Op) -> Result<Done, Failure> {
     };
     let output = run(git, Some(cwd), &args, RUN_TIMEOUT).map_err(Failure::Other)?;
     stash::outcome(op, output.success, &output.stdout, &output.stderr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Not on Windows: the `git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it` below covers it.
+    #[cfg(unix)]
+    #[test]
+    fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
+        let home = Path::new("/Users/me");
+        let found = git_candidates(
+            Some("~/bin/git"),
+            Some("/usr/bin::relative:/opt/x"),
+            Some(home),
+        );
+        assert_eq!(
+            found,
+            [
+                "/Users/me/bin/git",
+                "/usr/bin/git",
+                "/opt/x/git",
+                "/opt/homebrew/bin/git",
+                "/usr/local/bin/git",
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    // Not on macOS, Linux: the `git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it` above covers it.
+    #[cfg(windows)]
+    #[test]
+    fn git_is_looked_for_where_chosen_then_on_path_then_where_installers_put_it() {
+        let installed = tern_core::dirs::program_files().join(r"Git\cmd\git.exe");
+        let found = git_candidates(
+            Some(r"~\bin\git.exe"),
+            Some(r"D:\Tools\git;relative"),
+            Some(Path::new(r"C:\Users\Jo")),
+        );
+        assert_eq!(found[0], Path::new(r"C:\Users\Jo\bin\git.exe"));
+        let place = |path: &Path| found.iter().position(|found| found == path);
+        let on_path = place(Path::new(r"D:\Tools\git\git.exe"));
+        assert!(
+            on_path.is_some() && on_path < place(&installed),
+            "{found:?}"
+        );
+    }
 }

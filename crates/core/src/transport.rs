@@ -7,7 +7,6 @@
 
 use std::error::Error;
 use std::io;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use rustls::{CertificateError, ClientConfig, RootCertStore};
@@ -22,6 +21,7 @@ use ureq::tls::{Certificate, RootCerts, TlsConfig};
 use ureq::typestate::AgentScope;
 
 use crate::ConnectError;
+use crate::address::on_this_computer;
 
 #[cfg(test)]
 mod tests;
@@ -78,27 +78,6 @@ impl ReachError {
             Some(error) => Self::behind(error.get_ref()?),
             None => Self::behind(error.source()?),
         }
-    }
-}
-
-/// Whether `address`, such as `ws://127.0.0.1:3773`, is on this computer: its
-/// host is `localhost` or a loopback IP address. No other name counts, since
-/// only a lookup could tell where it leads.
-pub fn is_loopback(address: &str) -> bool {
-    address
-        .parse::<Uri>()
-        .is_ok_and(|uri| uri.scheme().is_some() && on_this_computer(&uri))
-}
-
-fn on_this_computer(uri: &Uri) -> bool {
-    let host = uri.host().unwrap_or_default();
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    match bare.parse::<IpAddr>() {
-        Ok(ip) => ip.to_canonical().is_loopback(),
-        Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
 }
 

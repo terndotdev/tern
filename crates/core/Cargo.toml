@@ -16,6 +16,7 @@ testing = []
 [dependencies]
 base64.workspace = true
 futures-util.workspace = true
+http = "1"
 icu_normalizer.workspace = true
 jiff.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

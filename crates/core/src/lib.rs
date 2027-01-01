@@ -4,6 +4,7 @@
 //! crate knows nothing about the UI, so it runs in tests without GPUI.
 
 pub mod activity;
+pub mod address;
 mod asked;
 pub mod cli;
 pub mod command;
@@ -16,6 +17,7 @@ pub mod menus;
 pub mod outgoing;
 pub mod panel;
 pub mod paths;
+mod rpc_error;
 pub mod shell;
 #[cfg(any(debug_assertions, feature = "testing"))]
 pub mod testing;
@@ -27,8 +29,9 @@ mod unique;
 pub mod usage_pace;
 
 pub use asked::{Answer, Asked, Job, Ticket};
-pub use connection::{ConnectError, Connection, Endpoint, RpcError, Subscription};
+pub use connection::{ConnectError, Connection, Endpoint, Subscription};
 pub use memo::{Inputs, Kept, Memo, Shared};
+pub use rpc_error::RpcError;
 pub use shell::{
     Shell, ThreadActivity, has_unseen_completion, is_settled, is_usage_limited, matches_query,
     waits_on_background_work,
