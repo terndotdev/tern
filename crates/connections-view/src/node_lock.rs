@@ -92,6 +92,7 @@ pub fn render_lock<H: Host>(
                 .gap_6()
                 .child(missing)
                 .child(div().w_full().border_t_1().border_color(border))
-                .child(render_connect(this, cx)),
+                // tern still follows the server here, so the footer says what is not saved.
+                .child(render_connect(this, None, cx)),
         )
 }

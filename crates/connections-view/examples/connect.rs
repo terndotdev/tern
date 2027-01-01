@@ -72,7 +72,7 @@ impl Render for Example {
             .justify_center()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(render_connect(self, cx))
+            .child(render_connect(self, None, cx))
     }
 }
 

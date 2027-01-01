@@ -123,13 +123,14 @@ impl Workspace {
         } = self.state.apply(input, cx.background_executor().now());
         let Open {
             connected,
+            finishing,
             terminals,
             setup_terminals,
             watches,
             awake,
             panels,
         } = self.state.open();
-        self.runs.keep(&connected, &watches, awake);
+        self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);

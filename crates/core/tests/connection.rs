@@ -350,3 +350,47 @@ async fn a_paced_stream_acks_a_chunk_once_it_is_read() -> TestResult {
     drop(stream);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_connection_that_finishes_goes_on_with_its_last_calls_alone() -> TestResult {
+    let (connection, mut server) = connected().await?;
+    let mut stream = connection.subscribe::<Value>("rows", json!({}))?;
+    let other = connection.clone();
+    let list = tokio::spawn(async move { other.call::<Value>("list", json!({})).await });
+    let other = connection.clone();
+    let write = tokio::spawn(async move { other.call_to_end::<Value>("write", json!({})).await });
+    let mut asked = std::collections::HashMap::new();
+    for _ in 0..3 {
+        let request = server.receive().await?;
+        asked.insert(request["tag"].to_string(), request["id"].clone());
+    }
+
+    connection.finish();
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(RpcError::Closed(_)))
+    ));
+    assert!(matches!(list.await?, Err(RpcError::Closed(_))));
+    // The server stops what nobody waits for.
+    for _ in 0..2 {
+        let stopped = server.receive().await?;
+        assert_eq!(stopped["_tag"], "Interrupt");
+        assert_ne!(stopped["requestId"], asked[r#""write""#]);
+    }
+    let late = connection.call::<Value>("list", json!({})).await;
+    assert!(matches!(late, Err(RpcError::Closed(_))));
+
+    let written = |id: &Value| {
+        json!({ "_tag": "Exit", "requestId": id,
+                "exit": { "_tag": "Success", "value": "written" } })
+    };
+    server.send(written(&asked[r#""write""#])).await?;
+    assert_eq!(write.await??, json!("written"));
+    // One more, as for what was typed behind the first.
+    let next = tokio::spawn(async move { connection.call_to_end::<Value>("write", 2).await });
+    let request = server.receive().await?;
+    assert_eq!(request["payload"], 2);
+    server.send(written(&request["id"])).await?;
+    assert_eq!(next.await??, json!("written"));
+    Ok(())
+}

@@ -1082,7 +1082,8 @@ impl Workspace {
         if active {
             self.leave_server(cx);
         }
-        // Its backend and events go with it, which stops its thread.
+        // Its backend and events go with it, which stops its thread once a file that is
+        // being written is. Edits that are not saved then are told of.
         self.take(Input::ServerDropped(key.clone()), cx);
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
@@ -1401,7 +1402,7 @@ impl Workspace {
                 .justify_center()
                 .px_6()
                 .overflow_hidden()
-                .child(render_connect(self, cx));
+                .child(render_connect(self, self.left_unsaved(cx), cx));
         }
         if let Some(project) = self.state.draft().and_then(|draft| {
             self.shell()

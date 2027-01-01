@@ -141,7 +141,7 @@ pub fn add_server<H: Host>(this: &mut H, window: &mut Window, cx: &mut Context<H
                 .focus(window, cx);
         }
         let pairing = this.read(cx).connect_form().is_pairing();
-        let fields = connect_fields(this.read(cx), this.downgrade(), cx);
+        let fields = connect_fields(this.read(cx), this.downgrade(), None, cx);
         let t = t(cx);
         let submit = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| pair(this, window, cx));
@@ -229,8 +229,13 @@ pub fn remove_server<H: Host>(this: &mut H, key: &ServerKey, cx: &mut Context<H>
 }
 
 /// What the form says about this Mac's server, then its help, fields
-/// and error.
-fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyElement {
+/// and error, with what it says of edits that are not saved.
+fn connect_fields<H: Host>(
+    this: &H,
+    workspace: WeakEntity<H>,
+    unsaved: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let (theme, t) = (cx.theme(), t(cx));
     let fields = this.connect_fields();
     let error = this.connect_form().error();
@@ -245,16 +250,25 @@ fn connect_fields<H: Host>(this: &H, workspace: WeakEntity<H>, cx: &App) -> AnyE
         )
         .child(Input::new(&fields.code))
         .child(Input::new(&fields.server))
-        .when_some(error, |this, error| {
-            let error = SharedString::from(error.to_owned());
-            this.child(div().text_sm().text_color(theme.danger).child(error))
+        .when(error.is_some() || unsaved.is_some(), |this| {
+            let error = error.map(|error| SharedString::from(error.to_owned()));
+            let both = v_flex().text_sm().text_color(theme.danger);
+            this.child(
+                both.children(error.map(|error| div().child(error)))
+                    .children(unsaved),
+            )
         })
         .into_any_element()
 }
 
 /// The connect form that fills the window while there is no server. It is
-/// 420px wide where there is room and narrows with a narrower pane.
-pub fn render_connect<H: Host>(this: &H, cx: &mut Context<H>) -> impl IntoElement + use<H> {
+/// 420px wide where there is room and narrows with a narrower pane. `unsaved`
+/// says which files the last server went without the edits of.
+pub fn render_connect<H: Host>(
+    this: &H,
+    unsaved: Option<AnyElement>,
+    cx: &mut Context<H>,
+) -> impl IntoElement + use<H> {
     let t = t(cx);
     let pairing = this.connect_form().is_pairing();
     v_flex()
@@ -263,7 +277,7 @@ pub fn render_connect<H: Host>(this: &H, cx: &mut Context<H>) -> impl IntoElemen
         .min_w_0()
         .gap_3()
         .child(div().text_lg().child(t.connect_heading))
-        .child(connect_fields(this, cx.weak_entity(), cx))
+        .child(connect_fields(this, cx.weak_entity(), unsaved, cx))
         .child(
             h_flex().justify_end().child(
                 Button::new("pair")

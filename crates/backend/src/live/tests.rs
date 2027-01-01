@@ -10,6 +10,7 @@ fn fixture() -> (
     let backend = Backend {
         requests,
         sessions,
+        stage: watch::Sender::new(Stage::Followed),
         #[cfg(feature = "testing")]
         calls: None,
     };

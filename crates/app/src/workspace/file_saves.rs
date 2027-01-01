@@ -21,12 +21,6 @@ use tern_protocol::project::{
 use super::*;
 use crate::state::{OpenFile, Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
 
-/// The server's answer to one write.
-type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcError>>;
-
-/// The server's answer to a read that checks a file before a save.
-type ReadAnswer = tokio::sync::oneshot::Receiver<Result<ReadFileResult, RpcError>>;
-
 /// How long quitting waits for the last writes before it goes anyway, and
 /// how long a save the user asked for before closing is waited for.
 pub(super) const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -186,6 +180,16 @@ fn wait_then_leave(leave: Leave, cx: &mut App) {
     .detach();
 }
 
+/// Has the server write `contents` to the file at `target`, which it goes on with though the
+/// user removes it from tern meanwhile.
+fn write_now(
+    backend: &Backend,
+    target: &SaveTarget,
+    contents: String,
+) -> impl Future<Output = Result<WriteFileResult, RpcError>> + use<> {
+    backend.call_to_end(WRITE_FILE, write_input(target, contents))
+}
+
 /// Writes `contents` to the file at `target`. Where tern last saw it as `seen`, it is read
 /// first, and what it is now comes back instead if it changed since.
 ///
@@ -197,19 +201,19 @@ fn write(
     contents: String,
     seen: Option<u64>,
 ) -> impl Future<Output = Result<Option<Newer>, NotWritten>> {
-    enum First {
+    enum First<R, W> {
         Read {
             seen: u64,
             contents: String,
-            answer: ReadAnswer,
+            answer: R,
         },
-        Write(WriteAnswer),
+        Write(W),
     }
     let first = match seen {
         Some(seen) => First::Read {
             seen,
             contents,
-            answer: backend.call(
+            answer: backend.call_to_end::<_, ReadFileResult>(
                 READ_FILE,
                 ReadFileInput {
                     cwd: target.cwd.clone(),
@@ -217,7 +221,7 @@ fn write(
                 },
             ),
         },
-        None => First::Write(backend.call(WRITE_FILE, write_input(&target, contents))),
+        None => First::Write(write_now(&backend, &target, contents)),
     };
     async move {
         let answer = match first {
@@ -227,16 +231,14 @@ fn write(
                 contents,
                 answer,
             } => {
-                let now = answer.await.unwrap_or(Err(RpcError::Interrupted));
-                let newer = changed_since(seen, now).map_err(NotWritten::Unread)?;
+                let newer = changed_since(seen, answer.await).map_err(NotWritten::Unread)?;
                 if newer.is_some() {
                     return Ok(newer);
                 }
-                backend.call(WRITE_FILE, write_input(&target, contents))
+                write_now(&backend, &target, contents)
             }
         };
-        let written = answer.await.unwrap_or(Err(RpcError::Interrupted));
-        written.map(|_| None).map_err(NotWritten::Refused)
+        answer.await.map(|_| None).map_err(NotWritten::Refused)
     }
 }
 
@@ -393,11 +395,14 @@ impl Workspace {
     /// Sends what is left of every file not being written now, for a quit
     /// that did not wait for [`quit_when_saved`]: the answers come on the
     /// backend's thread, so they can be awaited as the app stops.
-    fn last_writes(&mut self, cx: &App) -> Vec<WriteAnswer> {
+    fn last_writes(
+        &mut self,
+        cx: &App,
+    ) -> Vec<impl Future<Output = Result<WriteFileResult, RpcError>> + use<>> {
         let writes = self.state.last_writes(cx.background_executor().now());
         let answers = writes.into_iter().filter_map(|(server, target, contents)| {
-            let backend = self.runs.backend(server)?;
-            Some(backend.call(WRITE_FILE, write_input(&target, contents)))
+            let backend = self.runs.writes_by(server)?;
+            Some(write_now(backend, &target, contents))
         });
         answers.collect()
     }
@@ -426,7 +431,7 @@ impl Workspace {
             seen,
             ticket,
         } = request;
-        let backend = self.runs.backend(server).cloned();
+        let backend = self.runs.writes_by(server).cloned();
         let written = backend.map(|backend| write(backend, target.clone(), contents, seen));
         let door = self.door.clone();
         cx.spawn(async move |this, cx| {

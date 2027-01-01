@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use tern_backend::{Backend, Session};
+use tern_backend::{Backend, Finishing, Session};
 
 use super::*;
 use crate::app_nap::Awake;
@@ -38,6 +38,8 @@ impl Run {
 
 pub(super) struct Runs {
     servers: HashMap<ServerId, Run>,
+    /// The connections of removed servers that a file is still written over.
+    finishing: HashMap<ServerId, Finishing>,
     /// Those of the Claude accounts, which are one list for all of them.
     pub(super) account_writes: ListWrites,
     /// Out of App Nap while every Claude account is at its limit.
@@ -50,6 +52,7 @@ impl Runs {
     pub(super) fn new(sign_in_watches: [Task<()>; 2]) -> Self {
         Self {
             servers: HashMap::new(),
+            finishing: HashMap::new(),
             account_writes: ListWrites::default(),
             awake: None,
             _sign_in_watches: sign_in_watches,
@@ -70,6 +73,13 @@ impl Runs {
 
     pub(super) fn backend(&self, server: ServerId) -> Option<&Backend> {
         self.servers.get(&server).map(|run| &run.backend)
+    }
+
+    /// The connection that a file is written over, also of a server that was removed while
+    /// it was. That takes only [`Backend::call_to_end`].
+    pub(super) fn writes_by(&self, server: ServerId) -> Option<&Backend> {
+        let finishing = || self.finishing.get(&server).map(Finishing::backend);
+        self.backend(server).or_else(finishing)
     }
 
     /// Has `task` take in what `server` streams for `id` until nothing needs that.
@@ -94,10 +104,21 @@ impl Runs {
         (*asked == question && current.same_connection(session)).then_some(current)
     }
 
-    /// Drops the connections and the streams nothing needs any more, and keeps tern `awake`
-    /// or lets it nap.
-    pub(super) fn keep(&mut self, connected: &[ServerId], watches: &[WatchId], awake: bool) {
-        self.servers.retain(|id, _| connected.contains(id));
+    /// Drops the connections and the streams nothing needs any more, but for what is
+    /// `finishing` its last writes, and keeps tern `awake` or lets it nap.
+    pub(super) fn keep(
+        &mut self,
+        connected: &[ServerId],
+        finishing: &[ServerId],
+        watches: &[WatchId],
+        awake: bool,
+    ) {
+        let gone = self.servers.extract_if(|id, _| !connected.contains(id));
+        for (id, run) in gone.filter(|(id, _)| finishing.contains(id)) {
+            // Before the rest of the run goes, which would end the connection.
+            self.finishing.insert(id, run.backend.finish());
+        }
+        self.finishing.retain(|id, _| finishing.contains(id));
         for run in self.servers.values_mut() {
             run.watches.retain(|id, _| watches.contains(id));
         }

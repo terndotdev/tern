@@ -16,8 +16,9 @@ use tern_providers::model_options::RememberedOptions;
 use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
-use super::file_saves::Writer;
+use super::file_saves::{Finishing, Writer};
 use super::files::FileNotice;
+use super::left_unsaved::LeftUnsaved;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
 use super::watches::PanelAround;
@@ -105,6 +106,8 @@ pub(super) struct ForWindow {
     auto_save: bool,
     /// The edits of files that are not written yet, whichever server they go to.
     file_saves: FileSaves<Writer>,
+    /// The connections that the writes of removed servers still go by.
+    finishing: Vec<Finishing>,
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
@@ -112,6 +115,8 @@ pub(super) struct ForWindow {
     file_notice: Option<FileNotice>,
     open_picker: Option<Picker>,
     notice: Option<Notice>,
+    /// The files that servers went without the last edits of.
+    left_unsaved: Option<LeftUnsaved>,
     /// The Claude accounts, which all servers on this computer share.
     claude: ClaudeAccounts,
     /// The install of Claude Code under way, on the server that it began on.
@@ -166,10 +171,12 @@ impl ForWindow {
             model_options,
             auto_save,
             file_saves: FileSaves::default(),
+            finishing: Vec::new(),
             opening_files: HashMap::new(),
             file_notice: None,
             open_picker: None,
             notice: None,
+            left_unsaved: None,
             claude: ClaudeAccounts::new(claude_homes, accounts),
             claude_install: None,
             held_messages: HeldMessages::default(),
@@ -197,6 +204,14 @@ impl ForWindow {
 
     pub(super) fn file_saves_mut(&mut self) -> &mut FileSaves<Writer> {
         &mut self.file_saves
+    }
+
+    pub(super) fn finishing(&self) -> &[Finishing] {
+        &self.finishing
+    }
+
+    pub(super) fn finishing_mut(&mut self) -> &mut Vec<Finishing> {
+        &mut self.finishing
     }
 
     pub(super) fn file_notice(&self) -> Option<&FileNotice> {
@@ -326,6 +341,14 @@ impl ForWindow {
 
     pub(super) fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
+    }
+
+    pub(super) fn left_unsaved(&self) -> Option<&LeftUnsaved> {
+        self.left_unsaved.as_ref()
+    }
+
+    pub(super) fn left_unsaved_mut(&mut self) -> &mut Option<LeftUnsaved> {
+        &mut self.left_unsaved
     }
 
     pub(super) fn claude(&self) -> &ClaudeAccounts {

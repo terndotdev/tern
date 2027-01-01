@@ -98,6 +98,12 @@ pub struct Text {
     pub changed_on_disk: fn(&str) -> String,
     pub overwrite_file: &'static str,
     pub reload_file: &'static str,
+    /// How many files servers went without the last edits of.
+    pub left_unsaved: fn(usize) -> String,
+    /// How to have them saved, and until when that can be.
+    pub left_unsaved_help: &'static str,
+    /// The button that lists them.
+    pub show_left_unsaved: &'static str,
     /// The tooltip of Reload, since the line does not say that it costs the
     /// edits.
     pub reload_file_help: &'static str,
@@ -411,6 +417,12 @@ pub static EN: Text = Text {
     save: "Save",
     dont_save: "Don't Save",
     changed_on_disk: |name| format!("{name} changed on disk after you edited it."),
+    left_unsaved: |count| match count {
+        1 => "Could not save 1 file.".into(),
+        _ => format!("Could not save {count} files."),
+    },
+    left_unsaved_help: "Reconnect and save before you quit tern.",
+    show_left_unsaved: "Show files",
     overwrite_file: "Overwrite",
     reload_file: "Reload",
     reload_file_help: "Discard your edits and show the file on disk",
@@ -690,6 +702,9 @@ pub static KO: Text = Text {
     save: "저장",
     dont_save: "저장 안 함",
     changed_on_disk: |name| format!("편집한 뒤에 디스크의 {name} 파일이 바뀌었어요."),
+    left_unsaved: |count| format!("파일 {count}개를 저장하지 못했어요."),
+    left_unsaved_help: "tern을 종료하기 전에 다시 연결해 저장하세요.",
+    show_left_unsaved: "파일 보기",
     overwrite_file: "덮어쓰기",
     reload_file: "다시 불러오기",
     reload_file_help: "내 편집을 버리고 디스크의 내용을 표시해요",
