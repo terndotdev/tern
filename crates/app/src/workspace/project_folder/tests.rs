@@ -118,8 +118,8 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
     let away = "/old/place/away.rs";
     let shown = "/old/place/shown.rs";
     let alone = |path: &str| PanelTab::File(path.to_owned());
+    cx.update(|_, cx| prefs::set_auto_save(false, cx));
     cx.update(|window, cx| {
-        prefs::set_auto_save(false, cx);
         let (type_away, type_shown) = workspace.update(cx, |this, cx| {
             update(this, 1, "/old/place", cx);
             this.select(Some(ThreadId("a".into())), cx);
@@ -147,7 +147,7 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(ThreadId("a".into())), cx);
             assert_eq!(this.panel().tabs().tabs(), [alone(away)]);
             assert!(this.views().unwrap().files.contains_key(away));
-            assert_eq!(this.unsaved_shown(cx).len(), 2);
+            assert_eq!(this.unsaved_shown().len(), 2);
         });
     });
 }

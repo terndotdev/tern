@@ -120,6 +120,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
+        | Request::WriteFile(_)
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only terminals close"),
     });
@@ -375,7 +376,8 @@ impl Window {
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)
                 | Effect::HeldBack(_)
-                | Effect::Git(_)) => panic!("{other:?}"),
+                | Effect::Git(_)
+                | Effect::Save(_)) => panic!("{other:?}"),
             })
     }
 

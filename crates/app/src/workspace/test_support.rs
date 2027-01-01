@@ -29,6 +29,7 @@ use crate::state::{Input, Link, PanelChange, ServerId, TabChange};
 mod scratch;
 
 pub(super) use scratch::{here, run_in_scratch};
+pub(super) mod open_file;
 
 pub(super) const SERVER: &str = "wss://fake.invalid";
 pub(super) const FOLDER: &str = "/project";

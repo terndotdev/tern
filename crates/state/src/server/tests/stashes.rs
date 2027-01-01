@@ -78,6 +78,7 @@ impl Window {
                 }
                 Request::Git { request, .. } => statuses.push(request),
                 Request::Dispatch { .. }
+                | Request::WriteFile(_)
                 | Request::MakeNoProject { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }

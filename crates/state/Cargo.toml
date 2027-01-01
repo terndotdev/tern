@@ -17,6 +17,7 @@ jiff.workspace = true
 serde_json.workspace = true
 tern-composer.workspace = true
 tern-connections.workspace = true
+tern-conversation.workspace = true
 tern-core.workspace = true
 tern-devices.workspace = true
 tern-git.workspace = true

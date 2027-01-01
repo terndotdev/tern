@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{Entity, FocusHandle, Subscription};
+use tern_conversation::file_save::SaveTarget;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_devices_view::device_list::DeviceList;
 use tern_git_view::changes_panel::ChangesPanel;
@@ -14,6 +15,7 @@ use tern_panel_view::launcher::Launcher;
 use tern_panel_view::tabs::TabScroll;
 use tern_preview_view::panel::PreviewPanel;
 use tern_search_view::search_panel::SearchPanel;
+use tokio::sync::oneshot;
 
 use crate::state::Slot;
 use crate::workspace::files::FilesTab;
@@ -37,6 +39,9 @@ pub(in crate::workspace) struct Panels {
     pub(in crate::workspace) changed: bool,
     /// Whether the edge of the Files tab's tree is being dragged.
     pub(in crate::workspace) files_pane_dragged: bool,
+    /// Who waits for the write of a file that is under way, before it is read again. They
+    /// are dropped as it ends, which tells them.
+    awaited_writes: HashMap<SaveTarget, Vec<oneshot::Sender<()>>>,
 }
 
 impl Panels {
@@ -57,7 +62,23 @@ impl Panels {
             file_focus,
             changed: false,
             files_pane_dragged: false,
+            awaited_writes: HashMap::new(),
         }
+    }
+
+    /// What ends with the write of the file at `target`, which is under way.
+    pub(in crate::workspace) fn await_write(
+        &mut self,
+        target: &SaveTarget,
+    ) -> oneshot::Receiver<()> {
+        let (ends, ended) = oneshot::channel();
+        let waiting = self.awaited_writes.entry(target.clone());
+        waiting.or_default().push(ends);
+        ended
+    }
+
+    pub(in crate::workspace) fn write_ended(&mut self, target: &SaveTarget) {
+        self.awaited_writes.remove(target);
     }
 
     /// The views of the panel at `slot`, while there is that panel.

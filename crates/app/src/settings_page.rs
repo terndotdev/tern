@@ -1276,10 +1276,7 @@ fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
             prefs::set_open_html_files_with(choice, cx);
             crate::set_menus(cx);
         },
-        save_auto_save: |on, cx| {
-            prefs::set_auto_save(on, cx);
-            workspace::auto_save_changed(cx);
-        },
+        save_auto_save: prefs::set_auto_save,
         save_minimap: prefs::set_minimap,
     }
 }

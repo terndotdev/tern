@@ -85,6 +85,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
+        | Request::WriteFile(_)
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. } => None,
     });
@@ -352,6 +353,7 @@ fn led(out: Out) -> Led {
             | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
+            | Request::WriteFile(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. } => {}
         }

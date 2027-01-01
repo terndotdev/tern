@@ -20,6 +20,7 @@ mod clock;
 mod connected;
 mod conversation;
 mod failure;
+mod file_saves;
 mod for_window;
 mod git;
 mod google_sign_in;
@@ -47,6 +48,8 @@ pub use claude_setup::{
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
+use file_saves::Writer;
+pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
 use for_window::ForWindow;
 pub use for_window::{Launch, OpeningFile, Picker};
 pub use git::{
@@ -70,6 +73,7 @@ use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
+use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_core::panel::close_key::Press;
 use tern_core::{Answer, Ticket, is_settled};
 use tern_git::draft::Toolbar;
@@ -320,6 +324,7 @@ pub enum Input {
     /// How the press of the shortcut that closes the panel's tab goes on.
     CloseTabPress(Press),
     Git(GitChange),
+    Saves(SaveChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
     Failed(Failure),
@@ -367,6 +372,11 @@ pub struct Out {
     /// Who opened the attachment of [`Input::AttachmentCame`], if the user did. Its bytes
     /// do not go through the state.
     pub opening: Option<OpeningFile>,
+    /// What to do with the text of [`SaveChange::Refreshed`], which the window holds.
+    pub refreshed: Option<Refreshed>,
+    /// What to show in place of the edits that [`SaveChange::Reload`] let go, if there was
+    /// something to choose.
+    pub reloaded: Option<Newer>,
 }
 
 impl Out {
@@ -379,6 +389,8 @@ impl Out {
             changed: false,
             moved: Vec::new(),
             opening: None,
+            refreshed: None,
+            reloaded: None,
         }
     }
 
@@ -482,6 +494,8 @@ pub enum Request {
         server: ServerId,
         request: GitRequest,
     },
+    /// To write a file. The answer comes as [`SaveChange::Answered`].
+    WriteFile(WriteRequest),
     /// This one is for this computer's `git`, not for a server.
     Stash(StashRequest),
 }
@@ -534,6 +548,7 @@ pub enum Effect {
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
+    Save(SaveEffect),
 }
 
 /// What the views draw that the window does not draw itself. A view draws again
@@ -573,6 +588,8 @@ pub struct Wakes {
     limits: Option<Instant>,
     /// As something of the Claude accounts is due.
     accounts: Option<Instant>,
+    /// As the user has paused for long enough for an edit to be written.
+    save: Option<Instant>,
 }
 
 impl Wakes {
@@ -585,8 +602,9 @@ impl Wakes {
             git_report,
             limits,
             accounts,
+            save,
         } = self;
-        let others = [news, visit, undo, git_report, limits, accounts];
+        let others = [news, visit, undo, git_report, limits, accounts, save];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
 }
@@ -669,13 +687,13 @@ impl State {
             Input::BrowserClosed(tab) => {
                 self.selected_profiles.remove(&tab);
             }
-            Input::Select(thread) => return self.select(thread),
+            Input::Select(thread) => return self.select(thread, now),
             Input::SelectUnlisted {
                 thread,
                 title,
                 parent,
             } => {
-                let out = self.select(Some(thread));
+                let out = self.select(Some(thread), now);
                 if let Some(on) = self.on_screen.place_mut().thread_mut() {
                     on.call(title);
                 }
@@ -686,7 +704,7 @@ impl State {
             }
             Input::Draft { project, chosen } => {
                 let mut out = Out::nothing();
-                self.go(Place::Draft(Draft::new(project, chosen)), &mut out);
+                self.go(Place::Draft(Draft::new(project, chosen)), now, &mut out);
                 return out;
             }
             Input::Set { thread, setting } => return self.set_of(thread, setting),
@@ -761,6 +779,7 @@ impl State {
             }
             Input::WentElsewhere => self.on_screen.actions_mut().stay(),
             Input::ServerFollowed { key, id, token } => {
+                self.rebind_saves(&key, id);
                 self.servers.insert(key, Server::new(id, token));
             }
             Input::ServerDropped(key) => {
@@ -775,6 +794,10 @@ impl State {
                 self.note_stashes_may_show();
             }
             Input::ServerLeft => {
+                let mut out = Out::nothing();
+                self.save_all_left(now, &mut out);
+                // No tab shows a file now.
+                self.window.file_saves_mut().forget_all();
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
@@ -782,6 +805,7 @@ impl State {
                 if opens {
                     self.open_empty_panel();
                 }
+                return out;
             }
             Input::Linked { server, link } => {
                 let server = self.server_mut(server);
@@ -943,6 +967,7 @@ impl State {
             Input::Panel(change) => return self.change_panels(change),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
+            Input::Saves(change) => return self.change_saves(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
             Input::Notice(notice) => self.window.say(notice),
@@ -969,6 +994,7 @@ impl State {
                 self.window.pass(now);
                 self.on_screen.actions_mut().end_undos(now);
                 self.on_screen.git_mut().end_report(now);
+                self.save_paused(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, followed)) = self.keyed_mut(server)
@@ -990,11 +1016,11 @@ impl State {
     }
 
     /// Goes to `thread`, unless the window is there.
-    fn select(&mut self, thread: Option<ThreadId>) -> Out {
+    fn select(&mut self, thread: Option<ThreadId>, now: Instant) -> Out {
         let mut out = Out::nothing();
         if !self.on_screen.place().is_at(thread.as_ref()) {
             let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
-            self.go(on.unwrap_or(Place::Nothing), &mut out);
+            self.go(on.unwrap_or(Place::Nothing), now, &mut out);
             out.effects.push(Effect::Moved);
         }
         out
@@ -1305,6 +1331,7 @@ impl State {
                 .filter_map(|(_, server)| server.limits_wake())
                 .min(),
             accounts: self.window.claude().wakes(),
+            save: self.file_saves().writers().filter_map(Writer::due).min(),
         }
     }
 

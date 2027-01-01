@@ -33,7 +33,6 @@ Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
 Workspace.panel_reads
 Workspace.app_menu
-Workspace.file_saves
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported

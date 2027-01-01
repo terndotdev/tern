@@ -471,6 +471,11 @@ impl<W> FileSaves<W> {
         self.saves.get_mut(target).map(|save| &mut save.writer)
     }
 
+    /// What writes each file.
+    pub fn writers(&self) -> impl Iterator<Item = &W> {
+        self.saves.values().map(|save| &save.writer)
+    }
+
     /// Each file with what writes it.
     pub fn writers_mut(&mut self) -> impl Iterator<Item = (&SaveTarget, &mut W)> {
         self.saves

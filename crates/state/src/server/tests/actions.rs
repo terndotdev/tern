@@ -55,6 +55,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
+        | Request::WriteFile(_)
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
@@ -81,7 +82,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
         | Effect::Refocus(_)
-        | Effect::Git(_) => panic!("nothing else goes on"),
+        | Effect::Git(_)
+        | Effect::Save(_) => panic!("nothing else goes on"),
     });
     effects.collect()
 }

@@ -70,7 +70,8 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
         | Effect::Refocus(_)
-        | Effect::Git(_)) => panic!("{other:?}"),
+        | Effect::Git(_)
+        | Effect::Save(_)) => panic!("{other:?}"),
     });
     effects.collect()
 }
@@ -94,6 +95,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::ClaudeSetup { .. }
         | Request::Watch { .. }
         | Request::Stash(_)
+        | Request::WriteFile(_)
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
@@ -127,6 +129,7 @@ impl Window {
                 | Request::ClaudeSetup { .. }
                 | Request::Watch { .. }
                 | Request::Stash(_)
+                | Request::WriteFile(_)
                 | Request::CloseTerminal { .. }
                 | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,
