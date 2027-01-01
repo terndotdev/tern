@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation_view::unsaved::{self, Answer};
-use tern_core::panel::PanelTab;
 
 use super::*;
 use crate::state::SaveChange;
@@ -19,49 +18,6 @@ use crate::state::SaveChange;
 type Then = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
 
 impl Workspace {
-    /// Every file with edits not saved, with auto save off: what quitting
-    /// would lose.
-    pub(super) fn unsaved_files(&self) -> Vec<SaveTarget> {
-        if self.state.auto_save() {
-            return Vec::new();
-        }
-        self.state.file_saves().unsaved()
-    }
-
-    /// The files with edits not saved that a panel shows, with auto save
-    /// off: what leaving the server would close.
-    pub(super) fn unsaved_shown(&self) -> Vec<SaveTarget> {
-        let shown: Vec<&SaveTarget> = self
-            .all_open_files()
-            .filter_map(FilePanel::save_target)
-            .collect();
-        let mut unsaved = self.unsaved_files();
-        unsaved.retain(|target| shown.contains(&target));
-        unsaved
-    }
-
-    /// The file `tab` shows, when it has edits not saved with auto save off
-    /// and no other tab, here or in a thread put away, still shows it.
-    pub(super) fn unsaved_in_tab(&self, tab: &PanelTab) -> Option<SaveTarget> {
-        if self.state.auto_save() {
-            return None;
-        }
-        let file = match tab {
-            PanelTab::File(path) => self.views()?.files.get(path),
-            PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
-            _ => None,
-        }?;
-        let target = file.save_target()?;
-        if !self.file_pending(Some(target)) {
-            return None;
-        }
-        let tabs = self
-            .all_open_files()
-            .filter(|open| open.save_target() == Some(target))
-            .count();
-        (tabs == 1).then(|| target.clone())
-    }
-
     /// Runs `then` now when `targets` is empty. Otherwise asks whether to
     /// save or discard their edits, and runs it after either. Cancel, or
     /// closing the question, does nothing.
@@ -135,7 +91,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let left: Vec<SaveTarget> = targets
                     .into_iter()
-                    .filter(|target| this.file_pending(Some(target)))
+                    .filter(|target| this.state.file_saves().pending(target))
                     .collect();
                 this.ask_unsaved(left, then, cx);
             });
@@ -155,7 +111,7 @@ impl Workspace {
             then(self, cx);
             return;
         }
-        let unsaved = self.unsaved_shown();
+        let unsaved = self.state.unsaved_shown();
         self.ask_unsaved(
             unsaved,
             move |this, cx| {

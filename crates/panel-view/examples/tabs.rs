@@ -11,6 +11,7 @@
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
+use tern_core::Unique;
 use tern_core::panel::launcher::{self, Place, Surface};
 use tern_core::panel::{PanelTab, Tabs, ToolLayout, ToolTab};
 use tern_panel_view::launcher::{Launcher, Open, Style};
@@ -53,9 +54,10 @@ impl Example {
     fn new(cx: &mut Context<Self>) -> Self {
         let layout = ToolLayout::default();
         let mut tabs = Tabs::default();
+        let files = PanelTab::Files(Unique::fresh());
         for tab in [
             PanelTab::File("src/main.rs".to_owned()),
-            PanelTab::Files(1),
+            files.clone(),
             PanelTab::Terminal("terminal-1".to_owned()),
             PanelTab::Preview(1),
             PanelTab::Tool(ToolTab::Changes),
@@ -66,7 +68,7 @@ impl Example {
         ] {
             tabs.open(tab, &layout);
         }
-        tabs.activate(&PanelTab::Files(1));
+        tabs.activate(&files);
         let add_menu = cx.new(|cx| Launcher::new(Style::Menu, label, cx));
         cx.subscribe(&add_menu, |this, _, Open(surface), cx| {
             this.add_menu_open = false;

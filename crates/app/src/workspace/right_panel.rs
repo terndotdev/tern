@@ -22,30 +22,12 @@ mod strip_tests;
 impl Workspace {
     /// The file in the tab that shows, if a file shows.
     pub(super) fn active_file(&self) -> Option<&FilePanel> {
-        match self.panel().tabs().active()? {
-            PanelTab::File(path) => self.views()?.files.get(path),
-            PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
-            PanelTab::Tool(_)
-            | PanelTab::Device { .. }
-            | PanelTab::MacApp
-            | PanelTab::Preview(_)
-            | PanelTab::Terminal(_)
-            | PanelTab::SideChat(_)
-            | PanelTab::Subagent(_)
-            | PanelTab::NewSubagent => None,
-        }
+        self.file_in_tab(self.panel().tabs().active()?)
     }
 
     fn active_file_mut(&mut self) -> Option<&mut FilePanel> {
-        let views = self.stage.panels.views_mut(self.state.panel().slot());
-        match self.state.panel().tabs().active()? {
-            PanelTab::File(path) => views.files.get_mut(path),
-            PanelTab::Files(id) => {
-                let mut tabs = views.files_tabs.iter_mut();
-                tabs.find(|tab| tab.id == *id)?.preview.as_mut()
-            }
-            _ => None,
-        }
+        let tab = self.panel().tabs().active()?.clone();
+        self.file_in_tab_mut(&tab)
     }
 
     /// Switches the SVG or markdown in the tab that shows between how it
@@ -77,7 +59,7 @@ impl Workspace {
     /// something else floats there. One the user opened closes. The last tab
     /// of a file with edits not saved asks first, with auto save off.
     pub(super) fn close_panel_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
-        if let Some(target) = self.unsaved_in_tab(tab) {
+        if let Some(target) = self.state.unsaved_in_tab(tab) {
             let (tab, owner) = (tab.clone(), self.state.panel_owner().clone());
             self.ask_unsaved(
                 vec![target],
@@ -182,12 +164,8 @@ impl Workspace {
             // The conversation beside moves to the tab that shows next.
             PanelTab::Subagent(_) => {}
             PanelTab::NewSubagent => self.close_new_subagent_tab(),
-            PanelTab::File(path) => {
-                // Its last edits are written as it closes.
-                if let Some(file) = self.views_mut().files.remove(path) {
-                    self.leave_file(file.save_target(), cx);
-                }
-            }
+            // The state writes its last edits as it closes.
+            PanelTab::File(_) | PanelTab::Files(_) => {}
             // Dropping the tab takes its page off the window and frees it.
             PanelTab::Preview(id) => self.drop_preview(slot, *id, cx),
             // Closing the tab ends its shell, as closing a drawer tab does.
@@ -215,7 +193,6 @@ impl Workspace {
             // The CLI it runs stops once no thread's panel has the tab.
             PanelTab::Tool(ToolTab::Docker) => {}
             PanelTab::Tool(ToolTab::Search) => self.views_mut().project_search = None,
-            PanelTab::Files(id) => self.drop_files_tab(slot, *id, cx),
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => {}
             // Source Control draws from the workspace's Git state.
@@ -398,10 +375,10 @@ impl Workspace {
             return Some(self.stage.panels.launcher.clone().into_any_element());
         };
         let content = match &active {
-            PanelTab::File(path) => {
+            PanelTab::File(_) => {
                 let menu = self.file_menu(cx);
                 let focus = self.stage.panels.file_focus.clone();
-                let file = self.views_mut().files.get_mut(path)?;
+                let file = self.file_in_tab_mut(&active)?;
                 let file = file.render(menu, &focus, window, cx);
                 div()
                     .key_context(file_panel::CONTEXT)
@@ -673,11 +650,9 @@ impl Workspace {
             .as_ref()
             .and_then(|summary| summary.status)
             .map(Into::into);
-        let own_file = |path: &String| self.views()?.files.get(path);
+        let file = self.file_in_tab(tab);
         let label: SharedString = match tab {
-            PanelTab::File(path) => {
-                own_file(path).map_or_else(|| path.clone().into(), FilePanel::label)
-            }
+            PanelTab::File(path) => file.map_or_else(|| path.clone().into(), FilePanel::label),
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => self.mac_app.as_ref().map_or_else(
                 || tern_devices_view::text::t(cx).mac_app.tab.into(),
@@ -699,11 +674,7 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Search) => tern_search_view::text::t(cx).search.into(),
             PanelTab::Tool(ToolTab::SourceControl) => git_text(cx).source_control.into(),
             // Named after the file it shows, as upstream's file tab.
-            PanelTab::Files(id)
-                if let Some(file) = self.files_tab(*id).and_then(|tab| tab.preview.as_ref()) =>
-            {
-                file.label()
-            }
+            PanelTab::Files(_) if let Some(file) = file => file.label(),
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => {
                 tern_explorer_view::text::t(cx).files.into()
             }
@@ -715,24 +686,11 @@ impl Workspace {
                 ),
             PanelTab::Tool(ToolTab::Device) => tern_devices_view::text::t(cx).devices.menu.into(),
         };
-        let pending = match tab {
-            PanelTab::File(path) => {
-                self.file_pending(own_file(path).and_then(FilePanel::save_target))
-            }
-            PanelTab::Files(id) => self.file_pending(
-                self.files_tab(*id)
-                    .and_then(|tab| tab.preview.as_ref())
-                    .and_then(FilePanel::save_target),
-            ),
-            _ => false,
-        };
+        let pending = self.state.is_file_edited(tab);
         // A long name is cut short in the tab; the whole path says which.
         let path = match tab {
             PanelTab::File(path) => Some(SharedString::from(path.clone())),
-            PanelTab::Files(id) => self
-                .files_tab(*id)
-                .and_then(|tab| tab.preview.as_ref())
-                .map(FilePanel::path),
+            PanelTab::Files(_) => file.map(FilePanel::path),
             _ => None,
         };
         let logo = self

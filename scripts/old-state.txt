@@ -34,7 +34,6 @@ Workspace.app_menu
 Workspace.docker
 Workspace.next_preview
 Workspace.previews_reported
-Workspace.next_files
 Workspace.text_panes
 Workspace.device
 Workspace.device_setup

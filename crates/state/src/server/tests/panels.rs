@@ -60,6 +60,12 @@ impl Window {
         self.state.panel().slot()
     }
 
+    /// The panels whose views stay.
+    fn kept(&self) -> Vec<Slot> {
+        let panels = self.state.open().panels.into_iter();
+        panels.map(|panel| panel.slot).collect()
+    }
+
     fn tabs(&self) -> Vec<PanelTab> {
         self.state.panel().tabs().tabs().to_vec()
     }
@@ -215,12 +221,12 @@ fn a_panel_goes_with_its_thread_once_the_list_is_whole() {
     window.shell(server, listing(&["a", "b"]));
     window.shell(server, json!({ "kind": "synchronized" }));
     assert_eq!(left(&mut window), 3);
-    let views = window.state.open().panels;
+    let views = window.kept();
     window.shell(server, listing(&["b"]));
     assert_eq!(count(&window), 3);
     assert_eq!(left(&mut window), 1);
     // What their tabs show goes with them.
-    assert_eq!(window.state.open().panels, views[..1]);
+    assert_eq!(window.kept(), views[..1]);
 }
 
 #[test]
@@ -231,7 +237,7 @@ fn what_comes_to_a_thread_off_screen_waits_in_its_panel() {
     assert!(window.state.can_have_panel(&b));
     window.take(Input::Panel(PanelChange::Wanted(b.clone())));
     let slot = window.state.panel_of(&b).unwrap().slot();
-    assert!(window.state.open().panels.contains(&slot));
+    assert!(window.kept().contains(&slot));
     window.change_tabs(slot, TabChange::Open(file("late.rs")));
     assert!(window.tabs().is_empty());
     assert_eq!(*window.state.panel_owner(), Owner::Thread(id("a")));

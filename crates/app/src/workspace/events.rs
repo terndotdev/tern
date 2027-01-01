@@ -482,7 +482,9 @@ impl Workspace {
             self.sync_pull_request(cx);
             self.sync_docker(cx);
             self.sync_project_search(cx);
-            self.sync_files_tabs(cx);
+            // Rows that come before the conversation does, as after a connection that was
+            // back at once, have the trees read again with it.
+            self.sync_files_changes(cx);
             if changed {
                 self.drop_gone_panels(cx);
             }

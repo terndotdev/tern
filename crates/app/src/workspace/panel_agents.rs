@@ -288,7 +288,6 @@ impl Workspace {
         if on_screen {
             match tool {
                 ToolTab::Docker => self.sync_docker(cx),
-                ToolTab::Explorer => self.sync_files_tabs(cx),
                 ToolTab::Search => self.sync_project_search(cx),
                 _ => {}
             }

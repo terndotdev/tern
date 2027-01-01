@@ -94,9 +94,7 @@ fn open_in_files_tab(
 ) -> impl FnOnce(&str, &mut App) + use<> {
     this.open_files_tab(window, cx);
     let (folder, name) = path.rsplit_once('/').unwrap();
-    let bare = this.views_mut().files_tabs.iter_mut();
-    let mut bare = bare.filter(|tab| tab.preview.is_none());
-    bare.next().unwrap().pending = Some((path.to_owned(), name.to_owned()));
+    this.await_file_here(path, cx);
 
     let target = SaveTarget::of_read(SERVER, folder, name, false, false).unwrap();
     let saver = this.file_saver(cx);
@@ -137,17 +135,17 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
             // The tab of the file that was not edited is left with its tree.
             let tabs = this.panel().tabs().tabs();
             assert!(matches!(tabs, [first, PanelTab::Files(_)] if *first == alone(shown)));
-            assert!(this.views().unwrap().files.contains_key(shown));
-            let [tree] = this.views().unwrap().files_tabs.as_slice() else {
+            assert!(this.file_in_tab(&alone(shown)).is_some());
+            let [tree] = this.panel().files_tabs() else {
                 panic!("one Files tab is left");
             };
-            assert!(tree.preview.is_none());
+            assert!(this.file_in_tab(&PanelTab::Files(tree.id())).is_none());
 
             // A thread that is not on screen keeps its edited file as well.
             this.select(Some(ThreadId("a".into())), cx);
             assert_eq!(this.panel().tabs().tabs(), [alone(away)]);
-            assert!(this.views().unwrap().files.contains_key(away));
-            assert_eq!(this.unsaved_shown().len(), 2);
+            assert!(this.file_in_tab(&alone(away)).is_some());
+            assert_eq!(this.state.unsaved_shown().len(), 2);
         });
     });
 }

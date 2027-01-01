@@ -14,15 +14,12 @@ use tern_conversation::file_save::SaveTarget;
 use tern_conversation::file_saves::{Asked, Newer, Refreshed, changed_since};
 use tern_conversation_view::file_panel::{Saver, save_refusal};
 use tern_core::RpcError;
-use tern_core::panel::PanelTab;
 use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
 
-use super::queue::After;
-use super::stage::PanelViews;
 use super::*;
-use crate::state::{Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
+use crate::state::{OpenFile, Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
 
 /// The server's answer to one write.
 type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcError>>;
@@ -115,7 +112,7 @@ fn ask_before_leaving(leave: Leave, cx: &mut App) -> bool {
         return false;
     };
     workspace.update(cx, |workspace, cx| {
-        let unsaved = workspace.unsaved_files();
+        let unsaved = workspace.state.unsaved();
         if unsaved.is_empty() {
             return false;
         }
@@ -299,20 +296,14 @@ impl Workspace {
                 // The same file open in several tabs is one text, so none
                 // writes back what another replaced. The panel this one
                 // replaces is left out: it closes.
-                let into = self.tab_for_file(slot, &path);
+                let panel = self.state.panel_at(slot);
+                let replaced = panel.and_then(|panel| {
+                    let into = panel.tab_for_file(&path);
+                    panel.file(&into).map(OpenFile::id)
+                });
                 let views = self.stage.panels.views_mut(slot);
-                let tabs = views
-                    .files
-                    .iter_mut()
-                    .filter(|(open, _)| into != PanelTab::File((*open).clone()))
-                    .map(|(_, open)| open);
-                let previews = views
-                    .files_tabs
-                    .iter_mut()
-                    .filter(|tab| into != PanelTab::Files(tab.id))
-                    .filter_map(|tab| tab.preview.as_mut());
-                for open in tabs.chain(previews) {
-                    if open.save_target() == Some(&target) {
+                for (id, open) in &mut views.files {
+                    if Some(*id) != replaced && open.save_target() == Some(&target) {
                         file.share_editor(open);
                     }
                 }
@@ -320,7 +311,7 @@ impl Workspace {
                 // not written yet included.
                 let others = self.stage.panels.others_mut(slot);
                 for open in others
-                    .flat_map(PanelViews::open_files_mut)
+                    .flat_map(|views| views.files.values_mut())
                     .filter(|open| open.save_target() == Some(&target))
                 {
                     open.take_editor(&file);
@@ -333,17 +324,6 @@ impl Workspace {
 
     pub(super) fn change_saves(&mut self, change: SaveChange, cx: &mut Context<Self>) {
         self.take(Input::Saves(change), cx);
-    }
-
-    /// The same where the window holds the text that the change is about, and what it gives
-    /// says what to do with that.
-    fn decide(&mut self, change: SaveChange, cx: &mut Context<Self>) -> Option<Reply> {
-        let After { effects, reply, .. } = self.apply(Input::Saves(change), cx);
-        for effect in effects {
-            self.carry_out(effect, cx);
-        }
-        cx.notify();
-        reply
     }
 
     /// What a refresh that asked for the file at `target` at `asked` does with `read`.
@@ -359,21 +339,11 @@ impl Workspace {
             asked,
             read: Box::new(read.clone()),
         };
-        match self.decide(refreshed, cx) {
+        match self.take_for_reply(Input::Saves(refreshed), cx) {
             Some(Reply::Refreshed(refreshed)) => refreshed,
             // The state always says. What shows would stay as it is without.
             _ => Refreshed::KeepEdits,
         }
-    }
-
-    /// Lets go of the file at `target` as a tab of it closes, or as another file takes its
-    /// place there.
-    pub(super) fn leave_file(&mut self, target: Option<&SaveTarget>, cx: &mut Context<Self>) {
-        let Some(target) = target else {
-            return;
-        };
-        self.change_saves(SaveChange::TabLeft(target.clone()), cx);
-        self.forget_disk(target, cx);
     }
 
     /// Saves the file in the tab that shows, as Cmd-S does.
@@ -398,7 +368,7 @@ impl Workspace {
             return;
         };
         let reload = SaveChange::Reload(target.clone());
-        let Some(Reply::Reloaded(newer)) = self.decide(reload, cx) else {
+        let Some(Reply::Reloaded(newer)) = self.take_for_reply(Input::Saves(reload), cx) else {
             return;
         };
         let Newer::Text(newer) = newer else {
@@ -432,23 +402,6 @@ impl Workspace {
         answers.collect()
     }
 
-    /// Whether the file at `target` has edits not written yet.
-    pub(super) fn file_pending(&self, target: Option<&SaveTarget>) -> bool {
-        target.is_some_and(|target| self.state.file_saves().pending(target))
-    }
-
-    /// Forgets how the file at `target` was on disk, once no tab shows it
-    /// and it has no edits on their way.
-    pub(super) fn forget_disk(&mut self, target: &SaveTarget, cx: &mut Context<Self>) {
-        let shown = self
-            .all_open_files()
-            .any(|open| open.save_target() == Some(target));
-        if !shown {
-            let unseen = SaveChange::Unseen(target.clone());
-            self.take_quietly(Input::Saves(unseen), cx);
-        }
-    }
-
     /// Shows on every open panel of the file at `target` why its edits
     /// could not be saved, and whether it changed on disk since.
     pub(super) fn mark_files(&mut self, target: &SaveTarget) {
@@ -456,7 +409,7 @@ impl Workspace {
         // Not `all_open_files_mut`: the edits are borrowed too.
         let views = self.stage.panels.all_mut(self.state.panel().slot());
         let open = views
-            .flat_map(PanelViews::open_files_mut)
+            .flat_map(|views| views.files.values_mut())
             .filter(|file| file.save_target() == Some(target));
         for file in open {
             file.set_save_failure(save.failure.map(str::to_owned));
@@ -501,7 +454,7 @@ impl Workspace {
     }
 
     /// Has the panels and who waits for a file follow as it is saved or not.
-    pub(super) fn follow_save(&mut self, effect: SaveEffect, cx: &mut Context<Self>) {
+    pub(super) fn follow_save(&mut self, effect: SaveEffect) {
         match effect {
             SaveEffect::Marked(target) => self.mark_files(&target),
             SaveEffect::Ended { target, written } => {
@@ -515,7 +468,6 @@ impl Workspace {
                         .for_each(FilePanel::forget_refresh_failure);
                 }
             }
-            SaveEffect::Done(target) => self.forget_disk(&target, cx),
         }
     }
 

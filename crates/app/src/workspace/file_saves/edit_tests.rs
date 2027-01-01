@@ -310,8 +310,7 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
     // Has the Files tab on screen show the file at `path`.
     let show = |path: String, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            let tab = &mut this.views_mut().files_tabs[0];
-            tab.pending = Some((path.clone(), "one.rs".into()));
+            this.await_file_here(&path, cx);
             open(this, &path, "before", cx);
         });
         draw(cx);
@@ -326,7 +325,7 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
     show(path(), cx);
     edit(&workspace, "tab closed", cx);
     workspace.update(cx, |this, cx| {
-        let id = this.views().unwrap().files_tabs[0].id;
+        let id = this.panel().files_tabs()[0].id();
         this.close_panel_tab(&PanelTab::Files(id), cx);
     });
     assert_eq!(server.writes(cx), "tab closed");
@@ -340,7 +339,6 @@ fn files_tab_in_scratch(cx: &mut TestAppContext) {
             shell.threads[0].worktree_path = Some("/worktree".into());
         };
         this.change_shell(elsewhere, cx);
-        this.sync_files_tabs(cx);
     });
     assert_eq!(server.writes(cx), "other folder");
 }
