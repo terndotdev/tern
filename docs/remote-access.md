@@ -1,10 +1,10 @@
 # Remote access
 
-How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. The first two stages of the plan have passed: a page joined a tailnet by itself and carried tern, on test servers and then on Tailscale's own network. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the helper, settings and screens below do not exist yet.
+How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. The first two stages of the plan have passed: a page joined a tailnet by itself and carried tern, on test servers and then on Tailscale's own network. In the third, the helper that tern would start on the computer did what it has to on all three systems, against test servers. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the helper, settings and screens below do not exist yet.
 
 Every claim is one of three, apart from what the maintainer **decided**, which [the next section](#where-things-stand) lists:
 
-- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked, or shown by [the first](#the-first-proof-the-page-as-a-device) or [the second proof](#the-second-proof-tailscales-own-network), on the terms they name. Tailscale's source is read at v1.106.8 and every page on 2026-12-28 or 29.
+- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked, or shown by [the first](#the-first-proof-the-page-as-a-device), [the second](#the-second-proof-tailscales-own-network) or [the third proof](#the-third-proof-the-shared-go-base), on the terms they name. Tailscale's source is read at v1.106.8, and every page on 2026-12-28 or 29, or for the third proof on 2027-01-01.
 - **Hypothesis.** Likely, but nothing may rest on it until a test shows it.
 - **Proposal.** What this page suggests. Nobody has agreed to it yet.
 
@@ -268,11 +268,11 @@ What is missing:
 | Reason | Kind |
 | --- | --- |
 | A Go panic that nobody recovers [ends the whole process][go-panics]. Inside `tern-server` it would end every agent, terminal and the database's writer with it | Confirmed |
-| [`libtailscale`][libtailscale] is Go behind a C interface, which needs a C toolchain for each system. The helper needs none: an experiment built it for all three systems on one Mac | Confirmed |
+| [`libtailscale`][libtailscale] is Go behind a C interface, which needs a C toolchain for each system. The helper needs none: two experiments built it for all three systems, on one Mac and on one Windows PC | Confirmed |
 | The part that faces the network holds none of the user's credentials but its own node key | Proposal |
 | [`tailscale-rs`][tailscale-rs] has no Funnel, HTTPS certificates or MagicDNS, so Rust alone is not an option yet | Confirmed |
 
-It costs one more program to build, sign and update, 20 to 22 MB on each system (the experiment's files, stripped), and one more hop on the computer. `libtailscale` stays the fallback if a system does not let the process work.
+It costs one more program to build, sign and update, [17.5 to 19 MB](#the-third-proof-the-shared-go-base) on each system, stripped and without the parts tern does not need, more memory than an idle `tern-server`, and one more hop on the computer. `libtailscale` stays the fallback if a system does not let the process work.
 
 ### Starting, stopping and failing
 
@@ -295,11 +295,68 @@ It costs one more program to build, sign and update, 20 to 22 MB on each system 
 | --- | --- | --- | --- |
 | Where it goes (proposal) | `Contents/MacOS`, beside `tern-server` | `/usr/lib/tern-desktop` | Beside `tern-server.exe` |
 | Signing (confirmed) | Developer ID, and notarized until March 2027. `scripts/sign-macos-release.sh` signs `tern-server` and the adapter's files by name, so the helper has to be added there and in `scripts/bundle-macos.sh` | The package's signed checksum covers it | No Authenticode signature, like tern itself. The installer's signed checksum covers it |
-| To check (hypothesis) | No prompt for the local network or the firewall | It works without root | No firewall or antivirus warning when it starts to listen |
+| At the first start | Whether a prompt appears is not known: nobody has watched one | It works without root (confirmed) | `tsnet` as it is brings a firewall prompt. [A build that opens no port](#a-build-that-opens-no-port) brought none (confirmed) |
 
-**Confirmed: `tsnet` opens a TCP port on every address of the computer**, for calls between devices that tern does not use ([source][src-peerapi]). A firewall may ask about it, and whoever is on the same network can connect to it, though `tsnet` hangs up on anyone outside the tailnet. Where it cannot listen it goes on without the port, as in the first proof, whose helper was not allowed to. How to keep it from listening on the user's computer is open: `tsnet` has no setting for it, and Funnel's visitors arrive through the same calls.
+**Confirmed: `tsnet` as it is opens ports on the computer.** One is a TCP port for calls between devices, which tern does not use ([source][src-peerapi]). On macOS and Windows it is open on every address, so whoever is on the same network can connect to it, though `tsnet` hangs up on anyone outside the tailnet. On Linux it is open on loopback alone ([source][src-peerapi-linux]). The others are UDP ports on every system, for direct connections between devices. **Proposal:** the helper is built so that [it opens none of them](#a-build-that-opens-no-port).
 
 **Proposal** for CI: one Linux job tests the helper and builds it for all three systems when its folder changes. Each release build then packs and starts its own. Go joins the release toolchain, and Tailscale's BSD license joins `licenses/`. The user cannot update the helper alone, so a security fix in Tailscale's client means a tern release the same day.
+
+### The third proof: the shared Go base
+
+Run on 2027-01-01 (#1824) without a Tailscale account: the control server and relay of Tailscale's own tests, a helper on `tsnet`, and a program that starts it, signs it in and visits it, as a device of the tailnet and as Funnel's relay does. Tailscale's source is v1.106.8, built with Go 1.27.5 and no C toolchain. It ran on a Windows 11 PC by a user who was not elevated, and on GitHub's computers for all three systems, which have no Tailscale app.
+
+| To show | macOS (arm64) | Linux (x86_64) | Windows (x86_64) |
+| --- | --- | --- | --- |
+| Its size, stripped, and without [the parts tern does not need](#a-build-that-opens-no-port) | 20.8 and 17.5 MB | 22.5 and 18.4 MB | 22.8 and 19.0 MB |
+| It runs without the Tailscale app and a CLI | **Yes** | **Yes** | **Yes** |
+| It runs without administrator rights | **Yes** | **Yes** | **Yes**, on the PC. GitHub's account is an administrator |
+| A prompt at the first start, with `tsnet` as it is | **Not known.** Nobody saw the screen | **Not known.** Nobody saw the screen | **Yes**, the firewall's, once for each program file |
+| It names the page to sign in, and the page to approve Funnel | **Yes** | **Yes** | **Yes** |
+| Started again, it is the same device | **Yes** | **Yes** | **Yes** |
+| Only the user may read its key | **Yes**, 0700 and 0600 | **Yes**, 0700 and 0600 | **Yes**, the folder's access list, which the file takes |
+| The server learns the visitor's true address | **Yes** | **Yes** | **Yes** |
+| One visitor cannot take every place | **Yes** | **Yes** | **Yes** |
+| Closing Funnel ends its connections | **Yes**, within 29 ms | **Yes**, within 1 ms | **Yes**, within 12 ms |
+| It ends when its input closes | **Yes**, within 8 ms | **Yes**, within 4 ms | **Yes**, within 17 ms |
+| It ends when its parent is killed | **Yes**, within 7 ms | **Yes**, within 6 ms | **Yes**, within 19 ms |
+| It comes back after a crash | **Yes** | **Yes** | **Yes** |
+| It takes less memory than `tern-server` | **Not measured against it** | **Not measured against it** | **No**, against an idle one |
+
+What it taught, all **confirmed**:
+
+- **Sign-in.** The page to sign in comes 0.02 to 0.4 seconds after the start, as a line on standard output. The helper says when its key expires and asks for a new sign-in once it did, after which it has the same name and address.
+- **`tsnet` writes that page to disk.** Its log goes through a buffer in the helper's folder also when the upload is off, and the page was in it while the sign-in waited. Built with `ts_omit_logtail` it keeps no such buffer, and neither the pages nor the secret were in any file.
+- **Privacy.** Every connection the helper was seen to have, four times a second, went to the test servers.
+- **The visitor's address.** With `tern-server` itself on the PC, behind a helper that copies bytes alone, a visitor who made up an `X-Forwarded-For` for each of 30 wrong codes was never told to wait. With the PROXY header and the secret, the same visitor had to wait after 5, another one did not, and the server's log named the true address.
+- **The rest of the request is untouched.** `Origin` and `Host` arrive as sent, another site's page got 403, and the phone's side paired, took a ticket and opened `/ws`. Without the secret a program on the computer gets no answer.
+- **The cap is needed.** Without one, a single visitor with 300 silent connections kept everyone else out of `tern-server`. With 16 for each visitor, others were served at once.
+- **A crash stays small.** With the helper killed, the app's own socket to `tern-server` went on. Started again after a second, the helper served the phone 4 to 12 seconds after the crash, and the phone kept its session. A helper that cannot run was started five more times, after 1, 2, 4, 8 and 16 seconds, and then left off.
+- **Memory.** Private memory on the PC was 64 to 72 MB (40 to 47 MB resident) and did not grow over 200 MB copied each way. An idle `tern-server` in release, without threads or agents, had 14 MB (32 MB resident). On GitHub's computers the helper had 36 to 59 MB on Linux and 19 to 43 MB on macOS, and `tern-server` was not run there. A tighter garbage collector (`GOGC=25`) saved about 6 MB, and leaving parts out saved nothing there.
+
+**True only for the test**, so not evidence:
+
+- The control server and the relay were on the same computer, and the certificate was of an authority made for the test. The program gave the sign-in and the approval, not a person.
+- Funnel's visitors came from a second node that sent what Funnel's relay sends, with addresses kept for examples.
+- The server's side of the header was a stand-in on GitHub's computers, and on the PC `tern-server` at `514fd6d12` with 62 added lines that are not in the repository.
+- The PC has the Tailscale app. The helper did not use it, but that it runs without one rests on GitHub's computers.
+
+**Still a hypothesis:** no prompt on macOS, certificates from Let's Encrypt, Funnel's own relay, joining the real network without UDP, sleep, and memory over hours.
+
+#### The firewall prompt on Windows
+
+**Confirmed**, on Windows 11 with the firewall as it comes:
+
+- Opening the UDP ports is enough for the prompt. Keeping only the TCP port closed does not help.
+- The prompt comes within seconds of the start. Windows adds two rules that block the program, one for TCP and one for UDP, before anyone answers, and removing them takes an administrator.
+- Everything in the table worked with those rules in place. So a person who cancels loses nothing that was tried here, but sees a warning about a program they do not know.
+- Windows Defender reported nothing.
+
+#### A build that opens no port
+
+**Confirmed:** a helper without UDP and without the port for calls between devices did everything above on all three systems and opened no port at all. On the PC it brought no prompt.
+
+- **UDP** goes with a build option of Tailscale's, `ts_omit_udptransport`. All traffic then goes through a DERP relay. Phones lose nothing by it, since [Funnel](#funnel) and [the client in the PWA](#tailnet-from-the-pwa) always use a relay. The Tailscale app on a phone, and another computer with tern, could no longer connect directly.
+- **The TCP port** has no option. The helper replaces a private variable of Tailscale's, `initListenConfig`, through `go:linkname`. `tsnet` then takes those calls inside its own network stack, Funnel's visitors included. A new version of Tailscale can break that, so a test has to check that the helper listens on nothing. **Proposal:** ask Tailscale for a setting.
 
 ## Security
 
@@ -359,14 +416,21 @@ Everything in this section is a **proposal**, unless marked. Each stage is an is
 | --- | --- | --- |
 | 1. The page as a device | That a page can join a tailnet by itself and carry tern, on local test servers | **Passed** on 2026-12-29 ([result](#the-first-proof-the-page-as-a-device)) |
 | 2. The same on Tailscale's network | A person signs in, on the computer and on the phone. The real control server and relays, on Wi-Fi and on mobile data. The same device after a night away, and the page's return after the phone froze it | **Passed** on 2026-12-29, with [one line fixed](#the-page-that-hung-after-a-lock) in a library of the client's ([result](#the-second-proof-tailscales-own-network)) |
-| 3. Shared Go base | Sign-in from tern, kept state, the visitor's true address, start, stop and crash, on macOS, Linux and Windows. A local test control server is enough for most of it | A system where it needs a second install, administrator rights or a CLI |
+| 3. Shared Go base | Sign-in from tern, kept state, the visitor's true address, start, stop and crash, on macOS, Linux and Windows. A local test control server is enough for most of it | **Passed** on 2027-01-01 on test servers: no system needed a second install, administrator rights or a CLI. macOS's prompt is open, and the memory is over [the limit](#what-to-measure) ([result](#the-third-proof-the-shared-go-base)) |
 | 4. Tailnet | The baseline numbers, and the PWA installed, paired and reconnecting through the Tailscale app | Nothing. It is the measure, not a candidate |
 | 5. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update. Opened and closed 10 times: the name, the certificate and how long until a phone finds it | [Any reason below](#when-a-route-is-dropped) |
 | 6. The handover | Install over Funnel, close it, then start, update tern and pair again over the tailnet alone | [Any reason below](#when-a-route-is-dropped) |
 | 7. Comparison | One table of the numbers and of the steps a person took | The maintainer chooses |
 | 8. Product | Devices and revoking first, then the listener that opens and closes while the server runs, settings and phone screens, packages for three systems | |
 
-**What follows from stage 2:** the direction stands. Neither thing that would have stopped it happened: no auth key was needed, and the keys last longer than the 30 days of tern's own session. What is least certain now is the installed app (stage 6) and Funnel (stage 5), and both need the helper of stage 3. So stage 3 is next, and its results settle whether a Go program may come in (question 4).
+**What follows from stage 2:** the direction stands. Neither thing that would have stopped it happened: no auth key was needed, and the keys last longer than the 30 days of tern's own session. What is least certain now is the installed app (stage 6) and Funnel (stage 5), and both need the helper of stage 3. So stage 3 came next.
+
+**What follows from stage 3:** nothing stopped it, and question 4 can be decided.
+
+- **For it:** one source built for three systems without a C toolchain, no second install and no administrator rights. A crash does not touch the server. Without ports of its own it needs no answer to a firewall.
+- **Against it:** 17.5 to 19 MB more in each package, Go in the release builds, one private variable of Tailscale's to watch, and more memory than an idle `tern-server`.
+- **Proposal:** it comes in, as the build that opens no port. The limit for its memory becomes a number of its own, such as 100 MB, since the plan assumed a server that takes more than it does when idle.
+- **Before that,** someone starts it once on a Mac and watches for a prompt.
 
 ### What to measure
 
@@ -454,7 +518,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 | Question | When it is asked |
 | --- | --- |
 | 2. May the project publish the PWA as static files on an outside host such as GitHub Pages? It would be the first thing of tern's that phones load from anywhere but the user's own server | Only if the direction cannot hand over the first page |
-| 4. May a Go program of about 20 MB, and Go in the release builds, come in? The same goes for the browser client, 6.7 MB for each phone to load | With the results of stage 3, the shared Go base |
+| 4. May a Go program of about 20 MB, and Go in the release builds, come in? The same goes for the browser client, 6.7 MB for each phone to load | Now: [stage 3](#the-third-proof-the-shared-go-base) has its results. The build that opens no port is 17.5 to 19 MB |
 | 7. Which route ships, if any? | After stage 7 |
 
 [apple-ne]: https://developer.apple.com/forums/thread/101663
@@ -495,6 +559,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [src-no-udp]: https://github.com/tailscale/tailscale/blob/v1.106.8/wgengine/magicsock/magicsock.go#L1597
 [src-nologs]: https://github.com/tailscale/tailscale/blob/v1.106.8/envknob/envknob.go#L499
 [src-peerapi]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/ipnlocal/peerapi.go#L122
+[src-peerapi-linux]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/ipnlocal/peerapi_linux.go#L41
 [src-query-feature]: https://github.com/tailscale/tailscale/blob/v1.106.8/client/local/local.go#L1420
 [src-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/store/stores.go#L228
 [src-wasm]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L176
