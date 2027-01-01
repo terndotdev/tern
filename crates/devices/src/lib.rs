@@ -29,6 +29,7 @@ pub mod seat;
 #[cfg(not(target_family = "wasm"))]
 pub mod server;
 pub mod simulator_keys;
+pub mod simulator_typing;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tools;

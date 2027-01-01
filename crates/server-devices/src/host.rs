@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use tern_protocol::device::DevicePlatform;
 
 use crate::hub::{HubQuery, HubReady, HubRoute};
+use crate::local::ios::Keyboards;
 use crate::state::{Device, HostStatus, Session};
 
 pub type HostResult<T> = Result<T, Value>;
@@ -66,6 +67,17 @@ pub trait DeviceHost: Send + Sync {
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail>;
 
     fn action<'a>(&'a self, device: &'a Device, action: &'a Value) -> HostTask<'a, ()>;
+
+    /// Has the iOS simulator `device` type in `language`. `known` is what the calls before it
+    /// learned of the simulator's keyboards.
+    fn set_keyboard_language<'a>(
+        &'a self,
+        device: &'a Device,
+        _language: &'a str,
+        _known: &'a mut Keyboards,
+    ) -> HostTask<'a, ()> {
+        Box::pin(async { Err(no_keyboard_language(device.platform)) })
+    }
 
     fn update_tool(&self, _tool: DeviceTool) -> HostTask<'_, ()> {
         Box::pin(async {
@@ -192,6 +204,14 @@ pub(crate) fn unavailable(host: &HostSummary, reason: &str) -> Value {
     json!({
         "_tag": "DeviceHostUnavailableError",
         "hostId": host.id, "hostLabel": host.label, "reason": reason,
+    })
+}
+
+/// A device that types text, or a host that runs no commands, has no language to set.
+pub(crate) fn no_keyboard_language(platform: DevicePlatform) -> Value {
+    json!({
+        "_tag": "DeviceActionUnavailableError", "operation": "setKeyboardLanguage",
+        "platform": platform, "reason": "unsupported",
     })
 }
 

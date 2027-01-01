@@ -513,6 +513,11 @@ async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
     host.action(&device, &notify).await.unwrap();
     let keyboard = json!({ "type": "setKeyboard", "deviceId": "SIM-1", "value": "software" });
     host.action(&device, &keyboard).await.unwrap();
+    // The stand-in of the Mac there lists no keyboards, so none is set.
+    let mut known = crate::local::ios::Keyboards::default();
+    host.set_keyboard_language(&device, "ko", &mut known)
+        .await
+        .unwrap();
     host.stop().await;
 
     let commands: Vec<_> = fixture
@@ -554,6 +559,19 @@ async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
             "off",
             "-d",
             "SIM-1"
+        ]))
+        .is_some()
+    );
+    assert!(
+        ran(&quote_words(&[
+            "xcrun",
+            "simctl",
+            "spawn",
+            "SIM-1",
+            "defaults",
+            "read",
+            "-g",
+            "AppleKeyboards"
         ]))
         .is_some()
     );

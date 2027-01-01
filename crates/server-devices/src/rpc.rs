@@ -7,6 +7,7 @@ use tern_server_wire::Answer;
 use tern_server_wire::schema::{Field, Kind, Stage, encode_struct, optional, required};
 
 use crate::host::{DeviceTool, HostKind, HostResult};
+use crate::local::ios::is_language;
 use crate::{DeviceService, LOCAL_HOST_ID, enabled};
 
 const HOST_ID: Field = optional("hostId", Kind::Trimmed { max: Some(128) });
@@ -235,6 +236,12 @@ impl DeviceService {
                     .await?;
                 return Ok(Value::Null);
             }
+            Method::Action if request.input["type"] == "setKeyboardLanguage" => {
+                let device = request.required("deviceId")?;
+                return self
+                    .set_keyboard_language(host, device, request.required("value")?)
+                    .await;
+            }
             Method::Detail | Method::Action => {
                 let action = matches!(request.method, Method::Action).then_some(&request.input);
                 return self
@@ -282,6 +289,7 @@ fn action(input: &Value) -> Option<Value> {
             Kind::Literal(&["small", "default", "large", "extra-large"]),
         )],
         "setKeyboard" => &[required("value", Kind::Literal(&["hardware", "software"]))],
+        "setKeyboardLanguage" => &[required("value", Kind::Custom(language))],
         "setToggle" => &[
             required(
                 "setting",
@@ -352,6 +360,10 @@ fn fields_from(fields: &[Field], input: &Value) -> Option<Map<String, Value>> {
 
 fn coordinate<const LIMIT: i32>(value: &Value) -> Option<Value> {
     (value.as_f64()?.abs() <= f64::from(LIMIT)).then(|| value.clone())
+}
+
+fn language(value: &Value) -> Option<Value> {
+    is_language(value.as_str()?).then(|| value.clone())
 }
 
 fn push_payload(value: &Value) -> Option<Value> {

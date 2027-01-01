@@ -787,6 +787,9 @@ type device::DeviceAction (written) = one of tagged by "type" {
   "setKeyboard" {
     value: device::DeviceKeyboard
   }
+  "setKeyboardLanguage" {
+    value: string
+  }
   "setToggle" {
     setting: device::DeviceToggle
     value: bool

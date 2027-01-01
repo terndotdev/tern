@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_protocol::device::DevicePlatform;
@@ -18,6 +19,10 @@ struct FakeHost {
     block_stop: bool,
     stop_started: Notify,
     finish_stop: Notify,
+    /// The languages set, each as it starts and as it is done.
+    languages: Mutex<Vec<String>>,
+    language_started: Notify,
+    finish_language: Notify,
 }
 
 impl FakeHost {
@@ -132,6 +137,21 @@ impl DeviceHost for FakeHost {
     fn action<'a>(&'a self, _device: &'a Device, action: &'a Value) -> HostTask<'a, ()> {
         Box::pin(async move {
             assert_eq!(action["url"], "https://example.test");
+            Ok(())
+        })
+    }
+
+    fn set_keyboard_language<'a>(
+        &'a self,
+        _device: &'a Device,
+        language: &'a str,
+        _known: &'a mut Keyboards,
+    ) -> HostTask<'a, ()> {
+        Box::pin(async move {
+            self.languages.lock().unwrap().push(format!("{language}…"));
+            self.language_started.notify_one();
+            self.finish_language.notified().await;
+            self.languages.lock().unwrap().push(language.to_owned());
             Ok(())
         })
     }
@@ -293,6 +313,47 @@ async fn committed_settings_finish_disabling_devices_after_a_disconnect() {
     assert_eq!(state["devices"], json!([]));
 }
 
+#[tokio::test]
+async fn languages_of_one_simulator_are_set_one_after_another() {
+    let host = Arc::new(FakeHost::with_devices(&["phone", "emulator"]));
+    host.inventory.lock().unwrap()[0].platform = DevicePlatform::Ios;
+    let (_scratch, service) = setup(host.clone());
+    call(&service, "device.configure", json!({ "enabled": true })).await;
+    let set = |device: &str, language: &str| {
+        let input = json!({ "deviceId": device, "type": "setKeyboardLanguage", "value": language });
+        let input = Request::decode("device.action", Some(input)).unwrap();
+        let service = service.clone();
+        tokio::spawn(async move { service.call(input, None).await })
+    };
+    let korean = set("phone", "ko");
+    host.language_started.notified().await;
+    let english = set("phone", "en");
+    // It waits for the one before it, which would else come last.
+    let started = host.language_started.notified();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), started)
+            .await
+            .is_err()
+    );
+    host.finish_language.notify_one();
+    // The answer does not wait for the settings, which are dark here.
+    let Answer::Exit(Ok(answer)) = korean.await.unwrap() else {
+        panic!("the first language was not set");
+    };
+    assert_eq!(answer["settings"], json!({}));
+    host.language_started.notified().await;
+    host.finish_language.notify_one();
+    assert!(matches!(english.await.unwrap(), Answer::Exit(Ok(_))));
+    assert_eq!(*host.languages.lock().unwrap(), ["ko…", "ko", "en…", "en"]);
+
+    // An emulator takes finished text.
+    let refused = set("emulator", "ko").await.unwrap();
+    assert!(matches!(
+        refused,
+        Answer::Exit(Err(error)) if error["_tag"] == "DeviceActionUnavailableError"
+    ));
+}
+
 #[test]
 fn the_device_boundary_rejects_invalid_optional_fields_and_actions() {
     for (method, input) in [
@@ -305,6 +366,10 @@ fn the_device_boundary_rejects_invalid_optional_fields_and_actions() {
         (
             "device.action",
             json!({ "deviceId": "a", "type": "setLocation", "latitude": 91, "longitude": 0 }),
+        ),
+        (
+            "device.action",
+            json!({ "deviceId": "a", "type": "setKeyboardLanguage", "value": "../ko" }),
         ),
     ] {
         assert!(matches!(

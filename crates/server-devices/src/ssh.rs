@@ -23,7 +23,7 @@ use crate::host::{
 };
 use crate::hub::{Discovery, HubCommands, HubReady, ProcessLimits};
 use crate::local::android;
-use crate::local::ios::{Helpers, Simulator};
+use crate::local::ios::{Helpers, Keyboards, Simulator};
 use crate::local::tools::{AGENT_VERSION, HUB_VERSION};
 use crate::{Device, DevicePlatform, HostStatus, Inventory, Session};
 
@@ -588,6 +588,21 @@ if (result.status !== 0 || !/^\s*V\S*[ \t]+libx264(?:[ \t]|$)/m.test((result.std
             let (node, helpers) = self.inner.simulator_tools().await?;
             Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
                 .action(input)
+                .await
+        })
+    }
+
+    fn set_keyboard_language<'a>(
+        &'a self,
+        device: &'a Device,
+        language: &'a str,
+        known: &'a mut Keyboards,
+    ) -> HostTask<'a, ()> {
+        Box::pin(async {
+            self.inner.check_summary()?;
+            let (node, helpers) = self.inner.simulator_tools().await?;
+            Simulator::new(&*self.inner.ssh, &node, &helpers, &device.id)
+                .set_keyboard_language(language, known)
                 .await
         })
     }

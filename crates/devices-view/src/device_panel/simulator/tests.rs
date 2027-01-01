@@ -18,12 +18,15 @@ use tern_protocol::device::{
     DeviceAction, DeviceKeyboard, DevicePlatform, DeviceSummary, HostKind,
 };
 
-use super::{DeviceInput, DevicePanel, PRIMARY_IS_CONTROL, device_server};
-use crate::device_panel::PanelDevice;
+use super::{DevicePanel, PRIMARY_IS_CONTROL, device_server};
+use crate::device_panel::{DeviceInput, PanelDevice};
+use crate::input_language;
 use crate::place::Place;
 use crate::prefs::Prefs;
 
 actions!(simulator_tests, [Shortcut]);
+
+mod language;
 
 type Sent = Rc<RefCell<Vec<Vec<u8>>>>;
 
@@ -133,6 +136,8 @@ fn simulators<const N: usize>(
     cx.update(|cx| {
         gpui_kit::component::init(cx);
         super::init(cx);
+        // The language of the computer the test runs on does not matter.
+        cx.set_global(input_language::Source(|_| None));
         cx.set_global(Prefs {
             device_frame: false,
             simulator_keyboard: DeviceKeyboard::Hardware,
