@@ -15,7 +15,6 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher as _};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -498,7 +497,7 @@ impl Another {
 
 /// Reads the bytes of `item`, which is in a file or on the web.
 fn read(item: &ViewerItem, cx: &App) -> Task<Option<Arc<Image>>> {
-    let none: SentImages = Rc::default();
+    let none = SentImages::default();
     super::read(item, &none, cx).unwrap_or(Task::ready(None))
 }
 

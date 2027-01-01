@@ -129,6 +129,7 @@ mod no_project;
 mod node_lock;
 mod open_files;
 mod open_in_editor;
+mod over;
 mod own_panel;
 mod pages;
 mod palette;
@@ -220,7 +221,10 @@ impl Workspace {
         tern_notifications_view::notify::attach_main_window(window);
         let locale = text::locale(cx);
         let connect_fields = Fields::new(locale, window, cx);
-        let thread_view = cx.new(|cx| ThreadView::new(window, cx));
+        let door = Door::new(window, cx);
+        let opens = |pane| door.sending(move |opens| (pane, opens), Self::open_over, cx);
+        let (opens, beside_opens) = (opens(Pane::Main), opens(Pane::Beside));
+        let thread_view = cx.new(|cx| ThreadView::new(opens, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -282,7 +286,7 @@ impl Workspace {
         let thread_view_events = cx.subscribe_in(&thread_view, window, Self::thread_view_event);
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
-            let mut view = ThreadView::new(window, cx);
+            let mut view = ThreadView::new(beside_opens, window, cx);
             view.set_side_pane();
             view
         });
@@ -359,7 +363,6 @@ impl Workspace {
             sidebar: sidebar::prefs_now(cx),
             auto_float: prefs::get(cx).auto_float,
         };
-        let door = Door::new(window, cx);
         let player = mini_player::Player::new(thread_view.read(cx).composer().read(cx).bounds());
         let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
@@ -419,7 +422,7 @@ impl Workspace {
                 devices: stage::Devices::new(player),
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
-                modals: Modals::new(),
+                modals: Modals::new(cx),
             },
             door,
             runs: Runs::new([
@@ -1088,12 +1091,14 @@ impl Workspace {
     /// or its place did. A device's frames notify only the device's panel,
     /// and drawing every row's Markdown again for each made the whole window
     /// slow while a device showed.
-    fn cached_thread_view(&self) -> impl IntoElement + use<> {
-        self.stage
-            .conversations
-            .main
-            .clone()
-            .cached(StyleRefinement::default().size_full())
+    /// The thread's conversation, with what it has open over the window.
+    fn render_thread_view(&self) -> impl IntoElement + use<> {
+        let view = self.stage.conversations.main.clone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(view.cached(StyleRefinement::default().size_full()))
+            .child(self.stage.modals.over(Pane::Main).clone())
     }
 
     fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1116,7 +1121,7 @@ impl Workspace {
         }) {
             let _ = project;
             return main
-                .child(div().flex_1().min_h_0().child(self.cached_thread_view()))
+                .child(self.render_thread_view())
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
         if self.selected_thread().is_some() || self.state.unlisted_title().is_some() {
@@ -1130,9 +1135,7 @@ impl Workspace {
                 .conversations
                 .main
                 .update(cx, |view, _| view.above = px(above));
-            return main
-                .children(step_bar)
-                .child(div().flex_1().min_h_0().child(self.cached_thread_view()));
+            return main.children(step_bar).child(self.render_thread_view());
         }
         let t = t(cx);
         let shell = self.shell();
@@ -1192,10 +1195,8 @@ impl Render for Workspace {
             .then(|| self.render_sidebar_edge(window, cx));
         // What the panel opened in the image viewer shows over it, also where
         // the panel has the conversation's place and so nothing draws it.
-        let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {
-            let thread_view = self.stage.conversations.main.read(cx);
-            (thread_view.render_viewer(), thread_view.render_menu())
-        });
+        let viewer = (tools.is_some() && !(show_workspace && conversation_visible))
+            .then(|| self.stage.modals.over(Pane::Main).clone());
         // A separate window opens on the main window's display.
         self.stage.devices.player.display = window.display(cx).map(|display| display.id());
         let conversation = (show_workspace && conversation_visible).then(|| {
@@ -1450,10 +1451,7 @@ impl Render for Workspace {
             })
             .children(self.render_file_notice(cx))
             .children(self.render_link_menu())
-            .map(|this| match viewer {
-                Some((viewer, menu)) => this.children(viewer).children(menu),
-                None => this,
-            })
+            .children(viewer)
             // Over everything else, as upstream's `AppRouteModal`.
             .children(
                 self.stage

@@ -3,7 +3,7 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
-use tern_conversation_view::images;
+use tern_conversation_view::images::ImageHost as _;
 use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
 use tern_sidebar::menus::{PickedAction, ProjectAction, ThreadAction};
@@ -234,7 +234,7 @@ impl Workspace {
                 && self.on_this_mac()
                 && std::path::Path::new(panel.path.as_ref()).is_file(),
             minimap: prefs::minimap(cx),
-            open_viewer: Some(images::opener(self.stage.conversations.main.downgrade())),
+            open_viewer: Some(self.stage.conversations.main.read(cx).images().asks.clone()),
         }
     }
 

@@ -16,7 +16,7 @@ use tern_ui::scroller::Scroller;
 use super::rail::{GRACE, REST};
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
-use crate::images::{ImageHost, Items, SentImages};
+use crate::images::{ImageHost, Images, SentImages};
 use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
@@ -28,7 +28,7 @@ mod pointing;
 /// asked of the server.
 struct View {
     conversation: Conversation,
-    images: SentImages,
+    images: Images,
     asked: Vec<String>,
     /// The widest a row grows.
     width: Option<Pixels>,
@@ -108,20 +108,7 @@ impl Render for View {
 
 // The rows are read and not drawn, so nothing asks for the rest.
 impl ImageHost for View {
-    fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
+    fn images(&self) -> &Images {
         &self.images
     }
 }
@@ -209,7 +196,7 @@ fn view<'a>(
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|_, cx| View {
         conversation: Conversation::new(Locale::English, Default::default(), cx),
-        images: Default::default(),
+        images: Images::alone(SentImages::default()),
         asked: Vec::new(),
         width: Some(px(600.)),
         rows: None,

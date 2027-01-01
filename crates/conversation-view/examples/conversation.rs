@@ -24,7 +24,7 @@ use tern_conversation::facts::Silence;
 use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::mcp::MutedNotices;
 use tern_conversation_view::conversation::{self, Conversation, Given, finding};
-use tern_conversation_view::images::{ImageHost, Items, SentImages};
+use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
 use tern_conversation_view::rows::{self, Changes};
 use tern_conversation_view::steps::{self, Need};
@@ -204,14 +204,14 @@ fn turn_changes(projection: &ThreadProjection) -> HashMap<&TurnItemId, Changes> 
 /// The conversation, with no composer under it.
 struct Example {
     conversation: Conversation,
-    sent: SentImages,
+    images: Images,
 }
 
 impl Example {
     fn new(snapshot: ThreadStreamItem, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut example = Self {
             conversation: Conversation::new(text::locale(cx), MutedNotices::default(), cx),
-            sent: SentImages::default(),
+            images: Images::alone(SentImages::default()),
         };
         example.conversation.thread.apply(snapshot);
         example.open_find(window, cx);
@@ -405,21 +405,8 @@ impl message_menu::Host for Example {
 
 impl ImageHost for Example {
     // No message or step here holds an image, so there is none to open.
-    fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
-        &self.sent
+    fn images(&self) -> &Images {
+        &self.images
     }
 }
 

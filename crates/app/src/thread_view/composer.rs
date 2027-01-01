@@ -78,7 +78,7 @@ impl ThreadView {
             question,
             queue_notice: self.queue_notice(cx),
             failure: self.failure_notice(cx),
-            gallery: attach::gallery(cx),
+            gallery: attach::gallery(self.images.asks.clone()),
             leaves_escape: self.conversation.find_open(),
         };
         let alternate = cx.listener(|this, _: &SendAlternate, window, cx| {

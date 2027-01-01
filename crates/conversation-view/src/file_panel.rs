@@ -19,13 +19,14 @@ use tern_core::label_text::composed;
 use tern_core::paths;
 use tern_core::{RpcError, Unique};
 use tern_l10n::by_platform;
+use tern_ui::Sends;
 use tern_ui::code_block;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
 
 use crate::fonts::step;
-use crate::images::OpenViewer;
+use crate::images::ImageAsk;
 
 mod minimap;
 #[cfg(test)]
@@ -91,9 +92,9 @@ pub struct FileMenu {
     pub browser_tab: bool,
     /// Whether a minimap shows beside the code, as the user set it.
     pub minimap: bool,
-    /// Opens a diagram of rendered markdown in the image viewer, where there
+    /// Takes a diagram of rendered markdown to the image viewer, where there
     /// is one.
-    pub open_viewer: Option<OpenViewer>,
+    pub open_viewer: Option<Sends<ImageAsk>>,
 }
 
 /// The header's control that opens the file in an editor on the server's
@@ -1019,7 +1020,7 @@ fn markdown_view(
     path: &SharedString,
     text: SharedString,
     local: bool,
-    open: Option<OpenViewer>,
+    open: Option<Sends<ImageAsk>>,
     cx: &App,
 ) -> AnyElement {
     let id = SharedString::from(format!("file-markdown:{path}"));

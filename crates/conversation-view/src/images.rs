@@ -4,11 +4,11 @@
 //! `MediaActions.tsx` offer it. The viewer and the menu read the image's
 //! bytes here.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use crate::mermaid;
@@ -24,6 +24,7 @@ use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, Extent, ImageLocation, ImageMenuItem};
 use tern_conversation::outbox::Handoff;
 use tern_core::paths;
+use tern_ui::Sends;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
@@ -163,47 +164,51 @@ pub fn server_file_key(path: &str) -> SharedString {
 /// The images a click steps through, in order.
 pub type Items = Rc<[ViewerItem]>;
 
-/// Opens the viewer over the window at an image that shows in another view
-/// than the conversation, alone.
-pub type OpenViewer = Arc<dyn Fn(ViewerItem, &mut Window, &mut App) + Send + Sync>;
-
-/// What opens an image in the viewer of `view`.
-pub fn opener<V: ImageHost>(view: WeakEntity<V>) -> OpenViewer {
-    Arc::new(move |item, window, cx| {
-        // The view outlives what it shows, so the update only fails while it closes.
-        let _ = view.update(cx, |view, cx| {
-            view.open_viewer(Rc::from([item]), 0, window, cx)
-        });
-    })
-}
-
-/// The view the conversation's images show in: it opens the viewer and an
-/// image's menu over itself, and holds the images sent messages carry.
-pub trait ImageHost: Sized + 'static {
-    /// Opens the viewer over the window at `index` of `items`.
-    fn open_viewer(
-        &mut self,
+/// What the user asks of an image.
+pub enum ImageAsk {
+    /// To open the viewer over the window at `index` of `items`.
+    View { items: Items, index: usize },
+    /// To open the menu of the image at `index` of `items`.
+    Menu {
         items: Items,
         index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-
-    /// Opens the menu of the image at `index` of `items` at `position`.
-    /// `in_viewer` is for the viewer's own image, which needs no View
-    /// Larger.
-    fn open_image_menu(
-        &mut self,
-        items: Items,
-        index: usize,
+        /// Whether it is the viewer's own image, which needs no View Larger.
         in_viewer: bool,
         position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
+    },
+}
 
-    /// The images sent messages carry, as fetched.
-    fn sent_images(&self) -> &SentImages;
+impl ImageAsk {
+    /// To open the viewer at `item` alone.
+    pub fn view(item: ViewerItem) -> Self {
+        Self::View {
+            items: Rc::from([item]),
+            index: 0,
+        }
+    }
+}
+
+/// What the images of a conversation go by.
+#[derive(Clone)]
+pub struct Images {
+    /// Who hears what the user asks of one.
+    pub asks: Sends<ImageAsk>,
+    /// Those that its messages carry.
+    pub sent: SentImages,
+}
+
+impl Images {
+    /// Those of a view that stands alone, where nothing opens.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn alone(sent: SentImages) -> Self {
+        let asks = Sends::unheard();
+        Self { asks, sent }
+    }
+}
+
+/// The view that the conversation's images show in.
+pub trait ImageHost: Sized + 'static {
+    fn images(&self) -> &Images;
 }
 
 /// An image a sent message carries, as fetched from the server.
@@ -215,8 +220,47 @@ pub enum SentImage {
     Failed,
 }
 
-/// The images of sent messages, by attachment id, shared with the rows.
-pub type SentImages = Rc<RefCell<HashMap<SharedString, SentImage>>>;
+/// The images of sent messages, by attachment id, shared with the rows and the viewer.
+#[derive(Clone, Default)]
+pub struct SentImages {
+    images: Rc<RefCell<HashMap<SharedString, SentImage>>>,
+    /// The ids that viewers step through, each for as long as its viewer is there.
+    viewed: Rc<RefCell<Vec<Weak<[SharedString]>>>>,
+}
+
+impl SentImages {
+    pub fn new(images: HashMap<SharedString, SentImage>) -> Self {
+        Self {
+            images: Rc::new(RefCell::new(images)),
+            viewed: Rc::default(),
+        }
+    }
+
+    pub fn borrow(&self) -> Ref<'_, HashMap<SharedString, SentImage>> {
+        self.images.borrow()
+    }
+
+    pub fn borrow_mut(&self) -> RefMut<'_, HashMap<SharedString, SentImage>> {
+        self.images.borrow_mut()
+    }
+
+    /// Has the images of `ids` stay while what this gives is held.
+    pub(crate) fn hold(&self, ids: impl Iterator<Item = SharedString>) -> Rc<[SharedString]> {
+        let ids: Rc<[SharedString]> = ids.collect();
+        self.viewed.borrow_mut().push(Rc::downgrade(&ids));
+        ids
+    }
+
+    /// Lets go of all but those that `keeps` says and that a viewer steps through.
+    pub fn retain(&self, keeps: impl Fn(&SharedString, &SentImage) -> bool) {
+        let mut viewed = self.viewed.borrow_mut();
+        viewed.retain(|ids| ids.strong_count() > 0);
+        let viewed: Vec<_> = viewed.iter().filter_map(Weak::upgrade).collect();
+        let is_viewed = |id: &SharedString| viewed.iter().any(|ids| ids.contains(id));
+        let mut images = self.images.borrow_mut();
+        images.retain(|id, image| keeps(id, image) || is_viewed(id));
+    }
+}
 
 /// Lets the stored image of each of `handoffs` show the local preview it
 /// stands for until its own bytes load.
@@ -433,41 +477,42 @@ impl Global for ImageMenuOpened {}
 
 /// `element`, an image among `items` at `index`: a click (a tap included)
 /// opens the viewer at it, and a right click its menu.
-pub fn viewable<V: ImageHost>(
+pub fn viewable(
     element: Stateful<Div>,
     items: &Items,
     index: usize,
-    view: &WeakEntity<V>,
+    asks: &Sends<ImageAsk>,
 ) -> Stateful<Div> {
-    let (open_items, open_view) = (items.clone(), view.clone());
-    let (menu_items, menu_view) = (items.clone(), view.clone());
+    let (open_items, opens) = (items.clone(), asks.clone());
+    let (menu_items, menus) = (items.clone(), asks.clone());
     element
         .cursor_pointer()
-        .on_click(move |_, window, cx| {
+        .on_click(move |_, _, cx| {
             cx.stop_propagation();
             let items = open_items.clone();
-            // The view outlives its rows, so the update only fails while it closes.
-            let _ = open_view.update(cx, |view, cx| view.open_viewer(items, index, window, cx));
+            opens.send(ImageAsk::View { items, index }, cx);
         })
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             cx.stop_propagation();
             cx.set_global(ImageMenuOpened(true));
-            let items = menu_items.clone();
-            let position = event.position;
-            let _ = menu_view.update(cx, |view, cx| {
-                view.open_image_menu(items, index, false, position, window, cx)
-            });
+            let menu = ImageAsk::Menu {
+                items: menu_items.clone(),
+                index,
+                in_viewer: false,
+                position: event.position,
+            };
+            menus.send(menu, cx);
         })
 }
 
 /// The menu of the image at `index` of `items`, with `groups` of its items.
-pub fn image_menu<V: ImageHost>(
+pub(crate) fn image_menu(
     mut menu: PopupMenu,
     groups: &[Vec<ImageMenuItem>],
     items: &Items,
     index: usize,
     folder: Option<SharedString>,
-    view: &WeakEntity<V>,
+    images: &Images,
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
@@ -486,9 +531,17 @@ pub fn image_menu<V: ImageHost>(
                 ImageMenuItem::RevealInFinder => t.reveal_in_finder,
                 ImageMenuItem::OpenExternally => t.image_open_in_preview,
             };
-            let (items, view, folder) = (items.clone(), view.clone(), folder.clone());
+            let (items, images, folder) = (items.clone(), images.clone(), folder.clone());
             menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                act(action, &items, index, folder.as_deref(), &view, window, cx)
+                act(
+                    action,
+                    &items,
+                    index,
+                    folder.as_deref(),
+                    &images,
+                    window,
+                    cx,
+                )
             }));
         }
     }
@@ -496,12 +549,12 @@ pub fn image_menu<V: ImageHost>(
 }
 
 /// Does what the menu's `action` says to the image at `index` of `items`.
-fn act<V: ImageHost>(
+fn act(
     action: ImageMenuItem,
     items: &Items,
     index: usize,
     folder: Option<&str>,
-    view: &WeakEntity<V>,
+    images: &Images,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -515,8 +568,7 @@ fn act<V: ImageHost>(
     match action {
         ImageMenuItem::ViewLarger => {
             let items = items.clone();
-            // The view outlives its menus.
-            let _ = view.update(cx, |view, cx| view.open_viewer(items, index, window, cx));
+            images.asks.send(ImageAsk::View { items, index }, cx);
         }
         ImageMenuItem::CopyPath => {
             if let Some(path) = file {
@@ -547,7 +599,7 @@ fn act<V: ImageHost>(
                 (action == ImageMenuItem::OpenExternally).then_some(t(cx).image_open_failed);
             with_image(
                 &item,
-                view,
+                &images.sent,
                 window,
                 opening,
                 cx,
@@ -572,21 +624,15 @@ fn act<V: ImageHost>(
 /// it cannot be, such as a file deleted since the conversation drew it.
 /// `opening` is what to say instead when the image was to be opened, which it
 /// says of one still being fetched too.
-fn with_image<V: ImageHost>(
+fn with_image(
     item: &ViewerItem,
-    view: &WeakEntity<V>,
+    sent: &SentImages,
     window: AnyWindowHandle,
     opening: Option<&'static str>,
     cx: &mut App,
     then: impl FnOnce(&ViewerItem, Arc<Image>, &mut App) + 'static,
 ) {
-    let Some(sent) = view
-        .upgrade()
-        .map(|view| view.read(cx).sent_images().clone())
-    else {
-        return;
-    };
-    let Some(task) = read(item, &sent, cx) else {
+    let Some(task) = read(item, sent, cx) else {
         if let Some(failure) = opening {
             crate::desktop::show_failure(window, failure, cx);
         }
@@ -739,30 +785,20 @@ pub fn parse_media(
 }
 
 /// What [`render_media`] and [`InlineMedia`] need of the conversation.
-pub struct MediaContext<V> {
+#[derive(Clone)]
+pub struct MediaContext {
     /// The message, which names its images' elements.
     pub message: SharedString,
     /// The answer's whole text, whose images a click steps through.
     pub text: SharedString,
     pub folder: Option<SharedString>,
-    pub view: WeakEntity<V>,
-}
-
-impl<V> Clone for MediaContext<V> {
-    fn clone(&self) -> Self {
-        Self {
-            message: self.message.clone(),
-            text: self.text.clone(),
-            folder: self.folder.clone(),
-            view: self.view.clone(),
-        }
-    }
+    pub asks: Sends<ImageAsk>,
 }
 
 /// The images of `node`, each at most 30rem a side with its own shape, as
 /// upstream bounds an answer's media, in a row that wraps.
-pub fn render_media<V: ImageHost>(
-    context: &MediaContext<V>,
+pub fn render_media(
+    context: &MediaContext,
     node: &MarkdownNode,
     window: &mut Window,
     cx: &mut App,
@@ -913,17 +949,17 @@ pub const INLINE_MEDIA: &str = "tern-inline-media";
 /// a click that opens the viewer. The text view decides which of them start
 /// a line. Each is at most 30rem a side and narrows to the room its line or
 /// its table's column leaves it.
-pub struct InlineMedia<V> {
-    context: MediaContext<V>,
+pub struct InlineMedia {
+    context: MediaContext,
 }
 
-impl<V> InlineMedia<V> {
-    pub fn new(context: MediaContext<V>) -> Self {
+impl InlineMedia {
+    pub fn new(context: MediaContext) -> Self {
         Self { context }
     }
 }
 
-impl<V: ImageHost> MarkdownPlugin for InlineMedia<V> {
+impl MarkdownPlugin for InlineMedia {
     fn name(&self) -> &str {
         INLINE_MEDIA
     }
@@ -982,8 +1018,8 @@ impl Global for InlineRooms {}
 /// last given, the edge its cell or the text view cuts it at, is less. A
 /// change in that room draws the window again. Its width never comes from
 /// the room, so a column that grows gives a narrowed image room to grow.
-fn inline_media<V: ImageHost>(
-    context: &MediaContext<V>,
+fn inline_media(
+    context: &MediaContext,
     image: &MarkdownImage,
     offset: usize,
     rem: Pixels,
@@ -1066,41 +1102,41 @@ enum Place {
 /// the answer's images, as upstream's gallery of a message, and a right
 /// click the image's menu. A click on an image in a link is left to the
 /// link, as upstream leaves it.
-fn media_viewable<V: ImageHost>(
+fn media_viewable(
     cell: Stateful<Div>,
     item: ViewerItem,
-    context: &MediaContext<V>,
+    context: &MediaContext,
     place: Place,
 ) -> Stateful<Div> {
     let (open, menu) = (context.clone(), context.clone());
     cell.cursor_pointer()
-        .on_click(move |_, window, cx| {
+        .on_click(move |_, _, cx| {
             let Some((items, index)) = media_gallery(&open, place) else {
                 return;
             };
             cx.stop_propagation();
-            // The view outlives its rows, so the update only fails while it closes.
-            let _ = open
-                .view
-                .update(cx, |view, cx| view.open_viewer(items, index, window, cx));
+            open.asks.send(ImageAsk::View { items, index }, cx);
         })
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
             cx.stop_propagation();
             cx.set_global(ImageMenuOpened(true));
             // An image the viewer does not step to has a menu of its own.
             let (items, index) =
                 media_gallery(&menu, place).unwrap_or_else(|| (Rc::from([item.clone()]), 0));
-            let position = event.position;
-            let _ = menu.view.update(cx, |view, cx| {
-                view.open_image_menu(items, index, false, position, window, cx)
-            });
+            let ask = ImageAsk::Menu {
+                items,
+                index,
+                in_viewer: false,
+                position: event.position,
+            };
+            menu.asks.send(ask, cx);
         })
 }
 
 /// The answer's images that can be shown, and where among them is the
 /// image at `place`. `None` for an image the viewer does not step to, as
 /// one in a link.
-fn media_gallery<V>(context: &MediaContext<V>, place: Place) -> Option<(Items, usize)> {
+fn media_gallery(context: &MediaContext, place: Place) -> Option<(Items, usize)> {
     let folder = context.folder.as_deref();
     let images = tern_conversation::markdown::answer_images(&context.text);
     let target = match place {

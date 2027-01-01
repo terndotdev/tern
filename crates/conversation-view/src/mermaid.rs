@@ -17,6 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::*;
 use tern_conversation::image_viewer::DRAG_SLOP;
 use tern_conversation::mermaid::{self, Palette};
+use tern_ui::Sends;
 use tern_ui::code_block::{self, Extras};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
@@ -26,7 +27,7 @@ use tern_ui::theme::chart_colors;
 use crate::file_panel::drawing;
 use crate::find_marks::CodeFind;
 use crate::fonts::{Fonts, step};
-use crate::images::{OpenViewer, ViewerItem};
+use crate::images::{ImageAsk, ViewerItem};
 use crate::text::t;
 
 /// The name diagrams parse under.
@@ -74,7 +75,7 @@ pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Opt
 pub fn render(
     document: &SharedString,
     node: &MarkdownNode,
-    open: Option<&OpenViewer>,
+    open: Option<&Sends<ImageAsk>>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -169,7 +170,7 @@ pub fn render_in_chat(
     node: &MarkdownNode,
     diagrams: ChatDiagrams,
     find: Option<&CodeFind>,
-    open: &OpenViewer,
+    open: &Sends<ImageAsk>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -265,7 +266,7 @@ fn drawn(
     id: &SharedString,
     source: &SharedString,
     picture: &Picture,
-    open: Option<&OpenViewer>,
+    open: Option<&Sends<ImageAsk>>,
     cx: &App,
 ) -> Option<AnyElement> {
     let natural = picture.natural?;
@@ -297,7 +298,7 @@ fn drawn(
     let place = place
         .cursor_pointer()
         .live_tooltip(t(cx).enlarge_diagram)
-        .on_click(move |event, window, cx| {
+        .on_click(move |event, _, cx| {
             // A drag across it selects text, and opens nothing.
             if let ClickEvent::Mouse(click) = event {
                 let moved = click.up.position - click.down.position;
@@ -306,7 +307,8 @@ fn drawn(
                 }
             }
             cx.stop_propagation();
-            open(ViewerItem::diagram(source.clone(), cx), window, cx);
+            let diagram = ViewerItem::diagram(source.clone(), cx);
+            open.send(ImageAsk::view(diagram), cx);
         });
     Some(place.into_any_element())
 }

@@ -1,11 +1,12 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{AnyWindowHandle, App, Context, WeakEntity, Window};
 
-/// Lets a view send a request without knowing which entity takes it.
-pub struct Sends<T>(Rc<Take<T>>);
+/// Lets a view send a request without knowing which entity takes it. What draws Markdown
+/// has to be `Send` and `Sync`, so this is.
+pub struct Sends<T>(Arc<Take<T>>);
 
-type Take<T> = dyn Fn(T, &mut App);
+type Take<T> = dyn Fn(T, &mut App) + Send + Sync;
 
 impl<T> Clone for Sends<T> {
     fn clone(&self) -> Self {
@@ -19,10 +20,10 @@ impl<T: 'static> Sends<T> {
     pub fn new<D: 'static, I: 'static>(
         to: WeakEntity<D>,
         window: AnyWindowHandle,
-        wrap: impl Fn(T) -> I + 'static,
+        wrap: impl Fn(T) -> I + Send + Sync + 'static,
         take: fn(&mut D, I, &mut Window, &mut Context<D>),
     ) -> Self {
-        Self(Rc::new(move |ask, cx| {
+        Self(Arc::new(move |ask, cx| {
             let input = wrap(ask);
             let to = to.clone();
             cx.defer(move |cx| {
@@ -34,10 +35,15 @@ impl<T: 'static> Sends<T> {
         }))
     }
 
+    /// What nobody hears, for a view that stands alone as in an example.
+    pub fn unheard() -> Self {
+        Self(Arc::new(|_, _| {}))
+    }
+
     /// Sends what `wrap` makes of another request, as the view sends that.
-    pub fn with<A: 'static>(&self, wrap: impl Fn(A) -> T + 'static) -> Sends<A> {
+    pub fn with<A: 'static>(&self, wrap: impl Fn(A) -> T + Send + Sync + 'static) -> Sends<A> {
         let Self(take) = self.clone();
-        Sends(Rc::new(move |ask, cx| take(wrap(ask), cx)))
+        Sends(Arc::new(move |ask, cx| take(wrap(ask), cx)))
     }
 
     pub fn send(&self, ask: T, cx: &mut App) {
@@ -48,6 +54,8 @@ impl<T: 'static> Sends<T> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use gpui_kit::{IntoElement, Render, TestAppContext, div};
 
@@ -66,20 +74,20 @@ mod tests {
         let window = cx.add_window(|_, _| Receiver(Vec::new()));
         window
             .update(cx, |receiver, window, cx| {
-                let place = Rc::new(Cell::new(1));
+                let place = Arc::new(AtomicU32::new(1));
                 let drawn = place.clone();
                 let sends = Sends::new(
                     cx.weak_entity(),
                     window.window_handle(),
-                    move |ask| (drawn.get(), ask),
+                    move |ask| (drawn.load(Ordering::Relaxed), ask),
                     |receiver, input, _, _| receiver.0.push(input),
                 );
                 sends.send("first", cx);
-                place.set(2);
+                place.store(2, Ordering::Relaxed);
                 sends.clone().send("second", cx);
                 // One made of another request says for whom by then as well.
                 sends.with(|()| "third").send((), cx);
-                place.set(3);
+                place.store(3, Ordering::Relaxed);
                 assert!(receiver.0.is_empty());
             })
             .unwrap();

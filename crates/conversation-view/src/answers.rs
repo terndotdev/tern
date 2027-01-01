@@ -12,6 +12,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::{RunId, ThreadId};
+use tern_ui::Sends;
 use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide};
 
@@ -82,18 +83,19 @@ pub fn markdown<V: Host>(
             let _ = view.update(cx, |view, cx| view.run_in_terminal(command, cx));
         }) as code_block::RunCommand
     });
+    let asks = thread_view.as_ref().map(|view| view.read(cx).images());
+    let asks = asks.map_or_else(Sends::unheard, |images| images.asks.clone());
     let media = images::MediaContext {
         message: id.clone(),
         text: text.clone(),
         folder,
-        view: view.clone(),
+        asks: asks.clone(),
     };
     let style = tern_ui::markdown_style::chat_style(foreground, cx);
     let message = id.clone();
     let code_find = marks.and_then(|marks| marks.code.clone());
     let diagram_message = id.clone();
     let diagram_find = code_find.clone();
-    let open_diagram = images::opener(view.clone());
     let diagrams = mermaid::ChatDiagrams {
         by_default: V::chat_diagrams(cx),
         streaming,
@@ -119,7 +121,7 @@ pub fn markdown<V: Host>(
             node,
             diagrams,
             diagram_find.as_ref(),
-            &open_diagram,
+            &asks,
             window,
             cx,
         )

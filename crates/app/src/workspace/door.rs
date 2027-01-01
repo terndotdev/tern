@@ -66,7 +66,7 @@ impl Door {
     /// [`Workspace::sending`], also for what is made before the workspace is.
     pub(super) fn sending<T: 'static, I: 'static>(
         &self,
-        wrap: impl Fn(T) -> I + 'static,
+        wrap: impl Fn(T) -> I + Send + Sync + 'static,
         take: fn(&mut Workspace, I, &mut Window, &mut Context<Workspace>),
         cx: &Context<Workspace>,
     ) -> Sends<T> {

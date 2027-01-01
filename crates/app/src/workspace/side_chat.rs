@@ -102,7 +102,7 @@ impl Workspace {
             Body::Deleted
         } else {
             Body::Conversation {
-                view: self.stage.conversations.beside.clone().into_any_element(),
+                view: self.render_beside(),
                 listed,
             }
         };

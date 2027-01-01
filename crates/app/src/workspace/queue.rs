@@ -197,7 +197,7 @@ impl Workspace {
     /// `take` gets it once the update that sends is over.
     pub(super) fn sending<T: 'static, I: 'static>(
         &self,
-        wrap: impl Fn(T) -> I + 'static,
+        wrap: impl Fn(T) -> I + Send + Sync + 'static,
         take: fn(&mut Self, I, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Sends<T> {

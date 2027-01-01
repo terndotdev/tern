@@ -11,6 +11,7 @@
 //! presents it as a dialog: it covers the window and dims what is behind it.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::TITLE_BAR_HEIGHT;
 use gpui_kit::component::*;
@@ -26,7 +27,7 @@ use tern_core::label_text::composed;
 use tern_ui::look::{self, Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
 use crate::images::{
-    self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages, Source, ViewerItem,
+    self, FrameBounds, ImageAsk, Images, Items, Loaded, Picture, Source, ViewerItem,
 };
 use crate::mermaid;
 
@@ -99,7 +100,7 @@ struct Drag {
     moved: bool,
 }
 
-pub struct ImageViewer<V: 'static> {
+pub struct ImageViewer {
     items: Items,
     gallery: Gallery,
     loads: HashMap<usize, Load>,
@@ -113,22 +114,16 @@ pub struct ImageViewer<V: 'static> {
     press: EmptyPress,
     drag: Option<Drag>,
     frame: FrameBounds,
-    sent: SentImages,
-    /// The view it opens over, which opens an image's menu.
-    host: WeakEntity<V>,
+    images: Images,
+    /// Has the sent images that it steps through stay.
+    _held: Rc<[SharedString]>,
     focus: FocusHandle,
 }
 
-impl<V: ImageHost> EventEmitter<Close> for ImageViewer<V> {}
+impl EventEmitter<Close> for ImageViewer {}
 
-impl<V: ImageHost> ImageViewer<V> {
-    pub fn new(
-        items: Items,
-        index: usize,
-        sent: SentImages,
-        host: WeakEntity<V>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl ImageViewer {
+    pub fn new(items: Items, index: usize, images: Images, cx: &mut Context<Self>) -> Self {
         // The images it read go with it, however it goes: closed, or another
         // opened in its place.
         cx.on_release(|this, cx| {
@@ -138,6 +133,11 @@ impl<V: ImageHost> ImageViewer<V> {
             this.let_go_of_outdated(cx);
         })
         .detach();
+        let sent = items.iter().filter_map(|item| match &item.source {
+            Source::Sent(id) => Some(id.clone()),
+            _ => None,
+        });
+        let held = images.sent.hold(sent);
         Self {
             gallery: Gallery::new(items.len(), index),
             items,
@@ -148,8 +148,8 @@ impl<V: ImageHost> ImageViewer<V> {
             press: EmptyPress::default(),
             drag: None,
             frame: FrameBounds::default(),
-            sent,
-            host,
+            images,
+            _held: held,
             focus: cx.focus_handle(),
         }
     }
@@ -157,14 +157,6 @@ impl<V: ImageHost> ImageViewer<V> {
     /// Where the viewer's keys go.
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
-    }
-
-    /// The sent images it steps through, by attachment id.
-    pub fn sent_ids(&self) -> impl Iterator<Item = &SharedString> {
-        self.items.iter().filter_map(|item| match &item.source {
-            Source::Sent(id) => Some(id),
-            _ => None,
-        })
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -180,7 +172,7 @@ impl<V: ImageHost> ImageViewer<V> {
             return;
         };
         // A sent image still being fetched is asked for again next frame.
-        let Some(task) = images::load(item, &self.sent, cx) else {
+        let Some(task) = images::load(item, &self.images.sent, cx) else {
             return;
         };
         let reading = cx.spawn(async move |this, cx| {
@@ -257,7 +249,7 @@ impl<V: ImageHost> ImageViewer<V> {
                     let (at, loaded) = self.outdated.as_ref()?;
                     (*at == index).then(|| loaded.picture())
                 };
-                images::stand_in(self.items.get(index)?, &self.sent, cx).or_else(outdated)
+                images::stand_in(self.items.get(index)?, &self.images.sent, cx).or_else(outdated)
             }
         }
     }
@@ -318,11 +310,14 @@ impl<V: ImageHost> ImageViewer<V> {
         cx.notify();
     }
 
-    fn open_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let (items, index) = (self.items.clone(), self.gallery.index());
-        let _ = self.host.update(cx, |view, cx| {
-            view.open_image_menu(items, index, true, position, window, cx)
-        });
+    fn open_menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let menu = ImageAsk::Menu {
+            items: self.items.clone(),
+            index: self.gallery.index(),
+            in_viewer: true,
+            position,
+        };
+        self.images.asks.send(menu, cx);
     }
 
     /// Ends a press on the image: a drag pans, and a press that did not
@@ -470,9 +465,9 @@ impl<V: ImageHost> ImageViewer<V> {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.open_menu(event.position, window, cx);
+                            this.open_menu(event.position, cx);
                         }),
                     )
                     .on_mouse_up(
@@ -512,9 +507,9 @@ impl<V: ImageHost> ImageViewer<V> {
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.open_menu(event.position, window, cx);
+                        this.open_menu(event.position, cx);
                     }),
                 )
                 .into_any_element(),
@@ -558,7 +553,7 @@ impl<V: ImageHost> ImageViewer<V> {
     }
 }
 
-impl<V: ImageHost> Render for ImageViewer<V> {
+impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.gallery.index();
         self.follow_theme(index, cx);

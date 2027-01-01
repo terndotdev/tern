@@ -5,14 +5,14 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
     App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, TestAppContext,
+    VisualTestContext, Window, div, px,
 };
 use tern_protocol::ids::{RunId, ThreadId};
 
 use super::{Host, markdown};
 use crate::find_marks::{Marks, RowMarks, marked_state};
-use crate::images::{ImageHost, Items, SentImages, ViewerItem, preload};
+use crate::images::{ImageHost, Images, SentImages, ViewerItem, preload};
 use crate::rows::{Row, Texts};
 
 /// What an answer's text is drawn from.
@@ -30,7 +30,7 @@ enum From {
 struct Thread {
     folder: SharedString,
     kept: Option<Entity<TextViewState>>,
-    images: SentImages,
+    images: Images,
 }
 
 /// The window, which draws the answer.
@@ -41,20 +41,7 @@ struct View {
 }
 
 impl ImageHost for Thread {
-    fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
+    fn images(&self) -> &Images {
         &self.images
     }
 }
@@ -139,7 +126,7 @@ fn window<'a>(
         let thread = cx.new(|cx| Thread {
             folder: folder.into_owned().into(),
             kept: kept.then(|| cx.new(|cx| TextViewState::markdown(&text, cx))),
-            images: SentImages::default(),
+            images: Images::alone(SentImages::default()),
         });
         View { thread, text, from }
     });
@@ -211,7 +198,7 @@ fn a_long_text_is_parsed_once_and_without_a_wait(cx: &mut TestAppContext) {
         thread: cx.new(|_| Thread {
             folder: "/".into(),
             kept: None,
-            images: SentImages::default(),
+            images: Images::alone(SentImages::default()),
         }),
         texts: Texts::default(),
         drawn: None,

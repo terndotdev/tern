@@ -10,13 +10,13 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_conversation::image_viewer::{self as logic, ImageFacts};
 use tern_conversation_view::file_panel::{FileMenu, FilePanel, ToggleFilePreview};
-use tern_conversation_view::images::{self, ImageHost, Items, SentImages, Source, ViewerItem};
+use tern_conversation_view::images::{self, Images, Items, SentImages, Source, ViewerItem};
+use tern_conversation_view::over::{Over, Within};
 use tern_conversation_view::viewer;
+use tern_ui::Sends;
 use tern_ui::code_block::{self, Extras};
 use tern_ui::text;
 
@@ -79,17 +79,16 @@ const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height
 /// The window's content: three images, a code block, and two files.
 struct Example {
     items: Items,
-    sent: SentImages,
+    images: Images,
     file: FilePanel,
     svg: FilePanel,
     file_focus: FocusHandle,
     svg_focus: FocusHandle,
-    viewer: Option<(Entity<viewer::ImageViewer<Example>>, Subscription)>,
-    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    over: Entity<Over>,
 }
 
 impl Example {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let items: Vec<ViewerItem> = [(160, "blue.png"), (40, "red.png"), (100, "violet.png")]
             .into_iter()
             .filter_map(|(blue, name)| {
@@ -100,15 +99,31 @@ impl Example {
                 })
             })
             .collect();
+        let asks = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            |this: &mut Self, ask, window, cx| {
+                let within = Within {
+                    images: this.images.clone(),
+                    folder: None,
+                    home: this.file_focus.clone(),
+                };
+                let over = this.over.clone();
+                over.update(cx, |over, cx| over.take(ask, within, window, cx));
+            },
+        );
         Self {
             items: items.into(),
-            sent: SentImages::default(),
+            images: Images {
+                asks,
+                sent: SentImages::default(),
+            },
             file: FilePanel::new("/w/tern/src/main.rs".into(), Some(3), FILE.into(), false),
             svg: FilePanel::new("/w/tern/assets/logo.svg".into(), None, SVG.into(), false),
             file_focus: cx.focus_handle(),
             svg_focus: cx.focus_handle(),
-            viewer: None,
-            menu: None,
+            over: cx.new(|_| Over::default()),
         }
     }
 }
@@ -125,67 +140,8 @@ fn sample(blue: u8) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }
 
-impl ImageHost for Example {
-    fn open_viewer(
-        &mut self,
-        items: Items,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (sent, host) = (self.sent.clone(), cx.weak_entity());
-        let viewer = cx.new(|cx| viewer::ImageViewer::new(items, index, sent, host, cx));
-        viewer.read(cx).focus_handle().focus(window, cx);
-        let closed = cx.subscribe(&viewer, |this, _, _: &viewer::Close, cx| {
-            this.viewer = None;
-            cx.notify();
-        });
-        self.viewer = Some((viewer, closed));
-        cx.notify();
-    }
-
-    fn open_image_menu(
-        &mut self,
-        items: Items,
-        index: usize,
-        in_viewer: bool,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(item) = items.get(index).cloned() else {
-            return;
-        };
-        let groups = logic::menu_items(ImageFacts {
-            in_viewer,
-            location: item.location.as_ref(),
-            folder: None,
-            file_here: item.local_file().is_some(),
-        });
-        let host = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
-            images::image_menu(menu, &groups, &items, index, None, &host, cx)
-        });
-        menu.focus_handle(cx).focus(window, cx);
-        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
-            this.menu = None;
-            if let Some((viewer, _)) = &this.viewer {
-                viewer.read(cx).focus_handle().focus(window, cx);
-            }
-            cx.notify();
-        });
-        self.menu = Some((menu, position, dismissed));
-        cx.notify();
-    }
-
-    fn sent_images(&self) -> &SentImages {
-        &self.sent
-    }
-}
-
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let host = cx.weak_entity();
         let (radius, border) = (cx.theme().radius, cx.theme().border);
         let tiles = self.items.iter().enumerate().filter_map(|(index, item)| {
             let Source::Image(image) = &item.source else {
@@ -205,7 +161,12 @@ impl Render for Example {
                         .rounded(radius)
                         .object_fit(ObjectFit::Cover),
                 );
-            Some(images::viewable(tile, &self.items, index, &host))
+            Some(images::viewable(
+                tile,
+                &self.items,
+                index,
+                &self.images.asks,
+            ))
         });
         let message: SharedString = "answer".into();
         // The answer's images, drawn as a thread draws them.
@@ -213,7 +174,7 @@ impl Render for Example {
             message: message.clone(),
             text: ANSWER.into(),
             folder: Some(answer_folder().to_string_lossy().into_owned().into()),
-            view: host.clone(),
+            asks: self.images.asks.clone(),
         };
         let answer = base::text::TextView::markdown("answer", ANSWER)
             .selectable(true)
@@ -274,20 +235,7 @@ impl Render for Example {
                     .border_color(cx.theme().border)
                     .child(svg),
             )
-            .children(
-                self.viewer
-                    .as_ref()
-                    .map(|(viewer, _)| deferred(viewer.clone()).with_priority(viewer::PRIORITY)),
-            )
-            .children(self.menu.as_ref().map(|(menu, position, _)| {
-                deferred(
-                    anchored()
-                        .position(*position)
-                        .snap_to_window_with_margin(px(8.))
-                        .child(menu.clone()),
-                )
-                .with_priority(viewer::PRIORITY + 1)
-            }))
+            .child(self.over.clone())
     }
 }
 
@@ -312,7 +260,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(Example::new)
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

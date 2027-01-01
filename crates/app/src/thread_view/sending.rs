@@ -29,7 +29,7 @@ impl ThreadView {
             return;
         }
         {
-            let mut images = self.sent_images.borrow_mut();
+            let mut images = self.images.sent.borrow_mut();
             for (id, preview) in previews {
                 images.entry(id.into()).or_insert_with(|| match preview {
                     Some(preview) => {
@@ -58,7 +58,7 @@ impl ThreadView {
             return;
         }
         let (messages, handoffs): (Vec<_>, Vec<_>) = settled.into_iter().unzip();
-        images::hand_over(&self.sent_images, handoffs.concat());
+        images::hand_over(&self.images.sent, handoffs.concat());
         cx.emit(ThreadViewEvent::Echoed(messages));
     }
 

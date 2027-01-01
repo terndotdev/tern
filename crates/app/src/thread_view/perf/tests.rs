@@ -11,7 +11,7 @@ fn thread<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     cx.update(component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::new);
+    let (view, cx) = cx.add_window_view(ThreadView::alone);
     cx.simulate_resize(size(px(720.), px(2000.)));
     let rows: Vec<Value> = (items.iter().enumerate())
         .map(|(at, item)| {

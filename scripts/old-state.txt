@@ -6,7 +6,6 @@
 ThreadView.open
 ThreadView.side_pane
 ThreadView.conversation
-ThreadView.sent_images
 ThreadView.pages
 ThreadView.rewind_supported
 ThreadView.offers_no_project
@@ -18,8 +17,6 @@ ThreadView.card_room
 ThreadView.above
 ThreadView._prefs
 ThreadView._mcp_sign_ins
-ThreadView.viewer
-ThreadView.menu
 
 SettingsPage.chosen
 SettingsPage.shown

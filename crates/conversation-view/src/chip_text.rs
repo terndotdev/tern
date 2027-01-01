@@ -18,7 +18,7 @@ use tern_l10n::Locale;
 use tern_protocol::command::ContextRecord;
 use tern_protocol::ids::ThreadId;
 
-use crate::images::{ImageHost, Items, SentImage, SentImageRef, SentImages, ViewerItem};
+use crate::images::{ImageAsk, ImageHost, Images, Items, SentImage, SentImageRef, ViewerItem};
 use crate::message_chips::{ChipLook, MessageChips, chip_link};
 use crate::{message_menu, user_messages};
 
@@ -191,13 +191,13 @@ pub fn chip_text_view<V: Host>(
     id: &SharedString,
     text: &ChipText,
     sent: &[SentImageRef],
-    images: &SentImages,
+    images: &Images,
     view: &WeakEntity<V>,
     marked: Option<&Entity<TextViewState>>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let cache = images.borrow();
+    let cache = images.sent.borrow();
     let state = |attachment: &SharedString| cache.get(attachment).cloned();
     // The viewer steps through the message's images, less those that did
     // not load, as the images above the bubble do.
@@ -248,7 +248,7 @@ pub fn chip_text_view<V: Host>(
             MessageChip::Mention { .. } => false,
         })
         .collect();
-    let (chips, view) = (text.chips.clone(), view.clone());
+    let (chips, view, asks) = (text.chips.clone(), view.clone(), images.asks.clone());
     let on_click = Arc::new(move |index: usize, window: &mut Window, cx: &mut App| {
         match chips.get(index) {
             Some(MessageChip::Image { attachment, .. }) => {
@@ -259,8 +259,7 @@ pub fn chip_text_view<V: Host>(
                     .iter()
                     .map(|(id, name)| ViewerItem::sent(id, name))
                     .collect();
-                // The view outlives its rows, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| view.open_viewer(items, at, window, cx));
+                asks.send(ImageAsk::View { items, index: at }, cx);
             }
             Some(MessageChip::File {
                 attachment,
@@ -268,6 +267,7 @@ pub fn chip_text_view<V: Host>(
                 ..
             }) => {
                 let (attachment, file_name) = (attachment.to_string(), file_name.to_string());
+                // The view outlives its rows, so the update only fails while it closes.
                 let _ = view.update(cx, |view, cx| {
                     view.open_attachment(attachment, file_name, cx)
                 });

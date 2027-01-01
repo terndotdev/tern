@@ -21,11 +21,11 @@ fn view<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::new);
+    let (view, cx) = cx.add_window_view(ThreadView::alone);
     view.update(cx, |view, cx| {
         view.go(Some(ThreadId("first".into())), cx);
         for id in asked {
-            (view.sent_images.borrow_mut()).insert((*id).into(), SentImage::Loading);
+            (view.images.sent.borrow_mut()).insert((*id).into(), SentImage::Loading);
         }
     });
     (view, cx)
@@ -34,7 +34,7 @@ fn view<'a>(
 /// The images held, and whether each is there.
 fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
     view.read_with(cx, |view, _| {
-        let images = view.sent_images.borrow();
+        let images = view.images.sent.borrow();
         let mut held: Vec<_> = (images.iter())
             .map(|(id, image)| (id.to_string(), matches!(image, SentImage::Ready(..))))
             .collect();
@@ -59,7 +59,7 @@ fn send(view: &mut ThreadView, id: &str, cx: &mut Context<ThreadView>) {
         "2026-12-24T00:00:00Z".into(),
     );
     show_sent(view, vec![sent], cx);
-    (view.sent_images.borrow_mut()).insert(id.to_owned().into(), SentImage::Loading);
+    (view.images.sent.borrow_mut()).insert(id.to_owned().into(), SentImage::Loading);
 }
 
 #[gpui_kit::test]

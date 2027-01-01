@@ -1,8 +1,7 @@
 //! How tests use the composer of a conversation, and a conversation with no window's state
 //! behind it.
 
-use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use gpui_kit::component::input::TextareaState;
 use tern_composer::composer_attachments::ComposerAttachments;
@@ -15,8 +14,21 @@ use tern_ui::Sends;
 
 use super::*;
 
-/// What a composer sends: the text, how it goes and how many files.
-pub(super) type Said = Rc<RefCell<Vec<(String, DispatchMode, usize)>>>;
+/// What a composer sent: the text, how it goes and how many files.
+#[derive(Clone, Default)]
+pub(super) struct Said(Arc<Mutex<Vec<OneSaid>>>);
+
+type OneSaid = (String, DispatchMode, usize);
+
+impl Said {
+    pub(super) fn borrow(&self) -> MutexGuard<'_, Vec<OneSaid>> {
+        self.0.lock().unwrap()
+    }
+
+    pub(super) fn take(&self) -> Vec<OneSaid> {
+        std::mem::take(&mut self.borrow())
+    }
+}
 
 /// What the user does in the composer.
 impl ThreadView {
@@ -52,9 +64,14 @@ impl ThreadView {
         })
     }
 
+    /// One with no window around it, over which nothing opens.
+    pub(crate) fn alone(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new(Sends::unheard(), window, cx)
+    }
+
     /// The images of sent messages that it holds, by their ids.
     pub(crate) fn sent_image_ids(&self) -> Vec<String> {
-        let images = self.sent_images.borrow();
+        let images = self.images.sent.borrow();
         let mut ids: Vec<_> = images.keys().map(SharedString::to_string).collect();
         ids.sort();
         ids
@@ -145,7 +162,7 @@ pub(super) fn record(view: &Entity<ThreadView>, cx: &mut gpui_kit::VisualTestCon
             else {
                 return;
             };
-            sent.borrow_mut().push((text, dispatch_mode, files.len()));
+            sent.borrow().push((text, dispatch_mode, files.len()));
             composer.compose(Some(String::new()), Some(Vec::new()), cx);
             composer.settle(window, cx);
         });

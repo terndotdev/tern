@@ -17,7 +17,7 @@ use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::cover;
 
-use crate::images::{self, ImageHost, SentImage, SentImageRef};
+use crate::images::{self, ImageHost, Images, SentImage, SentImageRef};
 use crate::user_messages;
 
 /// A longer queue shows its first messages and a button that shows the
@@ -126,6 +126,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
         total
     };
     let t = V::labels(cx);
+    let images = view.read(cx).images();
     let last = queued.len().saturating_sub(1);
     let mut items: Vec<AnyElement> = Vec::new();
     for (index, message) in queued.iter().enumerate() {
@@ -134,7 +135,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
         }
         let run = message.run.clone();
         let is_editing = editing.as_ref() == Some(&run);
-        let thumbnails = queued_images(run.as_str(), &message.attachments, view, cx);
+        let thumbnails = queued_images(run.as_str(), &message.attachments, images, cx);
         let theme = cx.theme();
         // Upstream's `ghost-muted` buttons.
         let muted = theme.muted_foreground;
@@ -279,7 +280,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
         if items.len() == visible {
             break;
         }
-        let thumbnails = queued_images(sent.key, &sent.attachments, view, cx);
+        let thumbnails = queued_images(sent.key, &sent.attachments, images, cx);
         let theme = cx.theme();
         let saving = h_flex()
             .flex_none()
@@ -344,10 +345,10 @@ const QUEUED_IMAGE: Pixels = px(32.);
 
 /// A queued message's images, as upstream's `QueuedRunsControl`: 32px
 /// squares that open in the viewer, among the message's images.
-fn queued_images<V: ImageHost>(
+fn queued_images(
     key: &str,
     attachments: &[SentAttachment<'_>],
-    view: &Entity<V>,
+    images: &Images,
     cx: &App,
 ) -> Option<AnyElement> {
     let refs: Vec<SentImageRef> = attachments
@@ -363,8 +364,7 @@ fn queued_images<V: ImageHost>(
     }
     let theme = cx.theme();
     let (border, background, muted) = (theme.border, theme.background, theme.muted);
-    let cache = view.read(cx).sent_images().borrow();
-    let view = view.downgrade();
+    let cache = images.sent.borrow();
     let ready: Vec<usize> = (0..refs.len())
         .filter(|&index| matches!(cache.get(&refs[index].id), Some(SentImage::Ready(..))))
         .collect();
@@ -401,7 +401,7 @@ fn queued_images<V: ImageHost>(
                                     .object_fit(ObjectFit::Cover),
                             )
                             .live_tooltip(tooltip);
-                        images::viewable(tile, &gallery, at, &view).into_any_element()
+                        images::viewable(tile, &gallery, at, &images.asks).into_any_element()
                     }
                     _ => tile.bg(muted.opacity(0.6)).into_any_element(),
                 }
