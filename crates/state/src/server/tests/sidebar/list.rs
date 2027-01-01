@@ -260,6 +260,25 @@ fn a_snooze_ends_as_the_minute_passes_or_with_the_next_news_and_sorts_once() {
 }
 
 #[test]
+fn a_snooze_begins_again_as_the_clock_goes_back_before_the_list_was_looked_at() {
+    let at = |time: &str| format!("2026-12-01T12:11:{time}Z").parse().unwrap();
+    let listed = |placed: Option<Timestamp>| {
+        let mut list = Counted::new(10);
+        list.window.state.sidebar(at("05"));
+        let mut row = row(&list.window, HOME, "t0006");
+        row.snoozed_until = Some("2026-12-01T12:11:20Z".into());
+        list.window.take(updated(list.home, 2, row, at("05")));
+        // The page of the workflows reads the projects, which places the thread as well.
+        if let Some(time) = placed {
+            list.window.state.spots(time);
+        }
+        let list = list.window.state.sidebar(at("10"));
+        list.servers[0].rows.to_vec()
+    };
+    assert_eq!(listed(Some(at("30"))), listed(None));
+}
+
+#[test]
 fn the_branches_are_asked_for_once_where_the_sidebar_shows_them() {
     let (mut window, home) = window();
     let asks = |window: &mut Window| -> Vec<String> {

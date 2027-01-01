@@ -23,7 +23,7 @@ pub(super) struct Listed {
     as_of: Option<AsOf>,
     /// When the first of its snoozed threads is no longer snoozed, if one ever is not.
     wakes: Option<Timestamp>,
-    /// When the snoozes were last looked at.
+    /// The latest time by which a thread was placed as snoozed or not.
     looked: Timestamp,
     rows: Memo<ListedBy, Shared<Vec<ListRow>>>,
 }
@@ -82,9 +82,11 @@ impl Listed {
     ) {
         // The computer's clock can go back, by which a thread is snoozed again.
         let goes_back = wakes && around.now < self.looked;
-        if wakes {
-            self.looked = around.now;
-        }
+        self.looked = if goes_back {
+            around.now
+        } else {
+            self.looked.max(around.now)
+        };
         let same = !goes_back && self.as_of.as_ref() == Some(&as_of);
         self.as_of = Some(as_of);
         let mut again = match touched {
