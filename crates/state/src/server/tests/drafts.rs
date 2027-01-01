@@ -37,6 +37,7 @@ pub(super) fn queue(queued: &[(&str, &str)]) -> Facts {
         run: RunId((*run).into()),
         text: (*text).into(),
         has_attachments: false,
+        now: None,
     });
     Facts {
         working: true,

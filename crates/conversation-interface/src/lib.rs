@@ -50,7 +50,16 @@ impl<'a> SentAttachment<'a> {
     }
 }
 
-/// What an edit has to know of a [`QueuedMessage`].
+/// What becomes of a queued message that is sent now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendsNow {
+    /// It starts its own run, as none is under way.
+    Starts,
+    /// It joins this run, which is under way.
+    Joins(RunId),
+}
+
+/// What the window has to know of a [`QueuedMessage`], to edit it or to send it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedText {
     /// The run it starts.
@@ -58,6 +67,8 @@ pub struct QueuedText {
     pub text: String,
     /// Whether it carries anything, so that it can go without text.
     pub has_attachments: bool,
+    /// What sending it now comes to, if it can go.
+    pub now: Option<SendsNow>,
 }
 
 /// A message waiting for the run under way to end.
@@ -85,6 +96,14 @@ impl QueuedMessage<'_> {
     /// Whether "Send now" can send it: it starts a run of its own, or joins
     /// the one under way.
     pub fn can_send_now(&self) -> bool {
-        self.starts_now || self.steer_into.is_some()
+        self.now().is_some()
+    }
+
+    /// What that comes to, if it can.
+    pub fn now(&self) -> Option<SendsNow> {
+        if self.starts_now {
+            return Some(SendsNow::Starts);
+        }
+        self.steer_into.cloned().map(SendsNow::Joins)
     }
 }

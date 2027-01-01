@@ -50,22 +50,9 @@ impl ThreadView {
         }
     }
 
-    /// What the composer holds to send, how that goes to a run under way, and,
-    /// with an empty composer, what sends the first queued message into the
-    /// run instead, as upstream's alternate send that steers.
-    pub fn offer(
-        &self,
-        alternate: bool,
-        cx: &App,
-    ) -> (
-        drafts::Draft<Staged<attach::Preview>>,
-        DispatchMode,
-        Option<Command>,
-    ) {
-        let mode = self.dispatch_mode(alternate, cx);
-        let steers = alternate && mode == DispatchMode::Steer;
-        let next = steers.then(|| self.first_queued_now()).flatten();
-        (self.held.draft(cx), mode, next)
+    /// A copy of what the composer holds.
+    pub fn held(&self, cx: &App) -> Draft<Staged<attach::Preview>> {
+        self.held.draft(cx)
     }
 
     /// Why the thread on screen cannot start a side chat, if it cannot.

@@ -615,7 +615,7 @@ impl Workspace {
                 editing,
                 alternate,
             } => {
-                let (held, mode, next) = view.read(cx).offer(*alternate, cx);
+                let held = view.read(cx).held(cx);
                 let composed = view.update(cx, |view, cx| view.text_composed(window, cx));
                 let ask = Box::new(SendAsk {
                     place: place.clone(),
@@ -623,8 +623,8 @@ impl Workspace {
                     editing: editing.clone(),
                     held: this.stage.conversations.pictures.give_draft(held),
                     composed,
-                    mode,
-                    next: next.map(Box::new),
+                    follow_up: prefs::get(cx).follow_up,
+                    alternate: *alternate,
                     time: Timestamp::now(),
                 });
                 let pane = if side_pane { Pane::Beside } else { Pane::Main };

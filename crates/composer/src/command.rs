@@ -5,7 +5,7 @@
 //! Ported from `dispatchThreadMessage` in
 //! `upstream/packages/client-runtime/src/operations/commands.ts`.
 
-use tern_conversation_interface::{QueuedMessage, QueuedText};
+use tern_conversation_interface::{QueuedText, SendsNow};
 use tern_protocol::command::{Command, CreatedBy, CreationSource, DeliveryIntent, DispatchMode};
 use tern_protocol::ids::{CommandId, MessageId, RunId, ThreadId};
 use tern_protocol::shell::ModelSelection;
@@ -124,20 +124,20 @@ pub fn edit_queued(thread: ThreadId, message: &QueuedText, text: &str) -> Option
 /// run under way. `None` when neither can happen now.
 ///
 /// Ported from `sendQueuedMessage` in upstream's `QueuedRunsControl.tsx`.
-pub fn send_queued_now(thread: ThreadId, message: &QueuedMessage<'_>) -> Option<Command> {
-    if message.starts_now {
-        return Some(Command::QueuedRunStart {
-            command_id: new_id(),
+pub fn send_queued_now(thread: ThreadId, message: &QueuedText) -> Option<Command> {
+    let (command_id, run) = (new_id(), message.run.clone());
+    Some(match message.now.as_ref()? {
+        SendsNow::Starts => Command::QueuedRunStart {
+            command_id,
             thread_id: thread,
-            run_id: message.run.clone(),
-        });
-    }
-    let target = message.steer_into?;
-    Some(Command::QueuedMessagePromoteToSteer {
-        command_id: new_id(),
-        thread_id: thread,
-        queued_run_id: message.run.clone(),
-        target_run_id: target.clone(),
+            run_id: run,
+        },
+        SendsNow::Joins(target) => Command::QueuedMessagePromoteToSteer {
+            command_id,
+            thread_id: thread,
+            queued_run_id: run,
+            target_run_id: target.clone(),
+        },
     })
 }
 
@@ -190,6 +190,7 @@ mod tests {
             run: RunId("run".into()),
             text: "old".into(),
             has_attachments,
+            now: None,
         };
         assert_eq!(edit_queued(thread(), &queued(false), "old"), None);
         assert_eq!(edit_queued(thread(), &queued(false), " \n "), None);
@@ -205,25 +206,21 @@ mod tests {
     #[test]
     fn send_now_starts_the_run_or_joins_the_one_under_way() {
         let (run, active) = (RunId("run".into()), RunId("active".into()));
-        let queued = |steer_into, starts_now| QueuedMessage {
-            run: &run,
-            text: "t",
-            attachments: Vec::new(),
-            steer_into,
-            starts_now,
-            attribution: None,
-            scheduled_task: None,
-            sender: None,
+        let queued = |now| QueuedText {
+            run: run.clone(),
+            text: "t".into(),
+            has_attachments: false,
+            now,
         };
         assert!(matches!(
-            send_queued_now(thread(), &queued(None, true)),
+            send_queued_now(thread(), &queued(Some(SendsNow::Starts))),
             Some(Command::QueuedRunStart { run_id, .. }) if run_id == run
         ));
         assert!(matches!(
-            send_queued_now(thread(), &queued(Some(&active), false)),
+            send_queued_now(thread(), &queued(Some(SendsNow::Joins(active.clone())))),
             Some(Command::QueuedMessagePromoteToSteer { target_run_id, .. }) if target_run_id == active
         ));
-        assert_eq!(send_queued_now(thread(), &queued(None, false)), None);
+        assert_eq!(send_queued_now(thread(), &queued(None)), None);
     }
 
     #[test]

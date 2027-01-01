@@ -7,7 +7,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use tern_composer::command::send_message;
 use tern_composer::composer_attachments::{ComposerAttachments, Kind, State as FileState};
-use tern_composer::dispatch::DispatchMode;
+use tern_composer::dispatch::{self, DispatchMode, FollowUp};
 use tern_composer::drafts::Draft;
 use tern_composer::{new_thread, side_chat as aside};
 use tern_connections::servers::{ServerKey, ServerProject};
@@ -44,11 +44,10 @@ pub struct SendAsk {
     /// The text of that, where an input method still composes in it, which the question has
     /// not heard of.
     pub composed: Option<String>,
-    /// How it goes to a run under way.
-    pub mode: DispatchMode,
-    /// What sends the first message of the queue, where the keys do that for an empty
-    /// composer.
-    pub next: Option<Box<Command>>,
+    /// What the user has a message do to a run under way, and whether they send this one the
+    /// other way.
+    pub follow_up: FollowUp,
+    pub alternate: bool,
     pub time: Timestamp,
 }
 
@@ -242,8 +241,8 @@ impl State {
             editing,
             held,
             composed,
-            mode,
-            next,
+            follow_up,
+            alternate,
             time,
         } = ask;
         let is_ready = |file: &File| matches!(file.state, FileState::Ready(_));
@@ -278,8 +277,16 @@ impl State {
             self.send_from(pane, command, now, out);
             return Ok(());
         }
+        let talk = self.on_screen.talks().of(pane);
+        let under_way = talk.facts().under_way;
+        let can_steer = under_way.is_none_or(|run| run.can_steer);
+        let mode = dispatch::resolve(under_way.is_some(), alternate, follow_up, can_steer);
         if held.text.trim().is_empty() && !files.any(is_ready) {
-            self.send_from(pane, next.map(|next| *next), now, out);
+            // With nothing typed, the keys that would steer send the first message of the
+            // queue, as upstream's do.
+            let steers = alternate && mode == DispatchMode::Steer;
+            let next = steers.then(|| talk.sends_next()).flatten();
+            self.send_from(pane, next, now, out);
             return Ok(());
         }
         if self.servers.active().is_none() {

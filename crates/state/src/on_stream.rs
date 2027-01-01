@@ -55,7 +55,8 @@ impl OnStream {
             // What it lacks is looked for as this changes, by the state.
             loaded: _,
             working,
-            // Read from the facts as it is needed.
+            // Both are read from the facts as they are needed.
+            under_way: _,
             completed: _,
             // The answers look at both.
             approvals: _,
