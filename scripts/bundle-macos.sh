@@ -39,6 +39,7 @@ cp "$root/licenses/T3-CODE" "$app/Contents/Resources/licenses/T3-CODE"
 cp "$root/licenses/LUCIDE" "$app/Contents/Resources/licenses/LUCIDE"
 cp "$root/licenses/OCTICONS" "$app/Contents/Resources/licenses/OCTICONS"
 cp "$root/crates/explorer-view/assets/file-icons/LICENSE.md" "$app/Contents/Resources/licenses/PIERRE"
+cp "$app/Contents/Resources/web/dist/THIRD-PARTY-LICENSES.txt" "$app/Contents/Resources/licenses/WEB-CLIENT"
 icons="$(mktemp -d)"
 trap 'rm -rf "$icons"' EXIT
 python3 "$root/scripts/generate-native-icons.py" --icon-composer "$icons"

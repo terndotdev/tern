@@ -54,6 +54,14 @@ checkout's `web/dist/` after you run `npm ci` and `npm run build` in `web/`.
 Start the server again after rebuilding the client. If the browser build is
 absent, the listener's root shows a plain message.
 
+The build also writes `web/dist/THIRD-PARTY-LICENSES.txt`: the name, version,
+license and full license and notice texts of every npm package in the client's
+files (`licenses` in `web/vite.config.ts`). It reads them from the modules the
+build bundled, so a new dependency is listed by itself, and one without a license
+text fails the build. Packaging copies the file to `licenses/WEB-CLIENT` in
+`tern.app/Contents/Resources/` and to `/usr/share/licenses/tern-desktop/WEB-CLIENT`
+on Linux. The server does not serve it.
+
 The server loads the entry page, the hashed assets listed by the Vite manifest,
 and an optional root service worker from the installation at startup. Asset
 requests with missing files get a 404. Browser navigations that accept HTML
