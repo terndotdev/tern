@@ -41,6 +41,21 @@ The [protocol generator](ci.md#typescript-protocol-types) owns
 Biome skips it so formatting cannot change the generator's output.
 Vite writes production files to `web/dist/`.
 
+## Tests
+
+Each thing is tested once, where it shows best:
+
+- **Logic, with Vitest** (`npm test`): what the client decides without a browser,
+  such as when to connect again. These tests are beside their code in `web/src/`.
+- **What a user does, with Playwright** (`npm run test:browser`): pairing, opening a
+  thread, answering, replying, a lost connection, and going back on a phone. These
+  are in `web/e2e/` and run in Chromium and WebKit on the files a release ships,
+  under the policy `tern-server` sends. A page that asks for something the policy
+  refuses fails its test.
+
+`web/e2e/fake.ts` stands in for the server with frames recorded from a real one
+(`crates/protocol/tests/fixtures`).
+
 ## Served by tern-server
 
 Open the HTTP address printed by `tern-server --own` to load the web client.

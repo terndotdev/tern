@@ -42,7 +42,11 @@ In another terminal, run `cd web && npm ci && npm run dev` and open the local
 URL Vite prints. The [web client](docs/web.md) can pair with that server and list its threads. Stop both processes with Ctrl-C.
 
 From `web/`, run `npm run lint`, `npm run typecheck`, `npm test` and
-`npm run build` before pushing.
+`npm run test:browser` before pushing. The last builds the client and uses it in
+Chromium and WebKit without a window ([Tests](docs/web.md#tests)). Install those
+once per Playwright version with
+`npx playwright install --only-shell chromium webkit`.
+`PLAYWRIGHT_BROWSERS_PATH` puts them in a folder of your choice.
 
 ## Build machine
 

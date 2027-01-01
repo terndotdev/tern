@@ -272,7 +272,7 @@ class Rules(unittest.TestCase):
     def test_web_build_includes_generated_types_and_their_schema(self):
         for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
-            self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web"])
+            self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web", "common-web-browser"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
         self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint", "bridge"})
         for path in ("protocol.txt", "server-wire.txt"):
@@ -280,6 +280,16 @@ class Rules(unittest.TestCase):
             self.assertEqual(needs, {"web", "lint", "crate", "bridge"})
         self.assertFalse(ci_changes.select(["docs/web.md"], fake_graph)["web"])
         self.assertTrue(ci_changes.everything(fake_graph)["web"])
+
+    def test_what_the_browser_tests_read_runs_them(self):
+        for path in (
+            "crates/server/src/own/web_client.rs",
+            "crates/protocol/tests/fixtures/shell-stream.jsonl",
+            "crates/protocol/tests/fixtures/thread-stream.jsonl",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(ci_changes.needs_of(path), {"web", "lint", "crate"})
+                self.assertTrue((Path(ci_changes.ROOT) / path).is_file())
 
     def test_web_packaging_changes_select_the_bundle_smoke(self):
         for path in (

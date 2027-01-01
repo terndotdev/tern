@@ -19,8 +19,8 @@ post-merge on pushes to main instead.
 
 It prints, as GitHub Actions takes outputs:
 
-  lint, bridge, web      true or false: whether common-lint, common-bridge and
-                         common-web run
+  lint, bridge, web      true or false: whether common-lint, common-bridge, and
+                         common-web with common-web-browser run
   macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
@@ -114,6 +114,16 @@ RULES = [
     (("web/src/protocol/generated.ts",), (LINT, WEB, BRIDGE)),
     (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
     (("crates/protocol/schema/*",), (LINT, CRATE, WEB, BRIDGE)),
+    # What the web client's tests in a browser read besides web/: the policy its pages
+    # are served with, and the frames of a real server.
+    (
+        (
+            "crates/server/src/own/web_client.rs",
+            "crates/protocol/tests/fixtures/shell-stream.jsonl",
+            "crates/protocol/tests/fixtures/thread-stream.jsonl",
+        ),
+        (LINT, CRATE, WEB),
+    ),
     # Text and images no build reads, such as the README's screenshots.
     (
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
@@ -399,6 +409,7 @@ def job_names(selection):
         ("common-lint", selection["lint"]),
         ("common-bridge", selection["bridge"]),
         ("common-web", selection["web"]),
+        ("common-web-browser", selection["web"]),
         ("linux-client-clippy", client),
         ("linux-client-test", client),
         ("linux-server", server or selection["node"]),
