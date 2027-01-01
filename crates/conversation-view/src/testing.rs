@@ -303,7 +303,8 @@ pub fn working_since() -> SharedString {
 pub fn next_silence(shown: Option<Silence>) -> Option<Silence> {
     const NAMES: [&str; 2] = [
         "Oh My Pi",
-        "Oh My Pi on the shared workstation in the small meeting room, with the          experimental local models and the longer context window",
+        "Oh My Pi on the shared workstation in the small meeting room, with the \
+         experimental local models and the longer context window",
     ];
     let next = shown.map_or(0, |shown| {
         NAMES
