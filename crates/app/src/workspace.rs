@@ -1554,9 +1554,8 @@ impl Render for Workspace {
             conversation.into_any_element()
         });
         let main = (self.settings.is_none() && self.archive.is_none()).then(|| {
-            let tools = tools.map(|content| {
-                tern_panel_view::tabs::with_header(self, content, title_tabs.is_some(), cx)
-            });
+            let tools =
+                tools.map(|content| self.panel_with_header(content, title_tabs.is_some(), cx));
             let tools = tools.or(inspector);
             let page = self.render_workflows_page(cx);
             let listing = self.listing.as_ref().map(Self::render_listing);
@@ -1565,7 +1564,8 @@ impl Render for Workspace {
             let tools = tools.map(|tools| self.text_panes.draw(TextPane::Tools, tools));
             let drawer = drawer
                 .map(|drawer| without_text(div().size_full().child(drawer)).into_any_element());
-            panel_docks::compose(self, layout, center, tools, drawer, cx)
+            let (docks, change) = (&self.stage.chrome.docks, self.layout_changes(cx));
+            panel_docks::compose(docks, layout, center, tools, drawer, &change, cx)
         });
         v_flex()
             .key_context(CONTEXT)
@@ -1655,10 +1655,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.step_thread(-1, cx)))
             .on_action(cx.listener(|this, _: &NextThread, _, cx| this.step_thread(1, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_hidden = !this.sidebar_hidden;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .map(|this| self.hear_thread_commands(this, cx))
             .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
                 this.toggle_listing(listings::ListingKind::Pulls, window, cx)
@@ -1718,7 +1715,7 @@ impl Render for Workspace {
                         // a card or outside the window.
                         .child(on_release(cx.listener(
                             |this, drag: &DockResize, window, cx| {
-                                panel_docks::end_drag(this, drag, window, cx)
+                                this.end_dock_drag(drag, window, cx)
                             },
                         )))
                         .child(on_release(cx.listener(
@@ -1741,7 +1738,7 @@ impl Render for Workspace {
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<DockResize>, _, cx| {
-                                panel_docks::drag_edge(this, event, cx)
+                                this.drag_dock_edge(event, cx)
                             },
                         ))
                         .on_drag_move(cx.listener(
