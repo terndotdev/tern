@@ -2,7 +2,7 @@
 //! window with a fake server.
 
 use gpui_kit::component::Root;
-use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window};
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
@@ -10,8 +10,10 @@ use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_conversation::side_chat::Fork;
 use tern_core::Shell;
+use tern_core::panel::PanelTab;
 use tern_devices::DeviceKey;
 use tern_devices::server::DeviceEvent;
+use tern_preview_view::panel::PreviewPanel;
 use tern_protocol::device::{
     DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary, HostStatus,
 };
@@ -26,7 +28,9 @@ use super::events::Incoming;
 use super::run::Run;
 use super::stage::Asker;
 use crate::prefs;
-use crate::state::{Input, Link, OpenFileChange, PanelChange, ServerId, TabChange};
+use crate::state::{
+    BrowserChange, Input, Link, OpenFileChange, PanelChange, Reply, ServerId, TabChange,
+};
 
 mod scratch;
 
@@ -70,6 +74,29 @@ impl Workspace {
     /// Changes the tabs of the panel on screen.
     pub(super) fn change_tabs_here(&mut self, change: TabChange, cx: &mut Context<Self>) {
         self.change_tabs(self.panel().slot(), change, cx);
+    }
+
+    /// Opens a browser tab in front of the others that `panel` draws, which is over a fake
+    /// web view.
+    pub(super) fn open_browser_over(
+        &mut self,
+        panel: Entity<PreviewPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PanelTab {
+        let open = BrowserChange::Open {
+            profile: panel.read(cx).profile(),
+            picked: false,
+            in_front: true,
+        };
+        let slot = self.panel().slot();
+        let open = PanelChange::In(slot, TabChange::Browser(open));
+        let opened = self.take_for_reply(Input::Panel(open), cx);
+        let Some(Reply::Browser(opened)) = opened else {
+            panic!("the panel on screen has a new tab");
+        };
+        self.hold_browser(slot, opened.tab, panel, window, cx);
+        PanelTab::Preview(opened.tab)
     }
 
     /// Has the Files tab that opened last wait for the file at `path`, as a click on its row

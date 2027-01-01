@@ -4,7 +4,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    Point, Subscription, TestAppContext, VisualTestContext, Window, point, px, size,
+    Point, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
@@ -66,16 +66,7 @@ fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pa
         let (_, events) = tokio::sync::mpsc::unbounded_channel();
         let view = Box::new(view);
         let panel = cx.new(|cx| PreviewPanel::with_view(view, None, events, window, cx));
-        workspace.update(cx, |this, cx| {
-            this.next_preview += 1;
-            let id = this.next_preview;
-            let kept = (id, panel, Subscription::new(|| {}));
-            this.views_mut().previews.push(kept);
-            let tab = PanelTab::Preview(id);
-            this.change_tabs_here(TabChange::Open(tab.clone()), cx);
-            cx.notify();
-            tab
-        })
+        workspace.update(cx, |this, cx| this.open_browser_over(panel, window, cx))
     });
     draw(cx);
     tab

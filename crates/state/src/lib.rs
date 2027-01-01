@@ -16,6 +16,7 @@
 mod accounts;
 mod actions;
 mod beside;
+mod browsers;
 mod claude_setup;
 mod clock;
 mod connected;
@@ -49,6 +50,7 @@ pub use accounts::{
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
 pub use beside::{Beside, BesideConversation, Target};
+pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{
     ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
 };
@@ -95,6 +97,7 @@ use tern_l10n::Locale;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use tern_protocol::preview_automation::ReportInput;
 use tern_protocol::project::SearchContentsInput;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
@@ -137,13 +140,6 @@ pub enum Input {
     At(PlaceId, Ask),
     /// The language tern shows is another one now.
     Language(Locale),
-    /// The person opened a tab in a specific profile. Only that thread's
-    /// previous choice is superseded. Tab numbers are unique in the window.
-    ProfilePicked {
-        tab: u64,
-        siblings: Vec<u64>,
-    },
-    BrowserClosed(u64),
     /// The window goes to this thread of the server on screen, or to none.
     Select(Option<ThreadId>),
     /// It goes to a thread that the lists may leave out, under this title.
@@ -338,6 +334,9 @@ pub enum Input {
     Panel(PanelChange),
     Subagents(SubagentChange),
     SideChats(SideChatChange),
+    /// This server sends from now on what agents ask of the browser tabs, on a connection on
+    /// which it was not told yet which there are.
+    BrowsersFollowed(ServerId),
     /// How the press of the shortcut that closes the panel's tab goes on.
     CloseTabPress(Press),
     Git(GitChange),
@@ -362,8 +361,9 @@ pub enum Input {
     /// An update of the window is over, so what shows now stays. What a server streams only
     /// while it shows follows here, and the terminal in front in the panel gets its view,
     /// and not with each input: a thread that the window passed through is not asked about,
-    /// and one that it came back to goes on. It comes where [`State::watches_lag`] or
-    /// [`State::panel_terminal_lags`].
+    /// and one that it came back to goes on. The servers hear then as well which browser tabs
+    /// there are. It comes where [`State::watches_lag`], [`State::panel_terminal_lags`] or
+    /// [`State::browsers_lag`].
     UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
@@ -414,6 +414,8 @@ pub enum Reply {
     Shows(Placed),
     /// Whether that of [`SideChatChange::Start`] is on its way.
     SideChat(Result<(), NoSideChat>),
+    /// The browser tab of [`BrowserChange::Open`] or [`BrowserChange::OpenForAgent`].
+    Browser(OpenedBrowser),
 }
 
 impl Out {
@@ -464,12 +466,14 @@ pub struct Open {
     pub panels: Vec<OpenPanel>,
 }
 
-/// What a panel shows of files.
+/// What a panel shows of files, and its browser tabs.
 pub struct OpenPanel {
     pub slot: Slot,
     pub files: Vec<FileId>,
     /// The Files tabs, each with its tree.
     pub trees: Vec<Unique>,
+    /// The browser tabs, which keep their pages also while they are off screen.
+    pub browsers: Vec<Unique>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -561,6 +565,11 @@ pub enum Request {
     Git {
         server: ServerId,
         request: GitRequest,
+    },
+    /// To take in which browser tabs its threads have here.
+    TellBrowsers {
+        server: ServerId,
+        report: ReportInput,
     },
     /// To write a file. The answer comes as [`SaveChange::Answered`].
     WriteFile(WriteRequest),
@@ -723,7 +732,6 @@ pub struct State {
     /// one is the one it works on.
     servers: Servers<Server>,
     on_screen: OnScreen,
-    selected_profiles: std::collections::HashSet<u64>,
 }
 
 impl State {
@@ -732,7 +740,6 @@ impl State {
             window: ForWindow::new(launch, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
-            selected_profiles: Default::default(),
         };
         if state.window.panel_at_launch().is_some() {
             state.open_empty_panel();
@@ -793,15 +800,6 @@ impl State {
                 } else {
                     Out::nothing()
                 };
-            }
-            Input::ProfilePicked { tab, siblings } => {
-                for old in siblings {
-                    self.selected_profiles.remove(&old);
-                }
-                self.selected_profiles.insert(tab);
-            }
-            Input::BrowserClosed(tab) => {
-                self.selected_profiles.remove(&tab);
             }
             Input::Select(thread) => return self.select(thread, now),
             Input::SelectUnlisted {
@@ -1101,6 +1099,7 @@ impl State {
             Input::Panel(change) => return self.change_panels(change, now),
             Input::Subagents(change) => return self.change_subagents(change),
             Input::SideChats(change) => return self.change_side_chats(change, now),
+            Input::BrowsersFollowed(server) => self.browsers_followed(server),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
@@ -1125,7 +1124,9 @@ impl State {
             }
             Input::UpdateEnded => {
                 self.show_panel_terminal();
-                return self.follow_watches();
+                let mut out = self.follow_watches();
+                self.tell_browsers(&mut out);
+                return out;
             }
             Input::Woke(time) => {
                 let mut out = Out::nothing();
@@ -1440,6 +1441,7 @@ impl State {
                     slot: panel.slot(),
                     files: panel.files().ids().collect(),
                     trees: panel.files_tabs().iter().map(|tab| tab.id()).collect(),
+                    browsers: panel.browsers().ids().collect(),
                 })
                 .collect(),
         }
@@ -1569,11 +1571,6 @@ impl State {
         self.window.notice()
     }
 
-    /// Whether this live tab supplies the profile for its thread's new agent tabs.
-    pub fn picked_profile(&self, tab: u64) -> bool {
-        self.selected_profiles.contains(&tab)
-    }
-
     /// The language the window was last told to show.
     pub fn locale(&self) -> Locale {
         self.window.locale()
@@ -1618,21 +1615,6 @@ mod tests {
     fn state() -> (State, Instant) {
         let now = Instant::now();
         (State::new(Launch::plain(), now), now)
-    }
-
-    #[test]
-    fn selecting_a_profile_only_affects_its_thread_until_the_tab_closes() {
-        let (mut state, now) = state();
-        for (tab, siblings) in [(1, vec![]), (2, vec![]), (3, vec![1])] {
-            state.apply(Input::ProfilePicked { tab, siblings }, now);
-        }
-        assert!(!state.picked_profile(1));
-        assert!(state.picked_profile(2));
-        assert!(state.picked_profile(3));
-        state.apply(Input::BrowserClosed(3), now);
-        assert!(!state.picked_profile(1));
-        assert!(!state.picked_profile(3));
-        assert!(state.picked_profile(2));
     }
 
     #[test]

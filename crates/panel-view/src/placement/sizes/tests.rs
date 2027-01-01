@@ -225,7 +225,7 @@ fn the_tabs_that_show_one_kind_of_thing_share_a_size() {
         (PanelTab::File("a.rs".into()), Files),
         (PanelTab::Files(tern_core::Unique::fresh()), Files),
         (PanelTab::Tool(ToolTab::Explorer), Files),
-        (PanelTab::Preview(1), Browser),
+        (PanelTab::Preview(tern_core::Unique::fresh()), Browser),
         (PanelTab::Tool(ToolTab::Changes), Changes),
         (PanelTab::Tool(ToolTab::Search), Search),
         (PanelTab::Tool(ToolTab::SourceControl), SourceControl),

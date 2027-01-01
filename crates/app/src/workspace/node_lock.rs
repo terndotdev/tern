@@ -135,7 +135,6 @@ impl Workspace {
         // What watched or drew over the window for the thread on screen stops.
         self.follow_performance(cx);
         self.sync_previews(false, window, cx);
-        self.report_previews(window, cx);
         let title_bar = self.render_title_bar(None, window, cx);
         let shown = match &self.settings {
             Some((page, _)) => page.clone().into_any_element(),

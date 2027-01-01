@@ -164,8 +164,8 @@ impl Workspace {
             PanelTab::Subagent(_) | PanelTab::NewSubagent => {}
             // The state writes its last edits as it closes.
             PanelTab::File(_) | PanelTab::Files(_) => {}
-            // Dropping the tab takes its page off the window and frees it.
-            PanelTab::Preview(id) => self.drop_preview(slot, *id, cx),
+            // The page goes with the tab, which takes it off the window and frees it.
+            PanelTab::Preview(_) => {}
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Device { .. } => {

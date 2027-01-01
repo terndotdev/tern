@@ -45,8 +45,6 @@ struct Example {
     scroll: TabScroll,
     add_menu: Entity<Launcher>,
     add_menu_open: bool,
-    /// The number the next browser tab takes.
-    next_preview: u64,
     focus: FocusHandle,
 }
 
@@ -59,7 +57,7 @@ impl Example {
             PanelTab::File("src/main.rs".to_owned()),
             files.clone(),
             PanelTab::Terminal("terminal-1".to_owned()),
-            PanelTab::Preview(1),
+            PanelTab::Preview(Unique::fresh()),
             PanelTab::Tool(ToolTab::Changes),
             PanelTab::Device {
                 host: "local".to_owned(),
@@ -73,10 +71,7 @@ impl Example {
         cx.subscribe(&add_menu, |this, _, Open(surface), cx| {
             this.add_menu_open = false;
             let tab = match *surface {
-                Surface::Browser => {
-                    this.next_preview += 1;
-                    PanelTab::Preview(this.next_preview)
-                }
+                Surface::Browser => PanelTab::Preview(Unique::fresh()),
                 Surface::Terminal => PanelTab::Terminal("terminal-2".to_owned()),
                 Surface::Subagent => PanelTab::NewSubagent,
                 Surface::Tool(tool) => PanelTab::Tool(tool),
@@ -91,7 +86,6 @@ impl Example {
             scroll: TabScroll::default(),
             add_menu,
             add_menu_open: false,
-            next_preview: 1,
             focus: cx.focus_handle(),
         }
     }
@@ -166,7 +160,10 @@ impl Example {
                 false,
                 None,
             ),
-            PanelTab::Preview(id) => (format!("localhost:{}", 3000 + id), false, None),
+            PanelTab::Preview(_) => {
+                let at = self.tabs.tabs().iter().position(|open| open == tab);
+                (format!("localhost:{}", 3000 + at.unwrap_or(0)), false, None)
+            }
             PanelTab::Tool(ToolTab::Changes) => ("Changes".to_owned(), false, None),
             PanelTab::Device { .. } => ("iPhone 17".to_owned(), false, None),
             PanelTab::Tool(tool) => (label(Surface::Tool(*tool), cx).to_owned(), false, None),

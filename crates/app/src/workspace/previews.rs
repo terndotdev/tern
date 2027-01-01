@@ -8,6 +8,7 @@
 //! instead ([`tern_preview_view::host::COMPOSITED`] off) would cover them,
 //! so there a tab also counts as hidden while one is open.
 
+use tern_core::Unique;
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::{AddressError, Target};
 use tern_preview::discovery::PreviewEvent;
@@ -17,7 +18,7 @@ use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
 use tern_preview_view::settings::chosen;
 
 use super::*;
-use crate::state::{Slot, TabChange};
+use crate::state::{BrowserChange, OpenedBrowser, PanelChange, Reply, Slot, TabChange};
 
 #[cfg(test)]
 mod tests;
@@ -39,46 +40,63 @@ impl Workspace {
     /// Opens a new browser tab and shows it, as upstream's "Browser" in the
     /// launcher does.
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let slot = self.panel().slot();
-        let tab = PanelTab::Preview(self.add_preview(slot, window, cx));
-        self.show_preview(tab.clone(), window, cx);
+        let opened = self.open_new_browser(self.panel().slot(), window, cx);
+        self.sync_previews(true, window, cx);
         // The address bar takes the keys, as a new browser tab's does.
-        if let Some(panel) = self.preview(slot, &tab) {
+        if let Some(panel) = opened {
             panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
         }
     }
 
-    /// Brings browser tab `tab` to the front of the panel, which opens for it.
-    fn show_preview(&mut self, tab: PanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(self.panel().slot(), tab, cx);
-        self.sync_previews(true, window, cx);
-        cx.notify();
-    }
-
-    /// Makes a browser tab in the panel at `slot`, for the caller to show.
-    pub(super) fn add_preview(
+    /// Opens a new browser tab in front in the panel at `slot`.
+    fn open_new_browser(
         &mut self,
         slot: Slot,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        self.add_in_profile(slot, chosen(cx), window, cx)
+    ) -> Option<Entity<PreviewPanel>> {
+        let open = BrowserChange::Open {
+            profile: chosen(cx),
+            picked: false,
+            in_front: true,
+        };
+        self.open_browser(slot, open, window, cx)
     }
 
-    pub(super) fn add_in_profile(
+    /// Opens a browser tab in the panel at `slot`, or brings back the one that
+    /// `open` says, and gives what draws it. `None` once that panel is gone.
+    pub(super) fn open_browser(
         &mut self,
         slot: Slot,
-        profile: Profile,
+        open: BrowserChange,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> u64 {
-        self.next_preview += 1;
-        let id = self.next_preview;
-        let panel = cx.new(|cx| PreviewPanel::in_profile(profile, window, cx));
+    ) -> Option<Entity<PreviewPanel>> {
+        let open = PanelChange::In(slot, TabChange::Browser(open));
+        let opened = self.take_for_reply(Input::Panel(open), cx);
+        let Some(Reply::Browser(OpenedBrowser { tab, new_in })) = opened else {
+            return None;
+        };
+        if let Some(profile) = new_in {
+            let panel = cx.new(|cx| PreviewPanel::in_profile(profile, window, cx));
+            self.hold_browser(slot, tab, panel, window, cx);
+        }
+        self.preview(slot, &PanelTab::Preview(tab))
+    }
+
+    /// Has `panel` draw the new browser tab `tab` of the panel at `slot`, for as long as
+    /// the state has that.
+    pub(super) fn hold_browser(
+        &mut self,
+        slot: Slot,
+        tab: Unique,
+        panel: Entity<PreviewPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let events = cx.subscribe_in(&panel, window, Self::preview_event);
         let previews = &mut self.stage.panels.views_mut(slot).previews;
-        previews.push((id, panel, events));
-        id
+        previews.push((tab, panel, events));
     }
 
     fn preview_event(
@@ -89,9 +107,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // The tab's name in the strip follows the page, and the next frame
-            // tells the server of the windows its agents reach.
-            PreviewPanelEvent::Renamed | PreviewPanelEvent::Popups => cx.notify(),
+            // The tab's name in the strip follows the page.
+            PreviewPanelEvent::Renamed => cx.notify(),
+            PreviewPanelEvent::Popups => {
+                self.note_browser_windows(cx);
+                cx.notify();
+            }
             PreviewPanelEvent::NewTab { target, background } => {
                 self.open_beside(panel, Some(target.clone()), *background, None, window, cx);
             }
@@ -127,24 +148,17 @@ impl Workspace {
         };
         let in_sight = *self.state.panel_owner() == owner && self.panel().tabs().is_active(&opener);
         self.on_panel_of(owner, cx, |this, slot, cx| {
-            let id = this.add_in_profile(slot, profile, window, cx);
-            if picked.is_some() {
-                let views = this.stage.panels.views_mut(slot);
-                views.agent_preview = None;
-                let picked = Input::ProfilePicked {
-                    tab: id,
-                    siblings: views.previews.iter().map(|(id, ..)| *id).collect(),
-                };
-                this.take(picked, cx);
-            }
-            let tab = PanelTab::Preview(id);
             let in_front = in_sight && !background;
+            let open = BrowserChange::Open {
+                profile,
+                picked: picked.is_some(),
+                in_front,
+            };
+            let opened = this.open_browser(slot, open, window, cx);
             if in_front {
-                this.show_preview(tab.clone(), window, cx);
-            } else {
-                this.change_tabs(slot, TabChange::OpenBehind(tab.clone()), cx);
+                this.sync_previews(true, window, cx);
             }
-            if let Some(panel) = this.preview(slot, &tab) {
+            if let Some(panel) = opened {
                 panel.update(cx, |panel, cx| match target {
                     Some(target) if in_front => panel.show(target, Reopen::Load, window, cx),
                     Some(target) => panel.open(target, window, cx),
@@ -169,12 +183,15 @@ impl Workspace {
         }
         let slot = self.panel().slot();
         let open = self.preview_with(slot, |panel| panel.reopens(&target), cx);
-        let (tab, how) = open.unwrap_or_else(|| {
-            let new = self.add_preview(slot, window, cx);
-            (PanelTab::Preview(new), Reopen::Load)
-        });
-        self.show_preview(tab.clone(), window, cx);
-        if let Some(panel) = self.preview(slot, &tab) {
+        let (panel, how) = match open {
+            Some((tab, how)) => {
+                self.open_tab(slot, tab.clone(), cx);
+                (self.preview(slot, &tab), how)
+            }
+            None => (self.open_new_browser(slot, window, cx), Reopen::Load),
+        };
+        self.sync_previews(true, window, cx);
+        if let Some(panel) = panel {
             panel.update(cx, |panel, cx| panel.show(target, how, window, cx));
         }
     }
@@ -195,16 +212,17 @@ impl Workspace {
         let on_screen = *self.state.panel_owner() == owner;
         self.on_panel_of(owner, cx, |this, slot, cx| {
             let open = this.preview_with(slot, |panel| panel.reopens_served(path), cx);
-            let tab = match open {
-                Some((tab, _)) => tab,
-                None => PanelTab::Preview(this.add_preview(slot, window, cx)),
+            let panel = match open {
+                Some((tab, _)) => {
+                    this.open_tab(slot, tab.clone(), cx);
+                    this.preview(slot, &tab)
+                }
+                None => this.open_new_browser(slot, window, cx),
             };
             if on_screen {
-                this.show_preview(tab.clone(), window, cx);
-            } else {
-                this.open_tab(slot, tab.clone(), cx);
+                this.sync_previews(true, window, cx);
             }
-            let Some(panel) = this.preview(slot, &tab) else {
+            let Some(panel) = panel else {
                 return;
             };
             panel.update(cx, |panel, cx| {
@@ -295,12 +313,28 @@ impl Workspace {
             .map(|(_, panel, _)| panel.clone())
     }
 
-    /// Closes a browser tab of the panel at `slot`, which takes its page off the window
-    /// and frees it.
-    pub(super) fn drop_preview(&mut self, slot: Slot, id: u64, cx: &mut Context<Self>) {
-        self.take(Input::BrowserClosed(id), cx);
-        let views = self.stage.panels.views_mut(slot);
-        views.previews.retain(|(open, _, _)| *open != id);
+    /// Tells the state which windows the pages of the browser tabs have open, where that is
+    /// another than it knows. A tab says that they changed only once the update is over in
+    /// which they did, so whoever needs them as they are now calls this first.
+    pub(super) fn note_browser_windows(&mut self, cx: &mut Context<Self>) {
+        let mut changed = Vec::new();
+        for (_, panel) in self.state.panels() {
+            let previews = self.stage.panels.views(panel.slot());
+            for (tab, preview, _) in previews.iter().flat_map(|views| &views.previews) {
+                let windows: Vec<u64> = preview.read(cx).popups().map(|(id, _)| id).collect();
+                let pages = panel.browser_pages().filter(|page| page.tab == *tab);
+                if !pages
+                    .filter_map(|page| page.window)
+                    .eq(windows.iter().copied())
+                {
+                    let tab = *tab;
+                    changed.push((panel.slot(), BrowserChange::Windows { tab, windows }));
+                }
+            }
+        }
+        for (slot, change) in changed {
+            self.change_tabs(slot, TabChange::Browser(change), cx);
+        }
     }
 
     /// Tells each browser tab where it is and whether it shows, with nothing
