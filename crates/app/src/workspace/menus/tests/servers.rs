@@ -14,11 +14,11 @@ use crate::state::{Pane, TalkFailure};
 
 const AWAY: &str = "wss://away.invalid";
 
-fn here() -> ServerKey {
+pub(super) fn here() -> ServerKey {
     ServerKey(SERVER.into())
 }
 
-fn away() -> ServerKey {
+pub(super) fn away() -> ServerKey {
     ServerKey(AWAY.into())
 }
 
