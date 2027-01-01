@@ -63,9 +63,10 @@ def token(text, at):
     return match[match.lastgroup], match.end()
 
 
-def condition(text, at, system):
-    """The values the condition at `at` can take on `system`, and where it
-    ends."""
+def condition(text, at, facts):
+    """The values the condition at `at` can take where `facts` hold, such as
+    `SYSTEMS["macos"]`, and where it ends. What they do not name may hold or
+    not."""
     name, at = token(text, at)
     if not re.fullmatch(r"\w+", name):
         raise Unreadable(name)
@@ -74,17 +75,17 @@ def condition(text, at, system):
         value, after = token(text, after)
         if value[0] not in "\"'":
             raise Unreadable(value)
-        known = SYSTEMS[system].get(name)
+        known = facts.get(name)
         return ({value[1:-1] == known} if known else {True, False}), after
     if sign != "(":
         if name in ("unix", "windows"):
-            return {SYSTEMS[system]["target_family"] == name}, at
-        return {True, False}, at
+            return {facts["target_family"] == name}, at
+        return {facts[name]} if name in facts else {True, False}, at
     parts = []
     at = after
     sign, after = token(text, at)
     while sign != ")":
-        values, at = condition(text, at, system)
+        values, at = condition(text, at, facts)
         parts.append(values)
         sign, after = token(text, at)
         if sign == ",":
@@ -113,8 +114,8 @@ def macos_conditions(text):
     for match in ATTRIBUTE.finditer(text):
         try:
             met = {}
-            for system in SYSTEMS:
-                met[system], end = condition(text, match.end(), system)
+            for system, facts in SYSTEMS.items():
+                met[system], end = condition(text, match.end(), facts)
         except Unreadable:
             yield match, match.end()
             continue

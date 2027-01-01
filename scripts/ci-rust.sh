@@ -19,6 +19,9 @@
 # On Windows the tests leave out the ones scripts/windows-test-skips.txt lists
 # as not passing there yet.
 #
+# In CI, `test` and `node` also give their step two outputs for the run's summary
+# (docs/ci.md, "Tests on each system"): `ran` and `skipped`, as nextest counts them.
+#
 # The crates come as one argument, cargo's `-p` arguments as
 # scripts/ci-changes.py prints them.
 #
@@ -57,6 +60,25 @@ fi
 filter=()
 [[ -z "$windows" ]] || filter=(-E "$windows")
 
+# Runs tests with nextest, and in CI says how many, also when some failed.
+run_tests() {
+	if [[ -z "${GITHUB_OUTPUT:-}" ]]; then
+		cargo nextest run "$@"
+		return
+	fi
+	local log status=0 summary ran='([0-9]+)(/[0-9]+)? tests? run:' skipped='([0-9]+) skipped'
+	log=$(mktemp)
+	cargo nextest run "$@" 2>&1 | tee "$log" || status=$?
+	# Nothing when the tests did not build: a count of 0 would say that there are none.
+	summary=$(grep -E '^ *Summary \[' "$log" | tail -n 1) || true
+	rm -f "$log"
+	if [[ "$summary" =~ $ran ]]; then
+		echo "ran=${BASH_REMATCH[1]}" >>"$GITHUB_OUTPUT"
+		[[ "$summary" =~ $skipped ]] && echo "skipped=${BASH_REMATCH[1]}" >>"$GITHUB_OUTPUT"
+	fi
+	return "$status"
+}
+
 case "$check" in
 clippy)
 	cargo clippy "${crates[@]}" --all-targets --locked -- -D warnings
@@ -70,7 +92,7 @@ clippy)
 	;;
 test)
 	# A crate without tests is no failure: a change may select only such crates.
-	cargo nextest run "${crates[@]}" --locked --no-fail-fast --no-tests=pass ${filter[@]+"${filter[@]}"}
+	run_tests "${crates[@]}" --locked --no-fail-fast --no-tests=pass ${filter[@]+"${filter[@]}"}
 	;;
 doc)
 	cargo test "${crates[@]}" --doc --locked
@@ -78,7 +100,7 @@ doc)
 node)
 	# Other crates #[ignore] tests for other reasons, such as the ones that
 	# write fixtures, so only tern-server's run.
-	cargo nextest run "${crates[@]}" --locked --no-fail-fast --no-tests=pass --run-ignored only \
+	run_tests "${crates[@]}" --locked --no-fail-fast --no-tests=pass --run-ignored only \
 		-E "package(tern-server)${windows:+ & ($windows)}"
 	;;
 *)

@@ -37,6 +37,17 @@ on:
         description: Whether tern-server's tests that need Node run ("true" or "false").
         type: string
         default: "false"
+    # How many tests ran, for the summary CI's `check` writes.
+    outputs:
+      ran:
+        description: How many tests ran, without the ones that need Node.
+        value: ${{ jobs.macos.outputs.ran }}
+      skipped:
+        description: How many tests were skipped then, the ones that need Node among them.
+        value: ${{ jobs.macos.outputs.skipped }}
+      node-ran:
+        description: How many tests that need Node ran.
+        value: ${{ jobs.macos.outputs.node-ran }}
   schedule:
     - cron: "17 19 * * *"
   workflow_dispatch:
@@ -47,6 +58,10 @@ jobs:
   # comes.
   macos:
     runs-on: macos-latest
+    outputs:
+      ran: ${{ steps.test.outputs.ran }}
+      skipped: ${{ steps.test.outputs.skipped }}
+      node-ran: ${{ steps.node.outputs.ran }}
     defaults:
       run:
         shell: bash
@@ -93,7 +108,8 @@ jobs:
         env:
           CRATES: ${{ steps.crates.outputs.crates }}
         run: ./scripts/ci-rust.sh clippy "$CRATES"
-      - if: steps.crates.outputs.crates != ''
+      - id: test
+        if: steps.crates.outputs.crates != ''
         env:
           CRATES: ${{ steps.crates.outputs.crates }}
         run: ./scripts/ci-rust.sh test "$CRATES"
@@ -108,7 +124,8 @@ jobs:
       - if: steps.crates.outputs.node == 'true'
         run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
         working-directory: bridge
-      - if: steps.crates.outputs.node == 'true'
+      - id: node
+        if: steps.crates.outputs.node == 'true'
         env:
           CRATES: ${{ steps.crates.outputs.crates }}
         run: ./scripts/ci-rust.sh node "$CRATES"

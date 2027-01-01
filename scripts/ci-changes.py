@@ -162,6 +162,7 @@ RULES = [
             "scripts/base_commit.py",
             "scripts/check-colors.sh",
             "scripts/check-layers.py",
+            "scripts/check-left-out-tests.py",
             "scripts/check-schema.py",
             "scripts/cargo_path.py",
             "scripts/crate_size.py",

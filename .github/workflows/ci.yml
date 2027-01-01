@@ -95,15 +95,18 @@ jobs:
         run: python3 -I scripts/ci-macos-retry.py snapshot >> "$GITHUB_OUTPUT"
 
   # Formatting, colors from the theme only (docs/ui.md), crate layers
-  # and sizes (docs/crates.md), the wire schema (docs/ci.md) and the scripts'
-  # own tests. Nothing compiles.
+  # and sizes (docs/crates.md), a reason for each test a system leaves out
+  # (docs/rust.md), the wire schema (docs/ci.md) and the scripts' own tests.
+  # Nothing compiles.
   common-lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.tests.outputs.tests }}
     steps:
-      # The base commit too, which check-layers.py compares its lists with and
-      # check-schema.py the wire types.
+      # The base commit too, which check-layers.py compares its lists with,
+      # check-schema.py the wire types and check-left-out-tests.py its counts.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
@@ -115,6 +118,12 @@ jobs:
       - run: cargo fmt --all --check
       - run: ./scripts/check-colors.sh
       - run: ./scripts/check-layers.py
+      - run: ./scripts/check-left-out-tests.py
+      # How many tests the code has for each system, for the summary `check`
+      # writes, also when a step above failed.
+      - id: tests
+        if: ${{ !cancelled() }}
+        run: ./scripts/check-left-out-tests.py --count >> "$GITHUB_OUTPUT"
       - run: ./scripts/check-schema.py
       - run: ./scripts/protocol-ts.py --check
       - run: ./scripts/web-theme.py --check
@@ -129,6 +138,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.server != '' || needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
+    # How many tests ran, for the summary `check` writes.
+    outputs:
+      ran: ${{ steps.test.outputs.ran }}
+      skipped: ${{ steps.test.outputs.skipped }}
+      node-ran: ${{ steps.node.outputs.ran }}
     env:
       CRATES: ${{ needs.changes.outputs.server }}
       DOC_CRATES: ${{ needs.changes.outputs.server-doc }}
@@ -145,7 +159,8 @@ jobs:
           tool: cargo-nextest
       - if: env.CRATES != ''
         run: ./scripts/ci-rust.sh clippy "$CRATES"
-      - if: env.CRATES != ''
+      - id: test
+        if: env.CRATES != ''
         run: ./scripts/ci-rust.sh test "$CRATES"
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
@@ -156,7 +171,8 @@ jobs:
       - if: needs.changes.outputs.node == 'true'
         run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
         working-directory: bridge
-      - if: needs.changes.outputs.node == 'true'
+      - id: node
+        if: needs.changes.outputs.node == 'true'
         run: ./scripts/ci-rust.sh node "$CRATES"
 
   # The affected crates of the client on Linux, in two jobs that run side by
@@ -185,6 +201,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.client != ''
     runs-on: ubuntu-latest
+    # How many tests ran, for the summary `check` writes.
+    outputs:
+      ran: ${{ steps.test.outputs.ran }}
+      skipped: ${{ steps.test.outputs.skipped }}
     env:
       CRATES: ${{ needs.changes.outputs.client }}
       DOC_CRATES: ${{ needs.changes.outputs.client-doc }}
@@ -201,7 +221,8 @@ jobs:
         with:
           tool: cargo-nextest
       - run: ./scripts/ci-gpui-packages.sh wait
-      - run: ./scripts/ci-rust.sh test "$CRATES"
+      - id: test
+        run: ./scripts/ci-rust.sh test "$CRATES"
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
 
@@ -257,6 +278,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.windows-client != ''
     runs-on: windows-latest
+    # How many tests ran, for the summary `check` writes.
+    outputs:
+      ran: ${{ steps.test.outputs.ran }}
+      skipped: ${{ steps.test.outputs.skipped }}
     defaults:
       run:
         shell: bash
@@ -278,7 +303,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: ./scripts/ci-rust.sh test "$CRATES"
+      - id: test
+        run: ./scripts/ci-rust.sh test "$CRATES"
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
 
@@ -308,6 +334,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.windows-server != '' || needs.changes.outputs.windows-node == 'true'
     runs-on: windows-latest
+    # How many tests ran, for the summary `check` writes.
+    outputs:
+      ran: ${{ steps.test.outputs.ran }}
+      skipped: ${{ steps.test.outputs.skipped }}
+      node-ran: ${{ steps.node.outputs.ran }}
     defaults:
       run:
         shell: bash
@@ -329,7 +360,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - if: env.CRATES != ''
+      - id: test
+        if: env.CRATES != ''
         run: ./scripts/ci-rust.sh test "$CRATES"
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
@@ -340,7 +372,8 @@ jobs:
       - if: needs.changes.outputs.windows-node == 'true'
         run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
         working-directory: bridge
-      - if: needs.changes.outputs.windows-node == 'true'
+      - id: node
+        if: needs.changes.outputs.windows-node == 'true'
         run: ./scripts/ci-rust.sh node "$CRATES"
 
   common-web:
@@ -535,6 +568,54 @@ jobs:
         run: |
           echo "CI was cancelled"
           exit 1
+      # How many tests each system has, leaves out and ran, in the run's
+      # summary (docs/ci.md, "Tests on each system"). It only informs, so what
+      # goes wrong here does not fail the change.
+      - if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        shell: python3 {0}
+        run: |
+          import json, os
+
+          needs = json.loads(os.environ["RESULTS"])
+          outputs = {job: need.get("outputs") or {} for job, need in needs.items()}
+          code = json.loads(outputs["common-lint"].get("tests") or "{}")
+          changes = outputs["changes"]
+          selected = changes.get("client") or changes.get("server") or changes.get("node") == "true"
+          retried = needs["macos-retry"]["result"] != "skipped"
+          systems = {
+              "macOS": ["macos-retry" if retried else "macos"],
+              "Linux": ["linux-client-test", "linux-server"],
+              "Windows": ["windows-client-test", "windows-server-test"],
+          }
+
+          def in_this_run(system, jobs):
+              jobs = [job for job in jobs if needs[job]["result"] != "skipped"]
+              if not jobs:
+                  later = system == "macOS" and selected
+                  return "not run: the push to `main` runs them" if later else "none needed"
+              counted = [outputs[job] for job in jobs if outputs[job].get("ran") or outputs[job].get("node-ran")]
+              said = [f"no count from {job}, which did not get through its tests"
+                      for job in jobs if outputs[job] not in counted]
+              if counted:
+                  ran, skipped, node = (sum(int(counts.get(name) or 0) for counts in counted)
+                                        for name in ("ran", "skipped", "node-ran"))
+                  # The ones that need Node are skipped first and run after that.
+                  said.insert(0, f"{ran + node:,} ran, {max(0, skipped - node):,} skipped")
+              return "; ".join(said)
+
+          if code or selected:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print("### Tests on each system\n", file=summary)
+                  print("| System | Tests in the code | Change | Left out | In this run |", file=summary)
+                  print("| --- | --: | --: | --: | --- |", file=summary)
+                  for system, jobs in systems.items():
+                      cells = code.get(system, "? | ? | ?")
+                      print(f"| {system} | {cells} | {in_this_run(system, jobs)} |", file=summary)
+                  print("\nThe code is every crate's. This run has the tests of the crates the change "
+                        "affects.", file=summary)
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
