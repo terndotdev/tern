@@ -4,8 +4,9 @@
 //! Ported from `upstream/apps/web/src/components/device/DeviceControlsRail.tsx`
 //! and `useDeviceControls.ts`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tern_core::Instant;
 use tern_protocol::device::{DeviceAppearance, DevicePlatform, DeviceSettings, HostKind};
 
 use crate::device::{AndroidButton, android_button_message, app_switcher_message, home_message};

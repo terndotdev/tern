@@ -1,10 +1,10 @@
 //! The usage limits of a server's providers: when it reads them again, and the question
 //! whether it may read them at all.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
-use tern_core::Unique;
+use tern_core::{Instant, Unique};
 use tern_protocol::server::UpdateSettingsInput;
 use tern_providers::usage_access::{Ask, Subject};
 use tern_providers::usage_comparison::Reports;

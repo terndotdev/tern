@@ -1,8 +1,6 @@
-use std::time::Instant;
-
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
-use tern_core::Unique;
+use tern_core::{Instant, Unique};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;

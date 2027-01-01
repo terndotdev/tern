@@ -16,7 +16,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tern_core::Instant;
 
 /// How long the wheel keeps still before the next event starts another swipe,
 /// where the platform does not say when one starts. A trackpad sends an event

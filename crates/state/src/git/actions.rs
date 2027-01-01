@@ -1,9 +1,9 @@
 //! The Git action the user runs, one at a time: from the click, over what they
 //! confirm and a last look at the branch, to its report.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tern_core::{Answer, Asked};
+use tern_core::{Answer, Asked, Instant};
 use tern_git::git_actions::{self, Failed, Reason, Runs};
 use tern_protocol::git::{ActionProgressEvent, StackedAction};
 use tern_protocol::ids::{ProjectId, ThreadId};

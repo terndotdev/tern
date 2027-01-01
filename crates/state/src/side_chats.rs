@@ -2,11 +2,12 @@
 //! question that the user asks in it. An agent that asked for one waits in the window by its
 //! name, and hears once how it ended ([`Effect::SideChatEnded`]).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use tern_composer::drafts::Draft;
 use tern_conversation::side_chat::{Closed, Fork, SideChats};
+use tern_core::Instant;
 use tern_core::command::delete_thread_if_unused;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;

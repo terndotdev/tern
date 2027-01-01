@@ -1,10 +1,10 @@
 //! Adding a Claude account: a folder for it, Claude Code's own sign-in there in a terminal
 //! on the server on screen, and the answer whether to switch to it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
-use tern_core::{Answer, Asked};
+use tern_core::{Answer, Asked, Instant};
 use tern_providers::claude_accounts::ShownName;
 use tern_providers::claude_add::{self as add, AddClaude, Choice, Phase};
 use tern_providers::claude_auto_switch::Why;

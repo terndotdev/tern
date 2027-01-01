@@ -56,7 +56,7 @@ mod terminals;
 mod watches;
 mod workflows;
 
-use std::time::Instant;
+use tern_core::Instant;
 
 pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,

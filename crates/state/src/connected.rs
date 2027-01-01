@@ -1,7 +1,5 @@
-use std::time::Instant;
-
 use jiff::Timestamp;
-use tern_core::Unique;
+use tern_core::{Instant, Unique};
 
 use super::server::Access;
 

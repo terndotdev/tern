@@ -43,7 +43,13 @@ pub use shell::{
     Shell, ThreadActivity, has_unseen_completion, is_settled, is_usage_limited, matches_query,
     waits_on_background_work,
 };
+/// The clock that never goes back. In a browser the standard library has none and
+/// panics, so what decides by a time takes this one.
+#[cfg(not(target_family = "wasm"))]
+pub use std::time::Instant;
 pub use unique::Unique;
+#[cfg(target_family = "wasm")]
+pub use web_time::Instant;
 
 /// How long the tests wait for what must come. It only stops a test that hangs, so it is far more
 /// than a slow computer needs.

@@ -12,8 +12,9 @@
 //! This is the plan only: the app keeps one [`SaveQueue`] per file, runs
 //! the timer it asks for and the write it hands out, and reports back.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tern_core::Instant;
 use tern_core::paths;
 
 /// How long the user must pause before an edit is written.

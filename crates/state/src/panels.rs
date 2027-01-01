@@ -2,12 +2,10 @@
 //! new thread of each project. The panels of the server on screen stay while other
 //! threads show, until their thread or project is gone.
 
-use std::time::Instant;
-
 use tern_conversation::file_save::SaveTarget;
-use tern_core::Unique;
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelMode, PanelTab, Tabs, ToolLayout, ToolTab};
+use tern_core::{Instant, Unique};
 use tern_devices::DeviceKey;
 use tern_devices::device_tabs::{DeviceTabs, Known, Opening};
 use tern_protocol::device::DeviceServiceState;

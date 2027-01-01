@@ -9259,6 +9259,7 @@ dependencies = [
  "unicode-properties",
  "ureq",
  "uuid",
+ "web-time",
 ]
 
 [[package]]

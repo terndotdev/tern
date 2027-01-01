@@ -3,7 +3,6 @@
 //! for the Claude Agent SDK.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_composer::command::send_message;
@@ -14,6 +13,7 @@ use tern_composer::{new_thread, side_chat as aside};
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_conversation::outbox::{Intent, LocalAttachment, Outbox, Sent};
 use tern_conversation::side_chat::{Blocked, Fork, blocked_on_screen};
+use tern_core::Instant;
 use tern_core::command::{Attempt, new_id};
 use tern_core::outgoing::Outgoing;
 use tern_git::branches;

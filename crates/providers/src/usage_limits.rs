@@ -6,10 +6,11 @@
 //! `usageLimitsCopy.ts`, in English and Korean. The window an item shows and
 //! the colors follow Orca's usage display.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
+use tern_core::Instant;
 use tern_protocol::server::{AuthStatus, ServerProvider};
 use tern_protocol::usage_limits::{UnavailableReason, UsageLimits, UsageWindow, WindowKind};
 

@@ -4,8 +4,9 @@
 //! `upstream/packages/client-runtime/src/state/threadVisits.ts`, without the
 //! retry after a failed visit and the scheduled wakes tern does not have.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tern_core::Instant;
 use tern_protocol::shell::ThreadShell;
 
 use tern_core::has_unseen_completion;

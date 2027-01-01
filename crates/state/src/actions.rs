@@ -1,7 +1,5 @@
-use std::time::Instant;
-
 use jiff::Timestamp;
-use tern_core::Shell;
+use tern_core::{Instant, Shell};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};

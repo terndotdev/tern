@@ -11,10 +11,10 @@
 //! the server then refuses never happened: it leaves the notice, and what it
 //! had ended can be undone again.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
-use tern_core::Shell;
+use tern_core::{Instant, Shell};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::ThreadShell;

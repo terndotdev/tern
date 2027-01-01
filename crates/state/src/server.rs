@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_core::{Answer, Asked, Kept, Memo, Shell, Ticket, Unique};
+use tern_core::{Answer, Asked, Instant, Kept, Memo, Shell, Ticket, Unique};
 use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};

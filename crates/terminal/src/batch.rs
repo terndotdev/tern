@@ -2,7 +2,9 @@
 //! such as `yes` or a large `cat`, wakes the UI once a frame instead of once
 //! a chunk.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tern_core::Instant;
 
 /// About one frame at 120Hz: the longest output waits before it is drawn.
 pub const INTERVAL: Duration = Duration::from_millis(8);
