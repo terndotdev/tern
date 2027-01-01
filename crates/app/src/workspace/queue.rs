@@ -491,9 +491,8 @@ impl Workspace {
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
             Effect::BesideMoved => self.show_beside(cx),
-            Effect::SideChatEnded { fork, end } => self.side_chat_ended(fork, end, cx),
-            Effect::SubagentNotStarted { message, why } => {
-                self.subagent_not_started(&message, why, cx);
+            Effect::SideChatEnded { fork, end, by_user } => {
+                self.side_chat_ended(fork, end, by_user, cx);
             }
             Effect::AskForSdk { server, instance } => {
                 self.ask_for_claude_sdk(server, instance, cx);

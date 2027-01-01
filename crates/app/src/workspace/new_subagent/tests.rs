@@ -1,15 +1,17 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
 use tern_backend::{Backend, Event};
+use tern_composer::dispatch::DispatchMode;
+use tern_composer::drafts::Draft;
 use tern_core::panel::PanelTab;
 use tern_core::panel::launcher::{Surface, Unavailable};
 use tern_protocol::command::{
     Command, CreatedBy, started_subagent_message, started_subagent_thread,
 };
-use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 
-use crate::state::{DraftPlace, Input, SubagentChange};
+use crate::state::{DraftPlace, Input, SendAsk, TalkChange};
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
@@ -48,14 +50,31 @@ fn with_models(
     sent
 }
 
-/// Has the composer beside `a` start a subagent of it, by `command`.
-fn start(this: &mut Workspace, command: &CommandId, cx: &mut Context<Workspace>) {
-    let start = SubagentChange::Start {
-        parent: id("a"),
-        command: command.clone(),
-        text: "Check the tests".into(),
+/// Has the composer beside `a` start a subagent of it, and gives the command that does.
+fn start(
+    this: &mut Workspace,
+    sent: &mut impl FnMut() -> Vec<Command>,
+    cx: &mut Context<Workspace>,
+) -> Command {
+    let pane = Pane::Beside;
+    let ask = SendAsk {
+        place: DraftPlace::NewSubagent(id("a")),
+        question: None,
+        editing: None,
+        held: Draft {
+            text: "Check the tests".into(),
+            attachments: Vec::new(),
+        },
+        composed: None,
+        mode: DispatchMode::Auto,
+        next: None,
+        time: jiff::Timestamp::now(),
     };
-    this.take(Input::Subagents(start), cx);
+    let ask = Box::new(ask);
+    this.take(Input::Talk(TalkChange::Send { pane, ask }), cx);
+    let mut sent = sent();
+    assert_eq!(sent.len(), 1);
+    sent.remove(0)
 }
 
 /// The thread whose new subagent the composer beside starts.
@@ -136,15 +155,15 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(model(this, Target::Thread(id("a"))), "fake-model");
 
             // Its first message starts it as a subagent of the thread.
-            let command = CommandId("start-1".into());
-            start(this, &command, cx);
-            let Some(Command::SubagentStart {
+            let started = start(this, &mut sent, cx);
+            let command = started.id().clone();
+            let Command::SubagentStart {
                 parent_thread_id,
                 model_selection,
                 text,
                 created_by,
                 ..
-            }) = sent().pop()
+            } = started
             else {
                 panic!("the subagent is started");
             };
@@ -206,9 +225,7 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
             // One the server refuses waits for no tab.
             this.select(Some(id("a")), cx);
             this.open_surface(Surface::Subagent, window, cx);
-            let command = CommandId("start-2".into());
-            start(this, &command, cx);
-            assert_eq!(sent().len(), 1);
+            let command = start(this, &mut sent, cx).id().clone();
             let message = started_subagent_message(&command);
             this.take(Input::MessageRefused(message), cx);
             list(this, &started_subagent_thread(&command), "a", cx);
@@ -250,9 +267,7 @@ fn own_tab_in_scratch(cx: &mut TestAppContext) {
             this.select(Some(id("a")), cx);
             for (name, leave) in leaves {
                 this.open_surface(Surface::Subagent, window, cx);
-                let command = CommandId(name.into());
-                start(this, &command, cx);
-                assert_eq!(sent().len(), 1, "{name}");
+                let command = start(this, &mut sent, cx).id().clone();
                 leave(this, cx);
                 // The next one is about to start, on another model.
                 this.open_surface(Surface::Subagent, window, cx);

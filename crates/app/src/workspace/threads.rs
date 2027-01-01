@@ -1,10 +1,7 @@
 //! Actions on threads: starting, opening, moving, and the device a thread has open.
 
-use tern_git::branches;
-
 use tern_connections_view::folder_browser;
 
-use tern_protocol::command::LaunchThread;
 use tern_sidebar::awaited::Leaving;
 
 use super::*;
@@ -117,61 +114,6 @@ impl Workspace {
     pub(super) fn new_thread(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let carries = false;
         self.take(Input::Draft { project, carries }, cx);
-    }
-
-    /// Starts a thread from the draft on screen with its first message,
-    /// under the ids the thread view showed the message with.
-    pub(super) fn start_thread(
-        &mut self,
-        text: &str,
-        images: Vec<Outgoing>,
-        thread: ThreadId,
-        message: MessageId,
-        cx: &mut Context<Self>,
-    ) {
-        match self.new_thread_launch(text, !images.is_empty(), thread, message.clone(), cx) {
-            Ok(launch) => {
-                let send = ToSend::Launch {
-                    launch: Box::new(launch),
-                    attachments: images,
-                };
-                self.take(Input::Talk(TalkChange::Goes(send)), cx);
-            }
-            Err(reason) => self.send_failed(Pane::Main, &message, reason, cx),
-        }
-    }
-
-    /// The new thread the draft on screen starts with `text`, as `thread`
-    /// with its first message `message`, or why it cannot start.
-    fn new_thread_launch(
-        &self,
-        text: &str,
-        has_images: bool,
-        thread: ThreadId,
-        message: MessageId,
-        cx: &App,
-    ) -> Result<LaunchThread, String> {
-        let (Some(project), Some(_)) = (self.state.draft().cloned(), self.backend()) else {
-            return Err(t(cx).not_connected.into());
-        };
-        let new = self.state.new_thread();
-        let Some(workspace) = branches::strategy(new.choice(), new.refs()) else {
-            return Err(tern_git_view::text::t(cx).no_base_branch.into());
-        };
-        let settings = self.current_settings(&Target::Draft(project.clone()));
-        if let Some((model, runtime, _)) = &settings
-            && !new_thread::permits_launch(model, runtime, self.providers())
-        {
-            return Err(crate::settings_page::new_thread_defaults::text(cx)
-                .unsupported_launch_permissions
-                .into());
-        }
-        let mut launch = settings
-            .and_then(|settings| new_thread::launch(project, settings, workspace, text, has_images))
-            .ok_or_else(|| t(cx).no_model_to_start_with.to_owned())?;
-        launch.thread_id = thread;
-        launch.initial_message.message_id = message;
-        Ok(launch)
     }
 
     /// Forks `thread` at the end of `run` and opens the new thread once the

@@ -20,14 +20,13 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
-use super::answers::{AnswerAsk, File, ShownQuestion, To};
+use super::answers::{AnswerAsk, File, QuestionKey, ShownQuestion, To};
 use super::beside::Beside;
-use super::claude_setup::ToSend;
 use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
-use super::sending::Leaves;
+use super::sending::{CannotSend, SendAsk};
 use super::{Effect, Out, Server, ServerId, State};
 
 /// Which of the two conversations.
@@ -58,7 +57,7 @@ pub(super) struct Talk {
     /// The thread that its first message is starting, which it shows as it will be.
     pub(super) launching: Option<ThreadId>,
     /// What failed there last, until the user goes on.
-    failure: Option<TalkFailure>,
+    pub(super) failure: Option<TalkFailure>,
     /// The provider's guess at the next prompt.
     suggestion: Option<PromptSuggestion>,
     /// The run whose suggestion the user put away.
@@ -78,6 +77,8 @@ struct LimitNotice {
 pub enum TalkFailure {
     /// What it was meant to do, and why it failed.
     Of(Attempt, String),
+    /// What its composer holds cannot go, so it holds that still.
+    Cannot(CannotSend),
     /// A new thread did not start, as the folder of its project is not there.
     NoFolder(String),
 }
@@ -97,14 +98,8 @@ pub enum TalkChange {
     },
     /// The conversation says that this failed.
     Failed { pane: Pane, failure: TalkFailure },
-    /// This message leaves its composer, which held what is `typed`.
-    Sent {
-        pane: Pane,
-        typed: Draft<File>,
-        message: Box<Leaves>,
-    },
-    /// It goes now, after the approvals that wait in its thread are declined.
-    Goes(ToSend),
+    /// The user sends what a composer holds.
+    Send { pane: Pane, ask: Box<SendAsk> },
     /// The server's copies of these messages show.
     Echoed(Vec<MessageId>),
     /// The composer goes `from` where it was, with what it `held` there, to where the
@@ -114,12 +109,6 @@ pub enum TalkChange {
         pane: Pane,
         from: Option<DraftPlace>,
         held: Draft<File>,
-    },
-    /// A message that held this did not go, so it goes back to where it was typed.
-    GiveBack {
-        pane: Pane,
-        place: DraftPlace,
-        draft: Draft<File>,
     },
     /// What came back to the composer of `pane` ([`Effect::DraftBack`]), which has `room` for
     /// it while nothing was typed there since.
@@ -152,9 +141,7 @@ pub enum TalkAsk {
     Stop,
     /// To send this, which was made from its items.
     Send(Box<Command>),
-    /// They sent something else from it, so what failed before is over.
-    GoOn,
-    /// The same as they attach files, which leaves that the folder is not there.
+    /// They attach files, so what failed before is over, but that the folder is not there.
     Attach,
     /// To put away what is suggested after this run.
     Dismiss(RunId),
@@ -251,6 +238,12 @@ impl Talk {
 
     pub(super) fn facts(&self) -> &Facts {
         self.on_stream.facts()
+    }
+
+    /// The question that shows.
+    pub(super) fn question(&self) -> Option<QuestionKey> {
+        let shown = self.on_stream.answers().shown(self.facts())?;
+        Some(shown.active.key())
     }
 
     /// The thread whose messages it shows.
@@ -436,6 +429,7 @@ impl State {
         let files = self.on_screen.talks().files();
         let files = files.chain(self.window.composers().files());
         let files = files.chain(self.window.sending().files());
+        let files = files.chain(self.on_screen.side_chats().files());
         files.filter_map(|file| file.preview).collect()
     }
 
@@ -472,17 +466,9 @@ impl State {
                 }
             }
             TalkChange::Failed { pane, failure } => talks.of_mut(pane).failure = Some(failure),
-            TalkChange::Sent {
-                pane,
-                typed,
-                message,
-            } => self.message_leaves(pane, typed, *message),
-            TalkChange::Goes(send) => self.message_goes(send, &mut out),
+            TalkChange::Send { pane, ask } => return self.send_held(pane, *ask, now),
             TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
-            TalkChange::GiveBack { pane, place, draft } => {
-                self.give_draft_back(pane, place, draft, &mut out);
-            }
             TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
             TalkChange::FileRead {
@@ -541,6 +527,20 @@ impl State {
                 Some(Starts::Subagent(row))
             }
         }
+    }
+
+    /// Does what the user asks about what waits in `pane`, and gives the command that answers
+    /// an approval.
+    pub(super) fn answer(
+        &mut self,
+        pane: Pane,
+        ask: AnswerAsk,
+        now: Instant,
+        out: &mut Out,
+    ) -> Option<Command> {
+        let server = self.servers.active().map(Server::id);
+        let talk = self.on_screen.talks_mut().of_mut(pane);
+        talk.ask(TalkAsk::Answer(ask), pane, server, now, out)
     }
 
     /// The conversations there have to be, the main one first.
@@ -602,10 +602,6 @@ impl Talk {
             TalkAsk::Send(command) => {
                 self.failure = None;
                 Some(*command)
-            }
-            TalkAsk::GoOn => {
-                self.failure = None;
-                None
             }
             TalkAsk::Attach => {
                 self.failure

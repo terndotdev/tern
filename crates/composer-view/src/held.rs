@@ -104,13 +104,6 @@ impl<P: PartialEq> Held<P> {
         }
     }
 
-    /// Empties the text once it was sent, and ends the browsing with it.
-    pub fn sent(&mut self, window: &mut Window, cx: &mut App) {
-        self.history.clear();
-        self.field
-            .update(cx, |field, cx| field.set_value("", window, cx));
-    }
-
     /// Ends the browsing of sent prompts: a user who was only browsing gets
     /// back the draft they started with.
     pub fn end_browsing(&mut self) {

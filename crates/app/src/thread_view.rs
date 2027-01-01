@@ -17,7 +17,6 @@ use tern_conversation::facts::Facts;
 use tern_conversation::outbox::Outbox;
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
-use tern_core::outgoing::Outgoing;
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
 use tern_protocol::attachments::Attachment;
@@ -33,8 +32,7 @@ use tern_protocol::thread::{
 
 use crate::prefs::{self, Prefs, TextSize};
 use crate::state::{
-    self, AnswerStep, DraftPlace, Leaves, OpenTalk, QuestionKey, Starts, StreamId, TalkAsk,
-    TalkChange,
+    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, Starts, StreamId, TalkAsk, TalkChange,
 };
 use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
@@ -72,7 +70,6 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
-pub use sending::Restore;
 mod talk;
 
 pub struct ThreadView {
@@ -171,36 +168,6 @@ pub struct ComposerParts {
     pub notice: Option<AnyElement>,
 }
 
-/// A `/side` question on its way to a new side chat, with what the composer
-/// held, to give back should it not get there.
-#[derive(Clone)]
-pub struct SideChatDraft {
-    /// Where it was typed.
-    place: DraftPlace,
-    /// The whole message, `/side` included.
-    typed: String,
-    /// What followed `/side`, as typed.
-    question: String,
-    /// The attachments the composer held.
-    items: Vec<Staged<attach::Preview>>,
-    /// The text and attachments that go, or `None` for `/side` alone, which
-    /// opens the side chat empty.
-    message: Option<(String, Vec<Outgoing>)>,
-}
-
-impl SideChatDraft {
-    /// What goes back to the composer it was typed in, should its side chat not start.
-    pub fn restore(self) -> Restore {
-        Restore {
-            place: self.place,
-            draft: Draft {
-                text: self.typed,
-                attachments: self.items,
-            },
-        }
-    }
-}
-
 /// What the view asks of the workspace.
 pub enum ThreadViewEvent {
     /// What the user asks of the conversation, by the stream it was drawn for.
@@ -220,42 +187,26 @@ pub enum ThreadViewEvent {
         run: RunId,
         held: Draft<Staged<attach::Preview>>,
     },
-    /// They end the edit, with the text that it saves.
-    EndEdit {
-        stream: StreamId,
-        saves: Option<String>,
-    },
+    /// They end the edit without saving it.
+    CancelEdit(StreamId),
     /// A file that is no longer in the composer was read, or why not.
     FileRead {
         file: String,
         result: Result<Arc<Attachment>, AttachError>,
         preview: Option<attach::Preview>,
     },
-    /// This message leaves the composer, which held what is `typed`. How it goes comes next.
-    Leaves {
-        typed: Draft<Staged<attach::Preview>>,
-        message: Box<Leaves>,
+    /// The user sends what the composer holds, the other way from the setting during a run
+    /// when `alternate`. The composer is read as this is heard, so that what went is not sent
+    /// again. It goes from `place`, as the answer to `question` where one showed, or saves
+    /// the message of the run `editing`.
+    Send {
+        place: DraftPlace,
+        question: Option<QuestionKey>,
+        editing: Option<RunId>,
+        alternate: bool,
     },
     /// The server's copies of these messages show now.
     Echoed(Vec<MessageId>),
-    /// A message to send with attachments, stored first. It declines the approvals that wait.
-    Send(Command, Vec<Outgoing>),
-    /// The first message of a new subagent of the thread, sent with
-    /// `command`, whose id names the subagent and the message
-    /// (`tern_protocol::command::started_subagent_thread`).
-    StartSubagent {
-        parent: ThreadId,
-        command: tern_protocol::ids::CommandId,
-        text: String,
-    },
-    /// The first message of a new thread, with the ids the thread and the
-    /// message go by.
-    StartThread(
-        String,
-        Vec<Outgoing>,
-        ThreadId,
-        tern_protocol::ids::MessageId,
-    ),
     /// The project of the thread on screen, to point at the folder it was
     /// moved to.
     ChangeProjectFolder,
@@ -272,9 +223,6 @@ pub enum ThreadViewEvent {
     FollowOutput(ThreadId, TurnItemId),
     /// A new thread to fork from a thread at the end of a run.
     Fork(ThreadId, RunId),
-    /// A side chat to start beside the thread, with the question `/side`
-    /// asked, to send it first.
-    SideChat(ThreadId, SideChatDraft),
     /// A code block's shell command to run in a terminal of the thread on
     /// screen.
     RunInTerminal(String),
@@ -321,41 +269,37 @@ impl ThreadView {
         let composer = tern_composer_view::field::new(window, cx);
         let mention_menu = menu::Menu::new(composer.clone());
         let composer_events =
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event, window, cx| match event {
-                    InputEvent::PressEnter {
-                        shift: false,
-                        secondary,
-                    } => {
-                        // The input component also submits on the platform's
-                        // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
-                        // Linux). Once Alternate Send moves off that chord,
-                        // ignore the input fallback. Other commands get the
-                        // key first.
-                        if !secondary
-                            || crate::keymap::keys_for("composer.sendAlternate", cx)
-                                == tern_shortcuts_view::keybindings::Keys::parse(
-                                    crate::keymap::primary_key!("enter"),
-                                )
-                        {
-                            this.send(window, cx);
-                        }
+            cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => {
+                    // The input component also submits on the platform's
+                    // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
+                    // Linux). Once Alternate Send moves off that chord,
+                    // ignore the input fallback. Other commands get the
+                    // key first.
+                    if !secondary
+                        || crate::keymap::keys_for("composer.sendAlternate", cx)
+                            == tern_shortcuts_view::keybindings::Keys::parse(
+                                crate::keymap::primary_key!("enter"),
+                            )
+                    {
+                        this.send(cx);
                     }
-                    // An attachment follows its chip, and the send button
-                    // whether there is anything to send.
-                    InputEvent::Change => {
-                        this.held.history.text_changed();
-                        let text = this.held.field.read(cx).value();
-                        this.held.attachments.reconcile(&text);
-                        // While a question waits, what is typed is its answer.
-                        this.type_answer(&text, cx);
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            );
+                }
+                // An attachment follows its chip, and the send button
+                // whether there is anything to send.
+                InputEvent::Change => {
+                    this.held.history.text_changed();
+                    let text = this.held.field.read(cx).value();
+                    this.held.attachments.reconcile(&text);
+                    // While a question waits, what is typed is its answer.
+                    this.type_answer(&text, cx);
+                    cx.notify();
+                }
+                _ => {}
+            });
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
         let pages = Pages::new(conversation.scroller().clone());
         // The scroller tells its observers of every scroll and of rows that

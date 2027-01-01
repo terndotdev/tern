@@ -12,8 +12,6 @@ use super::super::super::{
     AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, TalkAsk, TalkChange, ToSend,
 };
 use super::beside::id;
-use super::drafts::text;
-use super::sending::goes;
 use super::talk::window_of_two;
 use super::*;
 
@@ -218,16 +216,20 @@ fn a_message_declines_what_waits_in_its_own_thread() {
     window.answers(Pane::Main, accept);
     // Sends a message, and gives what goes before it with the message's id.
     let send = |window: &mut Window| {
-        let went = window.sends_held(Pane::Main, text("Do this instead"));
-        let out = goes(window, &went);
+        let out = window.sends(Pane::Main, "Do this instead");
         let [
             Request::Send {
-                send: ToSend::Message { before, .. },
+                send: ToSend::Message {
+                    command, before, ..
+                },
                 ..
             },
         ] = &out.requests[..]
         else {
             panic!("the message goes");
+        };
+        let Command::MessageDispatch { message_id, .. } = &**command else {
+            panic!("only a message goes, not {command:?}");
         };
         let declines = before.iter().map(|decline| {
             let Command::RuntimeRequestRespond { request_id, .. } = decline else {
@@ -235,7 +237,7 @@ fn a_message_declines_what_waits_in_its_own_thread() {
             };
             request_id.0.clone()
         });
-        (declines.collect::<Vec<_>>(), went.message)
+        (declines.collect::<Vec<_>>(), message_id.clone())
     };
     let (declines, first) = send(&mut window);
     assert_eq!(declines, ["waits"]);

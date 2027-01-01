@@ -12,7 +12,6 @@ use tern_core::panel::PanelTab;
 
 use super::*;
 use crate::state::{Notice, Reply, SideChatChange};
-use crate::thread_view::Restore;
 
 #[cfg(test)]
 mod tests;
@@ -99,28 +98,6 @@ impl Workspace {
             // One that no composer sent, such as a Resume or a move's.
             None => self.say_failure(from, Some(thread), Attempt::Action, reason, cx),
         }
-    }
-
-    /// Has `message`, which the composer of `pane` just sent, come back, and the conversation
-    /// say why it did not go.
-    pub(super) fn send_failed(
-        &mut self,
-        pane: Pane,
-        message: &MessageId,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.take(Input::MessageRefused(message.clone()), cx);
-        self.fail_in(pane, TalkFailure::Of(Attempt::Message, reason), cx);
-    }
-
-    /// Has what a composer of `pane` held go back to where it was typed, unless something was
-    /// typed there since.
-    pub(super) fn take_draft_back(&mut self, pane: Pane, restore: Restore, cx: &mut Context<Self>) {
-        let Restore { place, draft } = restore;
-        let draft = self.stage.conversations.pictures.give_draft(draft);
-        let back = TalkChange::GiveBack { pane, place, draft };
-        self.take(Input::Talk(back), cx);
     }
 
     /// Has the conversation in `pane` say that this failed.

@@ -94,7 +94,7 @@ pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
-pub use sending::Leaves;
+pub use sending::{CannotSend, SendAsk};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -102,7 +102,7 @@ pub use server::{
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
-pub use subagents::{CannotStart, SubagentChange};
+pub use subagents::SubagentChange;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
@@ -672,15 +672,12 @@ pub enum Effect {
     },
     /// Another conversation, or none, shows beside the one on screen.
     BesideMoved,
-    /// The side chat on its way is not any more, which whoever asked for it hears.
+    /// The side chat on its way is not any more. An agent that asked for it hears that, and
+    /// the user where they did.
     SideChatEnded {
         fork: Fork,
         end: SideChatEnd,
-    },
-    /// The first message of a new subagent did not go.
-    SubagentNotStarted {
-        message: MessageId,
-        why: CannotStart,
+        by_user: bool,
     },
     /// A message waits for the SDK, which the user is asked to have installed.
     AskForSdk {
@@ -893,7 +890,7 @@ impl State {
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
         }
-        self.follow_side_chats(out);
+        self.follow_side_chats(now, out);
         self.follow_git(out);
         self.follow_stashes();
         self.look_at_stashes(out);

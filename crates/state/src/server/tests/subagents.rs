@@ -7,21 +7,9 @@ use tern_core::panel::owners::Owner;
 use tern_protocol::command::{Command, started_subagent_message, started_subagent_thread};
 use tern_protocol::ids::{CommandId, ThreadId};
 
-use super::super::super::{CannotStart, SubagentChange, TabChange, Target, ToSend};
+use super::super::super::{CannotSend, Pane, SubagentChange, TabChange, Target, ToSend};
 use super::beside::{id, listing, select, subagent, window};
 use super::*;
-
-fn command(name: &str) -> CommandId {
-    CommandId(name.into())
-}
-
-fn start(name: &str) -> Input {
-    Input::Subagents(SubagentChange::Start {
-        parent: id("a"),
-        command: command(name),
-        text: "Check the tests".into(),
-    })
-}
 
 fn set_mode(parent: &str, mode: &str) -> Input {
     Input::Subagents(SubagentChange::Set {
@@ -45,9 +33,24 @@ impl Window {
         panel.map_or_else(Vec::new, |panel| panel.tabs().tabs().to_vec())
     }
 
-    /// Has the server list the subagent that `name` started.
-    fn list_started(&mut self, server: ServerId, name: &str) -> ThreadId {
-        let child = started_subagent_thread(&command(name));
+    /// Starts one from the tab of `a`, and gives the command that does.
+    fn starts_subagent(&mut self) -> CommandId {
+        let out = self.sends(Pane::Beside, "Check the tests");
+        let [
+            Request::Send {
+                send: ToSend::Message { command, .. },
+                ..
+            },
+        ] = &out.requests[..]
+        else {
+            panic!("it goes to the server");
+        };
+        command.id().clone()
+    }
+
+    /// Has the server list the subagent that `command` started.
+    fn list_started(&mut self, server: ServerId, command: &CommandId) -> ThreadId {
+        let child = started_subagent_thread(command);
         let threads = [("a", "/a"), ("b", "/b"), (child.as_str(), "/a")];
         self.shell(server, listing(&threads));
         child
@@ -90,16 +93,13 @@ fn a_subagent_starts_on_what_was_picked_or_says_why_it_cannot() {
     let (mut window, home) = window();
     window.take(OPEN);
     window.take(set_mode("a", "plan"));
-    let Out {
-        requests, effects, ..
-    } = window.take(start("one"));
-    assert!(effects.is_empty());
+    let out = window.sends(Pane::Beside, "Check the tests");
     let [
         Request::Send {
             server,
             send: ToSend::Message { command, .. },
         },
-    ] = &requests[..]
+    ] = &out.requests[..]
     else {
         panic!("it goes to the server");
     };
@@ -108,29 +108,21 @@ fn a_subagent_starts_on_what_was_picked_or_says_why_it_cannot() {
         parent_thread_id, interaction_mode, text, ..
     } if *parent_thread_id == id("a") && interaction_mode == "plan" && text == "Check the tests"));
 
-    let started = self::command("two");
-    let why = |out: Out| {
-        assert!(out.requests.is_empty());
-        let mut effects = out.effects.into_iter();
-        effects.find_map(|effect| {
-            let Effect::SubagentNotStarted { message, why } = effect else {
-                return None;
-            };
-            assert_eq!(message, started_subagent_message(&started));
-            Some(why)
-        })
-    };
     window.take(Input::Subagents(SubagentChange::Set {
         parent: id("a"),
         setting: Setting::RuntimeMode("approval-required".into()),
     }));
-    let not_allowed = why(window.take(start("two")));
-    assert_eq!(not_allowed, Some(CannotStart::ModeNotAllowed));
+    let start = |window: &Window| {
+        let start = window
+            .state
+            .subagent_start(&id("a"), command.id().clone(), "More");
+        start.map(|_| ())
+    };
+    assert_eq!(start(&window), Err(CannotSend::ModeNotAllowed));
     window.shell(home, listing(&[("b", "/b")]));
-    assert_eq!(why(window.take(start("two"))), Some(CannotStart::NoModel));
+    assert_eq!(start(&window), Err(CannotSend::NoModel));
     window.take(Input::ServerDropped(key(HOME)));
-    let not_connected = why(window.take(start("two")));
-    assert_eq!(not_connected, Some(CannotStart::NotConnected));
+    assert_eq!(start(&window), Err(CannotSend::NotConnected));
 }
 
 #[test]
@@ -139,11 +131,11 @@ fn the_tab_of_a_new_subagent_becomes_its_own_once_it_is_listed() {
     for goes in [None, Some("b")] {
         let (mut window, home) = window();
         window.take(OPEN);
-        window.take(start("one"));
+        let one = window.starts_subagent();
         if let Some(thread) = goes {
             window.take(select(thread));
         }
-        let child = window.list_started(home, "one");
+        let child = window.list_started(home, &one);
         assert_eq!(window.tabs_of("a"), [subagent(child.as_str())]);
         assert_eq!(window.tabs_of("b"), []);
     }
@@ -153,10 +145,9 @@ fn the_tab_of_a_new_subagent_becomes_its_own_once_it_is_listed() {
 fn a_subagent_that_was_refused_takes_no_tab() {
     let (mut window, home) = window();
     window.take(OPEN);
-    window.take(start("one"));
-    let message = started_subagent_message(&command("one"));
-    window.take(Input::MessageRefused(message));
-    window.list_started(home, "one");
+    let one = window.starts_subagent();
+    window.take(Input::MessageRefused(started_subagent_message(&one)));
+    window.list_started(home, &one);
     assert_eq!(window.tabs_of("a"), [PanelTab::NewSubagent]);
 }
 
@@ -173,17 +164,17 @@ fn a_subagent_takes_the_tab_it_was_started_from_and_no_other() {
     for goes in [close, leave] {
         let (mut window, home) = window();
         window.take(OPEN);
-        window.take(start("one"));
+        let one = window.starts_subagent();
         goes(&mut window);
         // The next one is on its way to start in another mode.
         window.take(OPEN);
         window.take(set_mode("a", "plan"));
-        window.list_started(home, "one");
+        window.list_started(home, &one);
         assert_eq!(window.tabs_of("a"), [PanelTab::NewSubagent]);
         assert_eq!(window.mode("a"), "plan");
 
-        window.take(start("two"));
-        let child = window.list_started(home, "two");
+        let two = window.starts_subagent();
+        let child = window.list_started(home, &two);
         assert_eq!(window.tabs_of("a"), [subagent(child.as_str())]);
         assert_eq!(window.mode("a"), "default");
     }

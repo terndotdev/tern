@@ -155,7 +155,7 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
 fn said(this: &Workspace) -> (Option<String>, Option<String>) {
     let folder = match this.talk_shown(Pane::Main).failure {
         Some(TalkFailure::NoFolder(folder)) => Some(folder),
-        Some(TalkFailure::Of(..)) | None => None,
+        Some(TalkFailure::Of(..) | TalkFailure::Cannot(_)) | None => None,
     };
     let footer = this.state.failure();
     let footer = footer.and_then(|failure| failure.without_folder.clone());
