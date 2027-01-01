@@ -72,6 +72,8 @@ fn asks_about_a_name_windows_reads_differently() {
 - When the other systems have a test of their own for it, the reason names that test, as in the second one.
 - A module of tests has the line above its own `cfg`, and a file for the whole of itself above its `#![cfg(...)]`. The tests in it need none.
 - Only a `cfg` on a test or on a module of tests needs a reason. A test in a module that is itself built for one system, such as `mod linux;`, tests code the others do not have.
+- The line names every system its own `cfg` cannot hold on, also inside a module that leaves one of them out already. A feature or an architecture in the `cfg` is no system and is not named.
+- `scripts/check-left-out-tests.py` fails in CI without the line, or when it names other systems, and says what to write ([CI](ci.md#tests-on-each-system)).
 - A test that needs a link makes it with `tern_server_paths::testing::link`: a link to a folder needs no right on Windows, and one to a file fails there without Developer Mode and says so. Keep the two in tests of their own.
 
 ### Tests and time

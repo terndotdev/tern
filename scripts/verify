@@ -469,7 +469,8 @@ def left_to_ci(owned, others, changed, nextest, crates):
             if ci_changes.windows_runs_node_tests():
                 node.append("windows-server-test")
             skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
-        skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["common-lint"]})
+        lint = "colors, crate layers, reasons for left out tests and the wire schema"
+        skipped.append({"what": lint, "jobs": ["common-lint"]})
         if "common-web" in jobs:
             skipped.append({"what": "web client checks, build and browser tests", "jobs": ["common-web", "common-web-browser"]})
         if "common-bridge" in jobs:
