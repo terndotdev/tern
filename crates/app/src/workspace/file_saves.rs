@@ -19,7 +19,9 @@ use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
 
+use super::stage::PanelViews;
 use super::*;
+use crate::state::Slot;
 
 /// What writes one file: the server its writes go to and the timer that
 /// waits for the user to pause.
@@ -247,18 +249,16 @@ impl Workspace {
         })
     }
 
-    /// The panel for `read`, the file at `path` that the server `from`
-    /// read in `cwd`. The user can edit and save it when the server can
+    /// The view of `read`, the file at `path` that the server `from` read in `cwd`, for
+    /// the panel at `slot`. The user can edit and save it when the server can
     /// write it back, and it opens on the edits still waiting to be written,
     /// as upstream reopens a file on its session's unconfirmed contents.
     /// Markdown shows as the user last chose.
     pub(super) fn read_file_panel(
         &mut self,
+        slot: Slot,
         from: &ServerKey,
-        cwd: &str,
-        path: String,
-        line: Option<u32>,
-        read: &tern_protocol::project::ReadFileResult,
+        (cwd, path, line, read): (&str, String, Option<u32>, &ReadFileResult),
         cx: &mut Context<Self>,
     ) -> FilePanel {
         let source = file_panel::FileSource {
@@ -291,15 +291,14 @@ impl Workspace {
                 // The same file open in several tabs is one text, so none
                 // writes back what another replaced. The panel this one
                 // replaces is left out: it closes.
-                let into = self.tab_for_file(&path);
-                let tabs = self
-                    .panel
+                let into = self.tab_for_file(slot, &path);
+                let views = self.stage.panels.views_mut(slot);
+                let tabs = views
                     .files
                     .iter_mut()
                     .filter(|(open, _)| into != PanelTab::File((*open).clone()))
                     .map(|(_, open)| open);
-                let previews = self
-                    .panel
+                let previews = views
                     .files_tabs
                     .iter_mut()
                     .filter(|tab| into != PanelTab::Files(tab.id))
@@ -309,12 +308,11 @@ impl Workspace {
                         file.share_editor(open);
                     }
                 }
-                // A thread that left it open shows what was read now, edits
+                // Another thread that has it open shows what was read now, edits
                 // not written yet included.
-                for open in self
-                    .panels
-                    .away_mut()
-                    .flat_map(own_panel::ThreadPanel::open_files_mut)
+                let others = self.stage.panels.others_mut(slot);
+                for open in others
+                    .flat_map(PanelViews::open_files_mut)
                     .filter(|open| open.save_target() == Some(&target))
                 {
                     open.take_editor(&file);
@@ -492,9 +490,9 @@ impl Workspace {
     pub(super) fn mark_files(&mut self, target: &SaveTarget) {
         let save = self.file_saves.standing(target);
         // Not `all_open_files_mut`: the edits are borrowed too.
-        let open = std::iter::once(&mut self.panel)
-            .chain(self.panels.away_mut())
-            .flat_map(own_panel::ThreadPanel::open_files_mut)
+        let views = self.stage.panels.all_mut(self.panels.shown().slot);
+        let open = views
+            .flat_map(PanelViews::open_files_mut)
             .filter(|file| file.save_target() == Some(target));
         for file in open {
             file.set_save_failure(save.failure.map(str::to_owned));

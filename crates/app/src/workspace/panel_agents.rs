@@ -12,7 +12,8 @@ use tern_connections::servers::ServerThread;
 use tern_conversation::side_chat::{self, Blocked};
 use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
-use tern_core::panel::{PanelTab, ToolTab, owners::Owner};
+use tern_core::panel::owners::{Keep as _, Owner};
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::paths;
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
@@ -25,7 +26,7 @@ use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
 use super::*;
-use crate::state::{TerminalAct, TerminalChange};
+use crate::state::{Slot, TerminalAct, TerminalChange};
 
 #[cfg(test)]
 mod tests;
@@ -159,8 +160,8 @@ impl Workspace {
             (Surface::Tool(tool), _) => self.show_agents_tool(thread, tool, window, cx)?,
             _ => {
                 #[cfg(target_os = "macos")]
-                self.on_agents_panel(thread, cx, |this, cx| {
-                    this.place_mac_app(cx);
+                self.on_agents_panel(thread, cx, |this, slot, cx| {
+                    this.place_mac_app(slot, cx);
                 });
             }
         }
@@ -174,7 +175,7 @@ impl Workspace {
     fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
         let key = ServerThread::new(self.servers().active_key()?.clone(), thread.clone());
         let card = self.floating.players.get(&key).map(|card| &card.source);
-        let panel = self.panel_of(&Owner::Thread(thread.clone()));
+        let panel = self.panels.of(&Owner::Thread(thread.clone()));
         let (tab, source) = match surface {
             Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
             Surface::Tool(ToolTab::Device) => {
@@ -184,7 +185,7 @@ impl Workspace {
                     _ if self.is_on_screen(thread) => self.floating.window_device()?,
                     _ => return None,
                 };
-                let none = own_panel::ThreadPanel::default();
+                let none = own_panel::Panel::new();
                 let own = self.agents_device(&key, panel.unwrap_or(&none));
                 if own.is_some_and(|own| own != *device) {
                     return None;
@@ -212,17 +213,23 @@ impl Workspace {
         &mut self,
         thread: &ThreadId,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Self, &mut Context<Self>),
+        change: impl FnOnce(&mut Self, Slot, &mut Context<Self>),
     ) {
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
-            let kept = this.panel.device_tabs.kept().map(DeviceKey::tab);
-            if let Some(tab) = kept.filter(|tab| !this.panel.tabs.is_active(tab)) {
-                this.panel.device_tabs.stop_keeping();
-                if this.floats_on(thread, &tab) {
-                    this.panel.tabs.close(&tab);
+        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
+            let kept = this.panel_at(slot).and_then(|panel| {
+                let tab = panel.device_tabs.kept().map(DeviceKey::tab)?;
+                (!panel.tabs.is_active(&tab)).then_some(tab)
+            });
+            if let Some(tab) = kept {
+                let floats = this.floats_on(thread, &tab);
+                if let Some(panel) = this.panel_at_mut(slot) {
+                    panel.device_tabs.stop_keeping();
+                    if floats {
+                        panel.tabs.close(&tab);
+                    }
                 }
             }
-            change(this, cx);
+            change(this, slot, cx);
         });
     }
 
@@ -258,29 +265,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let on_screen = self.is_on_screen(thread);
-        self.on_agents_panel(thread, cx, |this, cx| match tool {
+        self.on_agents_panel(thread, cx, |this, slot, cx| match tool {
             ToolTab::Changes if on_screen => this.open_changes(None, cx),
-            ToolTab::Changes => this.place_changes(cx),
+            ToolTab::Changes => this.place_changes(slot, cx),
             ToolTab::PullRequest if on_screen => this.open_pull_request(window, cx),
-            ToolTab::PullRequest => this.place_pull_request(window, cx),
+            ToolTab::PullRequest => this.place_pull_request(slot, window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
             ToolTab::Device => {
                 if let Some(server) = this.servers().active_key().cloned() {
                     let thread = ServerThread::new(server, thread.clone());
-                    this.show_agents_device(&thread, cx);
+                    this.show_agents_device(slot, &thread, cx);
                 }
             }
             ToolTab::SourceControl => {
-                this.panel
-                    .tabs
-                    .open(PanelTab::Tool(tool), &prefs::get(cx).panel_tools);
+                this.open_tab(slot, PanelTab::Tool(tool), cx);
             }
-            ToolTab::Docker => this.place_docker(cx),
+            ToolTab::Docker => this.place_docker(slot, cx),
             ToolTab::Explorer => {
-                this.place_files_tab(window, cx);
+                this.place_files_tab(slot, window, cx);
             }
             ToolTab::Search => {
-                this.place_project_search(window, cx);
+                this.place_project_search(slot, window, cx);
             }
         });
         if on_screen {
@@ -304,7 +309,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         // The one that shows in the panel stays when none is named.
-        let panel = self.panel_of(&Owner::Thread(thread.clone()));
+        let panel = self.panels.of(&Owner::Thread(thread.clone()));
         let shows = match panel.and_then(|panel| panel.tabs.active()) {
             Some(PanelTab::Terminal(id)) if !fresh => Some(id.clone()),
             _ => None,
@@ -341,8 +346,8 @@ impl Workspace {
         let last = || self.terminals()?.panel(thread).last().cloned();
         let id = wanted.or_else(last).ok_or(OTHER_SERVER)?;
         let tab = PanelTab::Terminal(id.clone());
-        self.on_agents_panel(thread, cx, |this, cx| {
-            this.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
+        self.on_agents_panel(thread, cx, |this, slot, cx| {
+            this.open_tab(slot, tab, cx);
         });
         Ok(id)
     }
@@ -401,9 +406,10 @@ impl Workspace {
             return Err(OTHER_SERVER.to_owned());
         }
         let mut shown = false;
-        self.on_agents_panel(thread, cx, |this, cx| {
-            let file = this.read_file_panel(from, cwd, path.clone(), line, read, cx);
-            this.open_file(path, file, cx);
+        self.on_agents_panel(thread, cx, |this, slot, cx| {
+            let read = (cwd, path.clone(), line, read);
+            let file = this.read_file_panel(slot, from, read, cx);
+            this.open_file(slot, path, file, cx);
             shown = true;
         });
         cx.notify();
@@ -449,8 +455,8 @@ impl Workspace {
     ) -> Option<PanelOpened> {
         let side = self.side_chats.shown(Some(thread))?.clone();
         let tab = PanelTab::SideChat(side.clone());
-        self.on_agents_panel(thread, cx, |this, cx| {
-            this.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
+        self.on_agents_panel(thread, cx, |this, slot, cx| {
+            this.open_tab(slot, tab, cx);
         });
         cx.notify();
         Some(PanelOpened {

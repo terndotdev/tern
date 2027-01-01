@@ -18,6 +18,7 @@ use tern_protocol::preview_automation::{
     Status, Tab,
 };
 
+use super::stage::PanelViews;
 use super::*;
 
 pub(super) const OTHER_SERVER: &str = "tern's window is on another server now, so this thread has no panel there. Ask the user to open the thread in tern.";
@@ -118,13 +119,14 @@ impl Workspace {
     pub(super) fn report_previews(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = self.servers().active_key().cloned().map(|key| {
             let tabs = self
-                .panels_by_owner()
+                .panels
+                .iter()
                 .filter_map(|(owner, panel)| match owner {
-                    Owner::Thread(thread) => Some((thread, panel)),
+                    Owner::Thread(thread) => Some((thread, self.stage.panels.views(panel.slot)?)),
                     _ => None,
                 })
-                .flat_map(|(thread, panel)| {
-                    pages(panel, cx).map(|(page, _)| ReportedTab {
+                .flat_map(|(thread, views)| {
+                    pages(views, cx).map(|(page, _)| ReportedTab {
                         thread_id: thread.clone(),
                         tab_id: self.preview_tab_id(page),
                     })
@@ -153,17 +155,10 @@ impl Workspace {
         }
     }
 
-    /// The panel on screen and those put away, with whose each is.
-    pub(super) fn panels_by_owner(
-        &self,
-    ) -> impl Iterator<Item = (&Owner, &own_panel::ThreadPanel)> {
-        std::iter::once((self.panels.on_screen(), &self.panel)).chain(self.panels.put_away())
-    }
-
-    pub(super) fn panel_of(&self, owner: &Owner) -> Option<&own_panel::ThreadPanel> {
-        self.panels_by_owner()
-            .find(|(of, _)| *of == owner)
-            .map(|(_, panel)| panel)
+    /// What the tabs of `thread`'s panel show, if it has one.
+    fn views_of(&self, thread: &ThreadId) -> Option<&PanelViews> {
+        let panel = self.panels.of(&Owner::Thread(thread.clone()))?;
+        self.stage.panels.views(panel.slot)
     }
 
     /// What agents call the browser tab or window `page`: its number, and which
@@ -187,8 +182,9 @@ impl Workspace {
         asked: Option<&str>,
         cx: &App,
     ) -> Result<Option<AgentsPage>, String> {
-        let panel = self.panel_of(&Owner::Thread(thread.clone()));
-        let open = || panel.into_iter().flat_map(|panel| pages(panel, cx));
+        let panel = self.panels.of(&Owner::Thread(thread.clone()));
+        let views = self.views_of(thread);
+        let open = || views.into_iter().flat_map(|views| pages(views, cx));
         if let Some(asked) = asked {
             return open()
                 .map(|(page, _)| page)
@@ -198,7 +194,7 @@ impl Workspace {
                     format!("This thread has no browser tab {asked}. Call preview_status to see its tabs.")
                 });
         }
-        let Some(panel) = panel else {
+        let (Some(panel), Some(views)) = (panel, views) else {
             return Ok(None);
         };
         let shown = match panel.tabs.active() {
@@ -206,13 +202,13 @@ impl Workspace {
             _ => None,
         };
         let there = |page: &AgentsPage| open().any(|(open, _)| open == *page);
-        let worked = panel.agent_preview.and_then(|worked| {
+        let worked = views.agent_preview.and_then(|worked| {
             [worked, AgentsPage::of_tab(worked.tab)]
                 .into_iter()
                 .find(there)
         });
         let last = || {
-            panel
+            views
                 .previews
                 .last()
                 .map(|(id, ..)| AgentsPage::of_tab(*id))
@@ -226,8 +222,8 @@ impl Workspace {
         page: AgentsPage,
         cx: &App,
     ) -> Option<Entity<PreviewPanel>> {
-        let panel = self.panel_of(&Owner::Thread(thread.clone()))?;
-        let (_, open) = pages(panel, cx).find(|(open, _)| *open == page)?;
+        let views = self.views_of(thread)?;
+        let (_, open) = pages(views, cx).find(|(open, _)| *open == page)?;
         Some(open.clone())
     }
 
@@ -313,8 +309,8 @@ impl Workspace {
                     opener.update(cx, |opener, cx| opener.close_popup(popup, cx));
                 } else {
                     let closed = PanelTab::Preview(page.tab);
-                    self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
-                        this.close_panel_tab(&closed, cx);
+                    self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
+                        this.let_go(slot, &closed, cx);
                     });
                 }
                 cx.notify();
@@ -379,11 +375,8 @@ impl Workspace {
     }
 
     fn note_agents_tab(&mut self, thread: &ThreadId, tab: Option<AgentsPage>) {
-        let owner = Owner::Thread(thread.clone());
-        if *self.panels.on_screen() == owner {
-            self.panel.agent_preview = tab;
-        } else if let Some(panel) = self.panels.put_away_mut(&owner) {
-            panel.agent_preview = tab;
+        if let Some(panel) = self.panels.of(&Owner::Thread(thread.clone())) {
+            self.stage.panels.views_mut(panel.slot).agent_preview = tab;
         }
     }
 
@@ -398,25 +391,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         let mut opened = None;
-        self.on_agents_panel(thread, cx, |this, cx| {
-            let selected = this
-                .panel
-                .previews
+        self.on_agents_panel(thread, cx, |this, slot, cx| {
+            let previews = this.stage.panels.views(slot);
+            let selected = previews
                 .iter()
+                .flat_map(|views| &views.previews)
                 .find(|(id, ..)| this.state.picked_profile(*id))
                 .map(|(_, panel, _)| panel.read(cx).profile())
                 .unwrap_or_else(|| tern_preview_view::settings::chosen(cx));
             let tab = kept
                 .filter(|id| {
-                    this.preview(&PanelTab::Preview(*id))
+                    this.preview(slot, &PanelTab::Preview(*id))
                         .is_some_and(|panel| panel.read(cx).profile() == selected)
                 })
-                .unwrap_or_else(|| this.add_in_profile(selected, window, cx));
+                .unwrap_or_else(|| this.add_in_profile(slot, selected, window, cx));
             let in_panel = PanelTab::Preview(tab);
             if show {
-                this.panel.tabs.open(in_panel, &prefs::get(cx).panel_tools);
-            } else {
-                this.panel.tabs.open_behind(in_panel);
+                this.open_tab(slot, in_panel, cx);
+            } else if let Some(panel) = this.panel_at_mut(slot) {
+                panel.tabs.open_behind(in_panel);
             }
             opened = Some(tab);
         });
@@ -431,15 +424,14 @@ impl Workspace {
         tab: Option<AgentsPage>,
         cx: &App,
     ) -> Status {
-        let owner = Owner::Thread(thread.clone());
         let mut status = Status {
             available: tern_preview_view::host::SUPPORTED,
             ..Status::default()
         };
-        let Some(panel) = self.panel_of(&owner) else {
+        let Some(views) = self.views_of(thread) else {
             return status;
         };
-        for (page, preview) in pages(panel, cx) {
+        for (page, preview) in pages(views, cx) {
             let state = preview.read(cx).state();
             let tab_id = self.preview_tab_id(page);
             status.tabs.push(Tab {
@@ -467,12 +459,12 @@ impl Workspace {
     }
 }
 
-/// The browser tabs of `panel`, each before the windows its page opened.
+/// The browser tabs among `views`, each before the windows its page opened.
 fn pages<'a>(
-    panel: &'a own_panel::ThreadPanel,
+    views: &'a PanelViews,
     cx: &'a App,
 ) -> impl Iterator<Item = (AgentsPage, &'a Entity<PreviewPanel>)> {
-    panel.previews.iter().flat_map(|(tab, preview, _)| {
+    views.previews.iter().flat_map(|(tab, preview, _)| {
         let windows = preview.read(cx).popups().map(|(number, window)| {
             let page = AgentsPage {
                 tab: *tab,

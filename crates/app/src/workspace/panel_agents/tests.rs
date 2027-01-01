@@ -68,22 +68,28 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             for (target, tool) in TOOLS {
                 let opened = open(this, "a", target, window, cx).unwrap();
                 assert!(opened.visible);
-                assert!(this.panel.tabs.is_active(&PanelTab::Tool(tool)), "{tool:?}");
+                assert!(
+                    this.panel().tabs.is_active(&PanelTab::Tool(tool)),
+                    "{tool:?}"
+                );
             }
             open(this, "a", PanelTarget::Explorer, window, cx).unwrap();
-            assert!(matches!(this.panel.tabs.active(), Some(PanelTab::Files(_))));
+            assert!(matches!(
+                this.panel().tabs.active(),
+                Some(PanelTab::Files(_))
+            ));
             // Asked again, the tab is the same one.
-            let count = this.panel.tabs.tabs().len();
+            let count = this.panel().tabs.tabs().len();
             this.toggle_right_panel(window, cx);
             open(this, "a", PanelTarget::Explorer, window, cx).unwrap();
             open(this, "a", PanelTarget::Search, window, cx).unwrap();
-            assert_eq!(this.panel.tabs.tabs().len(), count);
-            assert!(this.panel.tabs.is_shown());
+            assert_eq!(this.panel().tabs.tabs().len(), count);
+            assert!(this.panel().tabs.is_shown());
 
             let first = open(this, "a", terminal(None, false), window, cx).unwrap();
             let shown = first.terminal_id.unwrap();
             assert!(
-                this.panel
+                this.panel()
                     .tabs
                     .is_active(&PanelTab::Terminal(shown.clone()))
             );
@@ -92,7 +98,7 @@ fn on_screen_in_scratch(cx: &mut TestAppContext) {
             let fresh = open(this, "a", terminal(None, true), window, cx).unwrap();
             assert_ne!(fresh.terminal_id.as_ref(), Some(&shown));
             open(this, "a", terminal(Some(&shown), false), window, cx).unwrap();
-            assert!(this.panel.tabs.is_active(&PanelTab::Terminal(shown)));
+            assert!(this.panel().tabs.is_active(&PanelTab::Terminal(shown)));
             let unknown = open(this, "a", terminal(Some("term-9"), false), window, cx);
             assert!(unknown.unwrap_err().contains("term-1, term-2"));
 
@@ -119,7 +125,11 @@ fn drawer_in_scratch(cx: &mut TestAppContext) {
             for (shown, stays) in [("term-1", true), ("term-2", false)] {
                 let opened = open(this, "a", terminal(Some(shown), false), window, cx).unwrap();
                 assert_eq!(opened.terminal_id.as_deref(), Some(shown));
-                assert!(this.panel.tabs.is_active(&PanelTab::Terminal(shown.into())));
+                assert!(
+                    this.panel()
+                        .tabs
+                        .is_active(&PanelTab::Terminal(shown.into()))
+                );
                 assert_eq!(this.drawer_is_open(), stays);
                 assert_eq!(kept(cx) != PanelMode::Collapsed, stays);
             }
@@ -148,19 +158,22 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
             let shown = PanelTab::Terminal(opened.terminal_id.unwrap());
             // The user stays where they are.
             assert_eq!(this.state.selected(), Some(&id("a")));
-            assert!(this.panel.tabs.is_empty() && !this.panel.tabs.is_shown());
+            assert!(this.panel().tabs.is_empty() && !this.panel().tabs.is_shown());
 
             this.select(Some(id("b")), cx);
-            assert!(this.panel.tabs.is_active(&shown));
+            assert!(this.panel().tabs.is_active(&shown));
             for (_, tool) in TOOLS {
-                assert!(this.panel.tabs.contains(&PanelTab::Tool(tool)), "{tool:?}");
+                assert!(
+                    this.panel().tabs.contains(&PanelTab::Tool(tool)),
+                    "{tool:?}"
+                );
             }
-            assert!(this.panel.tabs.contains(&PanelTab::Tool(ToolTab::Device)));
+            assert!(this.panel().tabs.contains(&PanelTab::Tool(ToolTab::Device)));
             // What they show is the thread's.
-            let (search, _) = this.panel.project_search.as_ref().unwrap();
+            let (search, _) = this.views().unwrap().project_search.as_ref().unwrap();
             assert_eq!(search.read(cx).folder(), Some(FOLDER));
-            assert!(this.panel.changes.is_some());
-            assert_eq!(this.panel.files_tabs.len(), 1);
+            assert!(this.views().unwrap().changes.is_some());
+            assert_eq!(this.views().unwrap().files_tabs.len(), 1);
         });
     });
 }
@@ -191,7 +204,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(opened.visible, thread == "a");
                 let key = ServerThread::new(server.clone(), id(thread));
                 assert!(this.floating.players.floats(&key, &phone), "{thread}");
-                let panel = this.panel_of(&Owner::Thread(id(thread)));
+                let panel = this.panels.of(&Owner::Thread(id(thread)));
                 assert!(panel.is_none_or(|panel| panel.tabs.is_empty()), "{thread}");
             }
             // In a window of its own, with its tab put away.
@@ -202,12 +215,12 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert!(opened.note.unwrap().contains("window of its own"));
             assert!(this.in_window(&phone));
-            assert!(!this.panel.tabs.is_shown());
+            assert!(!this.panel().tabs.is_shown());
             this.toggle_window(phone.clone(), cx);
             // Without a place of its own it shows in the panel.
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert_eq!(opened.note, None);
-            assert!(this.panel.tabs.is_active(&device("phone").tab()));
+            assert!(this.panel().tabs.is_active(&device("phone").tab()));
 
             // Another device of the thread can show in the panel meanwhile.
             this.float(phone.clone(), cx);
@@ -219,7 +232,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert_eq!(opened.note, None);
-            assert!(this.panel.tabs.is_active(&device("tablet").tab()));
+            assert!(this.panel().tabs.is_active(&device("tablet").tab()));
             assert!(this.floats_now(&phone));
         });
     });
@@ -249,8 +262,8 @@ fn mac_app_apart_in_scratch(cx: &mut TestAppContext) {
             let opened = open(this, "a", PanelTarget::MacApp, window, cx).unwrap();
             assert!(opened.note.unwrap().contains("Mac app"));
             assert!(this.floats_now(&Source::MacApp));
-            assert!(!this.panel.tabs.contains(&PanelTab::MacApp));
-            assert!(!this.panel.tabs.is_shown());
+            assert!(!this.panel().tabs.contains(&PanelTab::MacApp));
+            assert!(!this.panel().tabs.is_shown());
         });
     });
 }
@@ -278,7 +291,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
             this.close_panel_tab(&PanelTab::Tool(ToolTab::Changes), cx);
             assert!(this.floats_now(&phone));
             assert_eq!(this.panel_source(), None);
-            assert!(!this.panel.tabs.is_shown());
+            assert!(!this.panel().tabs.is_shown());
         });
     });
 }
@@ -308,7 +321,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
             let board = refused("a", PanelTarget::WorkBoard);
             assert!(board.contains("removed it"), "{board}");
             assert!(board.contains("Pull Requests and Issues pages"), "{board}");
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
         });
     });
 }
@@ -358,10 +371,10 @@ fn file_in_scratch(cx: &mut TestAppContext) {
             assert!(show(this, &read, cx).is_err());
             read.read_only = false;
             assert!(!show(this, &read, cx).unwrap().visible);
-            assert!(this.panel.tabs.is_empty());
+            assert!(this.panel().tabs.is_empty());
             this.select(Some(id("b")), cx);
             assert!(
-                this.panel
+                this.panel()
                     .tabs
                     .is_active(&PanelTab::File(reading.path.clone()))
             );
@@ -401,10 +414,10 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(opening.try_recv(), Ok(Ok(())));
             let opened = this.show_agents_side_chat(&id("b"), cx).unwrap();
             assert_eq!(opened.side_chat_thread_id.as_ref(), Some(&side));
-            assert!(!opened.visible && this.panel.tabs.is_empty());
+            assert!(!opened.visible && this.panel().tabs.is_empty());
 
             this.select(Some(id("b")), cx);
-            assert!(this.panel.tabs.is_active(&PanelTab::SideChat(side)));
+            assert!(this.panel().tabs.is_active(&PanelTab::SideChat(side)));
 
             // One the server refuses tells the agent why.
             let mut refused = this.start_agents_side_chat(id("a"), cx);

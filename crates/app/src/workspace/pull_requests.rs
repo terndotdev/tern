@@ -13,6 +13,7 @@ use tern_protocol::pull_request::{PreparePullRequestThreadResult, ThreadPullRequ
 use tern_protocol::shell::ProjectShell;
 
 use super::*;
+use crate::state::Slot;
 use tern_git_view::text::t;
 
 impl Workspace {
@@ -37,7 +38,7 @@ impl Workspace {
     /// Shows the Pull Request tab, or hides it when it shows.
     pub(super) fn toggle_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::PullRequest);
-        if self.panel.tabs.is_active(&tab) {
+        if self.panel().tabs.is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_pull_request(window, cx);
@@ -46,31 +47,35 @@ impl Workspace {
 
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.place_pull_request(window, cx);
+        self.place_pull_request(self.panel().slot, window, cx);
         self.sync_pull_request(cx);
         cx.notify();
     }
 
-    /// Puts the Pull Request tab in the panel, for
+    /// Puts the Pull Request tab in the panel at `slot`, for
     /// [`Self::sync_pull_request`] to tell it what it shows.
-    pub(super) fn place_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel.pull_request.is_none() {
+    pub(super) fn place_pull_request(
+        &mut self,
+        slot: Slot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pull_request = &mut self.stage.panels.views_mut(slot).pull_request;
+        if pull_request.is_none() {
             let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.pull_request_event(event, window, cx)
             });
-            self.panel.pull_request = Some((panel, events));
+            *pull_request = Some((panel, events));
         }
-        self.panel.tabs.open(
-            PanelTab::Tool(ToolTab::PullRequest),
-            &prefs::get(cx).panel_tools,
-        );
+        self.open_tab(slot, PanelTab::Tool(ToolTab::PullRequest), cx);
     }
 
     /// Tells the Pull Request tab, if open, which pull request the thread
     /// on screen is about.
     pub(super) fn sync_pull_request(&mut self, cx: &mut Context<Self>) {
-        let Some((panel, _)) = &self.panel.pull_request else {
+        let views = self.views();
+        let Some((panel, _)) = views.and_then(|views| views.pull_request.as_ref()) else {
             return;
         };
         let link = self.thread_pull_request();

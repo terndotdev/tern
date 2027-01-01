@@ -218,7 +218,7 @@ fn open_panes(dock: Dock, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         answer(this, "a", &answers, cx);
         let path = format!("{FOLDER}/notes.md");
         let file = FilePanel::new(path.clone(), None, lines("File", 1..=60), false);
-        this.open_file(path, file.show_rendered(true), cx);
+        this.open_file(this.panel().slot, path, file.show_rendered(true), cx);
         prefs::update_panels(|panels| panels.move_to(Surface::Tools, dock), cx);
     });
     for _ in 0..3 {
@@ -235,7 +235,7 @@ fn panes(
 ) -> [Bounds<Pixels>; 2] {
     workspace.update(cx, |this, cx| {
         let chat = this.stage.conversations.area.get();
-        let (right, _) = this.docks.tools_right_and_width().unwrap();
+        let (right, _) = this.stage.chrome.docks.tools_right_and_width().unwrap();
         let file = match dock {
             Dock::Right => Bounds::from_corners(chat.top_right(), point(right, chat.bottom())),
             Dock::Bottom => {
@@ -497,7 +497,7 @@ fn a_pane_that_goes_in_scratch(cx: &mut TestAppContext) {
     };
     let put_away = |cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
-            this.panel.tabs.toggle_collapsed();
+            this.panel_mut().tabs.toggle_collapsed();
             cx.notify();
         });
     };

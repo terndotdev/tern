@@ -207,7 +207,7 @@ impl Desk<'_> {
     }
 
     fn shows_tab(&mut self) -> bool {
-        self.read(|this| this.panel.tabs.contains(&SOURCE_CONTROL))
+        self.read(|this| this.panel().tabs.contains(&SOURCE_CONTROL))
     }
 
     /// The messages of the stashes the window has read, if it has.
@@ -422,7 +422,13 @@ fn shows_in_scratch(cx: &mut TestAppContext) {
         panic!("two stashes");
     };
     let shown = |desk: &mut Desk| {
-        let panel = desk.read(|this| this.panel.changes.as_ref().map(|(panel, _)| panel.clone()));
+        let panel = desk.read(|this| {
+            this.views()
+                .unwrap()
+                .changes
+                .as_ref()
+                .map(|(panel, _)| panel.clone())
+        });
         panel.and_then(|panel| {
             panel.read_with(desk.cx, |panel, _| panel.shown_stash().map(str::to_owned))
         })

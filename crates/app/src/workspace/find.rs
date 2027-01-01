@@ -178,12 +178,12 @@ impl Workspace {
                 }
             }
             FindSurface::Changes => {
-                if let Some((panel, _)) = &self.panel.changes {
+                if let Some(panel) = self.changes_panel() {
                     panel.update(cx, |panel, cx| panel.open_find(window, cx));
                 }
             }
             FindSurface::ProjectSearch => {
-                if let Some((panel, _)) = &self.panel.project_search {
+                if let Some(panel) = self.search_panel() {
                     panel.update(cx, |panel, cx| panel.focus(window, cx));
                 }
             }

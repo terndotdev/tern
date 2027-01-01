@@ -23,7 +23,7 @@ impl Workspace {
             Shown::Settings => Page::Settings,
         };
         let shells = self.servers().iter().map(|(_, server)| server.shell());
-        let panels = std::iter::once(&self.panel).chain(self.panels.away());
+        let panels = self.panels.iter().map(|(_, panel)| panel);
         Screen {
             page,
             thread: self.state.selected().map(|thread| thread.0.clone()),

@@ -36,7 +36,7 @@ impl Workspace {
             return;
         };
         let opened = self
-            .panel
+            .panel_mut()
             .tabs
             .open(PanelTab::NewSubagent, &prefs::get(cx).panel_tools);
         if opened {
@@ -145,8 +145,10 @@ impl Workspace {
         for started in listed {
             self.subagent_overrides.remove(&started.parent);
             let child = PanelTab::Subagent(started.child);
-            self.on_panel_of(Owner::Thread(started.parent), cx, |this, _| {
-                this.panel.tabs.replace(&PanelTab::NewSubagent, child);
+            self.on_panel_of(Owner::Thread(started.parent), cx, |this, slot, _| {
+                if let Some(panel) = this.panel_at_mut(slot) {
+                    panel.tabs.replace(&PanelTab::NewSubagent, child);
+                }
             });
         }
         self.sync_beside_view(cx);

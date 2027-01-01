@@ -44,7 +44,7 @@ fn open(
         workspace.update(cx, |this, cx| {
             if in_files_tab {
                 this.open_files_tab(window, cx);
-                let tab = this.panel.files_tabs.last_mut().unwrap();
+                let tab = this.views_mut().files_tabs.last_mut().unwrap();
                 tab.pending = Some((path.clone(), name.to_owned()));
             }
             this.read_for_panel(FOLDER.into(), path.clone(), None);
@@ -101,7 +101,7 @@ fn show_code(cx: &mut VisualTestContext) {
 
 fn focus_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).file_focus.clone();
+        let focus = workspace.read(cx).stage.panels.file_focus.clone();
         focus.contains_focused(window, cx)
     })
 }

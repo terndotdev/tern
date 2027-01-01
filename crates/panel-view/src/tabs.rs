@@ -66,7 +66,7 @@ pub trait Host: Sized + 'static {
     /// Closes `tab`, as its close button asks.
     fn close_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>);
     /// Where the strip is scrolled to.
-    fn tab_scroll(&self) -> &TabScroll;
+    fn tab_scroll(&self) -> TabScroll;
     /// What `tab` shows of itself.
     fn tab_face(&self, tab: &PanelTab, cx: &App) -> Face;
     /// What the "+" offers here.

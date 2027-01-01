@@ -152,7 +152,7 @@ impl Workspace {
             }
             // The side chat shows at once, as upstream's tab does.
             if self.state.selected() == Some(&started.parent) {
-                self.panel.tabs.open(
+                self.panel_mut().tabs.open(
                     PanelTab::SideChat(started.side),
                     &prefs::get(cx).panel_tools,
                 );
@@ -172,13 +172,13 @@ impl Workspace {
             }
         }
         let shown = self.side_chats.shown(self.state.selected()).cloned();
-        self.panel.tabs.close_where(
+        self.panel_mut().tabs.close_where(
             |tab| matches!(tab, PanelTab::SideChat(side) if Some(side) != shown.as_ref()),
         );
         if let Some(side) = shown {
             let tab = PanelTab::SideChat(side);
-            if !self.panel.tabs.contains(&tab) {
-                self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
+            if !self.panel().tabs.contains(&tab) {
+                self.panel_mut().tabs.open(tab, &prefs::get(cx).panel_tools);
             }
         }
         self.sync_beside_view(cx);
@@ -224,7 +224,9 @@ impl side_chat_view::Host for Workspace {
         if let (Closed::DeleteIfUnused(side), Some(backend)) = (closed, self.backend()) {
             backend.dispatch(command::delete_thread_if_unused(side));
         }
-        self.panel.tabs.close(&PanelTab::SideChat(side.clone()));
+        self.panel_mut()
+            .tabs
+            .close(&PanelTab::SideChat(side.clone()));
         self.sync_side_chats(cx);
         cx.notify();
     }

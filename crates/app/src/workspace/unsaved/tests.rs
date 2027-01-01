@@ -101,7 +101,7 @@ fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<S
 }
 
 fn tab_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |this, _| this.panel.tabs.contains(&tab()))
+    workspace.read_with(cx, |this, _| this.panel().tabs.contains(&tab()))
 }
 
 #[test]
@@ -160,12 +160,13 @@ fn close_shortcut_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| crate::keymap::apply(cx));
     edit(&workspace, "edited", cx);
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).file_focus.clone();
+        let focus = workspace.read(cx).stage.panels.file_focus.clone();
         window.focus(&focus, cx);
     });
     draw(cx);
-    let shown =
-        |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| this.panel.tabs.is_shown());
+    let shown = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, _| this.panel().tabs.is_shown())
+    };
 
     // Cancel keeps the tab, its edits and the panel.
     cx.simulate_keystrokes(crate::keymap::primary_key!("w"));

@@ -18,7 +18,7 @@ impl Workspace {
     /// Shows `child`, a subagent of the thread on screen, in a tab of the
     /// panel, or the tab it has open already.
     pub(super) fn open_subagent_tab(&mut self, child: ThreadId, cx: &mut Context<Self>) {
-        self.panel
+        self.panel_mut()
             .tabs
             .open(PanelTab::Subagent(child), &prefs::get(cx).panel_tools);
         self.sync_beside_view(cx);
@@ -60,7 +60,7 @@ impl Workspace {
         let view = self.side_view.read(cx);
         if let Some(thread) = view.open_thread() {
             return self
-                .panel
+                .panel()
                 .tabs
                 .tabs()
                 .iter()
@@ -77,7 +77,7 @@ impl Workspace {
     /// its folder, or a new subagent of the thread on screen.
     pub(super) fn sync_beside_view(&mut self, cx: &mut Context<Self>) {
         let current = self.beside_shown(cx);
-        let beside = self.panel.tabs.beside(current.as_ref());
+        let beside = self.panel().tabs.beside(current.as_ref());
         // A new subagent is named after the thread it starts from.
         let parent = (beside == Some(PanelTab::NewSubagent))
             .then(|| self.selected_thread())
@@ -122,7 +122,7 @@ impl Workspace {
     /// and its tabs' close buttons change without telling.
     pub(super) fn follow_beside_tab(&mut self, cx: &mut Context<Self>) {
         let current = self.beside_shown(cx);
-        let wanted = self.panel.tabs.beside(current.as_ref());
+        let wanted = self.panel().tabs.beside(current.as_ref());
         // What it shows without a tab, as a thread whose tab closed, goes.
         let view = self.side_view.read(cx);
         let stale = current.is_none()
