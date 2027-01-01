@@ -533,7 +533,12 @@ fn the_seconds_count_from_the_moment_that_a_message_goes() {
 fn counted_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     let view = desk.main();
-    let counts = |desk: &mut Desk<'_>| desk.update(|this, _| this.state.counts().talks);
+    let counts = |desk: &mut Desk<'_>| {
+        desk.update(|this, cx| {
+            let second = cx.background_executor().now() + std::time::Duration::from_secs(1);
+            this.state.wakes().earliest() <= second
+        })
+    };
     desk.type_in(&view, "Hello");
     assert!(!counts(&mut desk));
     desk.press(&view, false);
