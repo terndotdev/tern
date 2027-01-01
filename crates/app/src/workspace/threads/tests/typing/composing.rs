@@ -308,3 +308,97 @@ fn undo_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(undone(&mut desk), both);
     }
 }
+
+/// Has the user go to `thread` and, before anything is drawn there, the input method end what
+/// it composed.
+fn goes_as_it_ends(desk: &mut Desk<'_>, view: &Entity<ThreadView>, thread: &str) {
+    let workspace = desk.workspace.clone();
+    desk.cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.select(Some(id(thread)), cx));
+        let field = view.read(cx).field(cx);
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "글", window, cx);
+        });
+    });
+    desk.cx.run_until_parked();
+}
+
+#[test]
+fn a_thread_keeps_its_files_and_its_answer_as_the_user_comes_to_it_while_composing() {
+    run("composing::comes_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn comes_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    let chip = view.update(desk.cx, |view, cx| {
+        view.with_files(cx, |files| {
+            let file = files.begin("shot.png", true);
+            let (file, chip) = (file.id.clone(), file.chip());
+            let read = attachments::attach("shot.png", png());
+            files.finish(&file, read, intake::preview(&png()));
+            chip
+        })
+    });
+    desk.type_in(&view, &format!("See {chip}"));
+    let there = desk.shows(&view);
+    assert_eq!(there.1, files(&["shot.png"]));
+
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    compose(&mut desk, &view, "글");
+    goes_as_it_ends(&mut desk, &view, "b");
+    assert_eq!(desk.shows(&view), there);
+    desk.type_in(&view, "See");
+    assert_eq!(
+        desk.shows(&view).1,
+        files(&[]),
+        "the file goes with its chip"
+    );
+    desk.type_in(&view, &there.0);
+    assert_eq!(desk.shows(&view), there);
+    desk.press(&view, false);
+    assert_eq!(desk.said_once().files, ["shot.png"]);
+
+    // What is typed is the answer where a question waits.
+    let asks = Told {
+        runs: vec![("run", "running", "Go")],
+        questions: vec![("request", vec![question("first")])],
+        ..Told::default()
+    };
+    let workspace = desk.workspace.clone();
+    let answers = |desk: &mut Desk<'_>| {
+        workspace.read_with(desk.cx, |this, _| {
+            let shown = this.talk_shown(Pane::Main).question.unwrap();
+            shown.draft.and_then(|draft| draft.custom)
+        })
+    };
+    desk.hears("b", [snapshot("b", &asks)]);
+    desk.type_in(&view, "Because");
+    assert_eq!(answers(&mut desk).as_deref(), Some("Because"));
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+    desk.type_in(&view, "Mine");
+    compose(&mut desk, &view, "글");
+    let snapshot_of_b = serde_json::from_value(snapshot("b", &asks)).unwrap();
+    desk.cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("b")), cx);
+            receive(this, Event::Thread(id("b"), snapshot_of_b), cx);
+            this.flush_rows(cx);
+            this.show(cx);
+        });
+        let field = view.read(cx).field(cx);
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "글", window, cx);
+        });
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(desk.shows(&view).0, "Because");
+    let answer = answers(&mut desk);
+    assert!(answer.is_none_or(|answer| answer == "Because"));
+    // From then on it goes by what is typed there.
+    desk.type_in(&view, "Because of it");
+    assert_eq!(answers(&mut desk).as_deref(), Some("Because of it"));
+}

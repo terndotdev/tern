@@ -281,6 +281,12 @@ impl Composer {
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
+        // An input method can end what it composed in the text of the place before, as the
+        // field gets that of this one only with the next render. What is attached and answered
+        // here goes by the text that waits.
+        if self.held.text_waits() {
+            return;
+        }
         self.held.history.text_changed();
         // An attachment follows its chip, and the send button whether there is anything to
         // send.
