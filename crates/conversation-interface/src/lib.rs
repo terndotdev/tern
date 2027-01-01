@@ -1,11 +1,22 @@
 //! What other features use of the conversation: a message waiting for the
 //! run under way, which the composer's queue shows and changes, who sent a
-//! message, the attachments a message carries, and the context links in a
-//! message's text, which the composer recalls as their labels.
+//! message, the attachments a message carries, the run that a message meets,
+//! which question one answers, and the context links in a message's text,
+//! which the composer recalls as their labels.
 
 pub mod context_references;
 
-use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
+use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
+
+/// A question by its request and its place there.
+pub type QuestionKey = (RuntimeRequestId, usize);
+
+/// A run under way, as a message meets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnderWay {
+    /// Whether the message can steer it, or has to wait for it.
+    pub can_steer: bool,
+}
 
 /// Who sent a user message, when it was not the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -123,7 +123,7 @@ impl Window {
         let ask = SendAsk {
             place: self.state.talk(pane).place.unwrap(),
             question: shown.question.map(|shown| shown.active.key()),
-            editing: shown.editing,
+            editing: shown.composer.editing,
             held,
             composed: None,
             follow_up,

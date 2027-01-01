@@ -117,25 +117,28 @@ fn a_connection_that_comes_back_does_not_have_the_thread_streamed_again() {
 fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
     let (mut window, server) = window();
     window.take(Input::Select(Some(id("a"))));
-    let shown = window.state.shown().conversation;
+    // Whether its composer offers a side chat, and a new thread to start without a project.
+    let offers = |window: &Window| {
+        let shown = window.state.shown();
+        let [main, _] = shown.talks;
+        (
+            main.composer.side_chats,
+            shown.conversation.offers_no_project,
+        )
+    };
     assert_eq!(window.row_shown().map(|row| row.id), Some(id("a")));
-    assert_eq!(shown.forks_side_chats, None);
-    assert!(!shown.offers_no_project);
+    assert_eq!(offers(&window), (false, false));
 
     let environment = |side_chats: bool| json!({ "environmentId": "home", "capabilities": { "sideChats": side_chats } });
     for side_chats in [true, false] {
         let mut config = config();
         config["environment"] = environment(side_chats);
         window.config(server, config);
-        let shown = window.state.shown().conversation;
-        assert_eq!(shown.forks_side_chats, Some(side_chats));
-        assert!(shown.offers_no_project);
+        assert_eq!(offers(&window), (side_chats, true));
     }
     // An older server does not say, which means no.
     window.config(server, json!({ "providers": [] }));
-    let shown = window.state.shown().conversation;
-    assert_eq!(shown.forks_side_chats, Some(false));
-    assert!(!shown.offers_no_project);
+    assert_eq!(offers(&window), (false, false));
 
     // The row is the one of now, and a new thread has none.
     window.shell(server, rows("running"));

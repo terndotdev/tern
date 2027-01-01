@@ -21,6 +21,7 @@ mod beside;
 mod browsers;
 mod claude_setup;
 mod clock;
+mod composer;
 mod connected;
 mod conversation;
 mod devices;

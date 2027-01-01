@@ -121,6 +121,8 @@ pub(super) mod testing {
     use std::cell::RefCell;
 
     use tern_composer::composer_attachments::ComposerAttachments;
+    use tern_composer::shown::Shown;
+    use tern_conversation::facts::UnderWay;
     use tern_conversation::outbox::Sent;
     use tern_protocol::command::DispatchMode;
 
@@ -137,6 +139,20 @@ pub(super) mod testing {
     ) {
         let shown = state::ShownTalk {
             sending: Outbox::new(sent.into_iter().map(Arc::new)),
+            ..state::ShownTalk::nothing()
+        };
+        view.show_talk(shown, Vec::new(), cx);
+    }
+
+    /// Has the composer of `view` go by a run that is under way, as the state says.
+    pub(in crate::thread_view) fn show_run(view: &mut ThreadView, cx: &mut Context<ThreadView>) {
+        let composer = Shown {
+            working: true,
+            under_way: Some(UnderWay { can_steer: true }),
+            ..Shown::nothing()
+        };
+        let shown = state::ShownTalk {
+            composer,
             ..state::ShownTalk::nothing()
         };
         view.show_talk(shown, Vec::new(), cx);

@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use tern_composer::attachments::AttachError;
 use tern_composer::command::send_queued_now;
 use tern_composer::drafts::Draft;
+use tern_composer::shown::Shown;
 use tern_conversation::QueuedText;
 use tern_conversation::context::ContextUsage;
 use tern_conversation::facts::{Facts, Silence};
@@ -23,7 +24,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
-use super::answers::{AnswerAsk, File, QuestionKey, ShownQuestion, To};
+use super::answers::{AnswerAsk, Answers, File, QuestionKey, ShownQuestion, To};
 use super::beside::Beside;
 use super::drafts::{DraftPlace, EditAsk, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
@@ -182,18 +183,14 @@ pub struct ShownTalk {
     /// Its thread as the server lists it, which says when its usage limit resets.
     pub row: Option<ThreadShell>,
     pub failure: Option<TalkFailure>,
-    /// The next prompt to offer.
-    pub suggestion: Option<PromptSuggestion>,
-    /// Whether a stop went out and the run has not ended yet.
-    pub stopping: bool,
     /// The agent of its run by the name the user gave it, while it does not answer.
     pub silence: Option<Silence>,
+    /// What its composer goes by.
+    pub composer: Shown,
     /// The question that waits for its answer in the composer.
     pub question: Option<ShownQuestion>,
     /// The requests whose answers are on their way.
     pub responding: HashSet<RuntimeRequestId>,
-    /// The run whose queued message the composer holds to edit.
-    pub editing: Option<RunId>,
     /// What became of the last edit, where its message left the queue.
     pub queue_notice: Option<QueueNotice>,
     /// What its first message starts, where there is no thread yet.
@@ -210,12 +207,10 @@ impl ShownTalk {
         Self {
             row: None,
             failure: None,
-            suggestion: None,
-            stopping: false,
             silence: None,
+            composer: Shown::nothing(),
             question: None,
             responding: HashSet::new(),
-            editing: None,
             queue_notice: None,
             starts: None,
             sending: Outbox::default(),
@@ -256,6 +251,15 @@ impl Talk {
 
     pub(super) fn facts(&self) -> &Facts {
         self.on_stream.facts()
+    }
+
+    pub(super) fn answers(&self) -> &Answers {
+        self.on_stream.answers()
+    }
+
+    /// Whether a stop went out and the run has not ended yet.
+    pub(super) fn is_stopping(&self) -> bool {
+        self.on_stream.stopping()
     }
 
     /// The question that shows.
@@ -305,7 +309,7 @@ impl Talk {
     }
 
     /// The suggestion, while it is for the latest run and that waits for the next prompt.
-    fn offered(&self) -> Option<&PromptSuggestion> {
+    pub(super) fn offered(&self) -> Option<&PromptSuggestion> {
         self.suggestion.as_ref().filter(|suggestion| {
             let run = Some(&suggestion.run_id);
             run == self.on_stream.facts().completed.as_ref()
@@ -596,14 +600,10 @@ impl State {
             .as_ref()
     }
 
-    /// Whether a conversation says for how long its thread has been at work, which it does from
-    /// the moment that it is given a message.
+    /// Whether a conversation says for how long its thread has been at work.
     pub(super) fn says_it_works(&self) -> bool {
-        [Pane::Main, Pane::Beside].into_iter().any(|pane| {
-            let talk = self.on_screen.talks().of(pane);
-            let sending = self.window.sending();
-            talk.facts().working || sending.is_about_to_run(pane, talk.shows())
-        })
+        let mut panes = [Pane::Main, Pane::Beside].into_iter();
+        panes.any(|pane| self.is_working(pane))
     }
 
     /// Does what the user asks about what waits in `pane`, and gives the command that answers
@@ -651,12 +651,10 @@ impl State {
             ShownTalk {
                 row: talk.thread().and_then(|thread| self.row(thread)).cloned(),
                 failure: talk.failure.clone(),
-                suggestion: talk.offered().cloned(),
-                stopping: talk.on_stream.stopping(),
                 silence: self.silence(talk),
+                composer: self.shown_composer(pane),
                 question: talk.on_stream.answers().shown(talk.on_stream.facts()),
                 responding: talk.on_stream.answers().responding(),
-                editing: self.editing(pane).cloned(),
                 queue_notice: talk.queue_notice,
                 starts: self.starts(talk.of()),
                 sending: self.window.sending().shown(pane, talk.shows()),

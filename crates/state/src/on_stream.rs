@@ -63,6 +63,8 @@ impl OnStream {
             questions: _,
             // The edit of a queued message, which outlasts the stream, looks at it.
             queued: _,
+            // The composer goes on with it.
+            queue_held: _,
             // Read from the facts as it is drawn.
             silence: _,
             // The thread panel is given it.

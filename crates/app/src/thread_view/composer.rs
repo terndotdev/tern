@@ -3,8 +3,8 @@
 
 use gpui_kit::component::input::Escape;
 use tern_composer::dispatch::{self, DispatchMode};
+use tern_composer::shown::Question;
 use tern_composer_view::card::{self, SendButton};
-use tern_conversation::side_chat::{self, Blocked};
 use tern_protocol::thread::PromptSuggestion;
 
 use crate::state::TalkFailure;
@@ -29,12 +29,8 @@ impl ThreadView {
     /// How a message sent now goes: `alternate` is the other way from the
     /// setting during a run.
     pub(super) fn dispatch_mode(&self, alternate: bool, cx: &App) -> DispatchMode {
-        dispatch::resolve(
-            self.conversation.thread.run_under_way(),
-            alternate,
-            prefs::get(cx).follow_up,
-            self.conversation.thread.can_steer(),
-        )
+        let follow_up = prefs::get(cx).follow_up;
+        dispatch::resolve(self.talk.composer().under_way, alternate, follow_up)
     }
 
     /// Sends what the composer holds, the other way from the setting during
@@ -43,7 +39,7 @@ impl ThreadView {
         if let Some(place) = self.held.place().cloned() {
             cx.emit(ThreadViewEvent::Send {
                 place,
-                question: self.question().map(|shown| shown.active.key()),
+                question: self.asked().map(|question| question.key.clone()),
                 editing: self.talk.editing().cloned(),
                 alternate,
             });
@@ -55,21 +51,17 @@ impl ThreadView {
         self.held.draft(cx)
     }
 
-    /// Why the thread on screen cannot start a side chat, if it cannot.
-    pub(super) fn side_chat_blocked(&self) -> Option<Blocked> {
-        side_chat::blocked_on_screen(
-            self.open.as_ref(),
-            self.talk.row(),
-            self.side_pane,
-            self.side_chat_support,
-        )
+    /// The question that the composer answers.
+    pub(super) fn asked(&self) -> Option<&Question> {
+        self.talk.composer().question.as_ref()
     }
 
     /// The alternate send shortcut: during a run, sends the other way from
     /// the setting. Otherwise the key does what it does in the text.
     fn send_alternate(&mut self, _: &SendAlternate, window: &mut Window, cx: &mut Context<Self>) {
         let marked = self.marked(window, cx);
-        if !self.conversation.thread.run_under_way() || marked == Some(Marked::Candidate) {
+        let runs = self.talk.composer().under_way.is_some();
+        if !runs || marked == Some(Marked::Candidate) {
             cx.propagate();
             return;
         }
@@ -99,7 +91,8 @@ impl ThreadView {
     /// The suggestion to offer now: only while the composer is empty.
     pub(super) fn offered_suggestion(&self, cx: &App) -> Option<&PromptSuggestion> {
         let empty = self.held.field.read(cx).value().is_empty() && self.held.attachments.is_empty();
-        self.talk.suggestion().filter(|_| empty)
+        let suggestion = self.talk.composer().suggestion.as_ref();
+        suggestion.filter(|_| empty)
     }
 
     /// Shows the suggested prompt as the composer's placeholder while one
@@ -111,21 +104,16 @@ impl ThreadView {
         let question = self
             .question()
             .map(|shown| question_banner::placeholder(&shown.active, self.conversation.locale));
-        let approvals = self
-            .conversation
-            .thread
-            .pending_approvals(self.conversation.locale)
-            .iter()
-            .any(|approval| approval.can_respond);
+        let composer = self.talk.composer();
         let placeholder: SharedString = match question {
             Some(placeholder) => placeholder.into(),
             // Sending declines the approvals, as upstream's composer says.
-            None if approvals => composer_text::text(self.conversation.locale)
+            None if composer.declines => composer_text::text(self.conversation.locale)
                 .decline_and_redirect
                 .into(),
-            None => self
-                .talk
-                .suggestion()
+            None => composer
+                .suggestion
+                .as_ref()
                 .filter(|_| self.held.attachments.is_empty())
                 .map_or_else(
                     || {
@@ -222,40 +210,34 @@ impl ThreadView {
 
     /// The button at the end of the composer's controls.
     fn send_button(&self, window: &Window, cx: &App) -> SendButton {
-        if let Some(shown) = self.question() {
+        let composer = self.talk.composer();
+        if let (Some(shown), Some(question)) = (self.question(), &composer.question) {
             // While a question waits, the button moves on to the next one or
             // sends the answers, with a way back, as upstream's.
             return SendButton::Question {
-                previous: shown.active.index > 0,
+                previous: question.has_previous,
                 previous_label: t(cx).previous_question,
                 label: question_banner::next_label(&shown.active, shown.responding, cx),
-                responding: shown.responding,
-                can_advance: self.question_can_advance(shown),
-                working: self.conversation.thread.is_working(),
+                responding: question.responding,
+                can_advance: question.can_advance(&self.held.attachments),
+                working: composer.working,
             };
         }
         let empty =
             self.held.field.read(cx).value().trim().is_empty() && self.held.attachments.is_empty();
         let sending = card::Sending {
             empty,
-            working: self.conversation.thread.is_working(),
-            resumes: self.shows_resume(empty),
-            editing: self.talk.editing().is_some(),
+            working: composer.working,
+            resumes: empty && composer.resumes,
+            editing: composer.editing.is_some(),
             ready: self.can_attach() && !self.held.attachments.preparing(),
         };
         let follow = || {
-            self.conversation
-                .thread
-                .run_under_way()
-                .then(|| card::Follow {
-                    mode: self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx),
-                    alternate: self
-                        .conversation
-                        .thread
-                        .can_steer()
-                        .then(|| prefs::get(cx).follow_up.alternate()),
-                    shortcut: keymap::symbols_for("composer.sendAlternate", cx),
-                })
+            composer.under_way.map(|run| card::Follow {
+                mode: self.dispatch_mode(keymap::primary_modifier(window.modifiers()), cx),
+                alternate: (run.can_steer).then(|| prefs::get(cx).follow_up.alternate()),
+                shortcut: keymap::symbols_for("composer.sendAlternate", cx),
+            })
         };
         SendButton::for_message(sending, follow, composer_text::t(cx))
     }
@@ -317,7 +299,7 @@ impl card::Host for ThreadView {
     fn escape_stops(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.find_open() {
             self.close_find(window, cx);
-        } else if self.conversation.thread.is_working() && !self.talk.stopping() {
+        } else if self.talk.composer().working && !self.talk.stopping() {
             self.stop(cx);
         } else {
             cx.propagate();

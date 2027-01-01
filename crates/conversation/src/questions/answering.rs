@@ -9,7 +9,9 @@ use tern_protocol::command::UserInputAnswer;
 use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::UserInputQuestion;
 
-use super::{Advance, Draft, advance, answers, initial_draft, option_value, set_custom, toggle};
+use super::{
+    Advance, Draft, QuestionKey, advance, answers, initial_draft, option_value, set_custom, toggle,
+};
 use crate::thread::PendingQuestions;
 
 #[cfg(test)]
@@ -39,7 +41,7 @@ pub struct Answering<A> {
     /// as upstream's.
     shown: HashMap<RuntimeRequestId, usize>,
     /// The question whose banner is folded to its header line.
-    folded: Option<(RuntimeRequestId, usize)>,
+    folded: Option<QuestionKey>,
     /// The files attached to the answers of questions not shown, by request
     /// and question id.
     attached: HashMap<(RuntimeRequestId, String), Vec<A>>,
@@ -258,7 +260,7 @@ impl<A> Answering<A> {
 
     /// Folds the banner of the question `key` names, its request and its
     /// place there, or opens it when folded.
-    pub fn toggle_fold(&mut self, key: (RuntimeRequestId, usize)) {
+    pub fn toggle_fold(&mut self, key: QuestionKey) {
         self.folded = (self.folded.as_ref() != Some(&key)).then_some(key);
     }
 
@@ -274,7 +276,7 @@ impl<A> Answering<A> {
 
 impl ActiveQuestion {
     /// Its request and its place there.
-    pub fn key(&self) -> (RuntimeRequestId, usize) {
+    pub fn key(&self) -> QuestionKey {
         (self.request.clone(), self.index)
     }
 

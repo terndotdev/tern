@@ -2,11 +2,11 @@
 //! starts over, or until the user goes on.
 
 use tern_conversation::context::ContextUsage;
-use tern_conversation::facts::{Facts, Silence};
+use tern_conversation::facts::{Facts, Silence, UnderWay, WaitingApproval};
 use tern_core::command::Attempt;
 use tern_core::panel::PanelTab;
 use tern_protocol::command::Command;
-use tern_protocol::ids::RunId;
+use tern_protocol::ids::{RunId, RuntimeRequestId};
 use tern_protocol::thread::PromptSuggestion;
 
 use super::super::super::{
@@ -107,21 +107,24 @@ fn a_stop_goes_once_to_its_own_thread_and_ends_with_the_run_or_the_refusal() {
         let stop = window.stop_talk(stream).unwrap();
         assert!(matches!(&stop, Command::ThreadStop { thread_id, .. } if *thread_id == id(thread)));
         assert_eq!(window.stop_talk(stream), None, "one is on its way");
-        assert!(window.talk_shown(pane).stopping && !window.talk_shown(other).stopping);
+        assert!(
+            window.talk_shown(pane).composer.stopping
+                && !window.talk_shown(other).composer.stopping
+        );
         // Still at it.
         window.tells(stream, facts(true, None));
-        assert!(window.talk_shown(pane).stopping);
+        assert!(window.talk_shown(pane).composer.stopping);
         // The run ends, and the next begins before anything is drawn.
         window.tells(stream, facts(false, None));
         window.tells(stream, facts(true, None));
-        assert!(!window.talk_shown(pane).stopping);
+        assert!(!window.talk_shown(pane).composer.stopping);
 
         let stop = window.stop_talk(stream).unwrap();
         // Another command for the same thread.
         window.refuse_talk(&tern_core::command::delete_thread(id(thread)));
-        assert!(window.talk_shown(pane).stopping);
+        assert!(window.talk_shown(pane).composer.stopping);
         window.refuse_talk(&stop);
-        assert!(!window.talk_shown(pane).stopping);
+        assert!(!window.talk_shown(pane).composer.stopping);
     }
 }
 
@@ -153,7 +156,7 @@ fn a_stream_starts_over_only_as_the_connection_or_the_thread_does() {
             .all(|pane| !first.contains(&window.stream(*pane)))
     );
     let main = window.talk_shown(Pane::Main);
-    assert!(!main.stopping);
+    assert!(!main.composer.stopping);
     assert_eq!(main.failure, Some(failed()), "it is the thread's");
 
     // What was drawn or read before does nothing.
@@ -223,6 +226,7 @@ fn a_prompt_is_suggested_after_the_run_it_was_guessed_for_until_it_is_put_away()
         PANES.map(|pane| {
             window
                 .talk_shown(pane)
+                .composer
                 .suggestion
                 .map(|suggestion| suggestion.text)
         })
@@ -415,4 +419,41 @@ fn a_thread_is_of_the_conversation_that_has_it_open() {
     window.take(select("b"));
     assert_eq!(window.state.pane_of(&id("a")), None);
     assert_eq!(window.state.pane_of(&id("b")), Some(Pane::Main));
+}
+
+#[test]
+fn a_composer_goes_by_the_run_the_queue_and_the_approvals_of_its_own_conversation() {
+    for (pane, other) in [(Pane::Main, Pane::Beside), (Pane::Beside, Pane::Main)] {
+        let (mut window, _) = window_of_two();
+        let stream = window.stream(pane);
+        let shown = |window: &Window| window.talk_shown(pane).composer;
+        let nothing = shown(&window);
+        let run = Some(UnderWay { can_steer: false });
+        let approval = |can_respond| WaitingApproval {
+            request: RuntimeRequestId("approval".into()),
+            can_respond,
+        };
+        let told = |working, can_respond| Facts {
+            working,
+            under_way: run.filter(|_| working),
+            queue_held: true,
+            approvals: vec![approval(can_respond)],
+            ..came()
+        };
+        // A run goes, so nothing has to go on with the queue.
+        window.tells(stream, told(true, false));
+        let goes = shown(&window);
+        assert!(goes.working && !goes.resumes && !goes.declines);
+        assert_eq!(goes.under_way, run);
+
+        window.tells(stream, told(false, true));
+        let rests = shown(&window);
+        assert!(!rests.working && rests.resumes && rests.declines);
+        assert_eq!(rests.under_way, None);
+        assert_eq!(window.talk_shown(other).composer, nothing, "{pane:?}");
+
+        // Nor while a message is about to start one.
+        window.sends(pane, "Go on");
+        assert!(!shown(&window).resumes);
+    }
 }

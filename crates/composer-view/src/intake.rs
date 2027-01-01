@@ -14,6 +14,7 @@ use gpui_kit::component::input::{InlineToken, TextareaState};
 use gpui_kit::*;
 use tern_composer::attachments::{self, AttachError};
 use tern_composer::composer_attachments::{self, ComposerAttachments, Finished, Staged, State};
+pub use tern_composer::shown::Intake;
 use tern_protocol::attachments::Attachment;
 
 use crate::chips;
@@ -24,19 +25,6 @@ mod tests;
 
 /// An image as GPUI draws it.
 pub type Preview = Arc<Image>;
-
-/// Whether the composer takes files now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Intake {
-    Open,
-    /// There is no thread or new thread to attach to.
-    Nowhere,
-    /// The composer holds a queued message to edit, whose text alone changes.
-    Editing,
-    /// The question waiting takes only its options, or takes no answer
-    /// anymore, so it takes no files, as upstream's.
-    Question,
-}
 
 /// The view the composer is in, which holds what is attached.
 pub trait Host: Sized + 'static {

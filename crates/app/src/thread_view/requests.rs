@@ -82,18 +82,6 @@ impl ThreadView {
         }
     }
 
-    /// Whether the question shown can move on, or be sent when it is the
-    /// last, as it stands.
-    pub(super) fn question_can_advance(&self, shown: &ShownQuestion) -> bool {
-        let files = &self.held.attachments;
-        let moves_on = if files.any_ready() {
-            shown.moves_on_with_files
-        } else {
-            shown.moves_on
-        };
-        moves_on && !files.preparing()
-    }
-
     /// Picks an option of the question shown with its digit, 1 to 9, while
     /// the composer does not have focus, as upstream's shortcuts.
     pub(super) fn question_key(

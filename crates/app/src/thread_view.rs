@@ -82,9 +82,6 @@ pub struct ThreadView {
     /// Whether the view shows a side chat in the panel, which cannot start
     /// side chats of its own.
     side_pane: bool,
-    /// Whether the server forks side chats, `None` until its config
-    /// arrives.
-    side_chat_support: Option<bool>,
     /// Where the composer and what shows above it were last drawn, in
     /// window coordinates, for the floating player to keep clear of.
     composer_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -337,7 +334,6 @@ impl ThreadView {
             talk: talk::Given::nothing(),
             open: None,
             side_pane: false,
-            side_chat_support: None,
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
             rewind_supported: true,
@@ -372,11 +368,9 @@ impl ThreadView {
     pub fn show(&mut self, shown: &state::Conversation, cx: &mut Context<Self>) {
         let state::Conversation {
             can_rewind,
-            forks_side_chats,
             offers_no_project,
         } = shown;
         self.set_rewind_supported(*can_rewind, cx);
-        self.side_chat_support = *forks_side_chats;
         if self.offers_no_project != *offers_no_project {
             self.offers_no_project = *offers_no_project;
             cx.notify();
