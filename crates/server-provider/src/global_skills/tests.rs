@@ -1,4 +1,5 @@
 use tern_server_paths::links;
+#[cfg(unix)]
 use tern_server_paths::testing::{Right, keep_from_user};
 
 use super::*;
@@ -352,6 +353,8 @@ fn a_file_marked_read_only_is_read_and_not_changed() {
 }
 
 /// Root may write anywhere, so there the folder's mode says nothing.
+// Not on Windows: a program of an administrator, as on CI, may open a folder that refuses it.
+#[cfg(unix)]
 #[test]
 fn a_folder_the_system_keeps_from_the_server_is_read_only() {
     let fixture = Fixture::new();
