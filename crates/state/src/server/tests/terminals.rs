@@ -113,6 +113,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         } => (*server, thread.as_str(), terminal.as_str()),
         Request::Dispatch { .. }
         | Request::MakeNoProject { .. }
+        | Request::ChangeProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
@@ -390,6 +391,7 @@ impl Window {
                 | Effect::AskForSdk { .. }
                 | Effect::LookFor(..)
                 | Effect::TitleKept
+                | Effect::ServerGone
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)
                 | Effect::HeldBack(_)

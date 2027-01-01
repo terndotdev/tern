@@ -1739,13 +1739,6 @@ fn failure_text(failure: &Failure, cx: &App) -> String {
     }
 }
 
-/// Sends `command` through the workspace's backend, for the sidebar and the
-/// archive.
-fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
-    // The workspace outlives its sidebar and dialogs.
-    let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));
-}
-
 /// `content` in the column the composer is in, as far in from the
 /// conversation's sides as the composer is.
 fn in_column(content: AnyElement, cx: &App) -> Div {

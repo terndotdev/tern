@@ -18,6 +18,7 @@ use super::super::super::{
 use super::*;
 
 mod list;
+mod menus;
 
 /// The row of the thread `id` of the server at `origin`.
 fn row(window: &Window, origin: &str, id: &str) -> ThreadShell {

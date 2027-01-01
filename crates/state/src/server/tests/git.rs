@@ -76,6 +76,7 @@ fn reads(out: &Out) -> Vec<Read> {
         }
         | Request::Dispatch { .. }
         | Request::MakeNoProject { .. }
+        | Request::ChangeProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
@@ -358,6 +359,7 @@ fn led(out: Out) -> Led {
             }
             | Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }

@@ -18,6 +18,7 @@ impl Window {
             Request::CheckProvider { server, ticket, .. } => (server, ticket),
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
@@ -68,6 +69,7 @@ impl Window {
             Request::FollowSetup { server, instances } => (server, instances),
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::FollowConversation { .. }
             | Request::FollowBeside { .. }
             | Request::Limits { .. }

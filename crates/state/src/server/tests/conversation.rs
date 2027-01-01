@@ -34,6 +34,7 @@ impl Window {
             Request::FollowBeside { .. }
             | Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }

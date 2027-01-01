@@ -131,10 +131,14 @@ impl Workspace {
         };
         match selected {
             Selected::Thread(thread) => {
-                let (id, title) = (thread.id.clone(), thread.title.clone().into());
+                let Some(server) = self.servers().active_key().cloned() else {
+                    return;
+                };
+                let title = thread.title.clone().into();
+                let thread = ServerThread::new(server, thread.id.clone());
                 // The pointer often still rests on the row that was clicked.
                 tern_ui::hover_card::dismiss_window(window, cx);
-                rename_thread_dialog(id, title, cx.weak_entity(), window, cx);
+                rename_thread_dialog(thread, title, cx.weak_entity(), window, cx);
             }
             Selected::Run(run) => {
                 if let Some(link) = self.stage.pages.workflows_link.clone() {

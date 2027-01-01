@@ -47,13 +47,6 @@ impl Workspace {
             view.update(cx, |view, cx| view.open_find_at(query, message, window, cx));
         }
     }
-
-    /// `thread` of the active server among every server's, which its mute is
-    /// kept by.
-    fn scoped(&self, thread: &ThreadId) -> Option<ServerThread> {
-        let key = self.servers().active_key()?;
-        Some(ServerThread::new(key.clone(), thread.clone()))
-    }
 }
 
 /// The menus of the sidebar's rows.
@@ -94,11 +87,14 @@ impl Workspace {
         use sidebar_menus::Ask;
         match ask {
             Ask::Thread {
-                server: _,
+                server,
                 thread,
                 title,
                 action,
-            } => self.act_on_thread(thread, title, action, window, cx),
+            } => {
+                let thread = ServerThread::new(server, thread);
+                self.act_on_thread(thread, title, action, window, cx);
+            }
             Ask::Picked(action) => self.act_on_picked(action, cx),
             Ask::ClearPicked => self.change_sidebar(SidebarChange::ClearPicked, cx),
             Ask::Project {
@@ -113,40 +109,58 @@ impl Workspace {
         }
     }
 
+    /// Does what the menu of `thread` was asked for. Its server can be off screen by now, or
+    /// gone.
     fn act_on_thread(
         &mut self,
-        id: ThreadId,
+        thread: ServerThread,
         title: String,
         action: ThreadAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ServerThread { server, id } = thread.clone();
+        let Some(followed) = self.servers().get(&server) else {
+            return self.say_server_gone(cx);
+        };
+        let on_screen = self.servers().is_active(&server);
         match action {
             ThreadAction::Change(change) => {
-                if let Some(command) = change.command(id, self.shell()) {
-                    self.dispatch(command, cx);
+                if let Some(command) = change.command(id, followed.shell()) {
+                    self.send_to(server, command, cx);
                 }
             }
-            ThreadAction::MoveUp => self.move_pin(&id, true, cx),
-            ThreadAction::MoveDown => self.move_pin(&id, false, cx),
-            ThreadAction::Settle => {
+            ThreadAction::MoveUp => self.move_pin(&thread, true, cx),
+            ThreadAction::MoveDown => self.move_pin(&thread, false, cx),
+            ThreadAction::Settle if on_screen => {
                 let (threads, origin) = (vec![id], Origin::Sidebar);
                 self.take(Input::Settle { threads, origin }, cx)
             }
-            ThreadAction::MoveToProject(project) => self.move_thread(id, project, cx),
-            ThreadAction::ToggleMute => {
-                if let Some(thread) = self.scoped(&id) {
-                    mutes::toggle(thread.key(), cx);
-                }
+            ThreadAction::Settle => {
+                self.send_to(server, sidebar_command::settle_thread(id), cx);
             }
+            // It goes on in a new thread, which opens.
+            ThreadAction::MoveToProject(project) => self.switch_server(
+                server,
+                move |this, cx| this.move_thread(id, project, cx),
+                cx,
+            ),
+            ThreadAction::ToggleMute => mutes::toggle(thread.key(), cx),
             ThreadAction::Rename => {
-                rename_thread_dialog(id, title.into(), cx.weak_entity(), window, cx)
+                rename_thread_dialog(thread, title.into(), cx.weak_entity(), window, cx)
             }
-            ThreadAction::RegenerateTitle => {
+            ThreadAction::RegenerateTitle if on_screen => {
                 let (thread, origin) = (id, Origin::Sidebar);
                 self.take(Input::RegenerateTitle { thread, origin }, cx)
             }
-            ThreadAction::Delete => delete_dialog(id, title.into(), cx.weak_entity(), window, cx),
+            ThreadAction::RegenerateTitle => {
+                // The title shows in its row, and a refusal is said with the server's name.
+                let (_, command) = tern_sidebar::title::regenerate(id);
+                self.send_to(server, command, cx);
+            }
+            ThreadAction::Delete => {
+                delete_dialog(thread, title.into(), cx.weak_entity(), window, cx)
+            }
         }
     }
 
@@ -163,15 +177,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (id, title) = (project.id.clone(), title.into());
+        if !self.servers().contains(&project.server) {
+            return self.say_server_gone(cx);
+        }
+        let title = title.into();
         match action {
-            ProjectAction::NewThread => self.new_thread(id, cx),
+            ProjectAction::NewThread => self.new_thread_on(project, cx),
             ProjectAction::NewThreadDefaults => {
-                self.open_project_thread_defaults(project, window, cx)
+                let open = self.sending(
+                    |project| project,
+                    |this, project, window, cx| {
+                        this.open_project_thread_defaults(project, window, cx)
+                    },
+                    cx,
+                );
+                let server = project.server.clone();
+                self.switch_server(server, move |_, cx| open.send(project, cx), cx);
             }
-            ProjectAction::Rename => rename_project_dialog(id, title, cx.weak_entity(), window, cx),
+            ProjectAction::Rename => {
+                rename_project_dialog(project, title, cx.weak_entity(), window, cx)
+            }
             ProjectAction::ChangeFolder => self.change_project_folder(project, window, cx),
-            ProjectAction::Remove => remove_project_dialog(id, title, cx.weak_entity(), window, cx),
+            ProjectAction::Remove => {
+                remove_project_dialog(project, title, cx.weak_entity(), window, cx)
+            }
         }
     }
 }

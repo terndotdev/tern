@@ -7,7 +7,7 @@ use gpui_kit::{
     TestAppContext, VisualTestContext,
 };
 use tern_backend::{Backend, Recorded};
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_scheduled::workflows::Command as WorkflowCommand;
@@ -253,7 +253,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let project = workspace.read(cx).shell().projects[0].clone();
         super::rename_project_dialog(
-            project.id,
+            ServerProject::new(ServerKey(SERVER.into()), project.id),
             project.title.into(),
             workspace.downgrade(),
             window,

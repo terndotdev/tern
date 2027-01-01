@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use serde_json::json;
 use tern_backend::{Backend, Event};
-use tern_connections::servers::{ServerKey, ServerProject};
+use tern_connections::servers::{ServerKey, ServerProject, ServerThread};
 use tern_connections_view::host::Host as _;
 use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
@@ -710,7 +710,8 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
         desk.begin(&[page]);
         let workspace = desk.workspace.downgrade();
         desk.cx.update(|window, cx| {
-            delete_dialog(id("b"), "b".into(), workspace, window, cx);
+            let thread = ServerThread::new(server(SERVER), id("b"));
+            delete_dialog(thread, "b".into(), workspace, window, cx);
         });
         draw(desk.cx);
         let asks = |desk: &mut Desk| desk.cx.update(|window, cx| window.has_active_dialog(cx));

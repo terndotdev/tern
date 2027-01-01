@@ -36,6 +36,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             Request::Git { request, .. } => Some(request),
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }

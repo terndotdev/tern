@@ -117,7 +117,7 @@ impl Workspace {
             move |this, cx| {
                 // The server may have gone while the question was open.
                 if !this.servers().contains(&key) {
-                    return;
+                    return this.say_server_gone(cx);
                 }
                 if !this.servers().is_active(&key) {
                     this.switch_to(&key, cx);

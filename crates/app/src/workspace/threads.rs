@@ -120,6 +120,13 @@ impl Workspace {
         }
     }
 
+    /// Sends `command` to `server`, which the user asked for in the sidebar while that was on
+    /// screen.
+    pub(super) fn send_to(&mut self, server: ServerKey, command: Command, cx: &mut Context<Self>) {
+        let command = Box::new(command);
+        self.take(Input::SendTo { server, command }, cx);
+    }
+
     /// Sends `command` for what the user did at `origin`.
     pub(super) fn send(&mut self, command: Command, origin: Origin, cx: &mut Context<Self>) {
         self.take(Input::Send(Box::new(command), origin), cx);
@@ -163,10 +170,15 @@ impl Workspace {
     }
 
     /// Moves pinned `thread` one place up or down the pinned list.
-    pub(super) fn move_pin(&mut self, thread: &ThreadId, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_pin(&mut self, thread: &ServerThread, up: bool, cx: &mut Context<Self>) {
+        let ServerThread { server, id } = thread;
+        let Some(followed) = self.servers().get(server) else {
+            return self.say_server_gone(cx);
+        };
+        let moves = pin_order::move_in(followed.shell(), id, up, Timestamp::now());
         self.forget_failure(cx);
-        for (id, key) in pin_order::move_in(self.shell(), thread, up, Timestamp::now()) {
-            self.send(sidebar_command::reorder_pin(id, key), Origin::Sidebar, cx);
+        for (id, key) in moves {
+            self.send_to(server.clone(), sidebar_command::reorder_pin(id, key), cx);
         }
         cx.notify();
     }
@@ -182,6 +194,14 @@ impl Workspace {
             return;
         };
         self.forget_failure(cx);
+        // Both were there as the menu opened, which can be a while ago.
+        let shell = self.shell();
+        if !shell.threads.iter().any(|row| row.id == thread) {
+            return self.fail(conversation_text(cx).thread_link_not_found, cx);
+        }
+        if !shell.projects.iter().any(|row| row.id == project) {
+            return self.fail(tern_listings_view::text::t(cx).project_gone, cx);
+        }
         match relocate::move_thread(self.shell(), &thread, &project, self.environment()) {
             Some(launch) => {
                 let first = launch.initial_message.message_id.clone();

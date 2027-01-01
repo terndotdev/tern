@@ -255,6 +255,11 @@ impl Workspace {
                     backend.dispatch(*command);
                 }
             }
+            Request::ChangeProject { server, change } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.mutate_project(*change);
+                }
+            }
             Request::MakeNoProject { server, ticket } => {
                 let Some(backend) = self.runs.backend(server) else {
                     return;
@@ -488,6 +493,7 @@ impl Workspace {
         match effect {
             Effect::Tell(tell) => self.tell(&tell, cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
+            Effect::ServerGone => self.say_server_gone(cx),
             Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
