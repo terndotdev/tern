@@ -132,8 +132,7 @@ impl Workspace {
     /// The hover card of a thread.
     fn thread_hover(&self, server: &ServerKey, thread: &ThreadId, cx: &App) -> Option<AnyElement> {
         let followed = self.servers().get(server)?;
-        let mut threads = followed.shell().threads.iter();
-        let thread = threads.find(|row| row.id == *thread)?;
+        let thread = followed.thread(thread)?;
         let project = followed.project(&thread.project_id);
         let providers = followed
             .config()
