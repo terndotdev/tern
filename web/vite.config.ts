@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 function pwa(): Plugin {
@@ -48,8 +49,69 @@ function pwa(): Plugin {
 	};
 }
 
+/**
+ * Writes the license and notice files of the npm packages that are in the
+ * build. Vite's `build.license` leaves out notices, and lists a package without
+ * a license text as if nothing were missing. Import a package's stylesheet from
+ * a script: one that a stylesheet imports does not show here.
+ */
+function licenses(): Plugin {
+	return {
+		name: "tern-licenses",
+		apply: "build",
+		generateBundle: {
+			order: "post",
+			handler(_options, bundle) {
+				const sources = Object.values(bundle).flatMap((output) =>
+					output.type === "chunk" ? output.moduleIds : output.originalFileNames,
+				);
+				// The innermost package of each path, which may be scoped.
+				const folders = new Set<string>();
+				for (const source of sources) {
+					const [folder] =
+						source.match(/^(.*\/)?node_modules\/(@[^/]+\/)?[^/]+/) ?? [];
+					if (folder) {
+						folders.add(resolve(this.environment.config.root, folder));
+					}
+				}
+				const sections = [...folders].map((folder) => {
+					const { name, version, license } = JSON.parse(
+						readFileSync(resolve(folder, "package.json"), "utf8"),
+					);
+					const read = (names: RegExp) =>
+						readdirSync(folder, { withFileTypes: true })
+							.filter((entry) => entry.isFile() && names.test(entry.name))
+							.map((entry) => entry.name)
+							.sort()
+							.map((file) => readFileSync(resolve(folder, file), "utf8").trim())
+							.filter(Boolean);
+					const texts = read(/^(licen[cs]e|copying)/i);
+					if (!license || texts.length === 0) {
+						this.error(
+							`${name} ${version} is in the web client, but its package has no ${license ? "license text" : "license in package.json"}. tern cannot ship it without one.`,
+						);
+					}
+					return [
+						`${name} ${version} (${license})`,
+						...texts,
+						...read(/^notice/i),
+					].join("\n\n");
+				});
+				this.emitFile({
+					type: "asset",
+					fileName: "THIRD-PARTY-LICENSES.txt",
+					source: `${[
+						"The tern web client includes the npm packages below, under these licenses.",
+						...sections.sort(),
+					].join(`\n\n${"-".repeat(80)}\n\n`)}\n`,
+				});
+			},
+		},
+	};
+}
+
 export default defineConfig({
-	plugins: [pwa()],
+	plugins: [pwa(), licenses()],
 	build: {
 		assetsInlineLimit: 0,
 		manifest: true,
