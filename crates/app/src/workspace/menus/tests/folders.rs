@@ -8,7 +8,7 @@ use tern_protocol::project::PROJECTS_MUTATE;
 use tern_sidebar::menus::ProjectAction;
 use tern_sidebar_view::menus::Ask;
 
-use super::servers::{away, here};
+use super::servers::{away, failure, gone, here};
 use super::*;
 
 /// A window on a server whose projects can change folders, with another beside it, and what
@@ -84,6 +84,16 @@ impl<'a> Desk<'a> {
         draw(self.cx);
     }
 
+    /// Has the window follow the server no more.
+    fn remove(&mut self) {
+        self.workspace.update(self.cx, |this, cx| {
+            this.drop_server(&here(), cx);
+            // What it was asked for goes nowhere.
+            assert!(this.run(&here()).is_none());
+        });
+        draw(self.cx);
+    }
+
     fn take(&mut self) {
         self.cx.simulate_keystrokes("enter");
         draw(self.cx);
@@ -111,4 +121,42 @@ fn changed_in_scratch(cx: &mut TestAppContext) {
         panic!("one change goes");
     };
     assert_eq!(change.input["workspaceRoot"], "/home/me");
+}
+
+#[test]
+fn a_dialog_says_that_its_server_was_removed() {
+    run("folders::removed_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn removed_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.change_folder();
+    desk.list();
+    desk.remove();
+    desk.take();
+    assert!(desk.calls(PROJECTS_MUTATE).is_empty());
+    assert_eq!(failure(&desk.workspace, desk.cx), Some(gone()));
+}
+
+#[test]
+fn a_folder_is_added_to_the_server_the_dialog_was_opened_for() {
+    run("folders::added_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn added_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.cx.update(|window, cx| {
+        desk.workspace
+            .update(cx, |this, cx| this.pick_project(window, cx))
+    });
+    draw(desk.cx);
+    desk.list();
+    desk.remove();
+    desk.take();
+    assert!(!desk.asks());
+    assert_eq!(failure(&desk.workspace, desk.cx), Some(gone()));
 }

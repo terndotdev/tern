@@ -131,8 +131,6 @@ pub struct Text {
     pub row_line_hidden: &'static str,
 
     // A title's regeneration, and the undo notice.
-    /// Why something could not be done on a server, after the words that say so.
-    pub server_gone: &'static str,
     pub title_kept: &'static str,
     pub title_failed: fn(Option<&str>) -> String,
     /// What the undo notice says was done, to how many threads.
@@ -312,7 +310,6 @@ static EN: Text = Text {
     row_line_bottom: "Bottom",
     row_line_hidden: "Hidden",
 
-    server_gone: "The server was removed.\nAdd it again, then retry.",
     title_kept: "Title kept: the current one already fits.",
     title_failed: |reason| {
         format!(
@@ -512,7 +509,6 @@ static KO: Text = Text {
     row_line_bottom: "아래",
     row_line_hidden: "숨김",
 
-    server_gone: "서버가 제거됐어요.\n서버를 다시 추가한 뒤 시도해 주세요.",
     title_kept: "지금 제목이 잘 맞아서 그대로 뒀어요.",
     title_failed: |reason| match reason {
         Some(reason) => format!("제목을 다시 만들지 못했어요: {reason}"),

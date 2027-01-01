@@ -2,7 +2,6 @@
 //! system's own picker cannot see: to add it as a project, or to change a
 //! project's folder to it.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,8 +10,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_backend::Backend;
-use tern_connections::{folders, project};
+use tern_connections::folders;
 use tern_protocol::filesystem::{BrowseInput, BrowseResult, FILESYSTEM_BROWSE};
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide, SkeletonShape::Line};
 
 use crate::text::t;
@@ -26,10 +26,18 @@ pub struct Words {
     pub choose: &'static str,
 }
 
+/// The server whose folders the dialog lists. The user can remove it while the dialog is open.
+#[derive(Clone)]
+pub struct Server {
+    /// The browser opens while the workspace is being updated, so it cannot reach the
+    /// backend through the workspace.
+    pub backend: Backend,
+    /// Whether the window still follows it. It is asked outside every update.
+    pub is_followed: Rc<dyn Fn(&App) -> bool>,
+}
+
 struct FolderBrowser {
-    /// The workspace's backend. The browser opens while the workspace is
-    /// being updated, so it cannot reach the backend through the workspace.
-    backend: Backend,
+    server: Server,
     /// The path typed or reached by clicking, such as `~/code/te`.
     input: Entity<InputState>,
     help: Option<SharedString>,
@@ -63,7 +71,7 @@ impl FolderListing {
 
 impl FolderBrowser {
     fn new(
-        backend: Backend,
+        server: Server,
         help: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -75,7 +83,7 @@ impl FolderBrowser {
             }
         });
         let mut this = Self {
-            backend,
+            server,
             input,
             help,
             listing: FolderListing::default(),
@@ -100,14 +108,19 @@ impl FolderBrowser {
             // to another folder drops the previous request's UI task.
             self._read = folder.map(|partial_path| {
                 let answer = self
+                    .server
                     .backend
                     .call::<_, BrowseResult>(FILESYSTEM_BROWSE, BrowseInput { partial_path });
                 cx.spawn(async move |this, cx| {
-                    let result = answer
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| result.map_err(|error| error.to_string()));
+                    let answer = answer.await;
                     let _ = this.update(cx, |this, cx| {
+                        let result = match answer {
+                            Ok(result) => result.map_err(|error| error.to_string()),
+                            Err(_) if !(this.server.is_followed)(cx) => {
+                                Err(t(cx).server_gone.into())
+                            }
+                            Err(error) => Err(error.to_string()),
+                        };
                         this.listing.answer = Some(result);
                         cx.notify();
                     });
@@ -243,27 +256,26 @@ fn folder_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
         }))
 }
 
-/// Opens the dialog that adds a folder of the server `backend` reaches as a
-/// project.
-pub fn open(backend: Backend, window: &mut Window, cx: &mut App) {
+/// To add this folder of the server as a project.
+pub struct Add(pub String);
+
+/// Opens the dialog that adds a folder of `server` as a project.
+pub fn open(server: Server, add: Sends<Add>, window: &mut Window, cx: &mut App) {
     let t = t(cx);
     let words = Words {
         heading: t.add_project,
         help: None,
         choose: t.add_project_prompt,
     };
-    let server = backend.clone();
-    pick(backend, words, window, cx, move |folder, _, _| {
-        if let Some(mutation) = project::add(Path::new(&folder)) {
-            server.mutate_project(mutation);
-        }
+    pick(server, words, window, cx, move |folder, _, cx| {
+        add.send(Add(folder), cx);
     });
 }
 
-/// Opens the dialog that lists the folders of the server `backend` reaches,
-/// starting at its home, and passes the one the user picks to `then`.
+/// Opens the dialog that lists the folders of `server`, starting at its home,
+/// and passes the one the user picks to `then`.
 pub fn pick(
-    backend: Backend,
+    server: Server,
     words: Words,
     window: &mut Window,
     cx: &mut App,
@@ -274,7 +286,7 @@ pub fn pick(
         help,
         choose,
     } = words;
-    let browser = cx.new(|cx| FolderBrowser::new(backend, help, window, cx));
+    let browser = cx.new(|cx| FolderBrowser::new(server, help, window, cx));
     let take = {
         let browser = browser.clone();
         Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -313,7 +325,40 @@ pub fn pick(
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowseResult, FolderListing};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+    use tern_backend::{Backend, RecordedGit};
+    use tern_l10n::Locale;
+
+    use super::{BrowseResult, FolderBrowser, FolderListing, Server};
+
+    #[gpui_kit::test]
+    fn a_server_that_was_removed_as_its_folders_were_read_is_said(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (backend, mut asked) = Backend::record_git();
+        let followed = Rc::new(Cell::new(true));
+        let server = Server {
+            backend,
+            is_followed: Rc::new({
+                let followed = followed.clone();
+                move |_| followed.get()
+            }),
+        };
+        let (browser, cx) =
+            cx.add_window_view(|window, cx| FolderBrowser::new(server, None, window, cx));
+        // The connection goes with the window's hold on the server, and the question with it.
+        followed.set(false);
+        let asked = asked();
+        assert!(matches!(asked[..], [RecordedGit::Call(_)]));
+        drop(asked);
+        cx.run_until_parked();
+        let gone = crate::text::text(Locale::English).server_gone;
+        browser.read_with(cx, |browser, _| {
+            assert_eq!(browser.listing.answer, Some(Err(gone.to_owned())));
+        });
+    }
 
     #[test]
     fn only_a_new_directory_shows_a_skeleton() {

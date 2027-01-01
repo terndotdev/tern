@@ -162,7 +162,7 @@ impl Workspace {
     /// Says that what the user asked for could not be done, as the window follows its server no
     /// more.
     pub(super) fn say_server_gone(&mut self, cx: &mut Context<Self>) {
-        let reason = sidebar_text(cx).server_gone;
+        let reason = tern_connections_view::text::t(cx).server_gone;
         if self.state.sidebar_hidden() && self.says_failures(Pane::Main, cx) {
             // Nobody can read the footer then.
             let failure = TalkFailure::Of(Attempt::Action, reason.into());

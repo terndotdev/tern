@@ -78,12 +78,14 @@ fn said(sent: &mut Sent) -> Vec<&'static str> {
 }
 
 /// What the sidebar's footer says failed.
-fn failure(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+pub(super) fn failure(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| Some(this.state.failure()?.reason.clone()))
 }
 
-fn gone() -> String {
-    text(Locale::English).server_gone.into()
+pub(super) fn gone() -> String {
+    tern_connections_view::text::text(Locale::English)
+        .server_gone
+        .into()
 }
 
 /// Every action that a server is sent for, and what it is sent.

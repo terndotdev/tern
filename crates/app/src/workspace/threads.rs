@@ -10,8 +10,18 @@ impl Workspace {
     pub(super) fn pick_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_failure(cx);
         if self.folder_picker() == folders::Picker::Server {
-            if let Some(backend) = self.backend().cloned() {
-                folder_browser::open(backend, window, cx);
+            let server = self.servers().active_key().cloned();
+            if let Some(key) = server
+                && let Some(server) = self.folders_of(&key, cx)
+            {
+                let add = self.sending(
+                    move |folder_browser::Add(folder)| (key.clone(), folder),
+                    |this, (server, folder), _, cx| {
+                        this.add_project_in(server, std::path::Path::new(&folder), cx)
+                    },
+                    cx,
+                );
+                folder_browser::open(server, add, window, cx);
             }
             return;
         }
@@ -82,6 +92,29 @@ impl Workspace {
         } else if self.offers_no_project() {
             self.new_thread_without_project(false, cx);
         }
+    }
+
+    /// The server at `key` as a dialog that lists its folders has it.
+    pub(super) fn folders_of(
+        &self,
+        key: &ServerKey,
+        cx: &Context<Self>,
+    ) -> Option<folder_browser::Server> {
+        let backend = self.run(key)?.backend.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the dialog reads the window outside every update"
+        )]
+        let workspace = cx.weak_entity();
+        let key = key.clone();
+        let is_followed = move |cx: &App| {
+            let workspace = workspace.upgrade();
+            workspace.is_some_and(|this| this.read(cx).servers().contains(&key))
+        };
+        Some(folder_browser::Server {
+            backend,
+            is_followed: std::rc::Rc::new(is_followed),
+        })
     }
 
     /// Adds the project in `folder` to `server`, where the user asked for it.
