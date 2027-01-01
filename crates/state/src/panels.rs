@@ -406,7 +406,7 @@ impl State {
             panel.change(TabChange::Close(tab.clone()), &hidden);
         }
         if *tab == PanelTab::MacApp {
-            self.window.mirror_mac_app(false);
+            self.close_mac_app();
         }
     }
 

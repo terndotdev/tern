@@ -419,13 +419,22 @@ fn closes_mac_app(window: &mut Window, way: usize) {
 }
 
 #[test]
-fn the_window_of_the_mac_app_stays_until_the_user_goes_to_another_thread() {
+fn the_window_of_the_mac_app_closes_with_its_tab_or_its_card() {
     for way in 0..3 {
-        let (mut window, _) = window();
+        let (mut window, server) = window();
         closes_mac_app(&mut window, way);
-        assert!(!window.state.open().mac_app);
-        assert!(window.state.in_window(&Source::MacApp));
-        window.take(select("c"));
-        assert_eq!(window.state.open().screen_window, None);
+        assert!(!window.state.open().mac_app, "{way}");
+        assert_eq!(window.state.open().screen_window, None, "{way}");
+
+        // The window of a device is another matter.
+        window.take(select("a"));
+        window.change_devices(DevicesChange::AutoFloat(false));
+        window.devices(server, &[("a", "phone")]);
+        window.change_devices(DevicesChange::ToggleWindow(screen("phone")));
+        let slot = window.state.panel().slot();
+        let open = TabChange::Open(PanelTab::MacApp);
+        window.take(Input::Panel(PanelChange::In(slot, open)));
+        window.take(Input::Panel(PanelChange::CloseEverywhere(PanelTab::MacApp)));
+        assert!(window.state.in_window(&screen("phone")), "{way}");
     }
 }

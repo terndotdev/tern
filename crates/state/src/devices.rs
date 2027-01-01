@@ -236,7 +236,7 @@ impl State {
     }
 
     /// Whether something mirrors another Mac app's window: one for every thread, while a tab,
-    /// a card or a window of its own shows it, and until the user closes a tab of it.
+    /// a card or a window of its own shows it, and until the user closes its tab or its card.
     pub(super) fn mirrors_mac_app(&self) -> bool {
         self.window.mirrors_mac_app()
     }
@@ -417,6 +417,15 @@ impl State {
     pub(super) fn end_device_waits(&mut self, now: Instant) {
         if self.window.screens_mut().end_waits(now) {
             self.follow_devices();
+        }
+    }
+
+    /// Mirrors another Mac app no longer, as the user closed its tab or its card, which are of
+    /// one for every thread. Its window closes with them.
+    pub(super) fn close_mac_app(&mut self) {
+        self.window.mirror_mac_app(false);
+        if self.in_window(&Source::MacApp) {
+            self.window.screens_mut().close_window();
         }
     }
 
