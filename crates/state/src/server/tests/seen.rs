@@ -57,7 +57,7 @@ fn window() -> (Window, ServerId, ServerId) {
     window.take(Input::Activated(true));
     window.take(Input::ServerShown(key(HOME)));
     window.take(Input::Select(Some(id("a"))));
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     // The next visit is not held back for the last one.
     window.now += tern_sidebar::visits::THROTTLE;
     (window, home, away)
@@ -119,7 +119,7 @@ fn a_page_over_the_thread_hides_that_it_ends_until_it_goes() {
     for page in PAGES {
         let (mut window, home, _) = window();
         window.take(open(page));
-        window.take(Input::UpdateEnded);
+        window.update_ended();
         assert_eq!(window.seen(), [""; 0], "{page:?}");
         let out = window.ends(home, None);
         assert_eq!(visit(&out), None, "{page:?}");
@@ -128,10 +128,10 @@ fn a_page_over_the_thread_hides_that_it_ends_until_it_goes() {
         // It shows for a moment as another page takes the place of this one.
         window.take(Input::Pages(PageChange::Close(page)));
         window.take(open(Layer::Settings));
-        assert_eq!(visit(&window.take(Input::UpdateEnded)), None, "{page:?}");
+        assert_eq!(visit(&window.update_ended()), None, "{page:?}");
         window.take(Input::Pages(PageChange::Close(Layer::Settings)));
         assert!(window.state.lags());
-        assert_eq!(visit(&window.take(Input::UpdateEnded)), Some((false, None)));
+        assert_eq!(visit(&window.update_ended()), Some((false, None)));
         assert_eq!(window.seen(), [format!("{HOME}#a")], "{page:?}");
         assert!(!window.state.lags());
     }
@@ -143,13 +143,13 @@ fn a_page_that_the_usage_makes_way_for_shows_nothing_of_the_thread_under_it() {
     for page in PAGES.into_iter().filter(|page| *page != Layer::Usage) {
         let (mut window, home, _) = window();
         window.take(open(Layer::Usage));
-        window.take(Input::UpdateEnded);
+        window.update_ended();
         window.ends(home, None);
         assert_eq!(visit(&window.take(open(page))), None, "{page:?}");
-        assert_eq!(visit(&window.take(Input::UpdateEnded)), None, "{page:?}");
+        assert_eq!(visit(&window.update_ended()), None, "{page:?}");
         assert_eq!(window.seen(), [""; 0], "{page:?}");
         window.take(Input::Pages(PageChange::Close(page)));
-        assert_eq!(visit(&window.take(Input::UpdateEnded)), Some((false, None)));
+        assert_eq!(visit(&window.update_ended()), Some((false, None)));
     }
 }
 
@@ -168,7 +168,7 @@ fn an_alert_goes_by_where_the_window_was_as_the_same_input_leads_elsewhere() {
 fn nothing_is_seen_in_a_window_that_is_not_the_active_one() {
     let (mut window, home, _) = window();
     window.take(Input::Activated(false));
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert_eq!(window.seen(), [""; 0]);
     let out = window.ends(home, None);
     assert_eq!(visit(&out), None);
@@ -176,7 +176,7 @@ fn nothing_is_seen_in_a_window_that_is_not_the_active_one() {
     assert!(!window.state.window_active());
     assert_eq!(told(out), [thread("a", true), thread("b", false)]);
     window.take(Input::Activated(true));
-    assert_eq!(visit(&window.take(Input::UpdateEnded)), Some((false, None)));
+    assert_eq!(visit(&window.update_ended()), Some((false, None)));
     assert_eq!(window.seen(), [format!("{HOME}#a")]);
 }
 

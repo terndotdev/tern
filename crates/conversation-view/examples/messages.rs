@@ -32,9 +32,10 @@ use tern_conversation::questions::{self, ActiveQuestion, Draft};
 use tern_conversation_view::images::{ImageHost, Items, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
 use tern_conversation_view::question_banner;
+use tern_conversation_view::rewind_dialog::{self, Rewind};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
-use tern_conversation_view::{answers, older, queue, rewind_dialog};
+use tern_conversation_view::{answers, older, queue};
 use tern_conversation_view::{chip_text, sent_images};
 use tern_l10n::Locale;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
@@ -126,7 +127,12 @@ impl user_messages::Host for Example {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        rewind_dialog::ask(turn_count, text, true, cx.weak_entity(), window, cx);
+        let rewind = Rewind {
+            thread: ThreadId("example".into()),
+            turn_count,
+            text,
+        };
+        rewind_dialog::ask(rewind, true, cx.weak_entity(), window, cx);
     }
 
     fn text_size(_: &App) -> f32 {
@@ -183,7 +189,12 @@ impl user_messages::Host for Example {
 }
 
 impl rewind_dialog::Host for Example {
-    fn rewind(&mut self, turn_count: u64, files: bool, text: SharedString, _: &mut Context<Self>) {
+    fn rewind(&mut self, rewind: Rewind, files: bool, _: &mut Context<Self>) {
+        let Rewind {
+            thread: _,
+            turn_count,
+            text,
+        } = rewind;
         let what = if files { "and its files " } else { "" };
         println!("Rewind the conversation {what}to turn {turn_count}, before \"{text}\"");
     }

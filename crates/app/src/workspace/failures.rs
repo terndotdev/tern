@@ -46,6 +46,8 @@ impl Workspace {
                 self.take(Input::SideChats(refused), cx);
             }
             if let Some(thread) = &thread {
+                let refused = TalkChange::Refused(thread.clone());
+                self.take(Input::Talk(refused), cx);
                 self.view_of(thread, cx)
                     .update(cx, |view, cx| view.command_refused(thread, cx));
             }
@@ -55,8 +57,8 @@ impl Workspace {
             // Nobody can read the footer then, so the conversation on screen
             // says it of a thread that is not.
             let own = thread.and_then(|thread| self.showing(&thread, cx));
-            let view = own.unwrap_or_else(|| self.stage.conversations.main.clone());
-            self.say_in(Some(view), from, attempt, reason, cx);
+            let pane = own.unwrap_or(Pane::Main);
+            self.say_in(Some(pane), from, attempt, reason, cx);
         } else if origin == Some(Origin::Sidebar) {
             self.say_in(None, from, attempt, reason, cx);
         } else {
@@ -80,26 +82,43 @@ impl Workspace {
     ) {
         self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
-        let sender = [
-            &self.stage.conversations.main,
-            &self.stage.conversations.beside,
-        ]
-        .into_iter()
-        .find_map(|view| {
+        let sender = [Pane::Main, Pane::Beside].into_iter().find_map(|pane| {
+            let view = self.stage.conversations.of(pane);
             let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
-            Some((shows.then(|| view.clone()), attempt))
+            Some((shows.then_some(pane), attempt))
         });
         if let Some(project) = folder_missing {
-            let view = sender.as_ref().and_then(|(view, _)| view.clone());
-            if self.say_missing_folder(view, ServerProject::new(from.clone(), project), cx) {
+            let pane = sender.and_then(|(pane, _)| pane);
+            if self.say_missing_folder(pane, ServerProject::new(from.clone(), project), cx) {
                 return;
             }
         }
         match sender {
-            Some((view, attempt)) => self.say_in(view, from, attempt, reason, cx),
+            Some((pane, attempt)) => self.say_in(pane, from, attempt, reason, cx),
             // One that no composer sent, such as a Resume or a move's.
             None => self.say_failure(from, Some(thread), Attempt::Action, reason, cx),
         }
+    }
+
+    /// Has the conversation that sent `message`, in `pane`, take it back and say why it did
+    /// not go.
+    pub(super) fn send_failed(
+        &mut self,
+        pane: Pane,
+        message: &MessageId,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.stage.conversations.of(pane);
+        let taken = view.update(cx, |view, cx| view.take_back(message, cx));
+        if let Some((attempt, _)) = taken {
+            self.fail_in(pane, TalkFailure::Of(attempt, reason), cx);
+        }
+    }
+
+    /// Has the conversation in `pane` say that this failed.
+    pub(super) fn fail_in(&mut self, pane: Pane, failure: TalkFailure, cx: &mut Context<Self>) {
+        self.take(Input::Talk(TalkChange::Failed { pane, failure }), cx);
     }
 
     /// Says that `attempt` failed on the server at `from`, and why: in the
@@ -113,32 +132,32 @@ impl Workspace {
         reason: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let view = match thread {
+        let pane = match thread {
             Some(thread) => self.showing(thread, cx),
-            None => Some(self.stage.conversations.main.clone()),
+            None => Some(Pane::Main),
         };
-        self.say_in(view, from, attempt, reason, cx);
+        self.say_in(pane, from, attempt, reason, cx);
     }
 
     /// The conversation that has `thread` open, if one does.
-    fn showing(&self, thread: &ThreadId, cx: &App) -> Option<Entity<ThreadView>> {
+    fn showing(&self, thread: &ThreadId, cx: &App) -> Option<Pane> {
         let view = self.view_of(thread, cx);
-        (view.read(cx).open_thread() == Some(thread)).then_some(view)
+        (view.read(cx).open_thread() == Some(thread)).then(|| self.pane_of(thread, cx))
     }
 
-    /// Has `view` say what failed, or the footer when there is none or the
+    /// Has the conversation in `pane` say what failed, or the footer when there is none or the
     /// user does not read it there.
     fn say_in(
         &mut self,
-        view: Option<Entity<ThreadView>>,
+        pane: Option<Pane>,
         from: &ServerKey,
         attempt: Attempt,
         reason: SharedString,
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
-        if let Some(view) = view.filter(|view| active && self.says_failures(view, cx)) {
-            view.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
+        if let Some(pane) = pane.filter(|pane| active && self.says_failures(*pane, cx)) {
+            self.fail_in(pane, TalkFailure::Of(attempt, reason.into()), cx);
             return;
         }
         let server = (!active).then(|| self.server_name(from)).flatten();
@@ -179,12 +198,12 @@ impl Workspace {
         }
     }
 
-    /// Whether `view` is where the user reads what failed. It is while it is
+    /// Whether the conversation in `pane` is where the user reads what failed. It is while it is
     /// on screen. With the sidebar put away it also is while something hides
     /// it, since the footer would not be there to read when the user comes
     /// back.
-    pub(super) fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
-        let (open, on_screen) = if *view == self.stage.conversations.beside {
+    pub(super) fn says_failures(&self, pane: Pane, cx: &App) -> bool {
+        let (open, on_screen) = if pane == Pane::Beside {
             let tab = self.state.beside_tab().filter(
                 |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),
             );

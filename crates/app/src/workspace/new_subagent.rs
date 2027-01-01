@@ -46,8 +46,7 @@ impl Workspace {
                 crate::settings_page::new_thread_defaults::text(cx).unsupported_launch_permissions
             }
         };
-        let beside = &self.stage.conversations.beside;
-        beside.update(cx, |view, cx| view.send_failed(message, reason.into(), cx));
+        self.send_failed(Pane::Beside, message, reason.into(), cx);
     }
 
     /// The new subagent's tab: a header that says what it starts from,

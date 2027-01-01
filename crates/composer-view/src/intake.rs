@@ -48,7 +48,7 @@ pub trait Host: Sized + 'static {
     fn intake(&self) -> Intake;
 
     /// Takes away the errors above the card, as new files come in.
-    fn clear_errors(&mut self);
+    fn clear_errors(&mut self, cx: &mut Context<Self>);
 
     /// Shows above the card why a file was turned away, or takes that away.
     fn set_attach_error(&mut self, reason: Option<SharedString>);
@@ -165,7 +165,7 @@ fn attach<V: Host>(view: &mut V, sources: Vec<Source>, window: &mut Window, cx: 
         }
         jobs.push((staged.id.clone(), name, source));
     }
-    view.clear_errors();
+    view.clear_errors(cx);
     chips::insert(&field, chips, window, cx);
     cx.spawn_in(window, async move |view, cx| {
         let prepared = cx

@@ -112,6 +112,12 @@ impl Workspace {
         }
     }
 
+    /// Takes in what a conversation says of itself, before the next event. The conversation
+    /// draws itself again, and the rest of the window only what is another then.
+    pub(super) fn hear(&mut self, told: TalkChange, cx: &mut Context<Self>) {
+        self.take_quietly(Input::Talk(told), cx);
+    }
+
     /// Changes the state by `input`, keeps the connections and the views there have
     /// to be and asks what it calls for.
     pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> After {
@@ -135,6 +141,7 @@ impl Workspace {
             docker,
             layers,
             workflows,
+            talks,
         } = self.state.open();
         self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
@@ -143,6 +150,9 @@ impl Workspace {
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
+        for (view, talk) in self.stage.conversations.views().into_iter().zip(&talks) {
+            view.update(cx, |view, cx| view.follow_stream(talk, cx));
+        }
         for request in requests {
             self.ask(request, cx);
         }
@@ -505,7 +515,7 @@ impl Workspace {
             self.take_quietly(Input::ShowsResources(shows), cx);
         }
         if self.state.lags() {
-            self.take_quietly(Input::UpdateEnded, cx);
+            self.take_quietly(Input::UpdateEnded(Timestamp::now()), cx);
         }
         self.tell_going_back(cx);
         let shown = self.state.shown();
@@ -514,6 +524,7 @@ impl Workspace {
                 half_minutes,
                 toolbar,
                 conversation,
+                talks,
                 controls,
                 beside,
                 beside_controls,
@@ -542,6 +553,12 @@ impl Workspace {
                     .conversations
                     .main
                     .update(cx, |view, cx| view.show(conversation, cx));
+            }
+            let views = self.stage.conversations.views();
+            for (view, (talk, before)) in views.iter().zip(talks.iter().zip(&self.shown.talks)) {
+                if talk != before {
+                    view.update(cx, |view, cx| view.show_talk(talk.clone(), cx));
+                }
             }
             if *controls != self.shown.controls {
                 self.show_controls(controls.as_ref().map(|(_, controls)| controls), cx);
@@ -593,6 +610,7 @@ impl Workspace {
         Counts {
             limits: self.thread_panel_shows() && self.limits_checked_lately(),
             agents: self.thread_panel_agent_clock(cx),
+            talks: (self.stage.conversations.views().iter()).any(|view| view.read(cx).working()),
         }
     }
 

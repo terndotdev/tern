@@ -18,7 +18,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::PanelTarget;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
-use crate::state::SideChatEnd;
+use crate::state::{Pane, SideChatEnd};
 use crate::workspace::panel_agents::finish;
 use crate::workspace::preview_agents::OTHER_SERVER;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
@@ -492,7 +492,7 @@ fn nobody_in_scratch(cx: &mut TestAppContext) {
             this.side_chat_ended(Fork::of(id("a")), end, cx);
         }
         assert!(this.state.failure().is_none());
-        assert!(this.stage.conversations.main.read(cx).failure().is_none());
+        assert!(this.talk_shown(Pane::Main).failure.is_none());
     });
     assert!(answers.borrow().is_empty());
     assert_eq!(desk.said(), []);

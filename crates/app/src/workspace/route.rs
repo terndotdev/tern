@@ -223,6 +223,11 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let ended = Input::Git(GitChange::Draft(DraftChange::CheckedOut(result)));
             (on_screen.then_some(ended), Left::Nothing)
         }
+        // The one server on screen suggests, for the thread it streams there.
+        Event::PromptSuggestion(thread, suggestion) => {
+            let suggested = Input::Talk(TalkChange::Suggested { thread, suggestion });
+            (on_screen.then_some(suggested), Left::Nothing)
+        }
         Event::AttachmentBytes(id, bytes) => {
             let input = on_screen.then(|| Input::AttachmentCame(id.clone()));
             (input, Left::Attachment { id, bytes })
@@ -254,7 +259,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         // Not moved yet.
         Event::SendFailed(..)
         | Event::ResetCreditUsed(_)
-        | Event::PromptSuggestion(..)
         | Event::SearchResults(..)
         | Event::Entries { .. }
         | Event::TurnDiff { .. }

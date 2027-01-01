@@ -45,6 +45,7 @@ mod side_chats;
 mod stashes;
 mod subagents;
 mod switching;
+mod talk;
 mod terminals;
 mod watches;
 mod workflows;
@@ -88,6 +89,11 @@ impl Window {
     /// The computer's time now.
     fn time(&self) -> Timestamp {
         BEGAN.parse::<Timestamp>().unwrap() + (self.now - self.began)
+    }
+
+    fn update_ended(&mut self) -> Out {
+        let time = self.time();
+        self.take(Input::UpdateEnded(time))
     }
 
     fn follow(&mut self, origin: &str, token: &str) -> ServerId {

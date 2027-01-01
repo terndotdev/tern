@@ -1,21 +1,16 @@
 //! What the provider waits on the user for: approvals and questions.
 
+use tern_protocol::thread::RuntimeRequest;
+
 use super::*;
 use crate::own_tools;
 
 impl Thread {
-    /// The approvals the provider waits on, oldest first. A request that
-    /// brings no choices of its own gets the usual ones, labeled in `locale`.
-    ///
-    /// Ported from `derivePendingThreadRequests` in
-    /// `upstream/packages/client-runtime/src/state/threadRequests.ts`.
-    pub fn pending_approvals(&self, locale: Locale) -> Vec<PendingApproval<'_>> {
-        let Some(projection) = &self.projection else {
-            return Vec::new();
-        };
-        projection
-            .runtime_requests
-            .iter()
+    /// The requests of the approvals the provider waits on, oldest first.
+    pub(crate) fn waiting_approvals(&self) -> impl Iterator<Item = &RuntimeRequest> {
+        let requests = self.projection.iter();
+        requests
+            .flat_map(|projection| &projection.runtime_requests)
             .filter(|request| request.status == RuntimeRequestStatus::Pending)
             // Questions take answers, not a decision, and the other two are
             // handled without the user.
@@ -27,6 +22,18 @@ impl Thread {
                         | RuntimeRequestKind::DynamicToolCall
                 )
             })
+    }
+
+    /// The approvals the provider waits on, oldest first. A request that
+    /// brings no choices of its own gets the usual ones, labeled in `locale`.
+    ///
+    /// Ported from `derivePendingThreadRequests` in
+    /// `upstream/packages/client-runtime/src/state/threadRequests.ts`.
+    pub fn pending_approvals(&self, locale: Locale) -> Vec<PendingApproval<'_>> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        self.waiting_approvals()
             .map(|request| {
                 // The item says what the request is about. Without it the
                 // request still waits, so it is still offered.

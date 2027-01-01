@@ -689,40 +689,6 @@ fn a_starting_run_takes_a_steer_before_its_session_attaches() {
 }
 
 #[test]
-fn suggests_the_next_prompt_only_after_the_latest_run_completed() {
-    let mut thread = recorded_thread();
-    let run = projection(&thread).runs[0].id.clone();
-    assert_eq!(projection(&thread).runs[0].status, RunStatus::Completed);
-    let suggestion = |run: &RunId, text: &str| PromptSuggestion {
-        run_id: run.clone(),
-        text: text.into(),
-    };
-    let current = suggestion(&run, "Add tests for clamp");
-    assert_eq!(
-        thread.suggested_prompt(Some(&current), None),
-        Some(&current)
-    );
-    // Put away for this run, it stays away.
-    assert_eq!(thread.suggested_prompt(Some(&current), Some(&run)), None);
-    assert_eq!(
-        thread.suggested_prompt(Some(&suggestion(&run, "  ")), None),
-        None
-    );
-    assert_eq!(thread.suggested_prompt(None, None), None);
-    // A suggestion for an older run is out of date.
-    let older = suggestion(&RunId("older".into()), "Old idea");
-    assert_eq!(thread.suggested_prompt(Some(&older), None), None);
-    // While a newer run works, there is nothing to suggest.
-    let projection = thread.projection.as_mut().unwrap();
-    let mut newer = projection.runs[0].clone();
-    newer.id = RunId("newer".into());
-    newer.ordinal += 1;
-    newer.status = RunStatus::Running;
-    projection.runs.push(newer);
-    assert_eq!(thread.suggested_prompt(Some(&current), None), None);
-}
-
-#[test]
 fn a_held_queue_waits_for_the_user() {
     let mut thread = recorded_thread();
     assert!(!thread.is_working());

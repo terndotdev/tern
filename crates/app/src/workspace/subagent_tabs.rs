@@ -29,21 +29,20 @@ impl Workspace {
     /// Gives the conversation beside the thread what it shows now.
     pub(super) fn show_beside(&mut self, cx: &mut Context<Self>) {
         let BesideConversation { shows, row, folder } = self.state.beside();
+        let talk = self.state.talk(Pane::Beside);
         let view = &self.stage.conversations.beside;
         match shows {
-            Beside::Nothing => view.update(cx, |view, cx| view.clear(cx)),
-            Beside::Thread(thread) => view.update(cx, |view, cx| {
-                view.open(Some(thread), cx);
+            Beside::Nothing => view.update(cx, |view, cx| view.clear(talk, cx)),
+            Beside::Thread(_) => view.update(cx, |view, cx| {
+                view.open(talk, cx);
                 view.set_folder(folder, cx);
-                view.set_shell_thread(row, cx);
             }),
             Beside::NewSubagent(parent) => {
                 // It is named after the thread it starts from.
                 let title = row.map(|parent| workflows::shown_title(&parent, cx));
                 view.update(cx, |view, cx| {
-                    view.start_subagent_draft(parent, title.unwrap_or_default(), cx);
+                    view.start_subagent_draft(talk, parent, title.unwrap_or_default(), cx);
                     view.set_folder(folder, cx);
-                    view.set_shell_thread(None, cx);
                 });
             }
         }

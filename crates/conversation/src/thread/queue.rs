@@ -1,4 +1,4 @@
-//! The messages waiting behind a run, whether one can join it now, and the prompt to suggest next.
+//! The messages waiting behind a run, and whether one can join it now.
 
 use super::*;
 use crate::user_message;
@@ -64,31 +64,6 @@ impl Thread {
             .collect();
         queued.sort_by_key(|(order, _)| *order);
         queued.into_iter().map(|(_, message)| message).collect()
-    }
-
-    /// The prompt to suggest the user sends next: `suggestion`, while it is
-    /// for the thread's latest run, that run completed, and nothing waits on
-    /// the user. `dismissed` names the run whose suggestion the user put away.
-    ///
-    /// Ported from `usePromptSuggestion` in
-    /// `upstream/apps/web/src/components/chat/usePromptSuggestion.ts` and the
-    /// checks around it in `ChatComposer.tsx`.
-    pub fn suggested_prompt<'a>(
-        &self,
-        suggestion: Option<&'a PromptSuggestion>,
-        dismissed: Option<&RunId>,
-    ) -> Option<&'a PromptSuggestion> {
-        let suggestion = suggestion?;
-        let projection = self.projection.as_ref()?;
-        let latest = projection.runs.iter().max_by_key(|run| run.ordinal)?;
-        let current = latest.id == suggestion.run_id
-            && latest.status == RunStatus::Completed
-            && dismissed != Some(&suggestion.run_id)
-            && !suggestion.text.trim().is_empty();
-        let waiting = self.is_working()
-            || !self.pending_approvals(Locale::English).is_empty()
-            || !self.pending_questions().is_empty();
-        (current && !waiting).then_some(suggestion)
     }
 
     /// Whether a run is under way that a message sent now would meet, as

@@ -59,27 +59,6 @@ impl ThreadView {
         }
     }
 
-    /// Keeps a clock running while a run is under way, so the working time
-    /// counts up, and stops it after.
-    pub(super) fn tick_while_working(&mut self, cx: &mut Context<Self>) {
-        match (self.working(), self.clock.is_some()) {
-            (true, false) => {
-                self.clock = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_secs(1))
-                            .await;
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                }));
-            }
-            (false, true) => self.clock = None,
-            _ => {}
-        }
-    }
-
     /// Puts a fetched page before the loaded rows, or shows why it did not load.
     pub fn older_page(
         &mut self,
@@ -327,7 +306,7 @@ impl turns::Host for ThreadView {
     }
 
     fn stopping(&self) -> bool {
-        self.stopping
+        self.talk.stopping()
     }
 }
 

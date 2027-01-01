@@ -37,7 +37,7 @@ fn thread<'a>(
     .unwrap();
     view.update(cx, |view, cx| {
         let thread = ThreadId("thread".into());
-        view.open(Some(thread.clone()), cx);
+        view.go(Some(thread.clone()), cx);
         view.apply(&thread, snapshot, cx);
     });
     (view, cx)

@@ -59,7 +59,7 @@ impl Window {
         if !self.state.watches_lag() {
             return Vec::new();
         }
-        let requests = self.take(Input::UpdateEnded).requests.into_iter();
+        let requests = self.update_ended().requests.into_iter();
         let asked = requests.filter_map(|request| match request {
             Request::Watch { server, id, watch } => Some((server, id, watch)),
             // The server on screen hears then as well that it has no browser tabs.

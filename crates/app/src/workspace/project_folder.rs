@@ -76,11 +76,11 @@ impl Workspace {
     }
 
     /// Says that a thread could not start since the folder of `project` is not there: above the
-    /// composer in `view`, or in the footer when there is none or the user does not read it there.
+    /// composer in `pane`, or in the footer when there is none or the user does not read it there.
     /// Tells whether the project is one that has a folder to change.
     pub(super) fn say_missing_folder(
         &mut self,
-        view: Option<Entity<ThreadView>>,
+        pane: Option<Pane>,
         project: ServerProject,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -93,8 +93,8 @@ impl Workspace {
             return false;
         };
         let active = self.servers().is_active(&project.server);
-        if let Some(view) = view.filter(|view| active && self.says_failures(view, cx)) {
-            view.update(cx, |view, cx| view.say_missing_folder(folder, cx));
+        if let Some(pane) = pane.filter(|pane| active && self.says_failures(*pane, cx)) {
+            self.fail_in(pane, TalkFailure::NoFolder(folder), cx);
             return true;
         }
         let server = (!active)

@@ -29,11 +29,7 @@ ThreadView.composer_bounds
 ThreadView.composer_link_hover
 ThreadView.draft
 ThreadView.conversation
-ThreadView.clock
 ThreadView.held
-ThreadView.shell_thread
-ThreadView._limit_tick
-ThreadView.command_error
 ThreadView.attach_error
 ThreadView.queued_edit
 ThreadView.queue_notice
@@ -41,13 +37,9 @@ ThreadView.sent_images
 ThreadView.pages
 ThreadView.outbox
 ThreadView.launching
-ThreadView.suggestion
-ThreadView.dismissed_suggestion
-ThreadView.placeholder
 ThreadView.rewind_supported
 ThreadView.offers_no_project
 ThreadView.responding
-ThreadView.stopping
 ThreadView.answering
 ThreadView._question_advance
 ThreadView.question_focus

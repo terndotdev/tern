@@ -12,6 +12,7 @@ use tern_composer::drafts::{self, Draft};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
+use tern_conversation::facts::Facts;
 use tern_conversation::questions::{self, ActiveQuestion, Answering};
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
@@ -23,12 +24,11 @@ use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, Tur
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
 use tern_protocol::thread::{
-    ApprovalDecision, CommandOutputFrame, PromptSuggestion, ThreadHistoryPage, ThreadStreamItem,
-    TurnItem,
+    ApprovalDecision, CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem,
 };
 
 use crate::prefs::{self, Prefs, TextSize};
-use crate::state;
+use crate::state::{self, OpenTalk, StreamId, TalkAsk, TalkChange};
 use crate::workspace::McpSignIns;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -65,8 +65,11 @@ mod requests;
 mod rewind;
 mod rows;
 mod sending;
+mod talk;
 
 pub struct ThreadView {
+    /// What the state gives it to draw, and which stream it follows.
+    talk: talk::Given,
     /// The thread on screen. Stream items of any other thread are stale.
     open: Option<ThreadId>,
     /// Whether the view shows a side chat in the panel, which cannot start
@@ -86,18 +89,9 @@ pub struct ThreadView {
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Conversation,
-    /// Redraws the working time each second while a run is under way.
-    clock: Option<Task<()>>,
     /// The composer's text and files, with the drafts of the threads, and
     /// new threads, not on screen.
     held: Held<Place>,
-    /// The open thread as the shell has it, for the usage-limit notice.
-    shell_thread: Option<tern_protocol::shell::ThreadShell>,
-    /// Redraws the usage-limit notice when its reset or resume time comes.
-    _limit_tick: Option<Task<()>>,
-    /// What the last command that failed was meant to do, and why it failed,
-    /// until the next one goes out.
-    command_error: Option<(Attempt, SharedString)>,
     /// Why the last attachment was turned away, until the next comes in.
     attach_error: Option<SharedString>,
     /// The queued message the composer holds for editing.
@@ -112,13 +106,6 @@ pub struct ThreadView {
     outbox: tern_conversation::outbox::Outbox<sending::Restore>,
     /// The new thread the draft on screen sent its first message to.
     launching: Option<ThreadId>,
-    /// The provider's guess at the next prompt for the open thread.
-    suggestion: Option<PromptSuggestion>,
-    /// The run whose suggestion the user put away.
-    dismissed_suggestion: Option<RunId>,
-    /// The composer's placeholder as last set: the suggested prompt while
-    /// one is offered, or the usual line.
-    placeholder: SharedString,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
     /// Whether the server starts threads without a project.
@@ -126,8 +113,6 @@ pub struct ThreadView {
     /// Approvals answered and not yet resolved. Their buttons stay disabled,
     /// so a second click does not send a second answer.
     responding: HashSet<RuntimeRequestId>,
-    /// Whether a stop went out and the run has not ended yet.
-    stopping: bool,
     /// The question shown of the pending requests, and the answers given so
     /// far with the files attached to them.
     answering: Answering<Staged<attach::Preview>>,
@@ -245,8 +230,8 @@ pub struct SideChatDraft {
 
 /// What the view asks of the workspace.
 pub enum ThreadViewEvent {
-    /// A command for the backend to send.
-    Dispatch(Command),
+    /// What the user asks of the conversation, by the stream it was drawn for.
+    Ask(StreamId, TalkAsk),
     /// A message to send with attachments, stored first, after the
     /// commands that go before it, such as declining the approvals it
     /// redirects.
@@ -412,23 +397,17 @@ impl ThreadView {
             cx.notify();
         });
         Self {
+            talk: talk::Given::nothing(),
             open: None,
             side_pane: false,
             side_chat_support: None,
             composer_bounds: Rc::default(),
             composer_link_hover: Rc::default(),
             draft: None,
-            suggestion: None,
-            dismissed_suggestion: None,
-            placeholder: composer_text::text(locale).composer_placeholder.into(),
             rewind_supported: true,
             offers_no_project: false,
             conversation,
-            clock: None,
             held: Held::new(composer),
-            shell_thread: None,
-            _limit_tick: None,
-            command_error: None,
             attach_error: None,
             queued_edit: None,
             queue_notice: None,
@@ -437,7 +416,6 @@ impl ThreadView {
             outbox: Default::default(),
             launching: None,
             responding: HashSet::new(),
-            stopping: false,
             answering: Answering::default(),
             _question_advance: None,
             question_focus: cx.focus_handle(),
@@ -464,12 +442,10 @@ impl ThreadView {
     /// Goes on with what the window knows now of the thread and its server.
     pub fn show(&mut self, shown: &state::Conversation, cx: &mut Context<Self>) {
         let state::Conversation {
-            row,
             can_rewind,
             forks_side_chats,
             offers_no_project,
         } = shown;
-        self.set_shell_thread(row.clone(), cx);
         self.set_rewind_supported(*can_rewind, cx);
         self.side_chat_support = *forks_side_chats;
         if self.offers_no_project != *offers_no_project {
@@ -503,7 +479,6 @@ impl ThreadView {
     pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.locale = locale;
         let strings = composer_text::text(locale);
-        self.placeholder = strings.composer_placeholder.into();
         self.held.field.update(cx, |composer, cx| {
             composer.set_placeholder(strings.composer_placeholder, window, cx)
         });
@@ -517,11 +492,21 @@ impl ThreadView {
     /// `carried` to it.
     pub fn start_draft(
         &mut self,
+        talk: OpenTalk,
         project: Option<SharedString>,
         carried: Option<Carried>,
         cx: &mut Context<Self>,
     ) {
-        self.open(None, cx);
+        self.open(talk, cx);
+        self.begin_draft(project, carried, cx);
+    }
+
+    fn begin_draft(
+        &mut self,
+        project: Option<SharedString>,
+        carried: Option<Carried>,
+        cx: &mut Context<Self>,
+    ) {
         self.mention_menu.reset();
         self.launching = None;
         self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
@@ -536,6 +521,7 @@ impl ThreadView {
     /// of `parent`, titled `title`. Its draft stays with `parent`.
     pub fn start_subagent_draft(
         &mut self,
+        talk: OpenTalk,
         parent: ThreadId,
         title: SharedString,
         cx: &mut Context<Self>,
@@ -555,7 +541,7 @@ impl ThreadView {
             }
             return;
         }
-        self.open(None, cx);
+        self.open(talk, cx);
         self.mention_menu.reset();
         self.launching = None;
         self.draft = Some(NewThread::Subagent { parent, title });
@@ -574,8 +560,8 @@ impl ThreadView {
     }
 
     /// Shows nothing: no thread, and no new one.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.open(None, cx);
+    pub fn clear(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
+        self.open(talk, cx);
         if self.draft.take().is_some() {
             self.launching = None;
             self.move_draft(cx);
@@ -624,7 +610,6 @@ impl ThreadView {
         if self.open.as_ref() != Some(thread) {
             return;
         }
-        self.stopping = false;
         if self.conversation.end_retry() {
             self.set_rows(cx);
         }
@@ -635,44 +620,16 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Says above the composer that `attempt` failed, and why.
-    pub fn say_failure(&mut self, attempt: Attempt, reason: SharedString, cx: &mut Context<Self>) {
-        self.command_error = Some((attempt, reason));
-        // Only the last failure shows.
-        self.conversation.not_started_from = None;
-        cx.notify();
-    }
-
-    /// Says above the composer that the new thread did not start because its
-    /// project's folder is not at `folder`.
-    pub fn say_missing_folder(&mut self, folder: String, cx: &mut Context<Self>) {
-        self.conversation.not_started_from = Some(folder.into());
-        self.command_error = None;
-        cx.notify();
-    }
-
     /// Takes in that the project in the folder `old` is in `new` now.
     pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
-        let is_old = |folder: Option<&SharedString>| folder.is_some_and(|folder| folder == old);
-        if is_old(self.conversation.not_started_from.as_ref()) {
-            self.conversation.not_started_from = None;
-        }
-        if is_old(self.conversation.folder()) {
+        if self
+            .conversation
+            .folder()
+            .is_some_and(|folder| folder == old)
+        {
             self.set_folder(Some(new.to_owned()), cx);
         }
         cx.notify();
-    }
-
-    /// The folder a new thread did not find, while the composer says so.
-    #[cfg(test)]
-    pub(crate) fn missing_folder(&self) -> Option<&SharedString> {
-        self.conversation.not_started_from.as_ref()
-    }
-
-    /// What the composer says failed.
-    #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<&(Attempt, SharedString)> {
-        self.command_error.as_ref()
     }
 
     /// Whether the server ended the open thread's stream.
@@ -697,16 +654,20 @@ impl ThreadView {
         if !self.conversation.begin_retry(run.clone()) {
             return;
         }
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(command::continue_restarted_run(
-            thread, run,
-        )));
+        self.dispatch(command::continue_restarted_run(thread, run), cx);
         self.set_rows(cx);
         cx.notify();
     }
 
-    /// Shows `thread`, empty until its first snapshot lands.
-    pub fn open(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
+    /// Shows what `talk` names, empty until its first snapshot lands.
+    pub fn open(&mut self, talk: OpenTalk, cx: &mut Context<Self>) {
+        let OpenTalk { thread, stream } = talk;
+        self.talk.follow(stream);
+        self.go(thread, cx);
+    }
+
+    /// Goes to `thread`, unless it is there.
+    fn go(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
         if self.open == thread {
             return;
         }
@@ -720,9 +681,6 @@ impl ThreadView {
         self.conversation.drop_find();
         self.open = thread;
         self.draft = None;
-        self.command_error = None;
-        self.suggestion = None;
-        self.dismissed_suggestion = None;
         self.mention_menu.reset();
         self.move_draft(cx);
         self.leave_sent_images(cx);
@@ -740,7 +698,6 @@ impl ThreadView {
         self.conversation.scroller().read(cx).cancel_drag();
         self.conversation.reset();
         self.responding.clear();
-        self.stopping = false;
         self.answering = Answering::default();
         self.retry_sent_images(cx);
         self.set_rows(cx);
@@ -758,17 +715,22 @@ impl ThreadView {
         self.conversation.thread.task_list().map(<[_]>::to_vec)
     }
 
-    pub fn apply(&mut self, thread: &ThreadId, item: ThreadStreamItem, cx: &mut Context<Self>) {
+    /// Takes in what the server sent of `thread`, and gives what the state has to hear of it
+    /// before anything else comes in.
+    pub fn apply(
+        &mut self,
+        thread: &ThreadId,
+        item: ThreadStreamItem,
+        cx: &mut Context<Self>,
+    ) -> Option<TalkChange> {
         if self.open.as_ref() != Some(thread) {
-            return;
+            return None;
         }
         let _span = crate::perf::span("thread item");
         let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
+        let changes_facts = Facts::follow(&item);
         let conversation = &mut self.conversation;
         conversation.thread.apply(item);
-        if !conversation.thread.is_working() {
-            self.stopping = false;
-        }
         // What was given for a request that no longer waits is of no more use.
         let pending: HashSet<RuntimeRequestId> = conversation
             .thread
@@ -797,6 +759,11 @@ impl ThreadView {
             self.conversation.stale = true;
         }
         cx.notify();
+        if changes_facts {
+            self.talk.tell(Facts::of(&self.conversation.thread))
+        } else {
+            None
+        }
     }
 
     /// Rebuilds the rows after the stream items that arrived together.
@@ -867,7 +834,6 @@ impl Render for ThreadView {
         };
 
         let texts = conversation::prepare_texts(self, cx);
-        self.tick_while_working(cx);
         v_flex()
             .id("thread-view")
             .group(tern_composer_view::attachments::drop_group())

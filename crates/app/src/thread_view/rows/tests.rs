@@ -103,7 +103,7 @@ fn listed_thread<'a>(
     .unwrap();
     view.update(cx, |view, cx| {
         let thread = ThreadId("thread".into());
-        view.open(Some(thread.clone()), cx);
+        view.go(Some(thread.clone()), cx);
         view.apply(&thread, snapshot, cx);
     });
     cx.run_until_parked();
@@ -498,8 +498,8 @@ fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestApp
         (
             "another thread",
             |view, cx| {
-                view.open(Some(ThreadId("another".into())), cx);
-                view.open(Some(ThreadId("thread".into())), cx);
+                view.go(Some(ThreadId("another".into())), cx);
+                view.go(Some(ThreadId("thread".into())), cx);
             },
             1,
         ),

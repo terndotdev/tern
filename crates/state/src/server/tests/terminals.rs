@@ -323,22 +323,22 @@ fn the_next_launch_leaves_the_drawer_closed_once_the_user_closed_it() {
 fn the_drawer_opens_once_on_launch() {
     let (mut window, server) = window(true);
     window.hear(server, listed(&[("b", "term-1")]));
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert!(!window.drawer_is_open());
     // Not before the thread shows: a page covers it, and the window can go on to another one
     // in the same update.
     window.take(another_page());
     window.hear(server, listed(&[("a", "term-1")]));
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert!(!window.state.drawer_lags() && !window.drawer_is_open());
     window.take(Input::Pages(PageChange::Leave));
     assert!(window.state.drawer_lags() && !window.drawer_is_open());
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert!(!window.state.drawer_lags() && window.drawer_is_open());
     assert!(window.view(HOME, "a", "term-1").is_some());
 
     window.take(Input::Select(Some(id("b"))));
-    window.take(Input::UpdateEnded);
+    window.update_ended();
     assert!(!window.drawer_is_open());
 }
 

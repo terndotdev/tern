@@ -107,7 +107,7 @@ fn the_server_hears_once_that_the_user_opened_the_thread() {
     assert_eq!(visited, Some((true, Some("words".into()))));
     // It is open already.
     assert_eq!(visit(&window.take(found())), None);
-    assert_eq!(visit(&window.take(Input::UpdateEnded)), None);
+    assert_eq!(visit(&window.update_ended()), None);
     // Opened again, it is another visit.
     window.take(Input::Select(None));
     let visited = visit(&window.take(Input::Select(Some(id("a")))));

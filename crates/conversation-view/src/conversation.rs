@@ -125,9 +125,6 @@ pub struct Conversation {
     pub queue_open: HashSet<RunId>,
     /// Find, while it is open over the conversation.
     find: Option<Find>,
-    /// The project's folder, when it was not there to start the new thread
-    /// on screen from.
-    pub not_started_from: Option<SharedString>,
 }
 
 impl Conversation {
@@ -157,7 +154,6 @@ impl Conversation {
             queue_show_all: false,
             queue_open: HashSet::new(),
             find: None,
-            not_started_from: None,
         }
     }
 

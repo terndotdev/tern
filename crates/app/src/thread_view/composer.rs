@@ -6,8 +6,9 @@ use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
 use tern_conversation::side_chat::{self, Blocked};
-use tern_protocol::thread::ApprovalDecision;
+use tern_protocol::thread::{ApprovalDecision, PromptSuggestion};
 
+use crate::state::TalkFailure;
 use crate::{SendAlternate, keymap};
 
 use super::*;
@@ -61,8 +62,8 @@ impl ThreadView {
         // thread, so one that says `/side` is not saved.
         if self.queued_edit.is_some() {
             if tern_composer::side_chat::parse(&typed).is_some() {
-                self.command_error = Some((Attempt::Change, t(cx).side_chat_not_queued.into()));
-                cx.notify();
+                let why = t(cx).side_chat_not_queued.to_owned();
+                self.ask(TalkAsk::Fail(Attempt::Change, why), cx);
                 return;
             }
             self.save_queued_edit(cx);
@@ -126,9 +127,8 @@ impl ThreadView {
             None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
                 // The server starts a subagent from its text alone.
                 if !self.held.attachments.is_empty() {
-                    self.command_error =
-                        Some((Attempt::Message, t(cx).subagent_without_attachments.into()));
-                    cx.notify();
+                    let why = t(cx).subagent_without_attachments.to_owned();
+                    self.ask(TalkAsk::Fail(Attempt::Message, why), cx);
                     return;
                 }
                 let parent = parent.clone();
@@ -168,8 +168,7 @@ impl ThreadView {
             None => return,
         };
         self.held.sent(window, cx);
-        self.command_error = None;
-        self.conversation.not_started_from = None;
+        self.ask(TalkAsk::GoOn, cx);
         self.attach_error = None;
         let (thread, message, text) = sent;
         let chips = match &event {
@@ -197,7 +196,7 @@ impl ThreadView {
     pub(super) fn side_chat_blocked(&self) -> Option<Blocked> {
         side_chat::blocked_on_screen(
             self.open.as_ref(),
-            self.shell_thread.as_ref(),
+            self.talk.row(),
             self.side_pane,
             self.side_chat_support,
         )
@@ -211,8 +210,7 @@ impl ThreadView {
         let blocked = self.side_chat_blocked();
         let (Some(parent), None) = (self.open.clone(), blocked) else {
             let reason = t.side_chat_blocked(blocked.unwrap_or(Blocked::NotStarted));
-            self.command_error = Some((Attempt::Message, reason.into()));
-            cx.notify();
+            self.ask(TalkAsk::Fail(Attempt::Message, reason.to_owned()), cx);
             return;
         };
         let Some(place) = self.held.place().cloned() else {
@@ -232,25 +230,14 @@ impl ThreadView {
             message,
         };
         self.held.sent(window, cx);
-        self.command_error = None;
+        self.ask(TalkAsk::GoOn, cx);
         self.attach_error = None;
         cx.emit(ThreadViewEvent::SideChat(parent, draft));
         cx.notify();
     }
 
     /// Gives a `/side` question whose side chat did not start back to the
-    /// composer it was typed in, and says why.
-    pub fn side_chat_failed(
-        &mut self,
-        draft: SideChatDraft,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.take_side_chat_back(draft, cx);
-        self.say_failure(Attempt::Message, reason.into(), cx);
-    }
-
-    /// Gives a `/side` question back, as [`Self::side_chat_failed`] does.
+    /// composer it was typed in.
     pub fn take_side_chat_back(&mut self, draft: SideChatDraft, cx: &mut Context<Self>) {
         let SideChatDraft {
             place,
@@ -324,18 +311,7 @@ impl ThreadView {
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.open.clone() else {
-            return;
-        };
-        if self.stopping {
-            return;
-        }
-        self.stopping = true;
-        self.command_error = None;
-        cx.emit(ThreadViewEvent::Dispatch(tern_core::command::stop_thread(
-            thread,
-        )));
-        cx.notify();
+        self.ask(TalkAsk::Stop, cx);
     }
 
     /// Keeps the composer's draft for where it was, and brings back the one
@@ -352,8 +328,6 @@ impl ThreadView {
         };
         if self.held.move_to(place, cx) {
             self.attach_error = None;
-            self.command_error = None;
-            self.conversation.not_started_from = None;
             cx.notify();
         }
     }
@@ -397,28 +371,10 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Takes the provider's guess at the next prompt of `thread`.
-    pub fn set_suggestion(
-        &mut self,
-        thread: &ThreadId,
-        suggestion: Option<PromptSuggestion>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.open.as_ref() == Some(thread) {
-            self.suggestion = suggestion;
-            cx.notify();
-        }
-    }
-
     /// The suggestion to offer now: only while the composer is empty.
     pub(super) fn offered_suggestion(&self, cx: &App) -> Option<&PromptSuggestion> {
         let empty = self.held.field.read(cx).value().is_empty() && self.held.attachments.is_empty();
-        if !empty {
-            return None;
-        }
-        self.conversation
-            .thread
-            .suggested_prompt(self.suggestion.as_ref(), self.dismissed_suggestion.as_ref())
+        self.talk.suggestion().filter(|_| empty)
     }
 
     /// Shows the suggested prompt as the composer's placeholder while one
@@ -443,9 +399,8 @@ impl ThreadView {
                 .decline_and_redirect
                 .into(),
             None => self
-                .conversation
-                .thread
-                .suggested_prompt(self.suggestion.as_ref(), self.dismissed_suggestion.as_ref())
+                .talk
+                .suggestion()
                 .filter(|_| self.held.attachments.is_empty())
                 .map_or_else(
                     || {
@@ -456,12 +411,11 @@ impl ThreadView {
                     |suggestion| suggestion.text.clone().into(),
                 ),
         };
-        if self.placeholder != placeholder {
-            self.placeholder = placeholder.clone();
-            self.held.field.update(cx, |composer, cx| {
-                composer.set_placeholder(placeholder, window, cx)
-            });
-        }
+        self.held.field.update(cx, |composer, cx| {
+            if *composer.presentation().placeholder() != placeholder {
+                composer.set_placeholder(placeholder, window, cx);
+            }
+        });
     }
 
     /// What the empty composer says.
@@ -485,7 +439,7 @@ impl ThreadView {
         let composer = card::Composer {
             link_hover: self.composer_link_hover.clone(),
             somewhere: self.can_attach(),
-            stopping: self.stopping,
+            stopping: self.talk.stopping(),
             send: self.send_button(window, cx),
             attachments: &self.held.attachments,
             locale: self.conversation.locale,
@@ -518,21 +472,26 @@ impl ThreadView {
     /// What failed, above the composer. A new thread that did not find its
     /// project's folder has the button that changes the folder.
     fn failure_notice(&self, cx: &mut Context<Self>) -> Option<card::Failure> {
-        if self.conversation.not_started_from.is_some() {
-            let change = Button::new("change-project-folder")
-                .outline()
-                .xsmall()
-                .label(t(cx).change_folder)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadViewEvent::ChangeProjectFolder)));
-            return Some(card::Failure {
-                says: folder_change::missing(cx).to_owned(),
-                action: Some(change.into_any_element()),
-            });
-        }
-        let (attempt, reason) = self.command_error.as_ref()?;
-        Some(card::Failure {
-            says: composer_text::t(cx).failed(*attempt, reason),
-            action: None,
+        Some(match self.talk.failure()? {
+            TalkFailure::NoFolder(_) => {
+                let change =
+                    |_: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        cx.emit(ThreadViewEvent::ChangeProjectFolder)
+                    };
+                let change = Button::new("change-project-folder")
+                    .outline()
+                    .xsmall()
+                    .label(t(cx).change_folder)
+                    .on_click(cx.listener(change));
+                card::Failure {
+                    says: folder_change::missing(cx).to_owned(),
+                    action: Some(change.into_any_element()),
+                }
+            }
+            TalkFailure::Of(attempt, reason) => card::Failure {
+                says: composer_text::t(cx).failed(*attempt, reason),
+                action: None,
+            },
         })
     }
 
@@ -617,12 +576,10 @@ impl card::Host for ThreadView {
             .map(|suggestion| suggestion.text.clone())
     }
 
-    fn dismiss_suggestion(&mut self, cx: &App) {
-        if let Some(run) = self
-            .offered_suggestion(cx)
-            .map(|suggestion| suggestion.run_id.clone())
-        {
-            self.dismissed_suggestion = Some(run);
+    fn dismiss_suggestion(&mut self, cx: &mut Context<Self>) {
+        let offered = self.offered_suggestion(cx);
+        if let Some(run) = offered.map(|suggestion| suggestion.run_id.clone()) {
+            self.ask(TalkAsk::Dismiss(run), cx);
         }
     }
 
@@ -632,7 +589,7 @@ impl card::Host for ThreadView {
     fn escape_stops(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.find_open() {
             self.close_find(window, cx);
-        } else if self.conversation.thread.is_working() && !self.stopping {
+        } else if self.conversation.thread.is_working() && !self.talk.stopping() {
             self.stop(cx);
         } else {
             cx.propagate();
