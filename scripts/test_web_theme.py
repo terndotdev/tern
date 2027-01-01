@@ -1,0 +1,59 @@
+"""Tests for the generator of the web client's colors."""
+
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).with_name("web-theme.py")
+SPEC = importlib.util.spec_from_file_location("web_theme", SCRIPT)
+web_theme = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(web_theme)
+
+
+def themes(light, dark, surfaces=({"message": "#eeeeee"}, {"message": "#111111"})):
+    return json.dumps({
+        "themes": [
+            {"name": "Light", "mode": "light", "colors": light, "surfaces": surfaces[0]},
+            {"name": "Dark", "mode": "dark", "colors": dark, "surfaces": surfaces[1]},
+        ]
+    })
+
+
+class WebTheme(unittest.TestCase):
+    def test_each_color_becomes_a_variable_for_light_and_dark(self):
+        css = web_theme.render(themes(
+            {"popover.background": "#FFFFFF", "popover.foreground": "#18181b", "tab_bar.segmented.background": "#f4f4f5"},
+            {"popover.background": "#111111", "popover.foreground": "#f5f5f5", "tab_bar.segmented.background": "#ffffff0a"},
+        ))
+        self.assertIn("\t--popover: light-dark(#ffffff, #111111);\n", css)
+        self.assertIn("\t--popover-foreground: light-dark(#18181b, #f5f5f5);\n", css)
+        self.assertIn("\t--tab-bar-segmented: light-dark(#f4f4f5, #ffffff0a);\n", css)
+        self.assertIn("\t--surface-message: light-dark(#eeeeee, #111111);\n", css)
+
+    def test_the_page_color_keeps_its_own_name(self):
+        css = web_theme.render(themes({"background": "#fcfcfc"}, {"background": "#000000"}))
+        self.assertIn("\t--background: light-dark(#fcfcfc, #000000);\n", css)
+
+    def test_a_color_of_one_theme_alone_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "only one theme has .*ring"):
+            web_theme.render(themes({"ring": "#a1a1a1"}, {}))
+
+    def test_what_is_no_hex_color_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "Light: ring is not a hex color"):
+            web_theme.render(themes({"ring": "red"}, {"ring": "#737373"}))
+
+    def test_two_colors_of_one_name_are_refused(self):
+        both = {"border": "#e4e4e7", "border.background": "#ffffff"}
+        with self.assertRaisesRegex(ValueError, "--border"):
+            web_theme.render(themes(both, both))
+
+    def test_the_committed_file_is_current(self):
+        self.assertEqual(
+            (web_theme.ROOT / web_theme.OUTPUT).read_text(encoding="utf-8"),
+            web_theme.render((web_theme.ROOT / web_theme.THEMES).read_text(encoding="utf-8")),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

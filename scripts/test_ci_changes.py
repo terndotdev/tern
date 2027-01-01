@@ -256,10 +256,12 @@ class Rules(unittest.TestCase):
         ):
             self.assertIn("lint", ci_changes.needs_of(path))
 
-    def test_protocol_types_run_the_generation_check(self):
+    def test_what_writes_the_web_clients_files_runs_its_check(self):
         for path in (
             "scripts/protocol-ts.py",
             "scripts/test_protocol_ts.py",
+            "scripts/web-theme.py",
+            "scripts/test_web_theme.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(ci_changes.needs_of(path), {"lint"})

@@ -153,6 +153,7 @@ RULES = [
             "scripts/wire_compat.py",
             "scripts/wire_schema.py",
             "scripts/protocol-ts.py",
+            "scripts/web-theme.py",
             # What agents run before a push, and the hook that points them at it.
             "scripts/verify",
             "scripts/cargo-slot",
