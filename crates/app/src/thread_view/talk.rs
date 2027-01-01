@@ -6,6 +6,7 @@ use tern_protocol::thread::PromptSuggestion;
 
 use tern_composer::returned::Insertion;
 use tern_conversation::Thread;
+use tern_conversation::context::ContextUsage;
 use tern_conversation::outbox::{Handoff, Outbox};
 
 use super::*;
@@ -43,6 +44,17 @@ impl Given {
         }
         self.told = facts.clone();
         Some(TalkChange::Told { stream, facts })
+    }
+
+    /// The same where how full the model's context is was read anew.
+    pub(super) fn tell_context(&mut self, context: Option<&ContextUsage>) -> Option<TalkChange> {
+        if self.told.context.as_ref() == context {
+            return None;
+        }
+        self.tell(Facts {
+            context: context.cloned(),
+            ..self.told.clone()
+        })
     }
 
     pub(super) fn row(&self) -> Option<&tern_protocol::shell::ThreadShell> {

@@ -178,6 +178,12 @@ impl Sending {
         sent.filter(move |sent| sent.pane == pane && Some(&sent.sent.thread) == thread)
     }
 
+    /// Whether a message that the conversation of `thread` in `pane` shows is about to start a
+    /// run, or to join one.
+    pub(super) fn is_about_to_run(&self, pane: Pane, thread: Option<&ThreadId>) -> bool {
+        self.to(pane, thread).any(|sent| !sent.sent.waits())
+    }
+
     /// Lets go of what the server has, unless its conversation shows it until the server's
     /// copy does. `shows` says which thread each shows.
     pub(super) fn let_go(&mut self, shows: impl Fn(Pane) -> Option<ThreadId>) {

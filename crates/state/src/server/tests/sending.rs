@@ -483,15 +483,14 @@ fn nothing_typed_sends_the_first_of_the_queue_where_the_keys_say_so() {
 
 /// The runs of the queued messages that `out` has join the one under way.
 fn joined(out: &Out) -> Vec<String> {
-    let requests = out.requests.iter();
-    let joined = requests.filter_map(|request| match request {
-        Request::Dispatch { command, .. } => match &**command {
-            Command::QueuedMessagePromoteToSteer { queued_run_id, .. } => {
-                Some(queued_run_id.0.clone())
-            }
-            _ => None,
-        },
-        _ => None,
+    let joined = out.requests.iter().filter_map(|request| {
+        let Request::Dispatch { command, .. } = request else {
+            return None;
+        };
+        let Command::QueuedMessagePromoteToSteer { queued_run_id, .. } = &**command else {
+            return None;
+        };
+        Some(queued_run_id.0.clone())
     });
     joined.collect()
 }

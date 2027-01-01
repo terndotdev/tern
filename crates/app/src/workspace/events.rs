@@ -281,7 +281,9 @@ impl Workspace {
                     && (matches!(&item, ThreadStreamItem::Snapshot { .. })
                         || matches!(&item, ThreadStreamItem::Event { event, .. }
                             if matches!(&event.change, ThreadChange::Subagent(_))));
-                let view = self.view_of(&thread, cx);
+                let Some(view) = self.view_of(&thread) else {
+                    return;
+                };
                 let told = view.update(cx, |view, cx| view.apply(&thread, item, cx));
                 if let Some(told) = told {
                     self.hear(told, cx);
@@ -292,8 +294,9 @@ impl Workspace {
                 return;
             }
             Event::ThreadClosed(thread, reason) => {
-                let view = self.view_of(&thread, cx);
-                view.update(cx, |view, cx| view.close(&thread, reason, cx));
+                if let Some(view) = self.view_of(&thread) {
+                    view.update(cx, |view, cx| view.close(&thread, reason, cx));
+                }
                 return;
             }
             Event::ResetCreditUsed(result) => self.reset_credit_used(result, cx),
@@ -303,10 +306,11 @@ impl Workspace {
             }
             Event::MediaUrl(path, result) => self.media_url(path, result, cx),
             Event::CommandOutput(thread, item, frame) => {
-                let view = self.view_of(&thread, cx);
-                view.update(cx, |view, cx| {
-                    view.command_output(&thread, item, &frame, cx)
-                });
+                if let Some(view) = self.view_of(&thread) {
+                    view.update(cx, |view, cx| {
+                        view.command_output(&thread, item, &frame, cx)
+                    });
+                }
                 return;
             }
             Event::TurnDiff {
@@ -328,13 +332,18 @@ impl Workspace {
                 cursor,
                 result,
             } => {
-                let view = self.view_of(&thread, cx);
-                view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
+                if let Some(view) = self.view_of(&thread)
+                    && let Some(told) =
+                        view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx))
+                {
+                    self.hear(told, cx);
+                }
                 return;
             }
             Event::TurnItem(thread, item) => {
-                let view = self.view_of(&thread, cx);
-                view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
+                if let Some(view) = self.view_of(&thread) {
+                    view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
+                }
                 return;
             }
             // Moved into the state, which leaves something else of them.

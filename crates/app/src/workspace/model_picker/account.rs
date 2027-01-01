@@ -47,11 +47,12 @@ impl Workspace {
     ) -> T {
         let settings = self.current_settings(&Target::Thread(id.clone()));
         let server = self.servers().active();
-        let view = self.view_of(id, cx);
+        let view = self.view_of(id);
+        let view = view.as_ref().map(|view| view.read(cx));
         read(&Pick {
             choice,
             selection: settings.as_ref().map(|(selection, _, _)| selection),
-            conversation: view.read(cx).conversation_for(id),
+            conversation: view.and_then(|view| view.conversation_for(id)),
             config: server.and_then(|server| server.config()),
             models: self.state.models(),
             connected: server.is_some_and(|server| server.is_connected()),

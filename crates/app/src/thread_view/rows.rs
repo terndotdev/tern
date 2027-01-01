@@ -22,9 +22,7 @@ impl ThreadView {
     pub(super) fn set_rows(&mut self, cx: &mut Context<Self>) {
         let _span = crate::perf::span("rows");
         self.settle_sent(cx);
-        if self.conversation.read_context_usage() {
-            cx.emit(ThreadViewEvent::ContextUsageChanged);
-        }
+        self.conversation.read_context_usage();
         let given = Given {
             sent: self.talk.sending().shown().map(Sent::as_message).collect(),
             working: self.working(),
@@ -53,20 +51,22 @@ impl ThreadView {
         }
     }
 
-    /// Puts a fetched page before the loaded rows, or shows why it did not load.
+    /// Puts a fetched page before the loaded rows, or shows why it did not load. Gives what the
+    /// state has to hear of it.
     pub fn older_page(
         &mut self,
         thread: &ThreadId,
         cursor: &str,
         result: Result<ThreadHistoryPage, String>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<TalkChange> {
         if self.open.as_ref() != Some(thread) {
-            return;
+            return None;
         }
         let _span = crate::perf::span("older page");
         conversation::older_page(self, cursor, result, cx);
         crate::perf::mark_with(|| format!("older page, {} rows", self.conversation.rows().len()));
+        self.tell_context()
     }
 
     /// Adds a frame of a running command's output.

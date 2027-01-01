@@ -78,7 +78,7 @@ fn an_item_that_is_not_followed_changes_none_of_them() {
     for item in recorded() {
         let followed = Facts::follow(&item);
         thread.apply(item);
-        let now = Facts::of(&thread);
+        let now = Facts::of(&thread, None);
         assert!(followed || now == facts, "{now:?} after {facts:?}");
         changes += usize::from(now != facts);
         facts = now;
@@ -93,7 +93,7 @@ fn a_run_has_completed_once_it_is_the_latest_and_nothing_waits_for_the_user() {
     let mut completed = |item: ThreadStreamItem| {
         assert!(Facts::follow(&item));
         thread.apply(item);
-        Facts::of(&thread).completed.map(|run| run.0)
+        Facts::of(&thread, None).completed.map(|run| run.0)
     };
     assert_eq!(completed(run(1, "first", "running")), None);
     assert_eq!(
@@ -128,7 +128,7 @@ fn an_agent_is_silent_from_when_the_server_says_so_until_it_answers() {
     for item in recorded_silence() {
         let follows = Facts::follow(&item);
         thread.apply(item);
-        let silence = Facts::of(&thread).silence;
+        let silence = Facts::of(&thread, None).silence;
         if *told.last().unwrap() != silence {
             assert!(follows, "the window would not hear of it");
             told.push(silence);
@@ -237,11 +237,11 @@ fn what_is_followed_is_all_that_a_message_and_the_queue_go_by() {
     let mut seen = (HashSet::new(), HashSet::new());
     for seed in 1..=40 {
         let mut thread = thread();
-        let mut facts = Facts::of(&thread);
+        let mut facts = Facts::of(&thread, None);
         for item in changes(seed * 0x9e37_79b9).take(250) {
             let (followed, what) = (Facts::follow(&item), format!("{item:?}"));
             thread.apply(item);
-            let now = Facts::of(&thread);
+            let now = Facts::of(&thread, None);
             assert!(followed || now == facts, "{what}: {now:?} after {facts:?}");
             facts = now;
             seen.0.insert(facts.under_way.map(|run| run.can_steer));

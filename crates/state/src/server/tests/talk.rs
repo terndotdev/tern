@@ -1,6 +1,7 @@
 //! What of a conversation lasts how long: until it is of another thread, until its stream
 //! starts over, or until the user goes on.
 
+use tern_conversation::context::ContextUsage;
 use tern_conversation::facts::{Facts, Silence};
 use tern_core::command::Attempt;
 use tern_core::panel::PanelTab;
@@ -359,4 +360,59 @@ fn a_silent_agent_goes_by_the_name_the_user_gave_it() {
         window.tells(window.stream(pane), facts(true, None));
         assert_eq!(window.talk_shown(pane).silence, None);
     }
+}
+
+#[test]
+fn a_conversation_has_the_seconds_counted_while_its_thread_or_a_message_to_it_works() {
+    let second = Duration::from_secs(1);
+    let counts = |window: &Window| window.state.wakes().earliest() <= window.now + second;
+    for pane in PANES {
+        let (mut window, _) = window_of_two();
+        let stream = window.stream(pane);
+        assert!(!counts(&window), "{pane:?}");
+        window.tells(stream, facts(true, None));
+        assert!(counts(&window), "{pane:?}");
+        window.tells(stream, facts(false, None));
+        assert!(!counts(&window), "{pane:?}");
+        window.sends(pane, "Go on");
+        assert!(counts(&window), "{pane:?}");
+        // Nobody sees the conversation any more.
+        window.take(Input::ServerLeft);
+        assert!(!counts(&window), "{pane:?}");
+    }
+}
+
+#[test]
+fn the_thread_panel_is_given_how_full_the_context_of_the_thread_on_screen_is() {
+    let (mut window, _) = window_of_two();
+    let usage = ContextUsage {
+        used: 40,
+        window: 100,
+        parts: Vec::new(),
+        auto_compact_at: None,
+        cache_expires_at: None,
+        compacted: true,
+    };
+    for pane in PANES {
+        let told = Facts {
+            context: Some(usage.clone()),
+            ..came()
+        };
+        window.tells(window.stream(pane), told);
+        let given = window.state.shown().context;
+        assert_eq!(given, (pane == Pane::Main).then(|| usage.clone()));
+        window.tells(window.stream(pane), came());
+        assert_eq!(window.state.context_usage(), None);
+    }
+}
+
+#[test]
+fn a_thread_is_of_the_conversation_that_has_it_open() {
+    let (mut window, _) = window_of_two();
+    assert_eq!(window.state.pane_of(&id("a")), Some(Pane::Main));
+    assert_eq!(window.state.pane_of(&id("child")), Some(Pane::Beside));
+    assert_eq!(window.state.pane_of(&id("b")), None);
+    window.take(select("b"));
+    assert_eq!(window.state.pane_of(&id("a")), None);
+    assert_eq!(window.state.pane_of(&id("b")), Some(Pane::Main));
 }

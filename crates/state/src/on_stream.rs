@@ -65,6 +65,8 @@ impl OnStream {
             queued: _,
             // Read from the facts as it is drawn.
             silence: _,
+            // The thread panel is given it.
+            context: _,
         } = &facts;
         if !working {
             self.stopping = None;

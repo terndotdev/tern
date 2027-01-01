@@ -184,7 +184,6 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     let nothing = Counts {
         limits: false,
         agents: false,
-        talks: false,
     };
     let send = |event| {
         let sent = server.send(Incoming::Backend(Box::new(event)));
@@ -247,12 +246,6 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(counts(cx), nothing);
 }
 
-/// How much of the model's context the thread panel says is used.
-fn used(this: &Workspace, cx: &gpui_kit::App) -> Option<u64> {
-    let usage = this.stage.conversations.main.read(cx).context_usage()?;
-    Some(usage.used)
-}
-
 #[test]
 fn the_thread_panel_follows_how_full_the_context_is() {
     run("context_in_scratch");
@@ -264,15 +257,22 @@ fn context_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let server = follow_channel(&workspace, cx);
     // All of it comes in one update.
-    let send = |items: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
-        for item in items {
-            let event = Event::Thread(id("a"), serde_json::from_value(item).unwrap());
+    let send_all = |events: Vec<Event>, cx: &mut VisualTestContext| {
+        for event in events {
             let sent = server.send(Incoming::Backend(Box::new(event)));
             assert!(sent.is_ok(), "the window follows the server");
         }
         cx.run_until_parked();
     };
-    let used = |cx: &VisualTestContext| workspace.read_with(cx, used);
+    let send = |items: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        let items = items.into_iter();
+        let items = items.map(|item| Event::Thread(id("a"), serde_json::from_value(item).unwrap()));
+        send_all(items.collect(), cx);
+    };
+    // How much of it the thread panel says is used.
+    let used = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |this, _| Some(this.state.context_usage()?.used))
+    };
     let snapshot = json!({
         "kind": "snapshot", "snapshotSequence": 0, "historyCursor": "older",
         "hasMoreHistory": true,
@@ -343,7 +343,7 @@ fn context_in_scratch(cx: &mut TestAppContext) {
             view.load_older(cx);
         });
     });
-    receive(&workspace, page, cx);
+    send_all(vec![page], cx);
     assert_eq!(used(cx), Some(40));
     assert!(window.take() > 0);
 

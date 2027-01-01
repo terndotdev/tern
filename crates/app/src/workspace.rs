@@ -688,11 +688,6 @@ impl Workspace {
             ThreadViewEvent::ShowChanges(turn_count) => {
                 this.open_changes(Some(Scope::Turn(*turn_count)), cx)
             }
-            ThreadViewEvent::ContextUsageChanged => {
-                if !side_pane && this.thread_panel_shows() {
-                    cx.notify();
-                }
-            }
             ThreadViewEvent::SearchFiles(query) => {
                 match (this.backend(), this.composer_folder()) {
                     (Some(backend), Some(cwd)) => backend.search_entries(cwd, query.clone()),
@@ -846,9 +841,7 @@ impl Workspace {
                     for incoming in batch.drain(..) {
                         this.take_in(id, incoming, cx);
                     }
-                    for view in this.stage.conversations.views() {
-                        view.update(cx, |view, cx| view.flush_rows(cx));
-                    }
+                    this.flush_rows(cx);
                     this.show(cx);
                 });
                 if taken.await.is_none() {

@@ -50,7 +50,7 @@ impl Workspace {
         if origin.is_some() && self.state.sidebar_hidden() {
             // Nobody can read the footer then, so the conversation on screen
             // says it of a thread that is not.
-            let own = thread.and_then(|thread| self.showing(&thread, cx));
+            let own = thread.and_then(|thread| self.state.pane_of(&thread));
             let pane = own.unwrap_or(Pane::Main);
             self.say_in(Some(pane), from, attempt, reason, cx);
         } else if origin == Some(Origin::Sidebar) {
@@ -117,16 +117,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pane = match thread {
-            Some(thread) => self.showing(thread, cx),
+            Some(thread) => self.state.pane_of(thread),
             None => Some(Pane::Main),
         };
         self.say_in(pane, from, attempt, reason, cx);
-    }
-
-    /// The conversation that has `thread` open, if one does.
-    fn showing(&self, thread: &ThreadId, cx: &App) -> Option<Pane> {
-        let view = self.view_of(thread, cx);
-        (view.read(cx).open_thread() == Some(thread)).then(|| self.pane_of(thread, cx))
     }
 
     /// Has the conversation in `pane` say what failed, or the footer when there is none or the

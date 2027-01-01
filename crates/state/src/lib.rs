@@ -111,6 +111,7 @@ use tern_composer::command::Setting;
 use tern_connections::form::{Form, Step};
 use tern_connections::no_node::NoNode;
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
+use tern_conversation::context::ContextUsage;
 use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_conversation::side_chat::Fork;
 use tern_core::outgoing::Outgoing;
@@ -796,6 +797,8 @@ pub struct Shown {
     pub toolbar: Option<(PlaceId, Toolbar)>,
     /// What the main conversation is given besides the items of its thread.
     pub conversation: Conversation,
+    /// How full it says the model's context is, for the thread panel.
+    pub context: Option<ContextUsage>,
     /// What that one and the one beside it draw of themselves.
     pub talks: [ShownTalk; 2],
     /// What the controls of its composer show, and the place that is of.
@@ -1837,6 +1840,7 @@ impl State {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             conversation: self.conversation(),
+            context: self.context_usage().cloned(),
             talks: self.shown_talks(),
             controls: self.controls().map(|controls| (self.place(), controls)),
             beside: self.beside(),
@@ -1861,6 +1865,7 @@ impl State {
     /// When to look again. It takes no `now`, so that no time can depend on it.
     pub fn wakes(&self) -> Wakes {
         let working = self.servers.iter().any(|(_, server)| server.is_working());
+        let working = working || self.says_it_works();
         let news = self.servers.iter().filter_map(|(_, server)| server.wakes());
         Wakes {
             clock: self.window.clock().ends(working),
@@ -1996,20 +2001,15 @@ mod tests {
     const NOTHING: Counts = Counts {
         limits: false,
         agents: false,
-        talks: false,
     };
     /// Each thing alone that has the clock go by the second.
-    const EACH: [Counts; 3] = [
+    const EACH: [Counts; 2] = [
         Counts {
             limits: true,
             ..NOTHING
         },
         Counts {
             agents: true,
-            ..NOTHING
-        },
-        Counts {
-            talks: true,
             ..NOTHING
         },
     ];
@@ -2079,7 +2079,7 @@ mod tests {
     #[test]
     fn other_inputs_neither_end_a_second_nor_put_its_wake_off() {
         let (mut state, began) = state();
-        let [limits, _, _] = EACH;
+        let [limits, _] = EACH;
         state.apply(Input::Counts(limits), began);
         let mut woke = Vec::new();
         for half_seconds in 1..=60 {

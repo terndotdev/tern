@@ -138,9 +138,7 @@ impl Desk<'_> {
                 receive(this, Event::Thread(id(thread), item), cx);
             }
             // As a batch of a server's events ends.
-            for view in this.stage.conversations.views() {
-                view.update(cx, |view, cx| view.flush_rows(cx));
-            }
+            this.flush_rows(cx);
             this.show(cx);
         });
         self.draw();

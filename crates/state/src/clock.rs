@@ -15,8 +15,6 @@ pub struct Counts {
     pub limits: bool,
     /// The thread panel says how long a subagent has been at work.
     pub agents: bool,
-    /// A conversation says for how long its thread has been at work.
-    pub talks: bool,
 }
 
 /// When the times on screen are drawn again: each second while something counts
@@ -39,7 +37,6 @@ impl Clock {
             counts: Counts {
                 limits: false,
                 agents: false,
-                talks: false,
             },
             second_ends: now + SECOND,
             half_minute_ends: now + HALF_MINUTE,
@@ -71,14 +68,10 @@ impl Clock {
     }
 
     /// When the times are drawn again next. `working` says whether a thread of any
-    /// server is at work, as its row says for how long.
+    /// server is at work, as its row says for how long, or a conversation says so of its own.
     pub(super) fn ends(&self, working: bool) -> Instant {
-        let Counts {
-            limits,
-            agents,
-            talks,
-        } = self.counts;
-        if working || limits || agents || talks {
+        let Counts { limits, agents } = self.counts;
+        if working || limits || agents {
             self.second_ends
         } else {
             self.half_minute_ends

@@ -9,6 +9,7 @@ use tern_protocol::thread::{
     TurnItemContent, UserInputQuestion,
 };
 
+use crate::context::ContextUsage;
 use crate::thread::{PendingQuestions, QueuedText, Thread};
 
 /// What a conversation says of itself to the window.
@@ -34,6 +35,9 @@ pub struct Facts {
     pub queued: Arc<[QueuedText]>,
     /// The agent of the run under way, while it does not answer.
     pub silence: Option<Silence>,
+    /// How full the model's context is, if its provider reported that. To read it goes through
+    /// the whole thread, so it is read with the rows, once for all items that came together.
+    pub context: Option<ContextUsage>,
 }
 
 /// An agent that has not answered for a while. The server says so, and nobody knows why.
@@ -91,10 +95,12 @@ impl Facts {
             questions: Arc::from([]),
             queued: Arc::from([]),
             silence: None,
+            context: None,
         }
     }
 
-    pub fn of(thread: &Thread) -> Self {
+    /// Those of `thread`, whose `context` was read with the rows.
+    pub fn of(thread: &Thread, context: Option<ContextUsage>) -> Self {
         let working = thread.is_working();
         let approvals = thread.waiting_approvals();
         let approvals: Vec<_> = approvals
@@ -123,11 +129,12 @@ impl Facts {
             questions,
             queued: thread.queued_texts().into(),
             silence: thread.silence(),
+            context,
         }
     }
 
-    /// Whether `item` can have changed them. A long answer streams in thousands of items that
-    /// cannot, and reading them anew goes through the whole thread.
+    /// Whether `item` can have changed them, but for the context. A long answer streams in
+    /// thousands of items that cannot, and reading them anew goes through the whole thread.
     pub fn follow(item: &ThreadStreamItem) -> bool {
         let event = match item {
             ThreadStreamItem::Snapshot { .. } => return true,

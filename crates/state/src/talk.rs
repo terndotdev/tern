@@ -10,6 +10,7 @@ use tern_composer::attachments::AttachError;
 use tern_composer::command::send_queued_now;
 use tern_composer::drafts::Draft;
 use tern_conversation::QueuedText;
+use tern_conversation::context::ContextUsage;
 use tern_conversation::facts::{Facts, Silence};
 use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_conversation::outbox::Outbox;
@@ -576,6 +577,33 @@ impl State {
                 Some(Starts::Subagent(row))
             }
         }
+    }
+
+    /// The conversation that has `thread` open, if one does.
+    pub fn pane_of(&self, thread: &ThreadId) -> Option<Pane> {
+        let talks = self.on_screen.talks();
+        let mut panes = [Pane::Beside, Pane::Main].into_iter();
+        panes.find(|pane| talks.of(*pane).thread() == Some(thread))
+    }
+
+    /// How full the model's context is, as the main conversation says.
+    pub fn context_usage(&self) -> Option<&ContextUsage> {
+        self.on_screen
+            .talks()
+            .of(Pane::Main)
+            .facts()
+            .context
+            .as_ref()
+    }
+
+    /// Whether a conversation says for how long its thread has been at work, which it does from
+    /// the moment that it is given a message.
+    pub(super) fn says_it_works(&self) -> bool {
+        [Pane::Main, Pane::Beside].into_iter().any(|pane| {
+            let talk = self.on_screen.talks().of(pane);
+            let sending = self.window.sending();
+            talk.facts().working || sending.is_about_to_run(pane, talk.shows())
+        })
     }
 
     /// Does what the user asks about what waits in `pane`, and gives the command that answers
