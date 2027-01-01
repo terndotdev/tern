@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
-use tern_preview_view::pages::{Host, PageRow, Pages};
+use tern_preview_view::pages::{PageRow, Pages};
+use tern_ui::Sends;
 use tern_ui::scroller::{Scroller, ScrollerState};
 use tern_ui::text;
 
@@ -50,16 +51,17 @@ enum Row {
 
 struct Example {
     rows: Vec<Row>,
-    pages: Pages,
+    pages: Entity<Pages>,
     scroller: Entity<ScrollerState>,
     /// The pages that failed once already.
     failed: HashSet<String>,
     focus: FocusHandle,
     _scrolling: Subscription,
+    _redraws: Subscription,
 }
 
 impl Example {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows: Vec<Row> = PAGES
             .iter()
             .enumerate()
@@ -78,21 +80,25 @@ impl Example {
             .collect();
         let scroller = cx.new(|cx| ScrollerState::new(rows.len(), cx));
         let scrolling = cx.observe(&scroller, |this, _, cx| {
-            this.pages.scrolled(cx);
+            this.pages.update(cx, |pages, cx| pages.scrolled(cx));
             cx.notify();
         });
-        let mut pages = Pages::new(scroller.clone());
+        let (window, focus) = (window.window_handle(), cx.focus_handle());
+        let fetch = Sends::new(cx.weak_entity(), window, |page| page, Self::fetch);
+        let pages = cx.new(|_| Pages::new(scroller.clone(), fetch, focus.clone()));
         let shown = rows.iter().filter_map(|row| match row {
             Row::Page(page) => Some(page.clone()),
             Row::Said(_) => None,
         });
-        pages.set_rows(shown.collect(), cx);
+        let shown = shown.collect();
+        pages.update(cx, |pages, cx| pages.set_rows(shown, cx));
         Self {
+            _redraws: cx.observe(&pages, |_, _, cx| cx.notify()),
             rows,
             pages,
             scroller,
             failed: HashSet::new(),
-            focus: cx.focus_handle(),
+            focus,
             _scrolling: scrolling,
         }
     }
@@ -108,47 +114,30 @@ impl Example {
             .map(|(_, _, html)| html.as_bytes().to_vec())
             .ok_or_else(|| format!("There is no page {attachment}."))
     }
-}
 
-impl Host for Example {
-    fn pages(&mut self) -> &mut Pages {
-        &mut self.pages
-    }
-
-    fn fetch_page(attachment: String, cx: &mut Context<Self>) {
+    fn fetch(&mut self, attachment: String, _: &mut Window, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LOADS).await;
             // This only fails once the window closed.
             let _ = this.update(cx, |this, cx| {
                 let result = this.load(&attachment);
-                this.pages.take_bytes(&attachment, result, cx);
+                this.pages
+                    .update(cx, |pages, cx| pages.take_bytes(&attachment, result, cx));
             });
         })
         .detach();
-    }
-
-    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
     }
 }
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let rows = self.rows.clone();
-        let view = this.downgrade();
+        let (rows, pages) = (self.rows.clone(), self.pages.clone());
         let list = Scroller::new(
             "conversation",
             self.scroller.clone(),
             move |index, _, cx| match &rows[index] {
                 Row::Said(words) => div().px_4().py_6().child(*words).into_any_element(),
-                Row::Page(page) => view
-                    .upgrade()
-                    .map(|view| {
-                        let pages = &view.read(cx).pages;
-                        pages.render_page(&page.attachment, page.height, &view, cx)
-                    })
-                    .unwrap_or_else(|| Empty.into_any_element()),
+                Row::Page(page) => Pages::render_page(&pages, &page.attachment, page.height, cx),
             },
         )
         .size_full();
@@ -160,9 +149,10 @@ impl Render for Example {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(list)
-            .children(self.pages.render_painter(&this, cx))
+            .children(Pages::render_painter(&self.pages, cx))
             .children(
                 self.pages
+                    .read(cx)
                     .viewer()
                     .map(|viewer| deferred(viewer).with_priority(1)),
             )
@@ -199,7 +189,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
-                cx.new(Example::new)
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

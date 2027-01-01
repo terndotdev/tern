@@ -122,7 +122,7 @@ impl ThreadView {
     /// is on its way.
     pub(crate) fn is_whole(&self, cx: &App) -> bool {
         !self.conversation.thread.loading_older()
-            && self.pages.are_pictured(cx)
+            && self.pages.read(cx).are_pictured(cx)
             && (self.conversation.rows().iter()).all(|row| self.row_is_whole(row, cx))
     }
 
@@ -138,7 +138,7 @@ impl ThreadView {
     fn is_shown(&self, at: usize, bounds: Bounds<Pixels>, cx: &App) -> bool {
         let row = &self.conversation.rows()[at];
         let drawn = match row {
-            Row::Page { attachment, .. } => (self.pages.shown_picture(attachment, cx))
+            Row::Page { attachment, .. } => (self.pages.read(cx).shown_picture(attachment, cx))
                 .and_then(|picture| picture.drawn_at())
                 .is_some_and(|drawn| (drawn.top() - bounds.top()).abs() < ROOM_ABOVE),
             _ => true,
@@ -162,7 +162,9 @@ impl ThreadView {
             }
             Row::Work(group) => !(group.steps.iter())
                 .any(|step| step.fetch && self.conversation.is_expanded(&step.id)),
-            Row::Page { attachment, .. } => self.pages.shown_picture(attachment, cx).is_some(),
+            Row::Page { attachment, .. } => {
+                self.pages.read(cx).shown_picture(attachment, cx).is_some()
+            }
             _ => true,
         }
     }
@@ -257,8 +259,8 @@ impl ThreadView {
         let Row::Page { attachment, .. } = row else {
             return None;
         };
-        let Some(picture) = self.pages.shown_picture(attachment, cx) else {
-            return Some(json!({ "lacks": self.pages.picture_waits_for(attachment, cx) }));
+        let Some(picture) = self.pages.read(cx).shown_picture(attachment, cx) else {
+            return Some(json!({ "lacks": self.pages.read(cx).picture_waits_for(attachment, cx) }));
         };
         let colors = ACROSS.map(|across| {
             let colors = picture.colors(across, COLORS);

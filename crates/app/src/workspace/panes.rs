@@ -1,25 +1,30 @@
-//! What the conversations have open over the window: the image viewer, and the menu of an
-//! image or of a message. Each has its own, which is drawn where the conversation is.
+//! What the conversations ask of the window, and what each has open over it: the image viewer,
+//! and the menu of an image or of a message. That is drawn where the conversation is.
 
 use super::*;
-use crate::thread_view::Opens;
+use crate::thread_view::PaneAsk;
 
 impl Workspace {
-    /// Opens over the window what the conversation in `pane` asks for.
-    pub(super) fn open_over(
+    /// Does what the conversation in `pane` asks.
+    pub(super) fn take_ask(
         &mut self,
-        (pane, opens): (Pane, Opens),
+        (pane, ask): (Pane, PaneAsk),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let over = self.stage.modals.over(pane).clone();
-        match opens {
-            Opens::Image(ask) => {
+        match ask {
+            PaneAsk::Image(ask) => {
                 let within = self.stage.conversations.of(pane).read(cx).within(cx);
                 over.update(cx, |over, cx| over.take(ask, within, window, cx));
             }
-            Opens::Menu(menu, position) => {
+            PaneAsk::Menu(menu, position) => {
                 over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
+            }
+            PaneAsk::LoadAttachment(id) => {
+                if let Some(backend) = self.backend() {
+                    backend.load_attachment(id);
+                }
             }
         }
     }

@@ -22,7 +22,7 @@ impl ThreadView {
     pub(super) fn load_sent_images(&mut self, cx: &mut Context<Self>) {
         let queued = self.conversation.thread.queued_messages();
         for id in unfetched(self.conversation.rows(), &queued, &self.images.sent) {
-            cx.emit(ThreadViewEvent::LoadAttachment(id));
+            self.asks.send(PaneAsk::LoadAttachment(id), cx);
         }
         preload_opened(
             self.conversation.rows(),
@@ -38,7 +38,8 @@ impl ThreadView {
         result: Result<Vec<u8>, String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(result) = self.pages.take_bytes(&id, result, cx) else {
+        let taken = (self.pages).update(cx, |pages, cx| pages.take_bytes(&id, result, cx));
+        let Some(result) = taken else {
             return;
         };
         let image = result

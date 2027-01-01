@@ -82,7 +82,7 @@ pub struct ThreadView {
     /// The images sent messages carry, as fetched.
     images: Images,
     /// The pages agents show in the conversation.
-    pages: Pages,
+    pages: Entity<Pages>,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
     /// Whether the server starts threads without a project.
@@ -109,16 +109,18 @@ pub struct ThreadView {
     controls: controls::Given,
     /// Redraws the MCP notices when a sign-in moves on.
     _mcp_sign_ins: Subscription,
-    /// Has the window open something over it.
-    opens: Sends<Opens>,
+    /// Who hears what it asks.
+    asks: Sends<PaneAsk>,
 }
 
-/// What a conversation has the window open over itself.
-pub enum Opens {
+/// What a conversation asks of the window, by the pane that it is in.
+pub enum PaneAsk {
     /// What the user asks of an image.
     Image(ImageAsk),
-    /// The menu of a message, at this position.
+    /// To open the menu of a message over it, at this position.
     Menu(Entity<PopupMenu>, Point<Pixels>),
+    /// To fetch the bytes of this stored attachment, for a sent image or an agent's page.
+    LoadAttachment(String),
 }
 
 /// The widest the conversation and the composer grow, as the chat width
@@ -147,8 +149,6 @@ pub enum ThreadViewEvent {
     ChangeProjectFolder,
     /// The new thread on screen, without its project.
     StartWithoutProject,
-    /// A stored attachment whose bytes to fetch, to show a sent image.
-    LoadAttachment(String),
     /// A stored file a message carries, by its id and name, to open in the
     /// file panel.
     OpenAttachment(String, String),
@@ -195,17 +195,24 @@ impl ThreadView {
         field.focus_handle(cx).focus(window, cx);
     }
 
-    /// `opens` hears what it has the window open over it.
-    pub fn new(opens: Sends<Opens>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(asks: Sends<PaneAsk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
-        let pages = Pages::new(conversation.scroller().clone());
+        let composer = composer::new(window, cx);
+        let home = composer.read(cx).field().focus_handle(cx);
+        let (scroller, fetch) = (
+            conversation.scroller().clone(),
+            asks.with(PaneAsk::LoadAttachment),
+        );
+        let pages = cx.new(|_| Pages::new(scroller, fetch, home));
+        // The rows draw them, so they are drawn again with them.
+        cx.observe(&pages, |_, _, cx| cx.notify()).detach();
         // The scroller tells its observers of every scroll and of rows that
         // no longer fill it, which is the moment to see whether the top is
         // near or older rows are wanted to fill the view.
         let scrolling = cx.observe(conversation.scroller(), |this, _, cx| {
             conversation::load_older_near_top(this, cx);
-            this.pages.scrolled(cx);
+            this.pages.update(cx, |pages, cx| pages.scrolled(cx));
             // The jump button shows once the reader scrolls away from the
             // newest row.
             cx.notify();
@@ -246,9 +253,9 @@ impl ThreadView {
             rewind_supported: true,
             offers_no_project: false,
             conversation,
-            composer: composer::new(window, cx),
+            composer,
             images: Images {
-                asks: opens.with(Opens::Image),
+                asks: asks.with(PaneAsk::Image),
                 sent: attach::SentImages::default(),
             },
             pages,
@@ -261,7 +268,7 @@ impl ThreadView {
             _prefs: prefs_changes,
             controls: controls::Given::default(),
             _mcp_sign_ins: mcp_sign_ins,
-            opens,
+            asks,
         }
     }
 
@@ -522,9 +529,7 @@ impl Render for ThreadView {
                 blank::blank(blank, offer, cx)
             }
             None => {
-                #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-                let this = cx.entity();
-                let painter = self.pages.render_painter(&this, cx);
+                let painter = Pages::render_painter(&self.pages, cx);
                 conversation::body(self, width, self.card_room, painter, cx)
             }
         };
@@ -579,6 +584,7 @@ impl Render for ThreadView {
             .children(rail)
             .children(
                 self.pages
+                    .read(cx)
                     .viewer()
                     .map(|viewer| deferred(viewer).with_priority(viewer::PRIORITY)),
             )
