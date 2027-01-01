@@ -239,16 +239,12 @@ impl Workspace {
                 }
                 // A composer's `@` menu asked for its folder, and takes that alone.
                 if active {
-                    let beside = self.stage.conversations.beside.read(cx);
-                    if beside.open_thread().is_some() {
+                    for pane in [Pane::Main, Pane::Beside] {
                         let (query, result) = (query.clone(), result.clone());
-                        self.composer(Pane::Beside, cx).update(cx, |composer, cx| {
+                        self.composer(pane, cx).update(cx, |composer, cx| {
                             composer.take_files(&cwd, query, result, cx)
                         });
                     }
-                    self.composer(Pane::Main, cx).update(cx, |composer, cx| {
-                        composer.take_files(&cwd, query, result, cx)
-                    });
                 }
                 return;
             }

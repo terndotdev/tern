@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::state::SubagentChange;
 
 /// Another folder than that of the thread on screen.
 const ELSEWHERE: &str = "/elsewhere";
@@ -97,4 +98,21 @@ fn files_in_scratch(cx: &mut TestAppContext) {
     assert!(desk.offers(&main).is_empty());
     desk.finds(test_support::FOLDER, "notes");
     assert_eq!(desk.offers(&main).len(), 1);
+}
+
+#[test]
+fn the_menu_of_a_new_subagent_offers_the_files_of_the_folder_it_starts_in() {
+    run("menus::new_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn new_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    desk.works_in("a", ELSEWHERE);
+    desk.update(|this, cx| this.take(Input::Subagents(SubagentChange::OpenNew), cx));
+    let beside = desk.beside();
+    desk.writes(&beside, "@notes");
+    desk.finds(ELSEWHERE, "notes");
+    assert_eq!(desk.offers(&beside), ["notes-elsewhere.md"]);
 }
