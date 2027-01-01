@@ -167,7 +167,8 @@ impl Session {
             let mut state = self.lock();
             let previous = state.runtime.take();
             if previous.is_some() {
-                state.generation = state.allocate_generation();
+                let generation = state.allocate_generation();
+                state.turn_to_generation(generation);
             }
             previous
         };

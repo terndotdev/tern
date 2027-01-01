@@ -369,8 +369,8 @@ pub(crate) struct State {
     /// `wakeBuffer`, `continuationRequested`, `continuationGeneration`, `lastTurnRoute`,
     /// `agentRequests` and `turnAttached`.
     pub wakes: Wakes,
-    /// `openAgentRequests`: the running agent's requests not answered yet, which pause the
-    /// prompt's inactivity watchdog.
+    /// `openAgentRequests`: the running agent's requests not answered yet. While one is open,
+    /// silence is not the agent's.
     pub open_agent_requests: HashSet<String>,
     /// The pipes the next runtimes run on instead of a process, in tests.
     #[cfg(test)]
@@ -382,6 +382,13 @@ impl State {
     pub(crate) fn allocate_generation(&mut self) -> u64 {
         self.generations += 1;
         self.generations
+    }
+
+    /// Ignores the callbacks of the agent before from now on. Nobody says any more that its
+    /// requests were answered, so none of them stays open.
+    pub(crate) fn turn_to_generation(&mut self, generation: u64) {
+        self.generation = generation;
+        self.open_agent_requests.clear();
     }
 
     pub(crate) fn serial(&mut self) -> u64 {

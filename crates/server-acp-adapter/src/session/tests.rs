@@ -438,6 +438,28 @@ async fn an_approval_answers_the_agent_with_the_option_chosen() {
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
+/// An agent that exits leaves its requests without an answer. As long as the session kept them,
+/// no silence of a later turn was the agent's, so its watchdog never stopped one.
+#[tokio::test]
+async fn a_request_ends_with_the_agent_that_sent_it() {
+    let mut harness = plain("approval-required").await;
+    start(&mut harness, "edit it", "approval-required").await;
+    let request = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": {
+            "sessionId": "s1", "toolCall": { "toolCallId": "c1", "kind": "edit" },
+            "options": [{ "optionId": "once", "name": "Allow", "kind": "allow_once" }],
+        },
+    });
+    harness.agent.send(request).await.unwrap();
+    harness.next("runtime_request.updated").await;
+    let session = harness.runtime.session.clone();
+    assert_eq!(session.lock().open_agent_requests.len(), 1);
+    harness.agent = FakeAgent::pipes().0;
+    assert_eq!(harness.next("turn.terminal").await["status"], "failed");
+    assert!(session.lock().open_agent_requests.is_empty());
+}
+
 #[tokio::test]
 async fn full_access_approves_without_asking() {
     let mut harness = plain("full-access").await;

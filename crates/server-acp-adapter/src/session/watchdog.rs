@@ -168,9 +168,9 @@ impl Session {
     /// asked is cancelled, and the next turn starts a new one. The caller closes the runtime it
     /// returns.
     pub(super) fn retire_runtime(&self, state: &mut State) -> Option<AcpRuntime> {
-        state.open_agent_requests.clear();
         // `quarantineNativeTransportAtGeneration`, `advanceRuntimeCallbackGeneration`.
-        state.generation = state.allocate_generation();
+        let generation = state.allocate_generation();
+        state.turn_to_generation(generation);
         state.runtime_restart_required = true;
         self.cancel_pending_runtime_requests(state);
         state.runtime.take()
