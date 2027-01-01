@@ -35,6 +35,17 @@ test("who scrolls up is left there, also right above the end", () => {
 	expect(after([at(580), at(580, { height: 1400 })])).toBe(false);
 });
 
+test("who scrolled up is not taken back by the list coming closer to its end", () => {
+	// Measured on an iPhone: 96 px up, and then the list moved itself down by 78.
+	const up = at(504);
+	for (const mover of ["itself", "user"] as const) {
+		expect(follows(false, up, at(582), mover, true)).toBe(false);
+		expect(follows(false, up, at(582), mover)).toBe(true);
+	}
+	// At the very end there is nothing left to read.
+	expect(follows(false, up, at(600), "user", true)).toBe(true);
+});
+
 test("a wheel or a finger that goes up stops it before the list has moved", () => {
 	expect(after([at(600)], "up")).toBe(false);
 	// Also while an answer makes the list higher.

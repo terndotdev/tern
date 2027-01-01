@@ -30,13 +30,16 @@
 html {
 	background: var(--background);
 	color: var(--foreground);
-	font:
-		var(--text-sm) / 1.25rem system-ui,
-		sans-serif;
 	-webkit-text-size-adjust: 100%;
 	text-size-adjust: 100%;
 	/* Korean breaks between words, as docs/l10n.md asks. */
 	word-break: keep-all;
+}
+/* Not on the root, whose size is what every rem here counts in. */
+body {
+	font:
+		var(--text-sm) / 1.25rem system-ui,
+		sans-serif;
 }
 body,
 h1,
@@ -65,6 +68,12 @@ input,
 textarea {
 	font: inherit;
 	color: inherit;
+}
+@media (pointer: coarse) {
+	input,
+	textarea {
+		font-size: 1rem;
+	}
 }
 button {
 	border: 0;
@@ -124,8 +133,14 @@ button:disabled {
 	height: var(--icon-button);
 	border-radius: 8px;
 }
-.icon-button:is(:hover, [data-popup-open]):not(:disabled) {
+.icon-button[data-popup-open] {
 	background: var(--accent);
+}
+/* After a tap Safari goes on hovering there, and Back leaves another button in its place. */
+@media (hover: hover) {
+	.icon-button:hover:not(:disabled) {
+		background: var(--accent);
+	}
 }
 
 /* Plain words that act, beside others in a line. */

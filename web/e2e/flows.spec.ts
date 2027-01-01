@@ -152,6 +152,56 @@ test("a finger or a wheel that moves nothing at the end leaves it following", as
 	await expect.poll(untilEnd).toBeLessThan(2);
 });
 
+test("who scrolled up a little stays there as the answer goes on", async ({
+	page,
+	server,
+}) => {
+	await page.setViewportSize({ width: 1440, height: 520 });
+	await server.pairedBefore();
+	await page.goto("/");
+	await page.getByRole("button", { name: "Replay showcase" }).click();
+	await expect(
+		page.getByText("The project has a single math module."),
+	).toBeVisible();
+	server.finish();
+	const answer = page.getByRole("article").last();
+	await expect(answer).toContainText("and the tests pass.");
+	const list = page.locator(".conversation-scroll");
+	await list.evaluate(async (list) => {
+		const rest = () => new Promise((done) => setTimeout(done, 700));
+		const touch = (type: string, clientY?: number) => {
+			const event = new Event(type, { bubbles: true });
+			const touches = clientY === undefined ? [] : [{ clientY }];
+			Object.defineProperty(event, "touches", { value: touches });
+			list.dispatchEvent(event);
+		};
+		const goAbove = (rest: number) => {
+			list.scrollTop = list.scrollHeight - list.clientHeight - rest;
+		};
+		await rest();
+		touch("touchstart", 200);
+		touch("touchmove", 290);
+		goAbove(140);
+		// A finger turns back a little as it leaves.
+		touch("touchmove", 289);
+		touch("touchend");
+		await rest();
+		// Virtuoso takes it down again in Safari, by as much as an answer grew meanwhile.
+		goAbove(52);
+		await rest();
+	});
+	await answer.evaluate((answer) => {
+		answer.style.paddingBottom = "300px";
+	});
+	await page.waitForTimeout(700);
+	expect(
+		await list.evaluate(
+			({ scrollHeight, scrollTop, clientHeight }) =>
+				scrollHeight - scrollTop - clientHeight,
+		),
+	).toBeGreaterThan(300);
+});
+
 test.describe("on a phone", () => {
 	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
