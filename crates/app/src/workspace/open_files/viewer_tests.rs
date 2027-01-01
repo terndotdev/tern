@@ -1,19 +1,30 @@
 //! A Mermaid diagram of an answer or of a Markdown file in the panel, opened
 //! in the image viewer over the whole window.
 
+use std::io::Cursor;
+
 use gpui_kit::component::TITLE_BAR_HEIGHT;
 use gpui_kit::{
-    Bounds, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, VisualTestContext, point, px, size,
+    Bounds, Context, Entity, Focusable as _, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
 };
+use serde_json::json;
+use tern_backend::Event;
+use tern_connections::node::NoNode;
+use tern_connections::servers::ServerKey;
+use tern_conversation::file_links::FileLink;
 use tern_conversation_view::file_panel::FilePanel;
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::{PanelMode, Surface};
 use tern_protocol::ids::ThreadId;
+use tern_sidebar_view::footer::Page;
 use tern_ui::look::VIEWER_BUTTON;
 
+use super::Opening;
 use crate::prefs;
+use crate::state::{Input, TabChange};
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, FOLDER, answer, here, open_window};
+use crate::workspace::test_support::{self, FOLDER, SERVER, answer, here, open_window};
 
 const DIAGRAM: &str = "```mermaid\nflowchart LR\n  A[One] --> B[Two] --> C[Three]\n```\n\n";
 
@@ -179,5 +190,216 @@ fn a_diagram_of_a_file_in_scratch(cx: &mut TestAppContext) {
             cx.update(|window, cx| focus.contains_focused(window, cx)),
             "{mode:?}"
         );
+    }
+}
+
+/// A user's message in the thread `a` with the images `one` and `two`, which the server sends.
+fn show_sent_images(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let image = |id: &str| {
+        json!({
+            "type": "image", "id": id, "name": format!("{id}.png"),
+            "mimeType": "image/png", "sizeBytes": 1,
+        })
+    };
+    let said = json!({
+        "id": "said", "threadId": "a", "ordinal": 0, "status": "completed",
+        "type": "user_message", "messageId": "said", "inputIntent": "turn_start",
+        "text": "Look", "attachments": [image("one"), image("two")],
+    });
+    let thread = serde_json::from_value(json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": "a" },
+            "runs": [], "messages": [], "attempts": [], "runtimeRequests": [], "turnItems": [],
+            "visibleTurnItems": [{
+                "position": 0, "visibility": "local", "sourceThreadId": "a",
+                "sourceItemId": "said", "item": said,
+            }],
+        },
+    }))
+    .unwrap();
+    workspace.update(cx, |this, cx| {
+        let server = ServerKey(SERVER.into());
+        this.receive(&server, Event::Thread(ThreadId("a".into()), thread), cx);
+        for id in ["one", "two"] {
+            let mut png = Cursor::new(Vec::new());
+            let image = image::RgbaImage::new(64, 64);
+            image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            let came = Event::AttachmentBytes(id.into(), Ok(png.into_inner()));
+            this.receive(&server, came, cx);
+        }
+    });
+    draw(cx);
+}
+
+fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+    workspace.update(cx, |this, cx| {
+        this.select(Some(ThreadId(thread.into())), cx);
+    });
+    draw(cx);
+}
+
+/// Whether the viewer shows an image, and not that it is read still.
+fn shows_image(cx: &mut VisualTestContext) -> bool {
+    draw(cx);
+    cx.debug_bounds("image-viewer-frame").is_some()
+}
+
+#[test]
+fn a_viewer_keeps_the_images_that_it_steps_through_as_the_thread_changes() {
+    run("a_viewer_keeps_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn a_viewer_keeps_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_thread("Here.".into(), cx);
+    show_sent_images(&workspace, cx);
+    let held = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            let view = this.stage.conversations.main.read(cx);
+            view.sent_image_ids()
+        })
+    };
+    let both = ["one".to_owned(), "two".to_owned()];
+    assert_eq!(held(cx), both);
+    let first = cx.debug_bounds("sent-image-said-0").unwrap();
+    cx.simulate_click(first.center(), Modifiers::none());
+    assert!(viewer_shows(cx) && shows_image(cx));
+
+    select(&workspace, "b", cx);
+    assert!(viewer_shows(cx));
+    assert_eq!(held(cx), both);
+    cx.simulate_keystrokes("right");
+    assert!(shows_image(cx), "the other one is there too");
+    cx.simulate_keystrokes("escape");
+    assert!(!viewer_shows(cx));
+    // They go with the next thread that is left.
+    select(&workspace, "a", cx);
+    assert_eq!(held(cx), Vec::<String>::new());
+}
+
+/// Opens the viewer at an image file, as a link in the conversation does.
+fn open_file(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let path = std::env::current_dir().unwrap().join("linked.png");
+    image::RgbaImage::new(64, 64).save(&path).unwrap();
+    let path = path.display().to_string();
+    let owner = this.state.panel_owner().clone();
+    let file = FileLink { path, line: None };
+    this.open_as(Opening::ViewerHere, file, None, owner, window, cx);
+}
+
+fn open_menu(cx: &mut VisualTestContext) {
+    let middle = point(px(700.), px(450.));
+    cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
+    draw(cx);
+}
+
+#[test]
+fn the_keys_go_back_to_where_they_were_as_the_viewer_closes() {
+    run("the_keys_go_back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn the_keys_go_back_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_thread("Here.".into(), cx);
+    let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
+    let composer = view.read_with(cx, |view, cx| view.field(cx).focus_handle(cx));
+    let chrome = workspace.read_with(cx, |this, _| this.stage.chrome.focus_handle.clone());
+    // The composer has them where nothing had.
+    for (from, to) in [
+        (Some(&composer), &composer),
+        (Some(&chrome), &chrome),
+        (None, &composer),
+    ] {
+        cx.update(|window, cx| {
+            match from {
+                Some(from) => from.focus(window, cx),
+                None => window.blur(cx),
+            }
+            workspace.update(cx, |this, cx| open_file(this, window, cx));
+        });
+        assert!(viewer_shows(cx));
+        assert!(!cx.update(|window, _| to.is_focused(window)));
+        // The menu of the image gives them back to the viewer.
+        open_menu(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(viewer_shows(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!viewer_shows(cx));
+        assert!(cx.update(|window, _| to.is_focused(window)), "{from:?}");
+    }
+}
+
+#[test]
+fn a_viewer_shows_where_the_conversation_does_that_opened_it() {
+    run("a_viewer_shows_where_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn a_viewer_shows_where_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_thread("Here.".into(), cx);
+    let lock = |reason: Option<NoNode>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| this.take(Input::Locked(reason), cx));
+        draw(cx);
+    };
+
+    // That of the thread.
+    cx.update(|window, cx| workspace.update(cx, |this, cx| open_file(this, window, cx)));
+    assert!(viewer_shows(cx));
+    type Turn = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    let pages: [(&str, Turn, Turn); 2] = [
+        (
+            "settings",
+            |this, window, cx| this.open_page(Page::Settings, window, cx),
+            |this, window, cx| this.close_settings(window, cx),
+        ),
+        (
+            "archive",
+            Workspace::toggle_archive,
+            Workspace::toggle_archive,
+        ),
+    ];
+    for (name, opens, closes) in pages {
+        cx.update(|window, cx| workspace.update(cx, |this, cx| opens(this, window, cx)));
+        assert!(!viewer_shows(cx), "{name}");
+        cx.update(|window, cx| workspace.update(cx, |this, cx| closes(this, window, cx)));
+        assert!(viewer_shows(cx), "{name}");
+    }
+    lock(Some(NoNode::NotFound), cx);
+    assert!(!viewer_shows(cx));
+    lock(None, cx);
+    assert!(viewer_shows(cx));
+    workspace.update(cx, |this, cx| this.select(None, cx));
+    assert!(!viewer_shows(cx), "no conversation shows");
+    select(&workspace, "a", cx);
+    assert!(viewer_shows(cx));
+    let backdrop = point(px(20.), px(450.));
+    cx.simulate_click(backdrop, Modifiers::none());
+    assert!(!viewer_shows(cx));
+
+    // That of the conversation beside it, which a tab shows.
+    let child = ThreadId("b".into());
+    workspace.update(cx, |this, cx| {
+        this.open_subagent_tab(child.clone(), cx);
+        answer(this, "b", &[DIAGRAM.into()], cx);
+    });
+    draw(cx);
+    let place = diagram(cx);
+    cx.simulate_click(place.center(), Modifiers::none());
+    assert!(viewer_shows(cx));
+    let changes = TabChange::Open(PanelTab::Tool(ToolTab::Changes));
+    workspace.update(cx, |this, cx| this.change_tabs_here(changes, cx));
+    assert!(!viewer_shows(cx));
+    workspace.update(cx, |this, cx| this.open_subagent_tab(child, cx));
+    assert!(viewer_shows(cx));
+    // Each conversation has its own.
+    cx.update(|window, cx| workspace.update(cx, |this, cx| open_file(this, window, cx)));
+    for left in [true, false] {
+        draw(cx);
+        cx.simulate_click(backdrop, Modifiers::none());
+        assert_eq!(viewer_shows(cx), left);
     }
 }

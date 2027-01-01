@@ -52,6 +52,14 @@ impl ThreadView {
         })
     }
 
+    /// The images of sent messages that it holds, by their ids.
+    pub(crate) fn sent_image_ids(&self) -> Vec<String> {
+        let images = self.sent_images.borrow();
+        let mut ids: Vec<_> = images.keys().map(SharedString::to_string).collect();
+        ids.sort();
+        ids
+    }
+
     pub(crate) fn fill_draft(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.fill(text, window, cx));

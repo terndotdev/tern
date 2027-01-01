@@ -60,8 +60,10 @@ fn sent_cell<V: ImageHost>(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
+    let selector = id.clone();
     let cell = div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .relative()
         .overflow_hidden()
         .bg(theme.background)

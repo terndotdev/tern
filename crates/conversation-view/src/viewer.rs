@@ -425,6 +425,7 @@ impl<V: ImageHost> ImageViewer<V> {
                     });
                 div()
                     .id("image-viewer-frame")
+                    .debug_selector(|| "image-viewer-frame".into())
                     .relative()
                     .flex_none()
                     .w(px(frame.width))
