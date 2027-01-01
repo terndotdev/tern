@@ -230,3 +230,77 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
         assert!(this.state.file_notice().is_none());
     });
 }
+
+/// The window goes to another server and comes back, here within one update.
+fn over_and_back(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    let (here, other) = (
+        ServerKey(SERVER.into()),
+        ServerKey("wss://other.invalid".into()),
+    );
+    if !this.servers().contains(&other) {
+        this.add_server(&other, Backend::unconnected(), Shell::default(), cx);
+    }
+    this.switch_to(&other, cx);
+    this.switch_to(&here, cx);
+    this.select(Some(id("b")), cx);
+}
+
+#[test]
+fn a_file_that_was_asked_for_before_a_look_at_another_server_opens_where_the_user_is() {
+    run("back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn back_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let path = format!("{FOLDER}/one.rs");
+    let tab = PanelTab::File(path.clone());
+    let ask = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
+    };
+    let answer = |text: Option<&str>, this: &mut Workspace, cx: &mut Context<Workspace>| {
+        let result = text.map(|text| ReadFileResult {
+            relative_path: "one.rs".into(),
+            contents: text.into(),
+            truncated: false,
+            read_only: false,
+        });
+        let read = Event::FileRead {
+            cwd: FOLDER.into(),
+            path: path.clone(),
+            line: None,
+            result: result.ok_or_else(|| ReadFileError {
+                failure: None,
+                message: "It failed.".into(),
+            }),
+        };
+        this.receive(&ServerKey(SERVER.into()), read, cx);
+    };
+    let shown =
+        |this: &Workspace, cx: &Context<Workspace>| this.active_file().map(|file| file.text(cx));
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        ask(this, cx);
+        over_and_back(this, cx);
+        answer(Some("text"), this, cx);
+        assert_eq!(shown(this, cx).as_deref(), Some("text"));
+        this.change_tabs_here(TabChange::Close(tab.clone()), cx);
+
+        // One that could not be read is said there.
+        ask(this, cx);
+        over_and_back(this, cx);
+        answer(None, this, cx);
+        assert!(this.state.file_notice().is_some());
+        this.take(Input::Files(FileChange::NoticeGone), cx);
+
+        // Asked for again, it opens with the answer to the first one.
+        ask(this, cx);
+        over_and_back(this, cx);
+        ask(this, cx);
+        answer(Some("first"), this, cx);
+        assert_eq!(shown(this, cx).as_deref(), Some("first"));
+        answer(Some("second"), this, cx);
+        assert_eq!(shown(this, cx).as_deref(), Some("second"));
+    });
+}
