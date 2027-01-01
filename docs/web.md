@@ -119,3 +119,44 @@ uses the new build after a server upgrade. If the server is unreachable,
 a previously opened app shows a retry screen. Pairing, live threads and
 attachments require the server. Signing out or session expiry clears tern's
 shell cache across tabs. The cache stays empty until you pair again.
+
+## What builds for a browser
+
+[#1894](https://github.com/terndotdev/tern/issues/1894) wants the web client to
+do what the desktop does by the same code. For that, `tern-state` and the crates
+under it build for `wasm32-unknown-unknown`. No page uses that build yet.
+
+What a browser cannot run is left out of it by
+`#[cfg(not(target_family = "wasm"))]`, with the crates only that needs, so no
+rule stands in by an empty one:
+
+- the connection and the programs of `tern-core` (`connection`, `transport`,
+  `cli`), and all of `tern-backend`. A page has its own WebSocket.
+- what sends the calls of `tern-scheduled` to a server. What is to be asked, and
+  what its answer means, is there.
+- starting and pairing with a server, Node and the saved servers
+  (`tern-connections`)
+- the emulated terminal and its streams (`tern-terminal`), the streams of
+  devices (`tern-devices`), and the local `git` (`tern-git`)
+- the web view of the browser preview with what it opens, and the file its
+  profiles are kept in (`tern-preview`)
+- the folders of the Claude accounts, the sign-in of `agy` and the check of a
+  local ACP agent's path (`tern-providers`), and how much tern itself uses
+  (`tern-thread-panel`)
+
+`tern-state` uses none of these. Its tests pass in the browser's build as they do
+natively, and [CI](ci.md#jobs) runs them there. To run them here, with
+`wasm-bindgen` of the version in `Cargo.lock`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/scripts/wasm-test-runner.mjs"
+WASM_BINDGEN=<path> cargo test -p tern-state --lib --target wasm32-unknown-unknown
+```
+
+`std::time::Instant::now()` panics in a browser, so the shared crates take
+`tern_core::Instant`. It is the standard library's on every other system and
+[`web-time`](https://docs.rs/web-time)'s there. Code that hands a
+`std::time::Instant` to those crates builds natively and fails in CI, as the two
+types differ there. The time zone and random ids come from the browser by
+features of `jiff` and `uuid` that `tern-core` turns on.
