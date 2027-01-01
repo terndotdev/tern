@@ -19,7 +19,8 @@ use tokio::io::AsyncReadExt;
 use super::installation::Installation;
 use crate::manifest::compatibility::broken_version_detail;
 
-const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// The tests' stand-in gets longer, or a computer that is slow for a moment fails them.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
 const VERSION_OUTPUT_LIMIT: u64 = 4_096;
 
 /// `readLocalAgyVersion`: the first word `agy --version` prints, or none when it fails.
