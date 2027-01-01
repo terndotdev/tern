@@ -114,12 +114,14 @@ function licenses(): Plugin {
 // ships (docs/web.md).
 export default defineConfig(({ mode }) => ({
 	plugins: mode === "state" ? [] : [pwa(), licenses()],
+	// The page that measures is served under a folder of its own.
+	...(mode === "state" && { base: "./" }),
 	build: {
 		assetsInlineLimit: 0,
 		manifest: true,
 		...(mode === "state" && { outDir: "dist-state" }),
 		rolldownOptions: {
-			...(mode === "state" && { input: ["state.html"] }),
+			...(mode === "state" && { input: ["state.html", "measure.html"] }),
 			onLog(level, log, report) {
 				// Base UI marks its modules for React's server components, which tern has none of.
 				if (log.code !== "MODULE_LEVEL_DIRECTIVE") report(level, log);
