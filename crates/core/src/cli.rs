@@ -4,14 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Why a chosen CLI cannot run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckError {
-    Missing,
-    NotExecutable,
-    /// What running it said.
-    Failed(String),
-}
+pub use crate::CheckError;
 
 /// The places to look for the tool `name`, in the order to try them: the path
 /// the user chose, each folder on `path` (a `PATH`), then the `known` places

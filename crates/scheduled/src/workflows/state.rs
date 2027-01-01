@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{

@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
 use tern_core::command::{Attempt, NotSent, Refused};
 use tern_core::outgoing::{Outgoing, context_records};
+pub use tern_core::server_events::{ConnectionStatus, CoordinationEvent, WorkflowEvent};
 use tern_core::transport::{self, ReachError};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription, Unique};
 use tern_protocol::activity::REPORT_CLIENT_ACTIVITY;
@@ -93,13 +94,11 @@ mod live;
 mod route;
 mod sink;
 mod workflows;
-pub use coordination::CoordinationEvent;
 #[cfg(feature = "testing")]
 pub use live::RecordedLive;
 pub use live::Session;
 pub use route::Route;
 pub use sink::{Gone, Sink};
-pub use workflows::WorkflowEvent;
 
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// A server that leaves a quota read unanswered must not stop later refreshes.
@@ -117,20 +116,6 @@ const ATTACHMENT_LIMIT: u64 = 26 * 1024 * 1024;
 /// The largest media file read from the server for the image viewer, so a
 /// huge one cannot fill memory.
 const MEDIA_LIMIT: u64 = 64 * 1024 * 1024;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConnectionStatus {
-    Connecting,
-    Connected,
-    /// The connection is down, with the reason. The backend keeps retrying.
-    Disconnected(String),
-    /// The server refused the session token. Retrying would not help, so the
-    /// backend stops.
-    Unauthorized,
-    /// The server is on another computer and its address is not encrypted, so
-    /// tern does not dial it. Only another address would help.
-    Unencrypted,
-}
 
 #[derive(Debug)]
 pub enum Event {

@@ -9,7 +9,7 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::{Value, json};
-use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{

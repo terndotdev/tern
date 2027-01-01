@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use tern_core::cli::{self, CheckError, error_text, is_executable};
 use tern_core::dirs;
 
+pub use crate::no_node::{NoNode, NodeError};
+
 /// How long `node --version` may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -280,29 +282,12 @@ pub fn path_to_save(typed: String) -> String {
     stays.unwrap_or(typed)
 }
 
-/// Why a Node cannot run the bridge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NodeError {
-    Check(CheckError),
-    /// It runs, but its version is too old for the bridge.
-    TooOld(String),
-}
-
 /// A Node that runs tern's server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub path: PathBuf,
     /// As `node --version` prints it.
     pub version: String,
-}
-
-/// Why there is no Node to run tern's server with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NoNode {
-    /// The user chose none, and there is none where tern looks.
-    NotFound,
-    /// The one at this path does not do.
-    Unfit(PathBuf, NodeError),
 }
 
 /// The Node to run tern's server with: the `chosen` path, else the first one

@@ -13,37 +13,6 @@ use tern_protocol::workflow::{
     WorkflowRunsSnapshot, WorkflowTriggersSnapshot,
 };
 
-/// What a server that has workflows sends of them. One without any
-/// ([`ServerConfig::supports_workflows`]) is not asked, so it sends nothing.
-#[derive(Debug)]
-pub enum WorkflowEvent {
-    /// The runs and what they ask, whole: first on each connection, and again
-    /// each time they change.
-    Runs(Box<WorkflowRunsSnapshot>),
-    /// The connection is up, but the server refused or ended the stream of
-    /// the runs, or sent some tern cannot read, so the last ones are out of
-    /// date. [`Backend::follow_workflows`] asks again.
-    RunsFailed(RpcError),
-    /// The open run, whole, as [`Self::Runs`]. A run left since can still be
-    /// on its way, so check which it is.
-    Run(Box<WorkflowRunDetail>),
-    /// As [`Self::RunsFailed`], for the open run.
-    /// [`Backend::open_workflow_run`] asks again.
-    RunFailed(WorkflowRunId, RpcError),
-    /// The definitions, whole, as [`Self::Runs`]. One without any
-    /// ([`ServerConfig::supports_workflow_definitions`]) is not asked.
-    Definitions(Box<WorkflowDefinitionsSnapshot>),
-    /// As [`Self::RunsFailed`], for the definitions.
-    /// [`Backend::follow_workflow_definitions`] asks again.
-    DefinitionsFailed(RpcError),
-    /// The schedules that start workflows, whole, as [`Self::Runs`]. They came
-    /// before the definitions, so a server that has those has these.
-    Triggers(Box<WorkflowTriggersSnapshot>),
-    /// As [`Self::RunsFailed`], for the schedules.
-    /// [`Backend::follow_workflow_triggers`] asks again.
-    TriggersFailed(RpcError),
-}
-
 impl Backend {
     /// Follows `run`'s steps as well as the runs, on this connection and each
     /// one after it, in place of the run followed so far, or no run for

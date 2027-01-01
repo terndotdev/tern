@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use tern_connections::node::NoNode;
+use tern_connections::no_node::NoNode;
 use tern_core::Ticket;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::ArchivedShellSnapshot;

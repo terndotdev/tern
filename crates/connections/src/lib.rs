@@ -11,6 +11,7 @@ pub mod form;
 #[cfg(not(target_family = "wasm"))]
 pub mod front;
 pub mod local_server;
+pub mod no_node;
 #[cfg(not(target_family = "wasm"))]
 pub mod node;
 #[cfg(not(target_family = "wasm"))]

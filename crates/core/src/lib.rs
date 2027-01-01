@@ -6,6 +6,7 @@
 pub mod activity;
 pub mod address;
 mod asked;
+mod check_error;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
 pub mod command;
@@ -20,6 +21,7 @@ pub mod outgoing;
 pub mod panel;
 pub mod paths;
 mod rpc_error;
+pub mod server_events;
 pub mod shell;
 #[cfg(any(debug_assertions, feature = "testing"))]
 pub mod testing;
@@ -32,6 +34,7 @@ mod unique;
 pub mod usage_pace;
 
 pub use asked::{Answer, Asked, Job, Ticket};
+pub use check_error::CheckError;
 #[cfg(not(target_family = "wasm"))]
 pub use connection::{ConnectError, Connection, Endpoint, Subscription};
 pub use memo::{Inputs, Kept, Memo, Shared};

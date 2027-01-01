@@ -1,7 +1,7 @@
 //! A server that pins, renames and deletes runs.
 
 use jiff::Timestamp;
-use tern_backend::WorkflowEvent;
+use tern_core::server_events::WorkflowEvent;
 use tern_protocol::workflow::WorkflowRun;
 
 use super::answer_workflow_command;

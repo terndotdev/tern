@@ -1,11 +1,11 @@
 //! Browser identities on this computer. A name is only a label. Engines get
 //! the same random identifier even after a rename, never a user-entered path.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-
 use serde::{Deserialize, Serialize};
+
+mod catalog;
+
+pub use catalog::Catalog;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Profile {
@@ -129,70 +129,12 @@ impl Profiles {
         self.named.retain(|entry| entry.id != id || !entry.removing);
         before != self.named.len()
     }
-
-    fn valid(&self) -> bool {
-        let mut check = Self::default();
-        self.available(self.chosen)
-            && self.named.iter().all(|entry| {
-                entry.name.trim() == entry.name && check.name_profile(entry.id, &entry.name, true)
-            })
-    }
-}
-
-/// Kept apart from portable settings. A restored list cannot point at a
-/// different person's website data on the destination computer.
-pub struct Catalog(PathBuf);
-
-impl Catalog {
-    pub fn here() -> Option<Self> {
-        Some(Self(tern_core::dirs::data()?.join("preview-profiles.json")))
-    }
-
-    pub fn load(&self) -> io::Result<Profiles> {
-        match fs::read(&self.0) {
-            Ok(bytes) => {
-                let value: Profiles = serde_json::from_slice(&bytes)?;
-                if !value.valid() {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                Ok(value)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Profiles::default()),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Serialize edits from different windows and refuse to overwrite an
-    /// unexpected revision or a file that can no longer be read.
-    pub fn save(&self, old: &Profiles, next: &Profiles) -> io::Result<()> {
-        let dir = self.0.parent().unwrap_or(Path::new("."));
-        fs::create_dir_all(dir)?;
-        let lock = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.0.with_extension("lock"))?;
-        lock.try_lock()?;
-        if self.load()? != *old {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let temp = self.0.with_extension("tmp");
-        // Only while holding the lock. Never truncate a symlink left there.
-        if let Err(error) = fs::remove_file(&temp)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error);
-        }
-        let mut file = File::create_new(&temp)?;
-        file.write_all(&serde_json::to_vec(next)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(temp, &self.0)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

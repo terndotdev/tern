@@ -1,7 +1,7 @@
 //! The pages over the conversation: which are open and which lies over which. Their views
 //! are the window's, by the [`LayerId`], and so is where the keys were before each opened.
 
-use tern_connections::node::NoNode;
+use tern_connections::no_node::NoNode;
 use tern_core::Unique;
 use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::step_of;
