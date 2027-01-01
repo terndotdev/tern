@@ -34,7 +34,7 @@ use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
-use tern_protocol::project::{ProjectMutation, SearchEntriesResult};
+use tern_protocol::project::ProjectMutation;
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::shell::ThreadShell;

@@ -29,6 +29,8 @@ pub struct Shown {
     pub declines: bool,
     /// Whether the thread can start a side chat.
     pub side_chats: bool,
+    /// The folder that the agent works in, whose files the `@` menu offers, where there is one.
+    pub folder: Option<String>,
 }
 
 /// A question that waits for its answer in a composer.
@@ -80,6 +82,7 @@ impl Shown {
             suggestion: None,
             declines: false,
             side_chats: false,
+            folder: None,
         }
     }
 

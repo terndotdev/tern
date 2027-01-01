@@ -1835,15 +1835,16 @@ impl State {
 
     /// What the views are to draw now.
     pub fn shown(&self) -> Shown {
-        let controls = self.shown_controls();
+        let (controls, folders) = (self.shown_controls(), self.folders());
+        let [_, beside] = folders;
         Shown {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
             context: self.context_usage().cloned(),
-            talks: self.shown_talks(),
-            commands: self.commands(&controls),
+            talks: self.shown_talks(folders),
+            commands: self.commands(&controls, folders),
             controls,
-            beside: self.beside(),
+            beside: self.beside_in(beside),
             accounts: self.shown_accounts(),
             adding: self.shown_adding(),
             installing: self.shown_install(),

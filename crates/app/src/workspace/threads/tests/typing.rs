@@ -20,6 +20,7 @@ mod answers;
 mod composing;
 mod drafts;
 mod drawing;
+mod menus;
 mod messages;
 mod streams;
 

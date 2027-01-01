@@ -120,8 +120,11 @@ pub enum Ask {
     BringBack {
         text: bool,
     },
-    /// The files of the folder that match this, for the `@` menu ([`Composer::take_files`]).
-    Search(String),
+    /// The files of `folder` that match `query`, for the `@` menu ([`Composer::take_files`]).
+    Search {
+        folder: String,
+        query: String,
+    },
     /// A file that it does not hold any more was read, or why not.
     FileRead {
         file: String,
@@ -182,6 +185,9 @@ impl Composer {
     /// Goes on by `shown` from now on.
     pub fn show(&mut self, shown: Shown, cx: &mut Context<Self>) {
         if self.shown != shown {
+            if self.shown.folder != shown.folder {
+                self.menu.forget_files();
+            }
             self.shown = shown;
             cx.notify();
         }
@@ -199,7 +205,6 @@ impl Composer {
     /// Gives what it holds, for what it is to hold elsewhere ([`Self::hold`]).
     pub fn leave(&mut self, cx: &mut Context<Self>) -> Draft<Staged<Preview>> {
         self.attach_error = None;
-        // The files that it found are of the folder there.
         self.menu.reset();
         self.held.leave(cx)
     }
@@ -541,14 +546,16 @@ impl Composer {
         cx.notify();
     }
 
-    /// Takes the server's answer to a search of files that the `@` menu asked for.
+    /// Takes the server's answer to a search of files in `folder`, if the `@` menu waits for it.
     pub fn take_files(
         &mut self,
+        folder: &str,
         query: String,
         result: Result<SearchEntriesResult, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.menu.take_files(query, result) {
+        let here = self.shown.folder.as_deref() == Some(folder);
+        if here && self.menu.take_files(query, result) {
             cx.notify();
         }
     }

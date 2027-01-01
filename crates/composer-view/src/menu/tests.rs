@@ -10,12 +10,22 @@ use crate::catalog::CommandCatalog;
 use crate::composer::Ask;
 use crate::testing::Alone;
 
+const FOLDER: &str = "/project";
+
+fn works_in(folder: Option<&str>) -> Shown {
+    Shown {
+        folder: folder.map(str::to_owned),
+        ..Shown::nothing()
+    }
+}
+
 fn composer(cx: &mut TestAppContext) -> (Entity<Alone>, &mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(Alone::new);
     cx.update(|window, cx| {
         let composer = view.read(cx).composer.clone();
         composer.update(cx, |composer, cx| {
+            composer.show(works_in(Some(FOLDER)), cx);
             let catalog = CommandCatalog {
                 commands: serde_json::from_value(
                     json!([{ "name": "review" }, { "name": "compact" }]),
@@ -58,7 +68,7 @@ fn answer(view: &Entity<Alone>, query: &str, paths: &[&str], cx: &mut VisualTest
         .expect("files read as the server's");
     let composer = view.read_with(cx, |view, _| view.composer.clone());
     composer.update(cx, |composer, cx| {
-        composer.take_files(query.into(), Ok(found), cx)
+        composer.take_files(FOLDER, query.into(), Ok(found), cx)
     });
     cx.run_until_parked();
 }
@@ -72,7 +82,7 @@ fn searched(view: &Entity<Alone>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |view, _| {
         let asked = view.asked.iter();
         let searches = asked.filter_map(|ask| match ask {
-            Ask::Search(query) => Some(query.clone()),
+            Ask::Search { query, .. } => Some(query.clone()),
             _ => None,
         });
         searches.collect()
@@ -120,6 +130,37 @@ fn files_are_asked_for_once_typing_pauses_and_only_the_last_answer_counts(cx: &m
 }
 
 #[gpui_kit::test]
+fn files_are_of_the_folder_that_the_composer_goes_by(cx: &mut TestAppContext) {
+    let (view, cx) = composer(cx);
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    let goes_to = |folder: Option<&str>, cx: &mut VisualTestContext| {
+        composer.update(cx, |composer, cx| composer.show(works_in(folder), cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+    };
+    set(&view, "@", cx);
+    goes_to(Some("/other"), cx);
+    answer(&view, "", &["late.rs"], cx);
+    assert!(
+        labels(&view, cx).is_empty(),
+        "it asked that of a folder it left"
+    );
+    // Back there it asks again, in the menu that stayed open.
+    goes_to(Some(FOLDER), cx);
+    answer(&view, "", &["main.rs"], cx);
+    assert_eq!(labels(&view, cx), ["main.rs"]);
+    let asked = searched(&view, cx).len();
+    goes_to(None, cx);
+    assert!(labels(&view, cx).is_empty());
+    assert_eq!(
+        searched(&view, cx).len(),
+        asked,
+        "there is nowhere to search"
+    );
+}
+
+#[gpui_kit::test]
 fn escape_keeps_the_menu_shut_until_another_trigger(cx: &mut TestAppContext) {
     let (view, cx) = composer(cx);
     set(&view, "/", cx);
@@ -151,7 +192,7 @@ fn the_slash_menu_lists_what_the_composer_can_do_now(cx: &mut TestAppContext) {
         composer.attachments_mut().begin("notes.md", false);
         let shown = Shown {
             side_chats: true,
-            ..Shown::nothing()
+            ..works_in(Some(FOLDER))
         };
         composer.show(shown, cx);
     });

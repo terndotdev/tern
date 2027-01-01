@@ -7,7 +7,8 @@ use tern_protocol::ids::ThreadId;
 use super::{Pane, Server, State};
 
 impl State {
-    pub(super) fn shown_composer(&self, pane: Pane) -> Shown {
+    /// That of the composer in `pane`, whose conversation works in `folder`.
+    pub(super) fn shown_composer(&self, pane: Pane, folder: Option<&str>) -> Shown {
         let talk = self.on_screen.talks().of(pane);
         let facts = talk.facts();
         let editing = self.editing(pane).cloned();
@@ -21,6 +22,7 @@ impl State {
             suggestion: talk.offered().cloned(),
             declines: facts.approvals.iter().any(|approval| approval.can_respond),
             side_chats: self.side_chat_blocked(pane, talk.thread()).is_none(),
+            folder: folder.map(str::to_owned),
         }
     }
 

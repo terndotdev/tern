@@ -73,13 +73,22 @@ impl Menu {
         self.catalog = catalog;
     }
 
-    /// Forgets the files found, which belong to the folder on screen.
+    /// Starts over, as for the text of another conversation.
     pub fn reset(&mut self) {
         self.state = State::default();
     }
 
-    /// Takes the server's answer to a file search. Returns whether the menu
-    /// asked for it last, so its rows changed.
+    /// Forgets the files found and asked for, which are of another folder than
+    /// the composer's now. An open menu asks again as it is drawn.
+    pub fn forget_files(&mut self) {
+        self.state.asked = None;
+        self.state.waiting = None;
+        self.state.answer = None;
+        self.state._wait = None;
+    }
+
+    /// Takes the answer to a file search in the folder of the composer.
+    /// Returns whether the menu asked for it last, so its rows changed.
     pub fn take_files(
         &mut self,
         query: String,
@@ -180,7 +189,12 @@ pub(crate) fn sync(composer: &mut Composer, window: &Window, cx: &mut Context<Co
             let state = &mut composer.menu.state;
             state.waiting = None;
             state.asked = Some(query.clone());
-            composer.ask(Ask::Search(query), cx);
+            let Some(folder) = composer.shown.folder.clone() else {
+                // A new thread without a project has no folder yet, so no files.
+                state.answer = Some((query, Ok(Vec::new())));
+                return cx.notify();
+            };
+            composer.ask(Ask::Search { folder, query }, cx);
         });
     }));
 }

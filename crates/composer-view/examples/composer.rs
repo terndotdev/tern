@@ -98,6 +98,7 @@ impl Example {
         self.scene = scene;
         let nothing = Shown {
             side_chats: true,
+            folder: Some("/project".into()),
             ..Shown::nothing()
         };
         self.shown = match scene {
@@ -184,7 +185,7 @@ impl Example {
             }
             Ask::Leave { .. } => self.show(Scene::Running, window, cx),
             // It answers after a moment, as a server does.
-            Ask::Search(query) => {
+            Ask::Search { folder, query } => {
                 let composer = self.composer.clone();
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
@@ -192,7 +193,7 @@ impl Example {
                         .await;
                     composer.update(cx, |composer, cx| {
                         let found = testing::files(&query);
-                        composer.take_files(query, Ok(found), cx);
+                        composer.take_files(&folder, query, Ok(found), cx);
                     });
                 })
                 .detach();
