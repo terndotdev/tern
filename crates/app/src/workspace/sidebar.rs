@@ -6,13 +6,13 @@
 use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
-use tern_sidebar::hover_card::{self as hover_facts, Checkout};
+use tern_sidebar::card::Shows;
+use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
 use tern_sidebar::rows::{self, Listed};
 use tern_sidebar::{View, width};
-use tern_sidebar_view::card::card_lines;
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
-use tern_sidebar_view::hover_card::{AgentModel, branch_label};
+use tern_sidebar_view::hover_card::AgentModel;
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
 use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
@@ -165,8 +165,8 @@ impl Workspace {
             .collect();
         let rows = key.rows(&servers, now, |server, thread, grouped| {
             let checkout = self.checkout_for(thread, self.servers().is_active(server));
-            let has_branch = branch_label(thread, checkout, cx).is_some();
-            card_lines(&key.settings, thread, has_branch, grouped)
+            let shows = Shows::of(thread, Branch::of(thread, checkout).is_some());
+            shows.line_count(&key.settings.row_layout, grouped)
         });
         self.sidebar.show(key, rows);
     }

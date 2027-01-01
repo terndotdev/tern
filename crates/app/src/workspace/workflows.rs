@@ -22,7 +22,8 @@ use tern_scheduled_view::workflows::{
     Around, Drawn, Link, PageAsk, ServerChoice, WorkflowsPage, failure_note,
 };
 use tern_scheduled_view::{step_bar, thread_panel};
-use tern_sidebar_view::card::{Badge, project_badge};
+use tern_sidebar::badge::Badge;
+use tern_sidebar_view::card::project_badge;
 use tern_sidebar_view::footer::Shown;
 
 use super::*;

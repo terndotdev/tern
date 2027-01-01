@@ -6,6 +6,8 @@
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled_view::host::ScheduledState;
+use tern_sidebar::hover_card::Branch;
+use tern_sidebar_view::hover_card::{branch_context, branch_label};
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::Section;
 use tern_thread_panel_view::card::{self, Card, Content, Filled, Left, Opened, Pin, Toggle};
@@ -268,8 +270,8 @@ impl Workspace {
         let thread = self.selected_thread()?;
         let checkout = self.checkout_for(thread, true);
         let status = self.git_status().filter(|status| status.is_repo);
-        let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
-        let recorded = tern_sidebar_view::hover_card::branch_context(thread, checkout, cx);
+        let branch = branch_label(Branch::of(thread, checkout)?, cx);
+        let recorded = branch_context(thread, checkout, cx);
         let panel = git_panel::GitPanel {
             branch,
             recorded,
