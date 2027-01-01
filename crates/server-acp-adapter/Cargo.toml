@@ -30,7 +30,7 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 tern-server-acp-antigravity.workspace = true
 tern-server-acp-core = { workspace = true, features = ["testing"] }
