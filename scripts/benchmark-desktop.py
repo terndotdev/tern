@@ -24,6 +24,7 @@ usage: scripts/benchmark-desktop.py [--output <file>] [startup|memory|scrolling]
 
 import argparse
 import collections
+import contextlib
 import json
 import os
 import pathlib
@@ -53,7 +54,7 @@ measure_loop, seed_target = benchmark.measure_loop, benchmark.seed_target
 # The version of each benchmark. It goes up when that one measures another way, such as with
 # another number of samples or another time to settle, and its history then starts anew. A
 # workload's goes up with its threads.
-VERSIONS = {"tern/startup": 1, "tern/memory": 1, "tern/scrolling": 2}
+VERSIONS = {"tern/startup": 1, "tern/memory": 2, "tern/scrolling": 2}
 WORKLOAD = 1
 
 # How often each turn starts tern on each profile, and how often before that uncounted.
@@ -373,6 +374,7 @@ def memory(side):
     try:
         [gallery] = side.converse("gallery", [desktop_threads.gallery])
         counts["scrolled"] = {**HOLDS, "threads": HOLDS["threads"] + 1, **gallery.counts()}
+        show_first_page(side, gallery)
         for _ in range(MEMORY_STARTS):
             side.profile.restore("gallery")
             with side.start() as app:
@@ -398,13 +400,32 @@ def memory(side):
     return workloads, missing
 
 
-def browse(app, conversation):
-    """Opens the conversation and scrolls it as a reader does, who stops until the pages in
-    view are there. What each frame shows is left to `scrolling`."""
+def show_first_page(side, conversation):
+    """Opens the conversation in a tern that does not count. On a new Windows runner the first
+    page took too long in every run: tern gives up on a picture after a few seconds, and shows
+    the page in a web view of its own from then on, so it never has the picture that is waited
+    for. Most likely the system's web view is slow the first time it starts there. So whether
+    the page shows here does not matter. A tern that counts has to show it."""
+    side.profile.restore("gallery")
+    with side.start() as app:
+        app.thread_list(HOLDS["threads"] + 1)
+        open_pages(app, conversation)
+        with contextlib.suppress(Invalid):
+            wait_whole(app)
+        app.stop()
+
+
+def open_pages(app, conversation):
     asked = app.ask(
         f"open {conversation.thread}", desktop_app.TAKES_SCROLLS, "scrolls no thread", "#1214"
     )
     app.wait("the thread", desktop_app.SNAPSHOT, asked)
+
+
+def browse(app, conversation):
+    """Opens the conversation and scrolls it as a reader does, who stops until the pages in
+    view are there. What each frame shows is left to `scrolling`."""
+    open_pages(app, conversation)
     wait_whole(app)
     for pixels, frames in conversation.trace:
         app.scroll(pixels, frames)
