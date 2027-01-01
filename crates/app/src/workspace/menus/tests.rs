@@ -127,7 +127,6 @@ fn show(workspace: &Entity<Workspace>, threads: Vec<ThreadShell>, cx: &mut Visua
         for shelf in [Shelf::Snoozed, Shelf::Settled] {
             this.change_sidebar(SidebarChange::ToggleShelf(shelf), cx);
         }
-        this.sidebar_epoch += 1;
         cx.notify();
     });
 }
@@ -237,7 +236,6 @@ fn here_in_scratch(cx: &mut TestAppContext) {
     go_here(&workspace, cx);
     workspace.update(cx, |this, cx| {
         this.change_shell(|shell| shell.projects.push(project("other", "/other")), cx);
-        this.sidebar_epoch += 1;
         mutes::toggle(format!("{HERE}#a"), cx);
     });
     let reveal = text(Locale::English).reveal_in_finder;

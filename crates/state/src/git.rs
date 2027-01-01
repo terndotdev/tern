@@ -8,13 +8,14 @@ use tern_core::menus::thread_folder;
 use tern_core::{Answer, Instant, Ticket};
 use tern_git::branches::Refs;
 use tern_git::git_actions::{Failed, Reason};
-use tern_git::status_reads::{Head, Reread, request_id};
+use tern_git::status_reads::{Reread, request_id};
 use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
 
 use super::on_link::OnLink;
-use super::{Effect, Out, Request, Server, Slot, State};
+use super::server::Touched;
+use super::{Effect, Layer, Out, Request, Server, Slot, State};
 
 mod actions;
 mod draft;
@@ -172,6 +173,7 @@ impl State {
                     self.reread_git();
                 }
                 if answered.head_changed {
+                    self.window.sidebar_mut().note_news();
                     out.effects.push(Effect::Git(GitEffect::BranchMoved));
                 }
                 self.ask_branches(&mut out);
@@ -292,6 +294,41 @@ impl State {
         self.ask_branches(out);
     }
 
+    /// Whether the sidebar shows the branches of folders that were not asked for yet.
+    pub(super) fn listed_branches_lag(&self) -> bool {
+        let (Some(link), Some(server)) = (self.on_screen.on_link(), self.servers.active()) else {
+            return false;
+        };
+        self.lists_branches() && !(link.lists_branches() && server.unread_rows().is_none())
+    }
+
+    fn lists_branches(&self) -> bool {
+        let shows = self.sidebar_prefs().settings.shows_branches();
+        shows && !self.sidebar_hidden() && !self.is_open(Layer::Settings)
+    }
+
+    /// Asks for the branches that the sidebar shows, where a folder of them was never read.
+    pub(super) fn read_listed_branches(&mut self, now: Instant, out: &mut Out) {
+        if !self.listed_branches_lag() {
+            return;
+        }
+        let (Some(link), Some(server)) = (self.on_screen.on_link_mut(), self.servers.active_mut())
+        else {
+            return;
+        };
+        let touched = server.take_unread_rows();
+        let all = !link.lists_branches();
+        link.list_branches();
+        let folders = match touched {
+            Touched::Threads(threads) if !all => {
+                let folders = threads.iter().filter_map(|thread| self.folder_of(thread));
+                folders.map(str::to_owned).collect()
+            }
+            Touched::Threads(_) | Touched::All => self.folders_of(Threads::All),
+        };
+        self.read_branches(folders, false, Reread::Never, now, out);
+    }
+
     /// Asks for the branches that wait, as many as may be read at once.
     fn ask_branches(&mut self, out: &mut Out) {
         let Some(link) = self.on_screen.on_link_mut() else {
@@ -326,10 +363,5 @@ impl State {
             Some(link) => link.git().unsettled(folder),
             None => Some(Reason::NoStatus),
         }
-    }
-
-    /// What `folder` has checked out, once that was read over this connection.
-    pub(super) fn git_head(&self, folder: &str) -> Option<&Head> {
-        self.on_screen.on_link()?.git().head(folder)
     }
 }

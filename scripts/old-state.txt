@@ -7,7 +7,6 @@ Workspace.sidebar_focus
 Workspace.search
 Workspace._search_changes
 Workspace.sidebar
-Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
 Workspace.app_menu
 Workspace.text_panes

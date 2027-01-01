@@ -8,7 +8,7 @@ use tern_protocol::shell::{
 };
 
 use super::*;
-use crate::order::Arrangement;
+use crate::order::{Arrangement, ListRow};
 use crate::settings::Grouping;
 
 const AT: &str = "2026-11-29T01:00:00.000Z";
@@ -56,12 +56,11 @@ fn threads_changed(base: &ThreadShell) -> Vec<(&'static str, ThreadShell)> {
         kind: BackgroundTaskKind::Command,
         awaited: true,
     };
-    let read = |value| serde_json::from_value(value).unwrap();
     each_field_changed!(ThreadShell, base, {
         id: ThreadId("other".into()),
         project_id: ProjectId("other".into()),
         title: "other".into(),
-        model_selection: read(json!({ "instanceId": "claude", "model": "fake-model" })),
+        model_selection: serde_json::from_value(json!({ "instanceId": "claude" })).unwrap(),
         runtime_mode: "approval-required".into(),
         interaction_mode: "plan".into(),
         lineage: lineage,
@@ -80,7 +79,10 @@ fn threads_changed(base: &ThreadShell) -> Vec<(&'static str, ThreadShell)> {
         pin_order_key: text(),
         branch: text(),
         worktree_path: text(),
-        pull_requests: Vec::new(),
+        pull_requests: vec![serde_json::from_value(json!({
+            "host": "github.com", "repository": "me/tern", "number": 1,
+            "url": "https://github.com/me/tern/pull/1", "source": "agent", "linkedAt": LATER,
+        })).unwrap()],
         issues: Vec::new(),
         settled_override: Some(SettledOverride::Settled),
         settled_at: later(),
@@ -134,7 +136,7 @@ fn projects_changed(base: &ProjectShell) -> Vec<(&'static str, ProjectShell)> {
 }
 
 /// The list of `shell` with every shelf open.
-fn listing(shell: &Shell, around: &Around<'_>) -> crate::Listing {
+fn listing(shell: &Shell, around: &Around<'_>) -> Vec<ListRow> {
     let arrangement = Arrangement {
         shelves: tern_core::shell::Shelves {
             snoozed: true,
@@ -142,16 +144,18 @@ fn listing(shell: &Shell, around: &Around<'_>) -> crate::Listing {
         },
         ..Arrangement::default()
     };
-    Spots::of(shell, around).listing("one", &arrangement)
+    Spots::of(shell, around).rows(&arrangement)
 }
 
 /// The fields of `base` that give it another spot. Any that changes its list does.
 fn moving(base: &ThreadShell) -> Vec<&'static str> {
     let settings = SidebarSettings::default();
     let around = Around {
+        origin: "one",
         settings: &settings,
         query: "",
         now: now(),
+        has_branch: &|thread| thread.branch.is_some(),
     };
     // One with other times and one with the same are beside it, in the same place.
     let beside = [LATER, AT].map(|at| ThreadShell {
@@ -178,13 +182,15 @@ fn moving(base: &ThreadShell) -> Vec<&'static str> {
     moved.map(|(field, _)| field).collect()
 }
 
-/// What moves a thread wherever it is: what it is, and when the user was last in it, which
-/// its project's group goes by.
-const ALWAYS: [&str; 6] = [
+/// What moves a thread wherever it is: what it is, how tall its card is, and when the user
+/// was last in it, which its project's group goes by.
+const ALWAYS: [&str; 8] = [
     "id",
     "project_id",
     "lineage",
     "created_at",
+    "branch",
+    "pull_requests",
     "latest_user_message_at",
     "latest_user_authored_message_at",
 ];
@@ -278,9 +284,11 @@ fn a_title_moves_a_thread_only_in_a_search() {
     };
     for (query, moves) in [("", false), ("other", true)] {
         let around = Around {
+            origin: "one",
             settings: &settings,
             query,
             now: now(),
+            has_branch: &|_| false,
         };
         let moved = Spot::of(&row("a"), &around) != Spot::of(&named, &around);
         assert_eq!(moved, moves, "{query:?}");

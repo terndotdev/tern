@@ -3,7 +3,7 @@
 
 use tern_core::Ticket;
 use tern_git::git_actions::Reason;
-use tern_git::status_reads::Reread;
+use tern_git::status_reads::{Head, Reread};
 use tern_protocol::git::{RunStackedActionInput, StackedAction};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
@@ -140,6 +140,12 @@ impl Window {
         })
     }
 
+    /// What the folder of the thread has checked out, as far as that is known.
+    fn head(&self) -> Option<&Head> {
+        let link = self.state.on_screen.on_link()?;
+        link.git().head(SCRATCH)
+    }
+
     fn branch(&self) -> Option<&str> {
         self.state.git_status()?.ref_name.as_deref()
     }
@@ -231,10 +237,7 @@ fn a_connection_takes_its_reads_along() {
         let out = window.take(Input::Linked { server, link });
         let read = read_once(&out, SCRATCH);
         assert_eq!(reads(&window.read(&before, on("before"))), []);
-        assert_eq!(
-            (window.branch(), window.state.git_head(SCRATCH)),
-            (None, None)
-        );
+        assert_eq!((window.branch(), window.head()), (None, None));
         before = read;
     }
     // The rows that come again are the same.
@@ -248,7 +251,7 @@ fn a_connection_takes_its_reads_along() {
     window.link(away, Link::Connected);
     window.take(Input::ServerLeft);
     window.take(Input::ServerShown(key(AWAY)));
-    assert_eq!(window.state.git_head(SCRATCH), None);
+    assert_eq!(window.head(), None);
     window.take(Input::ServerLeft);
     window.take(Input::ServerShown(key(HOME)));
     read_once(&window.take(Input::Select(Some(id("a")))), SCRATCH);

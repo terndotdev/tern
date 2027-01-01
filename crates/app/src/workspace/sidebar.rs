@@ -6,9 +6,7 @@
 use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
-use tern_sidebar::card::Shows;
-use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
-use tern_sidebar::rows::{self, Listed};
+use tern_sidebar::hover_card::{self as hover_facts, Checkout};
 use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
@@ -75,49 +73,12 @@ impl Workspace {
         }
     }
 
-    /// Works the rows out again when what they depend on changed.
+    /// Has the list be of what it goes by now.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
-        let now = Timestamp::now();
-        let SidebarPrefs {
-            settings,
-            collapsed,
-        } = self.state.sidebar_prefs().clone();
         // The state has heard of both by the time the window draws.
         debug_assert_eq!(self.search.read(cx).value(), self.state.sidebar_query());
         debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
-        let found = self.state.found_in_messages().into_iter();
-        let key = rows::Key {
-            epoch: self.sidebar_epoch,
-            active: self.servers().active_key().cloned(),
-            query: self.state.sidebar_query().to_owned(),
-            shelves: self.state.shelves(),
-            settings,
-            collapsed,
-            found: found.map(|thread| thread.id.clone()).collect(),
-            minute: now.as_second() / 60,
-        };
-        if self.sidebar.is_of(&key) {
-            return;
-        }
-        if key.settings.shows_branches() {
-            self.read_sidebar_branches(Reread::Never, cx);
-        }
-        let servers: Vec<_> = self
-            .servers()
-            .iter()
-            .map(|(key, server)| Listed {
-                server: key,
-                origin: key.origin(),
-                shell: server.shell(),
-                connected: server.is_connected(),
-            })
-            .collect();
-        let rows = key.rows(&servers, now, |server, thread, grouped| {
-            let checkout = self.state.checkout_on(server, thread);
-            let shows = Shows::of(thread, Branch::of(thread, checkout).is_some());
-            shows.line_count(&key.settings.row_layout, grouped)
-        });
-        self.sidebar.show(key, rows);
+        self.sidebar.show(self.state.sidebar(Timestamp::now()));
     }
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

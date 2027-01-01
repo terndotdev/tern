@@ -52,7 +52,6 @@ fn open_on_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
         workspace.update(cx, |this, cx| {
             let steps = step_threads(Timestamp::now());
             this.change_shell(|shell| shell.threads.extend(steps), cx);
-            this.sidebar_epoch += 1;
             receive_workflows(this, &ServerKey(SERVER.into()), cx);
         });
     });
@@ -508,8 +507,7 @@ fn the_projects_are_those_of_the_thread_list() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn projects_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = turned_on(cx);
-    cx.update(|_, cx| {
-        let this = workspace.read(cx);
+    workspace.update(cx, |this, _| {
         let listed = this
             .state
             .sidebar_listing(Timestamp::now())
@@ -519,7 +517,7 @@ fn projects_in_scratch(cx: &mut TestAppContext) {
             tern_sidebar::Entry::Group(group) => Some((group.key, group.title, group.project)),
             _ => None,
         });
-        let projects = this.listed_projects(cx).into_iter();
+        let projects = this.listed_projects().into_iter();
         let projects = projects.map(|project| {
             let first = project.ids[0].clone();
             (project.key, project.name.to_string(), first)

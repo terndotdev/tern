@@ -223,8 +223,6 @@ pub struct Workspace {
     _search_changes: [Subscription; 2],
     /// The sidebar's list and the rows it shows.
     sidebar: SidebarList<ServerKey>,
-    /// Counts the servers' news that can change the sidebar's rows.
-    sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
     app_menu: Option<app_menu::Open>,
@@ -474,7 +472,6 @@ impl Workspace {
             search,
             _search_changes: [search_changes, search_composing],
             sidebar: SidebarList::default(),
-            sidebar_epoch: 0,
             dragged_sidebar_width: None,
             app_menu: None,
             text_panes: Default::default(),
@@ -736,7 +733,6 @@ impl Workspace {
             return;
         }
         self.take(Input::Language(locale), cx);
-        self.sidebar_epoch += 1;
         let fields = &self.stage.chrome.connect_fields;
         fields.relocalize(locale, window, cx);
         self.search.update(cx, |input, cx| {
@@ -874,7 +870,6 @@ impl Workspace {
                 }
             }
         });
-        self.sidebar_epoch += 1;
         self.runs.insert(id, Run::new(backend, follow));
         // A server it replaces stops as its backend and events drop.
         let followed = Input::ServerFollowed {
@@ -944,7 +939,6 @@ impl Workspace {
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
         alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
-        self.sidebar_epoch += 1;
         if active {
             if let Some(next) = self.servers().active_key() {
                 saved::set_active(next.origin());

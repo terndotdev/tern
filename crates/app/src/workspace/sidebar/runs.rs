@@ -9,7 +9,6 @@ use std::rc::Rc;
 use tern_scheduled::workflows::sidebar as runs;
 use tern_scheduled_view::workflows::{ListPlace, Project, WorkflowsPage};
 use tern_sidebar::groups;
-use tern_sidebar::spot::{Around, Spots};
 use tern_sidebar_view::tabs;
 
 use super::*;
@@ -75,24 +74,16 @@ impl Workspace {
     }
 
     /// The projects of the active server, as its threads are listed under them.
-    pub(in crate::workspace) fn listed_projects(&self, cx: &App) -> Vec<Project> {
-        let (shell, settings) = (self.shell(), &prefs::get(cx).sidebar);
-        let around = Around {
-            settings,
-            query: "",
-            now: Timestamp::now(),
-        };
-        let spots = Spots::of(shell, &around);
-        let is_none = |id: &ProjectId| {
-            let mut projects = shell.projects.iter();
-            projects.any(|project| &project.id == id && self.is_no_project_here(project))
-        };
-        let listed = groups::sorted_groups(&spots).into_iter().map(|group| {
+    pub(in crate::workspace) fn listed_projects(&mut self) -> Vec<Project> {
+        let no_project = self.servers().active().and_then(state::Server::no_project);
+        let no_project = no_project.map(|project| project.id.clone());
+        let spots = self.state.spots(Timestamp::now());
+        let listed = groups::sorted_groups(spots).into_iter().map(|group| {
             let first = group.representative();
             let others = group.projects.iter().filter(|other| other.id != first.id);
             Project {
                 name: first.title.clone().into(),
-                is_none: is_none(&first.id),
+                is_none: no_project.as_ref() == Some(&first.id),
                 ids: std::iter::once(first)
                     .chain(others.copied())
                     .map(|project| project.id.clone())

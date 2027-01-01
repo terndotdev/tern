@@ -172,6 +172,7 @@ impl Workspace {
         if self.stage.pages.workflows().is_none() {
             return;
         }
+        let projects = self.listed_projects();
         let servers = self.state.server_names().into_iter();
         let servers = servers.map(|(key, name)| ServerChoice {
             active: self.servers().is_active(&key),
@@ -183,7 +184,7 @@ impl Workspace {
             is_local: self.on_this_mac(),
             servers: servers.collect(),
             list_place: self.workflow_list_place(),
-            projects: self.listed_projects(cx),
+            projects,
             current_project: project.map(|project| project.id.clone()),
         };
         let content = &self.stage.pages.workflows_content;

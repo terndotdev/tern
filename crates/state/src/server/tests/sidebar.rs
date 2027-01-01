@@ -17,6 +17,8 @@ use super::super::super::{
 };
 use super::*;
 
+mod list;
+
 /// The row of the thread `id` of the server at `origin`.
 fn row(window: &Window, origin: &str, id: &str) -> ThreadShell {
     let shell = window.server(origin).shell();
@@ -270,8 +272,8 @@ fn only_the_answer_of_the_server_on_screen_to_what_is_typed_now_counts() {
         (found(home, "needle"), true),
     ] {
         window.sidebar(late);
-        let listed = window.state.found_in_messages().into_iter();
-        assert_eq!(listed.map(|row| &row.id).eq([&id("b")]), is_listed);
+        let found = window.state.sidebar(window.time()).found;
+        assert_eq!(found.iter().map(|row| &row.id).eq([&id("b")]), is_listed);
     }
     // What was just answered is not asked for again.
     window.sidebar(SidebarChange::Search("needle ".into()));

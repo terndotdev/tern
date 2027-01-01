@@ -75,9 +75,12 @@ pub struct View<'a> {
 impl View<'_> {
     fn around(&self) -> Around<'_> {
         Around {
+            origin: self.origin,
             settings: self.settings,
             query: self.query,
             now: self.now,
+            // It says how tall a card is, which no listing tells.
+            has_branch: &|_| false,
         }
     }
 
@@ -87,6 +90,7 @@ impl View<'_> {
             collapsed: self.collapsed.clone(),
             shelves: self.shelves,
             searching: !self.query.trim().is_empty(),
+            layout: self.settings.row_layout.clone(),
         }
     }
 }
@@ -189,7 +193,7 @@ pub trait ShellSidebar {
 
 impl ShellSidebar for Shell {
     fn sidebar(&self, view: &View) -> Listing {
-        Spots::of(self, &view.around()).listing(view.origin, &view.arrangement())
+        Spots::of(self, &view.around()).listing(&view.arrangement())
     }
 
     /// The thread to open once `current` and `also` are settled: the next
@@ -211,7 +215,7 @@ impl ShellSidebar for Shell {
         let mut threads = spots.threads.iter_mut();
         let spot = threads.find(|spot| spot.id == current.id)?;
         *spot = Spot::of(current, &around)?;
-        let listing = spots.listing(view.origin, &view.arrangement());
+        let listing = spots.listing(&view.arrangement());
         let order: Vec<&ThreadId> = listing.threads().collect();
         let index = order.iter().position(|thread| *thread == &current.id)?;
         let is_open = |id: &ThreadId| {

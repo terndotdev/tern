@@ -32,7 +32,6 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| {
         this.change_shell(|shell| shell.threads.push(thread("c")), cx);
-        this.sidebar_epoch += 1;
         cx.notify();
     });
     draw(cx);
@@ -216,4 +215,5 @@ fn buttons_tooltip_in_scratch(cx: &mut TestAppContext) {
     assert!(shows_tooltip_at(button, cx));
 }
 
+mod list;
 mod picks_and_search;

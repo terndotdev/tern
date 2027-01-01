@@ -54,7 +54,7 @@ impl Workspace {
     }
 
     /// Asking changes nothing on screen, as each folder shows its last answer until the
-    /// next. The sidebar asks as it is drawn.
+    /// next.
     fn show_branches(&mut self, of: Threads, reread: Reread, cx: &mut Context<Self>) {
         let show = GitChange::BranchesShow { of, reread };
         self.take_quietly(Input::Git(show), cx);
@@ -62,7 +62,6 @@ impl Workspace {
 
     /// What goes by the branches is drawn again, as one is another now.
     pub(super) fn branch_moved(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_epoch += 1;
         self.notify_listing_branches(cx);
     }
 }

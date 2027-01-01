@@ -38,8 +38,6 @@ pub(super) enum Left {
     },
     /// The config is in the state.
     Config,
-    /// The providers are in the state.
-    Providers,
     /// The state has all of it.
     Nothing,
     TerminalStream {
@@ -139,7 +137,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
                 providers,
                 time: Timestamp::now(),
             };
-            (Some(input), Left::Providers)
+            (Some(input), Left::Nothing)
         }
         Event::Status(status) => {
             let link = link(&status);

@@ -26,15 +26,18 @@ pub fn is_no_project(project: &ProjectShell, scratch: Option<&str>) -> bool {
 
 /// Calls the No project of `projects` what `locale` does, in place of the
 /// title its server gave it, so everything that shows a project's title says
-/// it so. One the user renamed keeps its name.
-pub fn name_in(projects: &mut [ProjectShell], scratch: Option<&str>, locale: Locale) {
+/// it so. One the user renamed keeps its name. Tells whether it has another name now.
+pub fn name_in(projects: &mut [ProjectShell], scratch: Option<&str>, locale: Locale) -> bool {
     let named = projects
         .iter_mut()
         .filter(|project| [EN, KO].contains(&project.title.as_str()))
         .find(|project| is_no_project(project, scratch));
-    if let Some(project) = named {
-        project.title = tern_l10n::pick(locale, EN, KO).to_owned();
-    }
+    let name = tern_l10n::pick(locale, EN, KO);
+    let Some(project) = named.filter(|project| project.title != name) else {
+        return false;
+    };
+    project.title = name.to_owned();
+    true
 }
 
 /// Why a server did not give its No project.
