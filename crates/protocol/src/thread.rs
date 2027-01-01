@@ -393,6 +393,10 @@ pub struct ProviderSession {
     /// Such as `ready`, `stopped` or `error`.
     pub status: String,
     pub capabilities: ProviderCapabilities,
+    /// ISO 8601: since when the agent has not answered the turn under way. `None` while it
+    /// answers, and from a server that does not say.
+    #[serde(default)]
+    pub silent_since: Option<String>,
 }
 
 /// What a provider can do. Only the parts tern acts on are here.

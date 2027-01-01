@@ -2080,6 +2080,7 @@ export type thread$ProviderSession = {
   "id": ids$ProviderSessionId;
   "status": string;
   "capabilities": thread$ProviderCapabilities;
+  "silentSince"?: string | null;
 };
 export type thread$ProviderSessionDetached = { "providerSessionId": ids$ProviderSessionId; };
 export type thread$ProviderThread = {

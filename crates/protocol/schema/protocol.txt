@@ -3399,6 +3399,7 @@ type thread::ProviderSession (read) = {
   id: ids::ProviderSessionId
   status: string
   capabilities: thread::ProviderCapabilities
+  silentSince?: string | null
 }
 type thread::ProviderSessionDetached (read) = {
   providerSessionId: ids::ProviderSessionId

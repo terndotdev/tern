@@ -483,6 +483,7 @@ fn running_with_queue(turns: TurnCapabilities) -> Thread {
         id: session,
         status: "ready".into(),
         capabilities: ProviderCapabilities { turns },
+        silent_since: None,
     }];
     projection.provider_turns = vec![ProviderTurn {
         id: "turn".into(),
