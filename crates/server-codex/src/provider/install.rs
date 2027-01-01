@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -114,14 +115,16 @@ const NOT_INSTALLED: &str = "Codex is not installed in tern. Install it to conti
 const UPDATE_MANAGED: &str = "Update the managed Codex installation to continue.";
 
 impl Installs {
-    /// The installs under `base_dir`, with `environment`'s `PATH` searched for a local Codex.
+    /// The installs under `base_dir`, with `environment`'s `PATH` searched for a local Codex, which
+    /// gets `local_timeout` to say what it is.
     pub fn new(
         base_dir: &Path,
         environment: &HashMap<String, String>,
         supported: Supported,
+        local_timeout: Duration,
     ) -> Self {
         Self {
-            local: LocalCodex::new(base_dir, environment),
+            local: LocalCodex::new(base_dir, environment, local_timeout),
             base_dir: base_dir.to_owned(),
             target: Target::current(),
             installer: OnceCell::new(),

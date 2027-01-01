@@ -13,6 +13,7 @@ use tern_server_claude::pipe::{
 };
 use tern_server_codex::provider::chatgpt::MODELS_URL;
 use tern_server_codex::provider::oauth::Endpoints;
+use tern_server_codex::provider::probe::Waits;
 use tern_server_paths::programs;
 use tern_server_provider::instance_environment::HostEnvironment;
 use tern_server_provider::{custom_hooks, custom_skills};
@@ -94,6 +95,7 @@ impl Providers {
             },
             models_url: MODELS_URL.to_owned(),
             oauth: Endpoints::default(),
+            waits: Waits::default(),
         });
         let antigravity = AntigravityDriver::new(
             &host,

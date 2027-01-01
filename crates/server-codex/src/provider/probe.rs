@@ -21,8 +21,6 @@ use crate::{Client, Error, Event};
 
 /// How long the probe's own discovery stops short of the check's time.
 const DISCOVERY_MARGIN: Duration = Duration::from_millis(250);
-/// How long `config/read` may take.
-const CONFIG_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long Codex may take to write a catalog newer than the probe.
 const CATALOG_REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
 const CATALOG_REFRESH_POLL: Duration = Duration::from_millis(100);
@@ -37,6 +35,26 @@ const STARTUP_WORK_POLL: Duration = Duration::from_millis(500);
 )]
 static USER_AGENT_VERSION: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"/(\S+)").expect("a valid pattern"));
+
+/// How long Codex gets to answer where a check goes on without the answer. A test whose stand-in
+/// must answer gives it longer, so that a slow computer does not change what it reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    /// For `config/read`, without which a check does not ask for the usage.
+    pub config: Duration,
+    /// For a Codex on `PATH` to say its version and that it has an app-server, before tern looks
+    /// for one of its own.
+    pub local: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            config: Duration::from_secs(3),
+            local: Duration::from_secs(5),
+        }
+    }
+}
 
 /// What a check found about the login.
 #[derive(Clone, Debug)]
@@ -421,6 +439,8 @@ pub async fn read_rate_limits(client: &Client, deadline: Instant) -> RateLimits 
 /// What the probe's discovery reads beside the login.
 pub struct Discovery {
     pub timeout: Duration,
+    /// How long `config/read` may take ([`Waits::config`]).
+    pub config_timeout: Duration,
     /// A managed instance's usage is ChatGPT's, not Codex's quota.
     pub skip_native_usage: bool,
 }
@@ -478,7 +498,7 @@ pub async fn probe(
     let config_and_usage = async {
         let config = within(
             deadline,
-            Some(CONFIG_TIMEOUT),
+            Some(discovery.config_timeout),
             client.request("config/read", json!({ "includeLayers": false })),
         )
         .await

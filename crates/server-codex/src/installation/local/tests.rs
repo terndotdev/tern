@@ -25,6 +25,7 @@ fn local(base: &Path, bin: &Path) -> LocalCodex {
     LocalCodex::new(
         base,
         &HashMap::from([("PATH".into(), bin.display().to_string())]),
+        crate::PATIENCE,
     )
 }
 
