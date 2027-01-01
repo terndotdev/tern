@@ -15,6 +15,8 @@ impl Workspace {
             }
             return;
         }
+        // The user can work on another server by the time they have picked one.
+        let server = self.servers().active_key().cloned();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -26,12 +28,8 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let added = paths
-                    .first()
-                    .and_then(|folder| project::add(folder))
-                    .zip(this.backend());
-                if let Some((mutation, backend)) = added {
-                    backend.mutate_project(mutation);
+                if let Some((server, folder)) = server.zip(paths.first()) {
+                    this.add_project_in(server, folder, cx);
                 }
                 cx.notify();
             });
@@ -83,6 +81,18 @@ impl Workspace {
             self.new_thread(project, cx);
         } else if self.offers_no_project() {
             self.new_thread_without_project(false, cx);
+        }
+    }
+
+    /// Adds the project in `folder` to `server`, where the user asked for it.
+    pub(super) fn add_project_in(
+        &mut self,
+        server: ServerKey,
+        folder: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(change) = project::add(folder).map(Box::new) {
+            self.take(Input::ChangeProject { server, change }, cx);
         }
     }
 

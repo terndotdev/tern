@@ -280,7 +280,13 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
         says(&format!("the dialog of a project, {action:?}"), cx);
         back(cx);
     }
+    // The folder that the user picks for a new project can come later too.
     goes(cx);
+    workspace.update(cx, |this, cx| {
+        this.add_project_in(here(), std::path::Path::new("/work/tern"), cx)
+    });
+    says("a folder", cx);
+
     for (action, sends) in actions() {
         act(&workspace, action, cx);
         says(sends, cx);
