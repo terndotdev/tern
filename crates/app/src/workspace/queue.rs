@@ -150,6 +150,8 @@ impl Workspace {
             awake,
             panels,
             devices,
+            screen_window,
+            mac_app,
             docker,
             layers,
             workflows,
@@ -159,6 +161,10 @@ impl Workspace {
         self.stage.panels.keep(&panels);
         self.stage.pages.keep(&layers, workflows);
         self.keep_devices(devices, cx);
+        self.keep_mac_app(mac_app, cx);
+        self.keep_device_lists(&panels, cx);
+        self.keep_window(screen_window.as_ref(), cx);
+        self.sync_window_label(cx);
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
@@ -170,6 +176,7 @@ impl Workspace {
         for request in requests {
             self.ask(request, cx);
         }
+        self.end_drag_of_gone(cx);
         After {
             effects,
             refused,
@@ -499,6 +506,7 @@ impl Workspace {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
             Effect::Moved => self.follow_selection(cx),
+            Effect::DeviceListShown => self.device_list_shown(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
             Effect::BesideMoved => self.show_beside(cx),

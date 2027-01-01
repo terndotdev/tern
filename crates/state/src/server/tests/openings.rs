@@ -71,6 +71,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::LookFor(..)
         | Effect::TitleKept
         | Effect::ServerGone
+        | Effect::DeviceListShown
         | Effect::TitleFailed(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)

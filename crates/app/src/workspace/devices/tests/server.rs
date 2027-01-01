@@ -169,9 +169,9 @@ fn close_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, devices(&[("a", "tablet")], &["phone"]), cx);
     workspace.update(cx, |this, cx| this.user_opens("a", "phone", cx));
     workspace.update(cx, |this, cx| {
-        this.put_away_device(&device("phone"), true, cx);
+        this.close_panel_tab(&device("phone").tab(), cx);
         // Nor has the one the agent opened, whoever closes it again.
-        this.put_away_device(&device("tablet"), true, cx);
+        this.close_panel_tab(&device("tablet").tab(), cx);
     });
     assert!(calls().is_empty());
 }

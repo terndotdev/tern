@@ -1,8 +1,9 @@
 use gpui_kit::{Context, TestAppContext};
 use tern_backend::{Backend, Recorded};
-use tern_connections::servers::ServerThread;
+use tern_core::panel::launcher::Surface;
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
+use tern_devices::apart::Apart;
 use tern_devices::mini_player::Source;
 use tern_devices_view::mini_player::Host as _;
 use tern_panel_view::placement::PanelMode;
@@ -11,9 +12,9 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::ReadFileResult;
 
-use super::Doing;
+use super::{Doing, stays_apart};
 use crate::prefs;
-use crate::state::{Input, SideChatChange};
+use crate::state::{DevicesChange, Input, SideChatChange};
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, device, devices, open_window, tell_devices,
 };
@@ -195,7 +196,6 @@ fn a_screen_the_user_put_elsewhere_stays_there_when_an_agent_asks_for_its_tab() 
 fn apart_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let phone = Source::Device(device("phone"));
-    let server = ServerKey(SERVER.into());
     let phones = [("a", "phone"), ("b", "phone")];
     workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
     tell_devices(&workspace, devices(&[], &["phone", "tablet"]), cx);
@@ -207,8 +207,8 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
                 let opened = open(this, thread, PanelTarget::Device, window, cx).unwrap();
                 assert!(opened.note.unwrap().contains("over the conversation"));
                 assert_eq!(opened.visible, thread == "a");
-                let key = ServerThread::new(server.clone(), id(thread));
-                assert!(this.floating.screens.cards.floats(&key, &phone), "{thread}");
+                let apart = (this.state).shows_apart(&id(thread), Surface::Tool(ToolTab::Device));
+                assert_eq!(apart, Some(Apart::Card), "{thread}");
                 let panel = this.state.panel_of(&Owner::Thread(id(thread)));
                 assert!(
                     panel.is_none_or(|panel| panel.tabs().is_empty()),
@@ -218,11 +218,9 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
             // In a window of its own, with its tab put away.
             this.player_to_panel(&phone, cx);
             this.toggle_window(phone.clone(), cx);
+            this.change_devices(DevicesChange::AutoFloat(false), cx);
             this.toggle_right_panel(window, cx);
-            this.floating
-                .screens
-                .cards
-                .close(&this.thread_key().unwrap());
+            this.change_devices(DevicesChange::AutoFloat(true), cx);
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert!(opened.note.unwrap().contains("window of its own"));
             assert!(this.in_window(&phone));
@@ -234,7 +232,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
             assert!(this.panel().tabs().is_active(&device("phone").tab()));
 
             // Another device of the thread can show in the panel meanwhile.
-            this.float(phone.clone(), cx);
+            this.change_devices(DevicesChange::Float(phone.clone()), cx);
         });
     });
     let both = [("a", "phone"), ("a", "tablet")];
@@ -250,35 +248,12 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
-// Not on Linux, Windows: only macOS shows another app's window in tern.
-#[cfg(target_os = "macos")]
-fn the_mac_apps_window_stays_where_the_user_put_it_too() {
-    run("mac_app_apart_in_scratch");
-}
-
-// Not on Linux, Windows: only macOS shows another app's window in tern.
-#[cfg(target_os = "macos")]
-#[gpui_kit::test]
-#[ignore = "runs in the subprocess with a scratch home"]
-fn mac_app_apart_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, cx) = open_window(cx);
-    workspace.update(cx, |this, cx| {
-        this.select(Some(id("a")), cx);
-        let thread = this.thread_key().unwrap();
-        this.floating.screens.cards.open(thread, Source::MacApp);
-    });
-    // An agent's device does not take its card.
-    tell_devices(&workspace, devices(&[], &["phone"]), cx);
-    tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
-    cx.update(|window, cx| {
-        workspace.update(cx, |this, cx| {
-            let opened = open(this, "a", PanelTarget::MacApp, window, cx).unwrap();
-            assert!(opened.note.unwrap().contains("Mac app"));
-            assert!(this.floats_now(&Source::MacApp));
-            assert!(!this.panel().tabs().contains(&PanelTab::MacApp));
-            assert!(!this.panel().tabs().is_shown());
-        });
-    });
+fn an_agent_hears_which_screen_stays_where() {
+    let said = |surface, apart| stays_apart(surface, apart);
+    let device = Surface::Tool(ToolTab::Device);
+    assert!(said(Surface::MacApp, Apart::Card).contains("Mac app"));
+    assert!(!said(device, Apart::Card).contains("Mac app"));
+    assert_ne!(said(device, Apart::Card), said(device, Apart::Window));
 }
 
 /// The user put the panel away, which floated its device. The agent opened a
@@ -297,7 +272,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.show_devices(cx);
+            this.change_devices(DevicesChange::Show, cx);
             this.toggle_right_panel(window, cx);
             assert!(this.floats_now(&phone));
             open(this, "a", PanelTarget::Changes, window, cx).unwrap();

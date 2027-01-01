@@ -9,6 +9,7 @@ use tern_devices_view::device_setup::DeviceSetup;
 use tern_devices_view::mac_app_panel::MacAppPanel;
 
 use crate::state::ServerId;
+use crate::workspace::mini_player::Floating;
 
 /// A device the thread on screen shows, in the panel, on its card or in a
 /// window of its own, and what draws it there.
@@ -23,6 +24,8 @@ pub(in crate::workspace) struct Devices {
     pub(in crate::workspace) shown: Vec<ShownDevice>,
     /// The setup of a server's devices, while it is open, and which server's.
     pub(in crate::workspace) setup: Option<(ServerId, WeakEntity<DeviceSetup>)>,
+    /// What draws the card of the thread on screen and the window of a screen.
+    pub(in crate::workspace) floating: Floating,
     /// The mirror of another Mac app's window, one for every thread, while a tab, a card or
     /// a window of its own shows it.
     #[cfg(target_os = "macos")]
@@ -34,6 +37,7 @@ impl Devices {
         Self {
             shown: Vec::new(),
             setup: None,
+            floating: Floating::default(),
             #[cfg(target_os = "macos")]
             mac_app: None,
         }

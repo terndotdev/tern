@@ -396,7 +396,6 @@ impl Workspace {
                 format!("sidebar filled, {} threads", shell.threads.len())
             });
         }
-        // A thread that is gone takes its floating player along.
         let present: Option<std::collections::HashSet<ThreadId>> = (changed && shell.synchronized)
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
@@ -405,9 +404,6 @@ impl Workspace {
         let (early, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(is_early);
         for effect in early {
             self.carry_out(effect, cx);
-        }
-        if let Some(present) = &present {
-            self.drop_players_of_gone_threads(from, present);
         }
         if active {
             if changed
@@ -426,9 +422,6 @@ impl Workspace {
             // Rows that come before the conversation does, as after a connection that was
             // back at once, have the trees read again with it.
             self.sync_files_changes(cx);
-            if changed {
-                self.let_go_of_unused(cx);
-            }
         } else {
             // Nothing opens by the rows of a server off screen, but a message to it can come
             // back.

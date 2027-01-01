@@ -7,16 +7,13 @@
 use std::time::Instant;
 
 use serde_json::Value;
-use tern_connections::servers::ServerThread;
 use tern_conversation::side_chat::{self, Blocked};
 use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::paths;
-use tern_devices::DeviceKey;
 use tern_devices::apart::Apart;
-use tern_devices::mini_player::Source;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::{
     READ_FILE, ReadFileError, ReadFileFailure, ReadFileInput, ReadFileResult,
@@ -25,7 +22,7 @@ use tokio::sync::oneshot;
 
 use super::preview_agents::{GONE, NO_THREAD, OTHER_SERVER};
 use super::*;
-use crate::state::{DeviceChange, NoSideChat, Slot, TabChange, TerminalAct, TerminalChange};
+use crate::state::{DevicesChange, NoSideChat, Slot, TerminalAct, TerminalChange};
 
 #[cfg(test)]
 mod tests;
@@ -139,7 +136,7 @@ impl Workspace {
             .unavailable
             .map_or(Ok(()), |reason| Err(why(reason).to_owned()))?;
         let mut opened = self.agents_panel_opened(thread);
-        if let Some(apart) = self.shows_apart(thread, surface) {
+        if let Some(apart) = self.state.shows_apart(thread, surface) {
             opened.note = Some(stays_apart(surface, apart));
             return Ok(Doing::Done(opened));
         }
@@ -160,46 +157,6 @@ impl Workspace {
         Ok(Doing::Done(opened))
     }
 
-    /// Where the user has `surface`, a screen, apart from `thread`'s panel.
-    /// It stays there whatever an agent asks for. `None` for one the panel
-    /// shows, and where the panel has another device to show.
-    fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
-        let key = ServerThread::new(self.servers().active_key()?.clone(), thread.clone());
-        let card = self
-            .floating
-            .screens
-            .cards
-            .get(&key)
-            .map(|card| &card.source);
-        let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
-        let (tab, source) = match surface {
-            Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
-            Surface::Tool(ToolTab::Device) => {
-                let device = match card {
-                    Some(Source::Device(device)) => device,
-                    // The window has what the thread on screen shows.
-                    _ if self.is_on_screen(thread) => self.floating.screens.window_device()?,
-                    _ => return None,
-                };
-                let own = self.agents_device(&key, panel);
-                if own.is_some_and(|own| own != *device) {
-                    return None;
-                }
-                (device.tab(), Source::Device(device.clone()))
-            }
-            Surface::Tool(_) | Surface::Browser | Surface::Terminal | Surface::Subagent => {
-                return None;
-            }
-        };
-        if card == Some(&source) {
-            // The card hides while the panel shows the same screen.
-            let in_panel = panel.is_some_and(|panel| panel.tabs().is_active(&tab));
-            (!in_panel).then_some(Apart::Card)
-        } else {
-            self.in_window(&source).then_some(Apart::Window)
-        }
-    }
-
     /// Runs `change`, by an agent, on the panel of `thread` as
     /// [`Self::on_panel_of`] does. A tab the panel keeps for the device on the
     /// card goes first. It is there for when the user brings the panel back,
@@ -211,30 +168,9 @@ impl Workspace {
         change: impl FnOnce(&mut Self, Slot, &mut Context<Self>),
     ) {
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, slot, cx| {
-            let kept = this.state.panel_at(slot).and_then(|panel| {
-                let tab = panel.device_tabs().kept().map(DeviceKey::tab)?;
-                (!panel.tabs().is_active(&tab)).then_some(tab)
-            });
-            if let Some(tab) = kept {
-                let floats = this.floats_on(thread, &tab);
-                this.change_devices(slot, DeviceChange::StopKeeping, cx);
-                if floats {
-                    this.change_tabs(slot, TabChange::Close(tab), cx);
-                }
-            }
+            this.change_devices(DevicesChange::AgentOpens(slot), cx);
             change(this, slot, cx);
         });
-    }
-
-    /// Whether the device of `tab` is on the card of the active server's
-    /// `thread`.
-    fn floats_on(&self, thread: &ThreadId, tab: &PanelTab) -> bool {
-        let device = DeviceKey::of_tab(tab).map(Source::Device);
-        let server = self.servers().active_key().cloned();
-        server.zip(device).is_some_and(|(server, device)| {
-            let thread = ServerThread::new(server, thread.clone());
-            self.floating.screens.cards.floats(&thread, &device)
-        })
     }
 
     fn is_on_screen(&self, thread: &ThreadId) -> bool {
@@ -265,10 +201,12 @@ impl Workspace {
             ToolTab::PullRequest => this.place_pull_request(slot, window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
             ToolTab::Device => {
-                if let Some(server) = this.servers().active_key().cloned() {
-                    let thread = ServerThread::new(server, thread.clone());
-                    this.show_agents_device(slot, &thread, cx);
-                }
+                let thread = thread.clone();
+                let show = DevicesChange::ShowForAgent {
+                    thread,
+                    panel: slot,
+                };
+                this.change_devices(show, cx);
             }
             ToolTab::SourceControl | ToolTab::Docker => {
                 this.open_tab(slot, PanelTab::Tool(tool), cx);

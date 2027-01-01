@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
 use tern_connections::form::{Form, Step};
+use tern_connections::servers::{ServerKey, ServerThread};
 use tern_conversation::file_saves::FileSaves;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_core::{Instant, Kept};
+use tern_devices::apart::Screens;
 use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
 use tern_notifications::mutes::Mutes;
@@ -51,6 +53,8 @@ pub struct Launch {
     pub accounts: AccountPrefs,
     pub muted: Mutes,
     pub sidebar: SidebarPrefs,
+    /// Whether a device floats by itself where the user would not see it else.
+    pub auto_float: bool,
 }
 
 #[cfg(test)]
@@ -84,6 +88,7 @@ impl Launch {
             },
             muted: Mutes::default(),
             sidebar: SidebarPrefs::default(),
+            auto_float: true,
         }
     }
 }
@@ -144,6 +149,13 @@ pub(super) struct ForWindow {
     /// The devices that the user opened, by thread, as their tabs close otherwise than those
     /// of an agent's. They outlast the stay on their server.
     user_devices: UserDevices,
+    /// What shows on the cards of the threads, whichever server they are on, and in a window
+    /// of its own.
+    screens: Screens<ServerThread, ServerKey>,
+    /// Whether a device floats by itself, as the preferences say.
+    auto_float: bool,
+    /// Whether another Mac app's window is mirrored.
+    mirrors_mac_app: bool,
     /// Which browser tabs a server was last told of. It outlasts the stay on that server,
     /// which has none once the window works on another.
     browsers_told: Option<(ServerId, ReportInput)>,
@@ -185,6 +197,7 @@ impl ForWindow {
             accounts,
             muted,
             sidebar,
+            auto_float,
         } = launch;
         Self {
             locale,
@@ -214,6 +227,9 @@ impl ForWindow {
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
             user_devices: UserDevices::default(),
+            screens: Screens::none(),
+            auto_float,
+            mirrors_mac_app: false,
             browsers_told: None,
             pages: OverServers::none(),
             muted: Kept::new(muted),
@@ -442,6 +458,30 @@ impl ForWindow {
 
     pub(super) fn user_devices_mut(&mut self) -> &mut UserDevices {
         &mut self.user_devices
+    }
+
+    pub(super) fn screens(&self) -> &Screens<ServerThread, ServerKey> {
+        &self.screens
+    }
+
+    pub(super) fn screens_mut(&mut self) -> &mut Screens<ServerThread, ServerKey> {
+        &mut self.screens
+    }
+
+    pub(super) fn auto_float(&self) -> bool {
+        self.auto_float
+    }
+
+    pub(super) fn set_auto_float(&mut self, on: bool) {
+        self.auto_float = on;
+    }
+
+    pub(super) fn mirrors_mac_app(&self) -> bool {
+        self.mirrors_mac_app
+    }
+
+    pub(super) fn mirror_mac_app(&mut self, on: bool) {
+        self.mirrors_mac_app = on;
     }
 
     pub(super) fn browsers_told(&self) -> &Option<(ServerId, ReportInput)> {

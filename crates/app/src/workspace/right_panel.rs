@@ -5,13 +5,12 @@ use tern_core::panel::close_key::{self, AfterClose};
 use tern_core::panel::launcher::{self, Offer, Place, Surface};
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
-use tern_devices::mini_player::Source;
 use tern_panel_view::placement::{PanelMode, Surface as DockSurface};
 use tern_panel_view::tabs::{self, AddMenu, Face, Strip};
 use tern_scheduled_view::workflows::WorkflowsPage;
 
 use super::*;
-use crate::state::{PanelChange, Slot, StashChange, TabChange};
+use crate::state::{DevicesChange, PanelChange, Slot, StashChange, TabChange};
 
 #[cfg(test)]
 mod close_tab_tests;
@@ -72,18 +71,9 @@ impl Workspace {
             );
             return;
         }
-        if let Some(device) = DeviceKey::of_tab(tab)
-            && !self.user_opened(&device)
-            && tern_devices::mini_player::floats_on_close(prefs::get(cx).auto_float, true)
-            && let Some(thread) = self.thread_key()
-        {
-            let source = Source::Device(device.clone());
-            let players = &self.floating.screens.cards;
-            let free = !players.is_taken(&thread) || players.floats(&thread, &source);
-            if free && !self.floating.screens.is_waiting(&thread, &device) {
-                self.float(source, cx);
-                return;
-            }
+        if let Some(device) = DeviceKey::of_tab(tab) {
+            self.change_devices(DevicesChange::CloseTab(device), cx);
+            return;
         }
         self.let_go(tab, cx);
     }
@@ -168,23 +158,14 @@ impl Workspace {
             PanelTab::Preview(_) => {}
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
-            PanelTab::Device { .. } => {
-                if let Some(device) = DeviceKey::of_tab(tab) {
-                    self.put_away_device(&device, true, cx);
-                    self.follow_devices(cx);
-                }
-            }
-            PanelTab::Tool(ToolTab::Device) => self.views_mut().devices = None,
+            // [`Self::close_panel_tab`] has the state close it.
+            PanelTab::Device { .. } => {}
+            // The list goes with the tab.
+            PanelTab::Tool(ToolTab::Device) => {}
             PanelTab::MacApp => {
                 // One window is mirrored for every thread, so its tab
                 // closes in the others too.
                 self.change_panels(PanelChange::CloseEverywhere(tab.clone()), cx);
-                #[cfg(target_os = "macos")]
-                {
-                    self.stage.devices.mac_app = None;
-                    // Agents lose the window with the tab.
-                    self.share_mac_app(None, cx);
-                }
             }
             PanelTab::Tool(ToolTab::Changes) => self.views_mut().changes = None,
             PanelTab::Tool(ToolTab::PullRequest) => self.views_mut().pull_request = None,
@@ -197,8 +178,6 @@ impl Workspace {
             PanelTab::Tool(ToolTab::SourceControl) => {}
         }
         self.change_tabs(slot, TabChange::Close(tab.clone()), cx);
-        self.let_go_of_unused(cx);
-        cx.notify();
     }
 
     /// Shows the Mac app tab, or hides it when it shows.
@@ -215,45 +194,54 @@ impl Workspace {
     /// Shows the Mac app tab, with what it mirrors kept from before.
     #[cfg(target_os = "macos")]
     pub(super) fn open_mac_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.place_mac_app(self.panel().slot(), cx);
-        window.focus(&panel.focus_handle(cx), cx);
-        cx.notify();
+        self.place_mac_app(self.panel().slot(), cx);
+        if let Some(panel) = &self.stage.devices.mac_app {
+            window.focus(&panel.focus_handle(cx), cx);
+        }
     }
 
     /// Puts the Mac app tab in the panel at `slot` and leaves the keys where they are.
     #[cfg(target_os = "macos")]
-    pub(super) fn place_mac_app(
-        &mut self,
-        slot: Slot,
-        cx: &mut Context<Self>,
-    ) -> Entity<tern_devices_view::mac_app_panel::MacAppPanel> {
+    pub(super) fn place_mac_app(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        self.open_tab(slot, PanelTab::MacApp, cx);
+        self.sync_mac_app_folder(cx);
+    }
+
+    /// Only macOS mirrors another app's window.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn keep_mac_app(&mut self, _: bool, _: &mut Context<Self>) {}
+
+    /// Keeps what mirrors another Mac app's window while something `wants` it.
+    #[cfg(target_os = "macos")]
+    pub(super) fn keep_mac_app(&mut self, wants: bool, cx: &mut Context<Self>) {
+        use tern_devices::mini_player::Source;
         use tern_devices_view::mac_app_panel::{CloseMacApp, MacAppPanel};
         use tern_devices_view::place::{Float, OpenWindow};
-        let panel = match &self.stage.devices.mac_app {
-            Some(panel) => panel.clone(),
-            None => {
-                let panel = cx.new(MacAppPanel::new);
-                let source = || Source::MacApp;
-                cx.subscribe(&panel, move |this, _, _: &Float, cx| {
-                    this.float(source(), cx)
-                })
-                .detach();
-                cx.subscribe(&panel, move |this, _, _: &OpenWindow, cx| {
-                    this.toggle_window(source(), cx)
-                })
-                .detach();
-                cx.subscribe(&panel, |this, _, _: &CloseMacApp, cx| {
-                    this.close_panel_tab(&PanelTab::MacApp, cx)
-                })
-                .detach();
-                self.watch_mac_app_share(&panel, cx);
-                self.stage.devices.mac_app = Some(panel.clone());
-                panel
+        if !wants {
+            if self.stage.devices.mac_app.take().is_some() {
+                // Agents lose the window with the tab.
+                self.share_mac_app(None, cx);
             }
-        };
-        self.sync_mac_app_folder(cx);
-        self.open_tab(slot, PanelTab::MacApp, cx);
-        panel
+            return;
+        }
+        if self.stage.devices.mac_app.is_some() {
+            return;
+        }
+        let panel = cx.new(MacAppPanel::new);
+        cx.subscribe(&panel, |this, _, _: &Float, cx| {
+            this.change_devices(DevicesChange::Float(Source::MacApp), cx);
+        })
+        .detach();
+        cx.subscribe(&panel, |this, _, _: &OpenWindow, cx| {
+            this.change_devices(DevicesChange::ToggleWindow(Source::MacApp), cx);
+        })
+        .detach();
+        cx.subscribe(&panel, |this, _, _: &CloseMacApp, cx| {
+            this.close_panel_tab(&PanelTab::MacApp, cx)
+        })
+        .detach();
+        self.watch_mac_app_share(&panel, cx);
+        self.stage.devices.mac_app = Some(panel);
     }
 
     /// Tells the Mac app tab the thread's folder, where it looks for an
@@ -475,10 +463,6 @@ impl Workspace {
         );
         self.change_tabs(self.panel().slot(), TabChange::Toggle, cx);
         self.remember_panel_visibility(cx);
-        // Putting the panel away keeps a live device in view.
-        if self.panel().tabs().is_collapsed() {
-            self.float_on_put_away(cx);
-        }
         if self.panel().tabs().is_shown() && self.panel().tabs().is_empty() {
             self.stage
                 .panels

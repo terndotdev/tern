@@ -6,13 +6,12 @@
 
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
-use tern_devices::mini_player::Source;
 use tern_panel_view::placement::Surface;
 
 use super::stage::PanelViews;
 use super::*;
 use crate::state::{
-    DeviceChange, FileAsked, FileChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange,
+    FileAsked, FileChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange,
 };
 
 #[cfg(test)]
@@ -39,15 +38,6 @@ impl Workspace {
     /// Changes the tabs of the panel at `slot`.
     pub(super) fn change_tabs(&mut self, slot: Slot, change: TabChange, cx: &mut Context<Self>) {
         self.change_panels(PanelChange::In(slot, change), cx);
-    }
-
-    pub(super) fn change_devices(
-        &mut self,
-        slot: Slot,
-        change: DeviceChange,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_tabs(slot, TabChange::Device(change), cx);
     }
 
     /// Shows `tab` in the panel at `slot`, which adds it unless the user hid its tool.
@@ -158,27 +148,6 @@ impl Workspace {
     pub(super) fn listed_parent(&self) -> Option<ThreadId> {
         let opened_from = self.panel().opened_from().cloned();
         opened_from.or_else(|| self.state.selected().cloned())
-    }
-
-    /// Lets go of what went with the panels, as the window left the server they were
-    /// about.
-    pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {
-        self.let_go_of_unused(cx);
-    }
-
-    /// Lets go of the mirrored Mac app window once no panel, card or window shows it.
-    pub(super) fn let_go_of_unused(&mut self, cx: &mut Context<Self>) {
-        let mut panels = self.state.panels();
-        let mac_app = panels.any(|(_, panel)| panel.tabs().contains(&PanelTab::MacApp))
-            || self.floating.screens.cards.floats_anywhere(&Source::MacApp)
-            || self.in_window(&Source::MacApp);
-        #[cfg(target_os = "macos")]
-        if !mac_app && self.stage.devices.mac_app.take().is_some() {
-            // Agents lose the window with the tab.
-            self.share_mac_app(None, cx);
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (mac_app, cx);
     }
 
     /// Asks the server for a file that opens in `owner`'s panel, whichever shows as it

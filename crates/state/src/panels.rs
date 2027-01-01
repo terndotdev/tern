@@ -6,9 +6,7 @@ use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelMode, PanelTab, Tabs, ToolLayout, ToolTab};
 use tern_core::{Instant, Unique};
-use tern_devices::DeviceKey;
-use tern_devices::device_tabs::{DeviceTabs, Known, Opening};
-use tern_protocol::device::DeviceServiceState;
+use tern_devices::device_tabs::DeviceTabs;
 use tern_protocol::ids::{ProjectId, ThreadId};
 
 use super::browsers::{BrowserChange, Browsers};
@@ -107,6 +105,10 @@ impl Panel {
         (&mut self.tabs, &mut self.files)
     }
 
+    pub(super) fn tabs_and_devices(&mut self) -> (&mut Tabs, &mut DeviceTabs) {
+        (&mut self.tabs, &mut self.device_tabs)
+    }
+
     pub(super) fn browsers(&self) -> &Browsers {
         &self.browsers
     }
@@ -175,49 +177,14 @@ impl Panel {
                 self.tabs.replace(&old, new);
             }
             TabChange::Toggle => self.tabs.toggle_collapsed(),
-            // The state does these, as they take or give more than the tabs: which devices the
-            // user opened, the edits of files, and which browser tab opened.
-            TabChange::Device(_) | TabChange::Files(_) | TabChange::Browser(_) => {}
+            // The state does these, as they take or give more than the tabs: the edits of
+            // files, and which browser tab opened.
+            TabChange::Files(_) | TabChange::Browser(_) => {}
         }
         if !self.tabs.contains(&PanelTab::NewSubagent) {
             self.new_subagent = None;
         } else if self.new_subagent.is_none() {
             self.new_subagent = Some(Unique::fresh());
-        }
-    }
-
-    /// `from_list` are those of its devices that the user opened, and `said` what the server
-    /// says of all, with the panel's thread.
-    pub(super) fn change_device(
-        &mut self,
-        change: DeviceChange,
-        from_list: &[DeviceKey],
-        said: Option<(&ThreadId, &DeviceServiceState)>,
-        hidden: &ToolLayout,
-    ) {
-        let (tabs, devices) = (&mut self.tabs, &mut self.device_tabs);
-        match change {
-            DeviceChange::Follow {
-                open,
-                may_show_panel,
-            } => {
-                let opening = Opening {
-                    layout: hidden,
-                    may_show_panel,
-                };
-                devices.follow(tabs, &open, opening, |device| from_list.contains(device));
-            }
-            DeviceChange::Want { device, for_list } => devices.want(device, for_list),
-            DeviceChange::KnowAgain => {
-                if let Some((thread, now)) = said {
-                    devices.know_again(thread, now);
-                }
-            }
-            DeviceChange::Keep(device) => devices.keep(device),
-            DeviceChange::StopKeeping => devices.stop_keeping(),
-            DeviceChange::Forget(device) => devices.forget(&device),
-            DeviceChange::Close(device) => devices.close(&device, tabs),
-            DeviceChange::Drawn => devices.note_shown(tabs),
         }
     }
 }
@@ -267,35 +234,8 @@ pub enum TabChange {
     },
     /// Puts the panel away with its tabs, or brings it back.
     Toggle,
-    Device(DeviceChange),
     Files(OpenFileChange),
     Browser(BrowserChange),
-}
-
-/// What becomes of the tabs of devices.
-pub enum DeviceChange {
-    /// The devices that get a tab of their own. The others lose theirs.
-    Follow {
-        open: Vec<DeviceKey>,
-        /// Whether a panel that is put away may open for one.
-        may_show_panel: bool,
-    },
-    /// The user asked to see this one in the panel.
-    Want {
-        device: Known,
-        for_list: bool,
-    },
-    /// The panel's thread opened a device, which can be one that is back with another id.
-    KnowAgain,
-    /// The tab of this one stays while it floats.
-    Keep(DeviceKey),
-    StopKeeping,
-    /// The user floated or closed this one.
-    Forget(DeviceKey),
-    /// The user closed this one or turned it off, so its tab goes.
-    Close(DeviceKey),
-    /// The panel on screen was drawn with the tab that shows now.
-    Drawn,
 }
 
 /// What the window does as another panel comes on screen.
@@ -317,6 +257,11 @@ impl State {
     /// Goes to `place` with its panel, whose owner may have none yet. The last edits of the
     /// open files are written.
     pub(super) fn go(&mut self, place: Place, now: Instant, out: &mut Out) {
+        self.go_with_panel(place, now, out);
+        self.devices_moved();
+    }
+
+    fn go_with_panel(&mut self, place: Place, now: Instant, out: &mut Out) {
         self.on_screen.go(place);
         self.note_stashes_may_show();
         let owner = match self.on_screen.place().name() {
@@ -380,24 +325,13 @@ impl State {
                 self.on_screen.panels_mut().start(project, thread);
             }
             PanelChange::Wanted(owner) => {
-                let panels = self.on_screen.panels_mut();
-                // One that nothing came to last time.
-                panels.drop_empty();
-                let came = panels.make(&owner);
-                self.note_taken(came, owner, &mut out);
+                self.want_panel(owner, &mut out);
             }
             PanelChange::Prefs(prefs) => self.window.prefer_panel(prefs),
             PanelChange::Editable(files, target) => self.set_editable(&files, target.as_ref()),
-            PanelChange::CloseEverywhere(tab) => {
-                for (_, panel) in self.on_screen.panels_mut().iter_mut() {
-                    panel.change(TabChange::Close(tab.clone()), &hidden);
-                }
-            }
+            PanelChange::CloseEverywhere(tab) => self.close_everywhere(&tab),
             PanelChange::In(slot, TabChange::Files(change)) => {
                 return self.change_open_files(slot, change, now);
-            }
-            PanelChange::In(slot, TabChange::Device(change)) => {
-                self.change_device_tabs(slot, change, &hidden);
             }
             PanelChange::In(slot, TabChange::Browser(change)) => {
                 let panel = self.panel_mut(slot);
@@ -418,7 +352,6 @@ impl State {
                     | TabChange::Turned(_)
                     | TabChange::Replace { .. }
                     | TabChange::Toggle
-                    | TabChange::Device(_)
                     | TabChange::Files(_)
                     | TabChange::Browser(_) => None,
                 };
@@ -427,8 +360,17 @@ impl State {
                 {
                     self.window.subagents_mut().tab_closed(&parent);
                 }
+                let toggles = matches!(change, TabChange::Toggle);
+                let mirrors = matches!(change, TabChange::Open(PanelTab::MacApp));
                 if let Some(panel) = self.panel_mut(slot) {
                     panel.change(change, &hidden);
+                    if mirrors {
+                        self.window.mirror_mac_app(true);
+                    }
+                }
+                if toggles && slot == self.panel().slot && self.panel().tabs.is_collapsed() {
+                    // A live device stays in view.
+                    self.float_on_put_away();
                 }
                 self.leave_files(closed, now, &mut out);
                 if ends_search {
@@ -440,6 +382,32 @@ impl State {
             }
         }
         out
+    }
+
+    /// Has `owner` have a panel, for something that comes to it, and gives its slot. `None`
+    /// where its thread or project is gone.
+    pub(super) fn want_panel(&mut self, owner: Owner, out: &mut Out) -> Option<Slot> {
+        if !self.can_have_panel(&owner) {
+            return None;
+        }
+        let panels = self.on_screen.panels_mut();
+        // One that nothing came to last time.
+        panels.drop_empty();
+        let came = panels.make(&owner);
+        let slot = panels.of(&owner).map(Panel::slot);
+        self.note_taken(came, owner, out);
+        slot
+    }
+
+    /// Closes `tab` in every panel, as what it shows is one for the whole window.
+    pub(super) fn close_everywhere(&mut self, tab: &PanelTab) {
+        let hidden = self.window.panel_prefs().hidden;
+        for (_, panel) in self.on_screen.panels_mut().iter_mut() {
+            panel.change(TabChange::Close(tab.clone()), &hidden);
+        }
+        if *tab == PanelTab::MacApp {
+            self.window.mirror_mac_app(false);
+        }
     }
 
     /// Drops the panels put away whose thread or project the server on screen no longer
@@ -493,7 +461,7 @@ impl State {
     }
 
     /// Whose that is.
-    fn owner_at(&self, slot: Slot) -> Option<&Owner> {
+    pub(super) fn owner_at(&self, slot: Slot) -> Option<&Owner> {
         let mut panels = self.panels();
         panels.find_map(|(owner, panel)| (panel.slot == slot).then_some(owner))
     }
@@ -524,7 +492,7 @@ impl State {
     }
 
     /// Whether the panel on screen was last drawn with another device in front, for which
-    /// [`DeviceChange::Drawn`] is to come.
+    /// [`DevicesChange::Drawn`](super::DevicesChange::Drawn) is to come.
     pub fn drawn_device_lags(&self) -> bool {
         let panel = self.panel();
         panel.device_tabs.lags(&panel.tabs)

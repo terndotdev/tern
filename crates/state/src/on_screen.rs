@@ -43,7 +43,7 @@ pub(super) struct OnScreen {
     side_chats: SideChatsBeside,
     files: FilesAsked,
     /// The devices of the thread on screen that something draws, in the order they came.
-    /// Only [`DevicesChange::Show`](super::DevicesChange::Show) changes them.
+    /// Only [`State::follow_devices`](super::State::follow_devices) changes them.
     devices: Vec<DeviceKey>,
     /// `Some` while a panel has the Docker tab.
     docker: Option<DockerId>,

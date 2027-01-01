@@ -20,7 +20,7 @@ fn select(thread: &str) -> Input {
 }
 
 /// The rows of the project with `threads`.
-fn listing(threads: &[&str]) -> Value {
+pub(super) fn listing(threads: &[&str]) -> Value {
     let mut rows = rows("idle");
     let row = rows["snapshot"]["threads"][0].clone();
     let threads = threads.iter().map(|id| {

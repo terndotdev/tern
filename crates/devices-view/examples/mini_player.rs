@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_devices::DeviceKey;
-use tern_devices::apart::WindowId;
-use tern_devices::mini_player::Source;
+use tern_devices::apart::{Screens, WindowId};
+use tern_devices::mini_player::{Left, Player, Source};
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
 use tern_protocol::device::{DeviceKeyboard, HostKind};
@@ -23,7 +23,8 @@ const THREAD: &str = "example";
 
 /// A window that holds the player as the workspace does.
 struct Example {
-    floating: Floating<&'static str, ()>,
+    screens: Screens<&'static str, ()>,
+    floating: Floating<&'static str>,
     device: Option<(DeviceKey, Entity<DevicePanel>)>,
     /// Where the stand-in composer was last laid out.
     composer: Rc<Cell<Bounds<Pixels>>>,
@@ -31,21 +32,28 @@ struct Example {
 
 impl Host for Example {
     type Thread = &'static str;
-    type Server = ();
 
     #[cfg(target_os = "linux")]
     const LINUX_APP_ID: &'static str = "io.github.terndotdev.tern";
 
-    fn floating(&self) -> &Floating<&'static str, ()> {
+    fn floating(&self) -> &Floating<&'static str> {
         &self.floating
     }
 
-    fn floating_mut(&mut self) -> &mut Floating<&'static str, ()> {
+    fn floating_mut(&mut self) -> &mut Floating<&'static str> {
         &mut self.floating
     }
 
     fn thread_key(&self) -> Option<&'static str> {
         Some(THREAD)
+    }
+
+    fn card(&self) -> Option<&Player> {
+        self.screens.cards.get(&THREAD)
+    }
+
+    fn in_window(&self, source: &Source) -> bool {
+        self.screens.in_window(source)
     }
 
     fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)> {
@@ -76,27 +84,40 @@ impl Host for Example {
 
     fn close_player(&mut self, source: &Source, cx: &mut Context<Self>) {
         if self.in_window(source) {
-            self.floating.screens.close_window();
+            self.screens.close_window();
         }
-        self.floating.screens.cards.close(&THREAD);
+        self.screens.cards.close(&THREAD);
         self.follow_screens(cx);
     }
 
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.in_window(&source) {
-            self.floating.screens.close_window();
+            self.screens.close_window();
         } else {
-            self.floating.screens.open_window(source);
+            self.screens.open_window(source);
         }
         self.follow_screens(cx);
     }
 
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
-        let screens = &mut self.floating.screens;
-        if screens.window().is_some_and(|open| open.id == closed) {
-            screens.close_window();
+        if self.screens.window().is_some_and(|open| open.id == closed) {
+            self.screens.close_window();
             self.follow_screens(cx);
         }
+    }
+
+    fn player_dragged(&mut self, thread: &'static str, left: Left, _: &mut Context<Self>) {
+        self.screens.cards.place(&thread, left);
+    }
+}
+
+impl Example {
+    /// Has the window and what is drawn be as [`Self::screens`] says.
+    fn follow_screens(&mut self, cx: &mut Context<Self>) {
+        let window = self.screens.window().cloned();
+        self.keep_window(window.as_ref(), cx);
+        self.sync_window_label(cx);
+        cx.notify();
     }
 }
 
@@ -172,8 +193,6 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| {
-                    let mut floating = Floating::default();
-                    floating.screens = tern_devices::testing::screens(THREAD);
                     let device = state
                         .devices
                         .iter()
@@ -193,7 +212,8 @@ fn main() {
                             (DeviceKey::of(device), panel)
                         });
                     Example {
-                        floating,
+                        screens: tern_devices::testing::screens(THREAD),
+                        floating: Floating::default(),
                         device,
                         composer: Rc::default(),
                     }

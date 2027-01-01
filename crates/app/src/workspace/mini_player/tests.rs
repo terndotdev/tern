@@ -4,6 +4,7 @@ use tern_devices::mini_player::{self, Left, Source};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
 use tern_protocol::ids::ThreadId;
 
+use crate::state::DevicesChange;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, device, devices, open_window, tell_devices};
 
@@ -20,7 +21,7 @@ fn phone() -> Source {
 
 /// The separate window the workspace holds now.
 fn separate(this: &Workspace) -> Option<AnyWindowHandle> {
-    this.floating.window()
+    this.stage.devices.floating.window()
 }
 
 /// Whether `window` is still open.
@@ -138,7 +139,9 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
     tell_devices(&workspace, devices(&[("a", PHONE)], &[]), cx);
-    workspace.update(cx, |this, cx| this.float(phone(), cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::Float(phone()), cx)
+    });
     for (framed, width, height) in [
         (true, 1080., 2400.),
         (true, 2400., 1080.),
@@ -156,12 +159,8 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
             let panel = this.stage.devices.shown[0].panel.clone();
             panel.update(cx, |panel, cx| panel.set_screen(screen, cx));
             let thread = this.thread_key().unwrap();
-            let least = mini_player::Frame::default();
-            this.floating
-                .screens
-                .cards
-                .place(&thread, Left::Resized(least));
-            cx.notify();
+            let left = Left::Resized(mini_player::Frame::default());
+            this.change_devices(DevicesChange::Dragged { thread, left }, cx);
         });
         cx.run_until_parked();
         let card = cx.debug_bounds("mini-player").unwrap();
