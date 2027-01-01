@@ -260,3 +260,167 @@ the module needs `'wasm-unsafe-eval'` in `script-src`:
 
 So someone who can already run a script in the page gains no reach. The server does not
 say it yet, as nothing it serves needs it.
+
+### Measuring
+
+`web/measure-state.ts` serves a page that measures itself and prints what it found.
+Behind it is a made-up server with 1,000 threads, each about 2 KB on the wire as a
+real one. It plays a slow line (1.6 Mbit/s with 150 ms, what developer tools call
+slow 4G) where a step asks for it. With the module built ([Run it](#run-it)):
+
+```sh
+cd web && npx vite build --mode state && node measure-state.ts
+```
+
+Open the address it prints. Steps are chosen with `?steps=`, such as
+`?steps=follow30` for 30 minutes of following with five changes a second. To
+measure a phone, add `--host` with the computer's address on the local network, and
+stop it right after. `?steps=engine` tells whether the browser compiles the module
+or only interprets it. Measure while nothing else builds.
+
+Give it a certificate for that address with `--cert` and `--key` when the phone is
+an iPhone. Safari runs a page it got over plain HTTP in its Enhanced Security, with
+its compilers for JavaScript and WebAssembly off or held back, unless the address is
+the computer's own
+([`EnhancedSecurityTracking.cpp`](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/EnhancedSecurityTracking.cpp)).
+Until [a change of December 2026](https://github.com/WebKit/WebKit/commit/49933984b91ea9c3c959b92a5baef796b1bbbe3e)
+all of them were off. What is measured that way says nothing of the same page over
+HTTPS.
+
+An iOS Simulator shows whether the page works in a phone's Safari. It runs at the speed
+of the Mac, so its times say nothing of a phone.
+
+### What it costs
+
+Measured on 2027-01-02 on a Mac with Apple silicon, in Chromium 161 and Playwright's
+WebKit 27.2, both without a window. Firefox did not start that way and is not measured,
+nor is an Android phone. An iPhone was measured a day before, with the version that
+worked out every row and card anew for each input and a module of 598 KB
+([On an iPhone](#on-an-iphone)).
+
+**Until the first list shows**, with an empty cache and 1,000 threads. Their snapshot is
+2.1 MB and is not compressed on the socket, which takes 10.5 s of the slow line with or
+without the module.
+
+| | Chromium | WebKit |
+| --- | --- | --- |
+| No limit to the line | 0.1 s, the first time 0.4 s | 0.1 s, the first time 0.3 s |
+| Slow 4G, files compressed | 16 s, of which the module 4.1 s | the same |
+| Slow 4G, files as `tern-server` sends them today | 24 s, of which the module 10.3 s | 24 s, of which the module 10.6 s |
+
+**One input**, with what crosses both ways, and 50 rows in sight or near it:
+
+| | Chromium | WebKit |
+| --- | --- | --- |
+| A snapshot of 1,000 threads | 10 to 11 ms | 5 ms |
+| A change to one thread, 286 rows listed | 0.6 to 0.9 ms | 0.6 to 0.8 ms |
+| The same with the settled ones open, 1,021 rows | 0.6 to 1.1 ms | 0.6 to 0.9 ms |
+| A second passes, or an input that changes nothing | 0.1 ms | 0.1 ms |
+| 50 other rows come in sight | 0.2 to 0.3 ms | 0.1 to 0.2 ms |
+| Until a change is drawn, in the median | the next frame (17 ms) | the next frame (17 ms) |
+
+The number of threads no longer matters: with every row and card worked out anew, a
+change took 2.8 to 5.2 ms in Chromium and 2.7 to 2.9 ms in WebKit with 1,021 rows.
+
+**Memory.** Over 30 minutes and 9,000 changes the module stayed at 9.8 MB in both browsers,
+and the scripts of the page in Chromium at 10 to 11 MB, which it gives only roughly.
+6 MB of the module's is the room for the text of the snapshot, which it keeps for the next
+one. WebKit does not say what scripts hold. The page was never held up for more than
+16 ms.
+
+### The module's size
+
+| | As it is | gzip | Brotli |
+| --- | --- | --- | --- |
+| The module, small before fast (`opt-level = "s"`), which the script builds | 1.97 MB | 765 KB | 570 KB |
+| The same for the least size (`"z"`) | 1.68 MB | 657 KB | |
+| The module a day before, without the steps of #1567 from #1576 to #1583 | 1.58 MB | 598 KB | 446 KB |
+| The scripts of this page, for comparison | 306 KB | 97 KB | |
+
+**Why it grew by 167 KB (gzip).** Those steps and #1581 moved rules from the window into
+`tern-state`, and a page gets all of them, also those it has no screen for yet. Almost all
+of the growth is such code. Reading and writing JSON and the libraries stayed as they
+were. Before `wasm-opt`, by function:
+
+| | Before | Now |
+| --- | --- | --- |
+| tern's own rules | 595 KB | 969 KB |
+| of these, workflow runs and scheduled tasks | none | 111 KB |
+| writing, sending and answering | none | 102 KB |
+| the state itself, `tern-state` | 169 KB | 214 KB |
+| the sidebar | 109 KB | 149 KB |
+| devices, browser tabs, panels, side chats and subagents | 54 KB | 92 KB |
+| Reading and writing JSON (`serde`) | 553 KB | 579 KB |
+| Libraries, with Rust's own | 306 KB | 308 KB |
+| Texts and tables | 291 KB | 297 KB |
+
+**It will grow on.** #1584 and #1585 move the conversation and the settings, which
+#1894 wants on the page as well. In a trial of the day before, the conversation's timeline
+and Markdown added 300 KB (gzip) and Mermaid diagrams over 1 MB more. Nobody has tried the
+settings.
+
+**What can make it smaller**, none of it done here:
+
+- **`opt-level = "z"`** takes off 108 KB (gzip), half a second of slow 4G. It makes a change about
+  a third slower, which is 0.3 ms more on the Mac.
+- **Brotli** in place of gzip takes off 195 KB, about 1 s, once `tern-server` compresses
+  its files at all.
+- **Reading streams without a detour.** An item of the thread list names its kind in a
+  field beside its content, so `serde` first reads it into a value of its own and then from
+  that. The code for the second way is about 200 KB before `wasm-opt`. Reading the kind
+  first and then the text would spare most of it and some time with each snapshot. This is
+  an estimate.
+- **Mermaid as a module of its own**, which loads with the first diagram.
+
+### On an iPhone
+
+An iPhone 16 Pro with Safari 27.3.1, on 2027-01-01, with the version before this one:
+
+- **A change** took 0.8 ms with 286 rows and 1.8 ms with 1,021, over HTTPS, and showed in
+  the next frame. The snapshot took 9 ms.
+- **Over plain HTTP** it was 40 to 50 times slower: 32 and 87 ms, drawn after 33 and 93 ms,
+  and 116 ms for the snapshot, as Safari holds its compilers back there
+  ([Measuring](#measuring)). The limit holds for scripts too, so for today's client, where
+  nobody measured what it costs.
+- **The first list** showed after 0.4 s, the first time after 0.6 s.
+
+This version is not measured on a phone yet. In Safari of an iOS 27.3 simulator it lists,
+opens, searches and measures without an error.
+
+### What the list does not have yet
+
+| What | Where the desktop has it |
+| --- | --- |
+| The user's grouping, order and card layout, which the desktop keeps in its preferences | the page has the defaults |
+| The branch a thread's folder is on, which shows with another layout than the default | a request of the state that the page names and does not make |
+| The dot of an unseen alert, and the mark of a thread that weighs on the computer | `notify::unseen` and the pressure of `tern-sidebar-view` |
+| All of a row's menu but pinning and settling | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each |
+| Which input a server's event becomes | `route` of the app, again in `desk.rs` for the thread list and the config |
+| The words and the marks of agents | `text.rs` of `tern-sidebar-view`, again in `words.ts`, and `provider_icon` of `tern-providers-view` |
+
+### The decision
+
+**The maintainer decided to go on (2027-01-01).** #1895 asked for a module that loads in
+an acceptable time on a phone over a slow network, and a change drawn within a frame.
+
+- **A change** took the phone 1 to 2 ms and showed in the next frame, over HTTPS.
+- **Loading** added 3.2 s to the first opening on slow 4G then, and adds 4.1 s now. Later
+  openings can take the module from the cache, as they do today's scripts, until a new
+  version comes. The snapshot is the larger wait, and today's client has that too.
+
+It stands on these, which come with or before the next step:
+
+1. **HTTPS for an iPhone.** Plain HTTP works but is slow there.
+   [Remote access](remote-access.md) is the way to it, and today's client says so.
+2. **Compressed files.** `tern-server` sends its files as they are, which is 10.3 s in
+   place of 4.1 s. It also has to serve `.wasm` and allow it
+   ([What the page may run](#what-the-page-may-run)). Compressing the snapshot on the
+   socket would save more than the module costs.
+3. **A limit to the module's size** that someone watches, as each rule that moves adds to
+   it unseen.
+
+The alternative is to write the rules again in TypeScript. On 2027-01-01 that was about
+55,000 lines of Rust without their tests, and the 41,000 lines of tests that hold them in
+place. The two would be kept the same by tests that run both against the same recorded
+inputs, which find a difference after it was written, for each change, for as long as both
+exist.
