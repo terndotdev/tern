@@ -265,6 +265,35 @@ class Draw(Folder):
         self.assertIn("no number, see the reason", self.words())
         self.assertIn(f"`{SHARE}`: the reference's 1-reference.json is invalid: why", self.page())
 
+    def test_an_earlier_result_stays_beside_one_of_a_newer_version(self):
+        self.publish(both(A, B))
+        earlier = self.page()
+        row = next(line for line in earlier.splitlines() if "| 1st run |" in line)
+        newer = both(B, A)
+        for kept in newer.values():
+            kept["benchmarks"][0]["version"] = 2
+        text = json.dumps({"format": 1, "turns": newer})
+        for system in results.SYSTEMS:
+            path = self.folder / f"samples/8/benchmarks-desktop-{system}.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.result["comparisons"].append({"label": "2nd run", "run": 8})
+        self.configure()
+        self.draw()
+        # Each run compares its own two builds, so the version of another changes nothing.
+        self.assertIn(row, self.page())
+        self.assertIn("| 2nd run | 5.15 ms | 10.15 ms | +97.1% |", self.page())
+        self.assertIn("10.15 ms → 5.15 ms", self.words())
+        self.assertIn("5.15 ms → 10.15 ms", self.words())
+
+    def test_two_versions_in_one_comparison_give_no_number(self):
+        turns = both(A, B)
+        for name, kept in turns.items():
+            kept["benchmarks"][0]["version"] = 2 if "candidate" in name else 1
+        self.publish(turns)
+        self.assertIn("its version is 1 in the reference's 1-reference.json and 2 in", self.page())
+        self.assertNotIn("10.15 ms", self.page())
+
     def test_samples_of_two_machines_or_of_unsaved_code_are_refused(self):
         for about, message in (
             ({"cpu": "Another"}, "two machines"),

@@ -805,6 +805,42 @@ class Series(Days):
         self.assertIn(f"| `{COUNT}` | not compared |", self.page)
         self.assertEqual(self.github.issues, {})
 
+    def test_a_new_version_of_one_benchmark_leaves_the_series_of_the_others(self):
+        real, versions = self.machine.turn, {"tern/startup": 1, "tern/scrolling": 1}
+
+        def turn(system, part, commit, number):
+            kept = real(system, part, commit, number)
+            if part == state.DESKTOP:
+                [startup] = kept["benchmarks"]
+                frames = [workload("work/frame-median", [990, 1_000, 1_010])]
+                kept["benchmarks"].append(
+                    {**startup, "benchmark": "tern/scrolling", "workloads": frames}
+                )
+                for found in kept["benchmarks"]:
+                    # The scripts that measure are the run's, so both sides have the same.
+                    found["version"] = versions[found["benchmark"]]
+            return kept
+
+        self.machine.turn = turn
+        self.commit()
+        self.day()
+        versions["tern/scrolling"] = 2
+        self.commit()
+        self.day()
+        tracks = self.history.system("Linux")["workloads"]
+        since = {name: track["since"] for name, track in tracks.items()}
+        scrolling = since["tern/scrolling work/frame-median"]
+        anew = ("2027-01-03", "the workload changed")
+        self.assertEqual((scrolling["day"], scrolling["why"]), anew)
+        for name in ("tern/startup fresh/first-frame", COUNT):
+            self.assertEqual((since[name]["day"], since[name]["why"]), ("2027-01-01", state.FIRST))
+        # Beside the release it goes on, and so do its earlier days.
+        row = "| `tern/scrolling work/frame-median` | within noise | +0.0% +0.0% |"
+        self.assertIn(row, self.page)
+        listed = self.page.split("### Series that started anew")[1].split("##")[0]
+        self.assertIn("2027-01-03, since the workload changed: `tern/scrolling", listed)
+        self.assertNotIn("tern/startup", listed)
+
     def test_another_runner_starts_anew_once_both_commits_were_measured_there(self):
         self.machine.images["Linux"] = "ubuntu26 1.1"
         for commit in (self.release, self.git("rev-parse", "HEAD")):
