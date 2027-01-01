@@ -699,7 +699,7 @@ pub fn app_switcher_message() -> Vec<u8> {
 
 // The server supplies the hub path. Keep authenticated requests on
 // the connected server's origin.
-fn valid_hub_path(path: &str) -> bool {
+pub(crate) fn valid_hub_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with("//")
         && !path.contains(['\\', '?', '#'])

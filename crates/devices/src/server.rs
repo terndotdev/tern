@@ -287,32 +287,12 @@ pub fn follow_event_log(
     )
 }
 
-/// Reads the frames of `device`'s accessibility elements every two
-/// seconds. A failed read sends nothing, so the last frames stay.
-pub fn follow_ax(
-    backend: &Backend,
-    device: &str,
-    platform: DevicePlatform,
-) -> HubFeed<Vec<crate::hub::AxElement>> {
-    let (feed, read) = tokio::sync::mpsc::unbounded_channel();
-    #[cfg(target_os = "macos")]
-    {
-        let path = crate::hub::ax_path(device, platform);
-        backend.with(move |watched: &mut Watched, endpoint| {
-            let url =
-                crate::hub::vendor_url(&endpoint.origin, &watched.hub_base_path, platform, &path);
-            let token = endpoint.bearer_token.clone();
-            // ureq blocks; the backend's thread must not wait on it.
-            std::thread::spawn(move || hub::poll_ax(&url, &token, platform, &feed));
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (backend, device, platform, feed);
-    read
-}
+mod ax;
+pub use ax::{AxFeed, AxUpdate, follow_ax};
 
 /// Follows the hub's server-sent events at `path`, each message read by
-/// `read`. No path follows nothing.
+/// `read`. Only iOS simulators have these streams. Android reports the
+/// foreground app in settings and has no event log.
 fn follow_events<T: Send + 'static>(
     backend: &Backend,
     platform: DevicePlatform,
@@ -334,14 +314,12 @@ fn follow_events<T: Send + 'static>(
     received
 }
 
-/// The hub's streams on threads of their own. Each stops once its feed is
-/// dropped.
+/// Only the macOS simulator view subscribes to serve-sim's event streams.
 #[cfg(target_os = "macos")]
 mod hub {
-    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::io::{BufRead as _, BufReader};
     use std::time::Duration;
 
-    use tern_protocol::device::DevicePlatform;
     use tokio::sync::mpsc::UnboundedSender;
 
     const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -398,41 +376,6 @@ mod hub {
             // The stream ran its span, ended or failed: read it again soon,
             // as an `EventSource` reconnects.
             std::thread::sleep(RETRY_DELAY);
-        }
-    }
-
-    pub(super) fn poll_ax(
-        url: &str,
-        token: &str,
-        platform: DevicePlatform,
-        feed: &UnboundedSender<Vec<crate::hub::AxElement>>,
-    ) {
-        let Some(agent) = agent(url, READ_TIMEOUT) else {
-            return;
-        };
-        let every = Duration::from_secs(crate::hub::AX_POLL_SECONDS);
-        while !feed.is_closed() {
-            let tree = agent
-                .get(url)
-                .header("authorization", &format!("Bearer {token}"))
-                .call()
-                .ok()
-                .filter(|response| response.status().is_success())
-                .and_then(|response| {
-                    let mut text = String::new();
-                    response
-                        .into_body()
-                        .into_reader()
-                        .read_to_string(&mut text)
-                        .ok()?;
-                    serde_json::from_str::<serde_json::Value>(&text).ok()
-                });
-            if let Some(tree) = tree
-                && feed.send(crate::hub::ax_elements(platform, &tree)).is_err()
-            {
-                return;
-            }
-            std::thread::sleep(every);
         }
     }
 }
@@ -501,6 +444,9 @@ impl Default for Watched {
     }
 }
 
+// Only the iOS simulator uses DeviceStream and its helper socket, which
+// need macOS video decoding. Android carries video and input together on
+// the socket opened by `android` on every platform.
 impl Watched {
     #[cfg(target_os = "macos")]
     fn follow(&mut self, id: Unique, endpoint: &Endpoint, device: String) {

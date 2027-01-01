@@ -54,10 +54,14 @@ pub fn event_log_path(device: &str) -> String {
 }
 
 /// Where the hub reads a device's accessibility tree.
-pub fn ax_path(device: &str, platform: DevicePlatform) -> String {
+pub fn ax_path(device: &str, host: &str, platform: DevicePlatform) -> String {
     match platform {
         DevicePlatform::Ios => format!("/helper/{}/ax", encode(device)),
-        DevicePlatform::Android => format!("/api/accessibility?device={}", encode(device)),
+        DevicePlatform::Android => format!(
+            "/api/accessibility?device={}&hostId={}",
+            encode(device),
+            encode(host)
+        ),
     }
 }
 
@@ -203,16 +207,16 @@ fn number(value: Option<&Value>, fallback: f64) -> f64 {
 }
 
 /// The elements in the hub's answer for a device's accessibility tree.
-/// An answer that is not a tree draws no elements.
-pub fn ax_elements(platform: DevicePlatform, payload: &Value) -> Vec<AxElement> {
+/// A missing tree is a failed read. A valid empty tree clears the frames.
+pub fn ax_elements(platform: DevicePlatform, payload: &Value) -> Option<Vec<AxElement>> {
     match platform {
         DevicePlatform::Ios => payload.as_array().map(|roots| ios_ax(roots)),
+        DevicePlatform::Android if payload.get("ok") == Some(&Value::Bool(false)) => None,
         DevicePlatform::Android => payload
             .get("nodes")
             .and_then(Value::as_array)
             .map(|nodes| android_ax(nodes)),
     }
-    .unwrap_or_default()
 }
 
 fn ios_ax(roots: &[Value]) -> Vec<AxElement> {
@@ -325,11 +329,11 @@ mod tests {
                 "wss://host",
                 "/api/device-hub",
                 DevicePlatform::Android,
-                &ax_path("emulator-5554", DevicePlatform::Android),
+                &ax_path("emulator-5554", "a & b", DevicePlatform::Android),
             ),
-            "https://host/api/device-hub/vendor/serve-emu/api/accessibility?device=emulator-5554"
+            "https://host/api/device-hub/vendor/serve-emu/api/accessibility?device=emulator-5554&hostId=a%20%26%20b"
         );
-        assert_eq!(ax_path("U", DevicePlatform::Ios), "/helper/U/ax");
+        assert_eq!(ax_path("U", "local", DevicePlatform::Ios), "/helper/U/ax");
         assert_eq!(
             event_log_path("U"),
             "/api/event-log/events?device=U&limit=100"
@@ -419,7 +423,7 @@ mod tests {
                  "children": [{"frame": {"x": 1, "y": 2, "width": 3, "height": 4}}]}
             ]
         }]);
-        let elements = ax_elements(DevicePlatform::Ios, &tree);
+        let elements = ax_elements(DevicePlatform::Ios, &tree).unwrap();
         assert_eq!(elements.len(), 3);
         assert_eq!(elements[0].id, "settings");
         assert_eq!(elements[0].label, "Settings");
@@ -434,7 +438,7 @@ mod tests {
         );
         assert_eq!(elements[1].id, "0.2");
         assert_eq!(elements[2].id, "0.2.0");
-        assert!(ax_elements(DevicePlatform::Ios, &json!({"error": "no helper"})).is_empty());
+        assert!(ax_elements(DevicePlatform::Ios, &json!({"error": "no helper"})).is_none());
     }
 
     #[test]
@@ -448,7 +452,7 @@ mod tests {
             {"id": "e", "text": "Full", "bounds": {"left": 0, "top": 0, "right": 1000, "bottom": 1900}},
             {"id": "f", "text": "No bounds"}
         ]});
-        let elements = ax_elements(DevicePlatform::Android, &tree);
+        let elements = ax_elements(DevicePlatform::Android, &tree).unwrap();
         let ids: Vec<_> = elements.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["7", "b", "c"]);
         assert_eq!(elements[0].label, "OK");

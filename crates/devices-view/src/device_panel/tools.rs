@@ -437,29 +437,6 @@ impl DevicePanel {
         }
         cx.notify();
     }
-
-    /// Draws or stops drawing the frames of the device's accessibility
-    /// elements over its screen.
-    fn set_ax_overlay(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.ax_elements.clear();
-        self.ax_feed = None;
-        self.ax_overlay = on;
-        if on && let Some(backend) = &self.backend {
-            let mut feed = device_server::follow_ax(backend, &self.device, self.platform);
-            self.ax_feed = Some(cx.spawn(async move |this, cx| {
-                while let Some(elements) = feed.recv().await {
-                    let shown = this.update(cx, |this, cx| {
-                        this.ax_elements = elements;
-                        cx.notify();
-                    });
-                    if shown.is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-        cx.notify();
-    }
 }
 
 /// A section: a muted heading over its rows, with a line under it unless
@@ -1053,15 +1030,31 @@ impl DevicePanel {
 
         // Accessibility.
         body = body.child(
-            section(s.accessibility, false, cx).child(row(
-                s.overlay_frames,
-                Switch::new("device-tools-ax")
-                    .small()
-                    .checked(self.ax_overlay)
-                    .disabled(self.backend.is_none())
-                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_ax_overlay(*on, cx))),
-                cx,
-            )),
+            section(s.accessibility, false, cx)
+                .child(row(
+                    s.overlay_frames,
+                    Switch::new("device-tools-ax")
+                        .small()
+                        .checked(self.ax_overlay.is_some())
+                        .disabled(self.backend.is_none())
+                        .on_click(
+                            cx.listener(|this, on: &bool, _, cx| this.set_ax_overlay(*on, cx)),
+                        ),
+                    cx,
+                ))
+                .when(
+                    self.ax_overlay
+                        .as_ref()
+                        .is_some_and(|overlay| overlay.failed()),
+                    |section| {
+                        section.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child(s.frames_unavailable),
+                        )
+                    },
+                ),
         );
 
         // Location.
