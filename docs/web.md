@@ -25,6 +25,13 @@ answers (15 while the first snapshot loads). Vite proxies the descriptor,
 pairing, RPC ticket and WebSocket routes to the local development server, along
 with history and assets.
 
+On a window of 1,024 px or more the client is laid out as the desktop is, with
+the thread list beside the conversation. Under 640 px it shows one of the two at
+a time, and in between the list opens over the conversation. Text that the user
+made larger in the browser moves these limits with it. The button at the top left
+opens the application menu, as on Linux and Windows, since a browser has no menu
+bar for tern.
+
 A thread opens with a recent snapshot and follows live updates. **Load earlier
 messages** fetches a page while keeping the current reading position. Expand a
 tool row to see its output. The reply composer queues follow-ups during a run.
@@ -32,44 +39,79 @@ Pending approvals show the request and its available decisions. The browser
 renders Markdown without embedded HTML and only loads images from the
 server’s asset route.
 
-The shell uses the browser's language and color scheme. Its icons come from
-`assets/icons/` and its colors follow the desktop palettes in
-`crates/ui/themes/tern.json`.
+The client uses the browser's language and color scheme.
 
-`web/src/controls/` has the controls that the coming screens are made of, each
-once, with the sizes and states of [the UI rules](ui.md#look). Their colors are
-the desktop's: `scripts/web-theme.py` writes `web/src/theme.css` from
-`crates/ui/themes/tern.json`, with a variable for each color, and
-[CI](ci.md#jobs) fails while the two differ. Their icons are Lucide's, as on the
-desktop, from `lucide-react`. Menus, dialogs, popovers, tooltips, tabs and toasts
-get their keyboard, focus and screen reader behavior from
-[Base UI](https://base-ui.com), which has no look of its own and works under the
-content security policy below. Of the libraries compared for #1910, Radix and
-React Aria add inline styles that the policy refuses.
+- **Colors** are the desktop's. `scripts/web-theme.py` writes
+  `web/src/theme.css` from `crates/ui/themes/tern.json`, with a variable for
+  each color, and [CI](ci.md#jobs) fails while the two differ. Nothing else names
+  a color. The themes' red, orange, green and blue are too faint for small words
+  in light, so a status has its color in its mark and its words in the color of
+  text.
+- **Icons** are Lucide's, as on the desktop, from `lucide-react`. tern's own mark
+  is in `assets/icons/`.
+- **Controls** are in `web/src/controls/`, each once, with the sizes and states of
+  [the UI rules](ui.md#look). Menus, dialogs, popovers, tooltips, tabs and toasts
+  get their keyboard, focus and screen reader behavior from
+  [Base UI](https://base-ui.com), which has no look of its own and works under
+  the content security policy below. Of the libraries compared for #1910, Radix
+  and React Aria add inline styles that the policy refuses.
 
 The [protocol generator](ci.md#typescript-protocol-types) owns
 `web/src/protocol/generated.ts`. TypeScript checks it together with the client.
 Biome skips it so formatting cannot change the generator's output.
 Vite writes production files to `web/dist/`.
 
+## Addresses
+
+Every screen has an address that opens it again, also in an installed client, and
+Back and Forward go where the user was. `web/src/address.ts` reads and writes all
+of them and nothing else does. It only turns an address into a screen and back.
+Where the user is becomes the business of `tern-state` with
+[#1901](https://github.com/terndotdev/tern/issues/1901).
+
+| Address | Screen | From |
+| --- | --- | --- |
+| `/` | The list | now |
+| `/threads/<id>` | A thread | now |
+| `/new` | A new thread | [#1902](https://github.com/terndotdev/tern/issues/1902) |
+| `/pull-requests`, `/issues`, `/workflows`, `/automations`, `/usage` | The pages of those names | [#1905](https://github.com/terndotdev/tern/issues/1905) |
+| `/settings`, `/settings/<section>` | The settings | [#1906](https://github.com/terndotdev/tern/issues/1906) |
+
+- **An address is letters, digits, `-` and `_`**, since `tern-server` and the
+  service worker answer no other with the client. A thread's id can hold more, such
+  as the colons in `mcp:launch:…`, so each other byte is written as `_` and two hex
+  digits: `/threads/mcp_3Alaunch_3A…`.
+- **A menu or a dialog has no address**, and Back does not close one.
+- **An address nobody knows** shows the list, and so does what is left of a pairing
+  link once its code is taken out. A thread that is gone says so.
+
 ## Tests
 
 Each thing is tested once, where it shows best:
 
 - **Logic, with Vitest** (`npm test`): what the client decides without a browser,
-  such as when to connect again. These tests are beside their code in `web/src/`.
+  such as when to connect again or what an address means. These tests are beside
+  their code in `web/src/`.
 - **What a user does, with Playwright** (`npm run test:browser`): pairing, opening a
-  thread, answering, replying, a lost connection, and going back on a phone. These
-  are in `web/e2e/` and run in Chromium and WebKit on the files a release ships,
-  under the policy `tern-server` sends. A page that asks for something the policy
-  refuses fails its test.
+  thread by its address, answering, replying, a lost connection, going back on a
+  phone, and the keyboard alone. These are in `web/e2e/` and run in Chromium and
+  WebKit on the files a release ships, under the policy `tern-server` sends. A page
+  that asks for something the policy refuses fails its test.
 
 `web/e2e/fake.ts` stands in for the server with frames recorded from a real one
-(`crates/protocol/tests/fixtures`). `web/e2e/gallery/` is a page of every control,
-which [axe](https://github.com/dequelabs/axe-core) checks for WCAG A and AA in light
-and dark. No release has it. Two things are left out, each with its reason beside
-it: the hidden buttons with which Base UI keeps the focus in a dialog in Safari, and
-the themes' red button.
+(`crates/protocol/tests/fixtures`). [axe](https://github.com/dequelabs/axe-core)
+checks each screen for WCAG A and AA at 1440, 820 and 390 px in light and dark.
+Two things are left out, each with its reason beside it: the hidden buttons with
+which Base UI keeps the focus in a dialog in Safari, and the themes' red button.
+`web/e2e/gallery/` is a page of every control for these tests. No release has it.
+
+No browser in these tests has a phone's keyboard, so try a change to the composer,
+the top bar or `useRoomOverKeyboard` in an iOS Simulator too, which opens a server on
+this Mac at `http://localhost:<port>`. Press Cmd-K there if no keyboard comes up. In a
+Safari tab and in the client installed on the Home Screen, upright and on its side, the
+composer stays above the keyboard, the top bar stays in sight while there is room, and
+all is as before once the keyboard is gone. Safari of each iOS version moves the page in
+its own way, so try the oldest and the newest you have.
 
 ## Served by tern-server
 
