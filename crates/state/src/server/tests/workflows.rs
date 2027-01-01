@@ -1,6 +1,8 @@
 //! What the window asks of a server's workflows and what comes of it, whichever server is on
 //! screen by then. How the runs themselves change is `tern-scheduled`'s to test.
 
+use std::collections::HashSet;
+
 use tern_core::Unique;
 use tern_notifications::About;
 use tern_notifications::mutes::Mutes;
@@ -540,19 +542,44 @@ fn window_without_models() -> (Window, ServerId, ServerId) {
 }
 
 #[test]
-fn what_the_page_shows_is_another_one_only_as_something_of_its_server_changes() {
+fn what_the_page_shows_is_worked_out_again_only_as_something_of_it_changes() {
     let (mut window, home, away) = window();
+    window.shell(home, rows("idle"));
     let shows = |window: &Window| window.state.shown().workflows;
-    let before = shows(&window);
+    let before = shows(&window).unwrap();
     window.take(Input::Activated(false));
+    window.runs_came(away, runs(workflow_runs(window.time())));
+    assert_eq!(shows(&window).as_ref(), Some(&before));
+
+    // Each of the large parts is another one only after what it is made of.
+    window.shell(home, rows("running"));
+    assert_eq!(shows(&window).as_ref(), Some(&before), "it is of no step");
+    let (time, item) = (window.time(), updated(2, step_that_asks(&window, None)));
+    window.take(Input::Shell {
+        server: home,
+        item,
+        time,
+    });
+    let threads = shows(&window).unwrap();
+    assert_ne!(threads.steps, before.steps);
+    assert_eq!(threads.workflows, before.workflows);
+    assert_eq!(threads.muted, before.muted);
+
+    let run_2 = format!("{HOME}#workflow#run-2");
+    window.take(Input::Muted(Mutes::from_iter([run_2])));
+    let muted = shows(&window).unwrap();
+    assert_eq!(*muted.muted, HashSet::from([run("run-2")]));
+    assert_eq!(muted.steps, threads.steps);
+    assert_eq!(muted.workflows, before.workflows);
+
     window.runs_came(
-        away,
-        WorkflowEvent::Runs(Box::new(workflow_runs(window.time()))),
+        home,
+        WorkflowEvent::Run(Box::new(workflow_run(window.time()))),
     );
-    assert_eq!(shows(&window), before);
-    let detail = WorkflowEvent::Run(Box::new(workflow_run(window.time())));
-    window.runs_came(home, detail);
-    assert_ne!(shows(&window), before);
+    let changed = shows(&window).unwrap();
+    assert_ne!(changed.workflows, before.workflows);
+    assert_eq!(changed.steps, threads.steps);
+    assert_eq!(changed.coordination, before.coordination);
 }
 
 /// Opens the page on `run-11`, some steps of which have not started, with one of them picked.

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use tern_connections::servers::{ServerKey, ServerRun};
 use tern_core::command::delete_thread;
-use tern_core::{Kept, Unique};
+use tern_core::{Shared, Shell, Unique};
 use tern_notifications::workflows::{News, Waiting, steps};
 use tern_notifications::{coordination as workers, mutes::Mutes};
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
@@ -17,7 +17,7 @@ use tern_scheduled::coordination::{self, Coordination, CoordinationEvent};
 use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::Unready;
 use tern_scheduled::workflows::server::{self, Answer, Answered};
-use tern_scheduled::workflows::shown::WorkflowsOf;
+use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::state::library::{Browsing, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{ConnectionStatus, Done, Failure, Filter, WorkflowEvent};
@@ -60,19 +60,15 @@ pub enum WorkflowsChange {
     Form { form: Unique, asks: FormAsks },
 }
 
-/// What of a server the page shows. Another one is not the same though all of it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkflowsAsOf {
-    server: ServerId,
-    runs: Unique,
-    workers: Unique,
-}
-
 /// What a server said of its workflows and what the user asked of them.
 pub(super) struct OfWorkflows {
-    runs: Kept<Workflows>,
+    runs: Shared<Workflows>,
     /// The threads its agents started, and the coordinator of theirs that is open.
-    workers: Kept<Coordination>,
+    workers: Shared<Coordination>,
+    /// The threads of the steps, as of these rows of the server, and what is muted, as of
+    /// these runs and mutes. They are worked out while the server is on screen.
+    steps: Option<(Unique, Shared<Shell>)>,
+    muted: Option<([Unique; 2], Shared<HashSet<WorkflowRunId>>)>,
     /// The forms that wait for what a workflow takes.
     asked: HashSet<Unique>,
     /// Those that wait for what came of a command.
@@ -84,8 +80,10 @@ pub(super) struct OfWorkflows {
 impl OfWorkflows {
     pub(super) fn new() -> Self {
         Self {
-            runs: Kept::default(),
-            workers: Kept::default(),
+            runs: Shared::default(),
+            workers: Shared::default(),
+            steps: None,
+            muted: None,
             asked: HashSet::new(),
             sent: HashMap::new(),
             deletes: HashMap::new(),
@@ -110,7 +108,7 @@ impl OfWorkflows {
 
     /// What needs the user of the runs, or `None` while the server has not said.
     fn waiting(&self) -> Option<Vec<Waiting>> {
-        let runs = self.runs.get();
+        let runs = &self.runs;
         runs.has_runs().then(|| {
             let listed = runs.list(Filter::NeedsYou).into_iter();
             let waiting = listed.map(|listed| Waiting::new(listed.run, &listed.questions));
@@ -125,12 +123,12 @@ impl OfWorkflows {
 
 impl Server {
     pub fn workflows(&self) -> &Workflows {
-        self.of_workflows().runs.get()
+        &self.of_workflows().runs
     }
 
     /// The threads its agents started, by the coordinator.
     pub fn coordination(&self) -> &Coordination {
-        self.of_workflows().workers.get()
+        &self.of_workflows().workers
     }
 
     /// What is new of the runs, and of what the agents of their steps ask.
@@ -143,7 +141,7 @@ impl Server {
     /// What is new of the agents of the steps alone. The server's threads say what they ask,
     /// not its runs.
     pub(super) fn news_of_steps(&mut self, key: &ServerKey, muted: &Mutes, out: &mut Out) {
-        let runs = self.of_workflows().runs.get();
+        let runs = &self.of_workflows().runs;
         // A run on another server is not this one's to tell of, nor to mute.
         let run = |origin: &WorkflowOrigin| {
             let environment = runs.environment();
@@ -155,6 +153,31 @@ impl Server {
         let threads = runs.has_runs().then_some(&self.shell().threads[..]);
         let asks = threads.map(|threads| steps::asks(threads, run, is_muted));
         out.tell(key, self.observe_steps(asks));
+    }
+
+    /// Has the threads of the steps be those of its rows now. They stay the same ones where
+    /// only other rows changed, as each row does while its thread works.
+    fn follow_steps(&mut self) {
+        let rows = self.rows_revision();
+        let shell = self.shell();
+        let steps = || {
+            let threads = shell.threads.iter();
+            threads.filter(|row| row.workflow_run.is_some())
+        };
+        let steps = match &self.of_workflows().steps {
+            Some((last, _)) if *last == rows => return,
+            Some((_, last))
+                if last.projects == shell.projects && last.threads.iter().eq(steps()) =>
+            {
+                last.clone()
+            }
+            Some(_) | None => Shared::new(Shell {
+                threads: steps().cloned().collect(),
+                projects: shell.projects.clone(),
+                ..Shell::default()
+            }),
+        };
+        self.of_workflows_mut().steps = Some((rows, steps));
     }
 
     fn news_of_workers(&mut self) -> News {
@@ -264,7 +287,7 @@ impl State {
     /// Tells what is new of the runs of the server at `key`, whichever is on screen.
     pub(super) fn tell_of_runs(&mut self, key: &ServerKey, out: &mut Out) {
         if let Some(server) = self.servers.get_mut(key) {
-            server.news_of_runs(key, self.window.muted(), out);
+            server.news_of_runs(key, self.window.muted().get(), out);
         }
     }
 
@@ -284,7 +307,7 @@ impl State {
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
         for key in keys {
             if let Some(server) = self.servers.get_mut(&key) {
-                server.news_of_steps(&key, self.window.muted(), out);
+                server.news_of_steps(&key, self.window.muted().get(), out);
             }
         }
     }
@@ -292,7 +315,8 @@ impl State {
     /// Reads the workflow that is open in the library, unless it was read. What to ask can
     /// depend on anything that the server at `key` just sent.
     pub(super) fn read_library_of(&mut self, key: &ServerKey, out: &mut Out) {
-        if self.servers.is_active(key) && self.is_open(Layer::Workflows) {
+        let shows = self.servers.is_active(key) && self.is_open(Layer::Workflows);
+        if shows && self.workflows().is_some_and(Workflows::wants_read) {
             let sample = self.workflow_sample();
             self.ask_runs(|runs| server::read(runs, sample.as_ref()), out);
         }
@@ -323,7 +347,7 @@ impl State {
         let id = server.id();
         let OfWorkflows { runs, workers, .. } = server.of_workflows_mut();
         workers.change().open(None);
-        if run.is_some() || runs.get().open_run().is_some() {
+        if run.is_some() || runs.open_run().is_some() {
             out.ask_workflows(id, Some(server::open(runs.change(), run)));
         }
     }
@@ -366,7 +390,7 @@ impl State {
         let refused = match (asks, of) {
             (asks, None) => asks.offline(),
             (FormAsks::WhatItTakes(workflow), Some((id, of))) => {
-                match server::startable(of.runs.get(), form, &workflow, sample.as_ref()) {
+                match server::startable(&of.runs, form, &workflow, sample.as_ref()) {
                     Ok(request) => {
                         of.asked.insert(form);
                         return out.ask_workflows(id, Some(request));
@@ -494,13 +518,45 @@ impl State {
         self.servers.active().map(Server::coordination)
     }
 
-    pub(super) fn workflows_as_of(&self) -> Option<WorkflowsAsOf> {
+    /// Works out what is large of [`Self::shown_workflows`], where it can be another one.
+    pub(super) fn follow_shown_workflows(&mut self) {
+        let mutes = self.window.muted();
+        let Some((key, server)) = self.servers.active_key().cloned().and_then(|key| {
+            let server = self.servers.get_mut(&key)?;
+            Some((key, server))
+        }) else {
+            return;
+        };
+        server.follow_steps();
+        let of = server.of_workflows_mut();
+        let as_of = [of.runs.revision(), mutes.revision()];
+        if of.muted.as_ref().is_none_or(|(last, _)| *last != as_of) {
+            let runs = of.runs.runs().map(|run| &run.run_id);
+            let muted = runs.filter(|run| {
+                let run = ServerRun::new(key.clone(), (*run).clone());
+                mutes.get().contains(&run.key())
+            });
+            of.muted = Some((as_of, Shared::new(muted.cloned().collect())));
+        }
+    }
+
+    /// What the page of the workflows and the bar over a step show of the server on screen,
+    /// also while neither is there: a dialog of theirs that is still open goes by it.
+    pub fn shown_workflows(&self) -> Option<ShownWorkflows> {
         let server = self.servers.active()?;
         let of = server.of_workflows();
-        Some(WorkflowsAsOf {
-            server: server.id(),
-            runs: of.runs.revision(),
-            workers: of.workers.revision(),
+        let settings = server.config().map(|config| &config.settings);
+        let autonomy = settings.and_then(|settings| settings.workflow_autonomy);
+        Some(ShownWorkflows {
+            of: self.workflows_of()?,
+            workflows: of.runs.clone(),
+            coordination: of.workers.clone(),
+            steps: of.steps.as_ref()?.1.clone(),
+            muted: of.muted.as_ref()?.1.clone(),
+            is_on: settings.is_some_and(|settings| settings.workflows_enabled),
+            autonomy: autonomy.unwrap_or_default(),
+            thread: self.selected().cloned(),
+            folds: self.workflow_folds().clone(),
         })
     }
 

@@ -352,7 +352,7 @@ impl OpenEntry {
 }
 
 /// What a server said of its definitions, and the workflow that is open.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Library {
     definitions: Followed<WorkflowDefinitionsSnapshot>,
     open: Option<OpenEntry>,
@@ -575,13 +575,22 @@ impl Workflows {
         Some(Ok(Ask::Plan(Box::new(template.clone()), input)))
     }
 
+    /// Whether a workflow is open that was not asked for since it is to be read.
+    pub fn wants_read(&self) -> bool {
+        let open = self
+            .library
+            .as_ref()
+            .and_then(|library| library.open.as_ref());
+        open.is_some_and(|open| matches!(open.read, Read::Wanted | Read::NoSample))
+    }
+
     /// Takes the open workflow as being read and says what to ask for it.
     /// `None` when there is nothing to ask.
     pub(crate) fn begin_read(&mut self, sample: Option<&Sample>) -> Option<(ReadId, Ask)> {
-        let open = self.library.as_ref()?.open.as_ref()?;
-        if !matches!(open.read, Read::Wanted | Read::NoSample) {
+        if !self.wants_read() {
             return None;
         }
+        let open = self.library.as_ref()?.open.as_ref()?;
         let ask = self.ask(&open.workflow, sample)?;
         let library = self.library.as_mut()?;
         let open = library.open.as_mut()?;

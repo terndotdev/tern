@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
 use tern_conversation::file_saves::FileSaves;
+use tern_core::Kept;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
@@ -142,7 +143,7 @@ pub(super) struct ForWindow {
     browsers_told: Option<(ServerId, ReportInput)>,
     pages: OverServers,
     /// The threads and the runs whose alerts the user muted, by their keys.
-    muted: Mutes,
+    muted: Kept<Mutes>,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -205,7 +206,7 @@ impl ForWindow {
             user_devices: UserDevices::default(),
             browsers_told: None,
             pages: OverServers::none(),
-            muted,
+            muted: Kept::new(muted),
         }
     }
 
@@ -429,12 +430,12 @@ impl ForWindow {
         &self.pages
     }
 
-    pub(super) fn muted(&self) -> &Mutes {
+    pub(super) fn muted(&self) -> &Kept<Mutes> {
         &self.muted
     }
 
     pub(super) fn mute(&mut self, muted: Mutes) {
-        self.muted = muted;
+        *self.muted.change() = muted;
     }
 
     pub(super) fn pages_mut(&mut self) -> &mut OverServers {

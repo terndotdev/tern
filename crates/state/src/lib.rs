@@ -124,6 +124,7 @@ use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
 use tern_scheduled::server::ScheduledState;
 use tern_scheduled::workflows::doing::FormAnswer;
+use tern_scheduled::workflows::shown::ShownWorkflows;
 use tern_scheduled::workflows::state::CommandId as WorkflowCommandId;
 use tern_sidebar::archive::ShownArchive;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
@@ -133,7 +134,7 @@ use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
 pub use watches::{Said, Watch, WatchId};
-pub use workflows::{WorkflowsAsOf, WorkflowsChange};
+pub use workflows::WorkflowsChange;
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -719,7 +720,7 @@ pub struct Shown {
     pub trees: Option<Trees>,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
-    pub workflows: Option<WorkflowsAsOf>,
+    pub workflows: Option<ShownWorkflows>,
     /// The model picker on that page.
     pub step_agent: Option<StepAgent>,
     /// As of when the scheduled tasks of the server on screen are.
@@ -833,6 +834,7 @@ impl State {
         self.follow_docker();
         self.follow_draft(out);
         self.follow_archive(out);
+        self.follow_shown_workflows();
         // By the tabs that all the others leave.
         self.follow_beside(out);
         let thread = self.selected().cloned();
@@ -1027,7 +1029,7 @@ impl State {
                 };
                 let mut out = server.take_shell(item, locale);
                 out.tell(&key, server.news_of_threads(now, time));
-                server.news_of_steps(&key, self.window.muted(), &mut out);
+                server.news_of_steps(&key, self.window.muted().get(), &mut out);
                 for moved in &out.moved {
                     let project = ServerProject::new(key.clone(), moved.project.clone());
                     self.on_screen.folder_changed(&project);
@@ -1550,7 +1552,7 @@ impl State {
             trees: self.trees(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
-            workflows: self.workflows_as_of(),
+            workflows: self.shown_workflows(),
             step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),
         }

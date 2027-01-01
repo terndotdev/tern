@@ -1,6 +1,6 @@
 //! The agent of the picked step: which one it has, whether the user can give it
 //! another, and the one they are picking. The app's own model picker picks it
-//! ([`super::Host::agent_picker`]), so a step takes what a thread does.
+//! ([`super::Drawn::agent_picker`]), so a step takes what a thread does.
 //!
 //! What the user picks changes nothing until they apply it, here or by having a
 //! step that failed tried again.

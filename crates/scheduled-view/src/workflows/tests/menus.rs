@@ -382,7 +382,10 @@ fn a_workflows_menu_starts_it_and_deletes_the_users_own(cx: &mut TestAppContext)
     assert_eq!(shown.menu(row), builtin);
     // That workflows are off is said over the list, which moves the row from
     // under its menu. The menu goes with it.
-    shown.fake.update(shown.cx, |fake, _| fake.on = false);
+    shown.fake.update(shown.cx, |fake, cx| {
+        fake.on = false;
+        cx.notify();
+    });
     shown.draw();
     assert!(items(shown.cx).is_empty());
     assert_eq!(shown.menu(row), builtin);

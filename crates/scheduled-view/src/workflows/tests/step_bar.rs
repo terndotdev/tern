@@ -15,10 +15,10 @@ use tern_scheduled::testing;
 use tern_scheduled::workflows::state::Workflows;
 
 use super::menus::{items, pick, right_click};
-use super::{Fake as Page, link, other_server};
+use super::{Fake as Page, link, other_server, show};
 use crate::step_bar::step_bar;
 use crate::thread_panel::WorkflowsHost;
-use crate::workflows::Link;
+use crate::workflows::{Content, Link};
 
 const FIRST: &str = "run-2-first-answer";
 const SECOND: &str = "run-2-second-answer";
@@ -64,7 +64,11 @@ fn open(cx: &mut TestAppContext) -> (Entity<Fake>, &mut VisualTestContext) {
         tern_ui::theme::install(cx);
         let runs = testing::workflow_library(Timestamp::now());
         let page = cx.new(|_| Page::new(Some(runs)));
-        let link = link(&page, window.window_handle(), cx);
+        let content = cx.new(|_| Content::default());
+        let link = link(&page, &content, window.window_handle(), cx);
+        show(&page, &content, cx);
+        cx.observe(&page, move |_, page, cx| show(&page, &content, cx))
+            .detach();
         let fake = cx.new(|_| Fake {
             page,
             link,
@@ -142,7 +146,10 @@ fn the_menu_of_the_bar_does_nothing_once_another_server_is_on_screen(cx: &mut Te
     // It stays the list of the threads, and opens none.
     press("step-bar-steps", cx);
     let threads = items(cx);
-    page.update(cx, |page, _| std::mem::swap(&mut page.workflows, &mut away));
+    page.update(cx, |page, cx| {
+        std::mem::swap(&mut page.workflows, &mut away);
+        cx.notify();
+    });
     right_click("step-bar-thread-run-2-second-answer", cx);
     assert_eq!(items(cx), threads);
     cx.simulate_keystrokes("down down enter");
