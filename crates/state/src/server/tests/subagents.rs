@@ -7,7 +7,7 @@ use tern_core::panel::owners::Owner;
 use tern_protocol::command::{Command, started_subagent_message, started_subagent_thread};
 use tern_protocol::ids::{CommandId, ThreadId};
 
-use super::super::super::{CannotStart, SubagentChange, TabChange, Target};
+use super::super::super::{CannotStart, SubagentChange, TabChange, Target, ToSend};
 use super::beside::{id, listing, select, subagent, window};
 use super::*;
 
@@ -94,7 +94,13 @@ fn a_subagent_starts_on_what_was_picked_or_says_why_it_cannot() {
         requests, effects, ..
     } = window.take(start("one"));
     assert!(effects.is_empty());
-    let [Request::Dispatch { server, command }] = &requests[..] else {
+    let [
+        Request::Send {
+            server,
+            send: ToSend::Message { command, .. },
+        },
+    ] = &requests[..]
+    else {
         panic!("it goes to the server");
     };
     assert_eq!(*server, home);
@@ -147,11 +153,7 @@ fn the_tab_of_a_new_subagent_becomes_its_own_once_it_is_listed() {
 fn a_subagent_that_was_refused_takes_no_tab() {
     let (mut window, home) = window();
     window.take(OPEN);
-    let held = SubagentChange::Held {
-        parent: id("a"),
-        command: command("one"),
-    };
-    window.take(Input::Subagents(held));
+    window.take(start("one"));
     let message = started_subagent_message(&command("one"));
     window.take(Input::MessageRefused(message));
     window.list_started(home, "one");

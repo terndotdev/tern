@@ -119,19 +119,6 @@ impl Workspace {
         self.take(Input::Draft { project, carries }, cx);
     }
 
-    /// Has the rest of the window follow to the new thread that the state went to.
-    pub(super) fn draft_opened(&mut self, cx: &mut Context<Self>) {
-        self.follow_selection(cx);
-        let mut projects = self.shell().projects.iter();
-        let Some(row) = projects.find(|project| Some(&project.id) == self.state.draft()) else {
-            return;
-        };
-        let title = (!self.is_no_project_here(row)).then(|| row.title.clone().into());
-        let talk = self.state.talk(Pane::Main);
-        let main = &self.stage.conversations.main;
-        main.update(cx, |view, cx| view.start_draft(talk, title, cx));
-    }
-
     /// Starts a thread from the draft on screen with its first message,
     /// under the ids the thread view showed the message with.
     pub(super) fn start_thread(
@@ -143,11 +130,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.new_thread_launch(text, !images.is_empty(), thread, message.clone(), cx) {
-            // The launch needs a server, so there is a backend.
             Ok(launch) => {
-                if let Some(backend) = self.backend() {
-                    send_launch(backend, launch, images)
-                }
+                let send = ToSend::Launch {
+                    launch: Box::new(launch),
+                    attachments: images,
+                };
+                self.take(Input::Talk(TalkChange::Goes(send)), cx);
             }
             Err(reason) => self.send_failed(Pane::Main, &message, reason, cx),
         }
@@ -155,7 +143,7 @@ impl Workspace {
 
     /// The new thread the draft on screen starts with `text`, as `thread`
     /// with its first message `message`, or why it cannot start.
-    pub(super) fn new_thread_launch(
+    fn new_thread_launch(
         &self,
         text: &str,
         has_images: bool,
@@ -289,12 +277,6 @@ impl Workspace {
         }
         cx.notify();
     }
-}
-
-/// Starts `launch` on `backend`'s server, with the files its first message
-/// carries.
-pub(super) fn send_launch(backend: &Backend, launch: LaunchThread, images: Vec<Outgoing>) {
-    backend.launch(launch, images)
 }
 
 #[cfg(test)]

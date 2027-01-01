@@ -86,10 +86,13 @@ impl ThreadView {
             }
             return;
         }
+        let Some(place) = self.held.place().cloned() else {
+            return;
+        };
         // What the composer held, to give back should the message not go.
         let items = self.held.attachments.items().to_vec();
-        let (event, sent) = match &self.open {
-            Some(thread) => {
+        let (event, thread, message, text) = match &place {
+            DraftPlace::Thread(thread) => {
                 let thread = thread.clone();
                 let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 let Some(command) =
@@ -101,10 +104,11 @@ impl ThreadView {
                 let Command::MessageDispatch { message_id, .. } = &command else {
                     unreachable!("a message goes as a message dispatch");
                 };
-                let sent = (thread.clone(), message_id.clone(), text);
-                (ThreadViewEvent::Send(command, outgoing), sent)
+                let message = message_id.clone();
+                let event = ThreadViewEvent::Send(command, outgoing);
+                (event, thread, message, text)
             }
-            None if let Some(NewThread::Subagent { parent, .. }) = &self.draft => {
+            DraftPlace::NewSubagent(parent) => {
                 // The server starts a subagent from its text alone.
                 if !self.held.attachments.is_empty() {
                     let why = t(cx).subagent_without_attachments.to_owned();
@@ -118,57 +122,54 @@ impl ThreadView {
                 let command = tern_core::command::new_id();
                 let thread = tern_protocol::command::started_subagent_thread(&command);
                 let message = tern_protocol::command::started_subagent_message(&command);
-                self.launching = Some(thread.clone());
-                (
-                    ThreadViewEvent::StartSubagent {
-                        parent,
-                        command,
-                        text: text.clone(),
-                    },
-                    (thread, message, text),
-                )
+                let event = ThreadViewEvent::StartSubagent {
+                    parent,
+                    command,
+                    text: text.clone(),
+                };
+                (event, thread, message, text)
             }
-            None if self.draft.is_some() => {
+            DraftPlace::New(_) => {
                 let (text, outgoing) = self.held.attachments.outgoing(&typed);
                 // The view names the new thread and its message, so the
                 // message shows before the server starts the thread.
                 let thread = ThreadId(tern_core::command::new_id().0);
-                let message = tern_protocol::ids::MessageId(tern_core::command::new_id().0);
-                self.launching = Some(thread.clone());
-                (
-                    ThreadViewEvent::StartThread(
-                        text.clone(),
-                        outgoing,
-                        thread.clone(),
-                        message.clone(),
-                    ),
-                    (thread, message, text),
-                )
+                let message = MessageId(tern_core::command::new_id().0);
+                let event = ThreadViewEvent::StartThread(
+                    text.clone(),
+                    outgoing,
+                    thread.clone(),
+                    message.clone(),
+                );
+                (event, thread, message, text)
             }
-            None => return,
         };
         self.held.sent(window, cx);
         self.ask(TalkAsk::GoOn, cx);
         self.attach_error = None;
-        let (thread, message, text) = sent;
-        let chips = match &event {
-            ThreadViewEvent::Send(_, outgoing) | ThreadViewEvent::StartThread(_, outgoing, ..) => {
-                outgoing.iter().map(|sent| sent.chip.clone()).collect()
+        let (command, attachments) = match &event {
+            ThreadViewEvent::Send(command, outgoing) => {
+                (Some(command.id().clone()), outgoing.clone())
             }
-            _ => Vec::new(),
+            ThreadViewEvent::StartSubagent { command, .. } => (Some(command.clone()), Vec::new()),
+            ThreadViewEvent::StartThread(_, outgoing, ..) => (None, outgoing.clone()),
+            _ => unreachable!("a message goes to a thread or starts one"),
         };
-        self.show_sent(
+        let typed = Draft {
+            text: typed,
+            attachments: items,
+        };
+        let message = Leaves {
+            place,
             thread,
             message,
             text,
-            typed,
-            items,
-            chips,
-            sending::intent(mode),
-            cx,
-        );
-        cx.emit(event);
-        cx.notify();
+            attachments,
+            intent: sending::intent(mode),
+            command,
+            time: jiff::Timestamp::now(),
+        };
+        self.leaves(typed, message, event, cx);
     }
 
     /// Why the thread on screen cannot start a side chat, if it cannot.
@@ -236,19 +237,34 @@ impl ThreadView {
         let Command::MessageDispatch { message_id, .. } = &command else {
             unreachable!("a message goes as a message dispatch");
         };
-        let chips = outgoing.iter().map(|sent| sent.chip.clone()).collect();
-        self.show_sent_at(
-            DraftPlace::Thread(thread.clone()),
+        let typed = Draft {
+            text: draft.question,
+            attachments: draft.items,
+        };
+        let message = Leaves {
+            place: DraftPlace::Thread(thread.clone()),
             thread,
-            message_id.clone(),
+            message: message_id.clone(),
             text,
-            draft.question,
-            draft.items,
-            chips,
-            sending::intent(mode),
-            cx,
-        );
-        cx.emit(ThreadViewEvent::Send(command, outgoing));
+            attachments: outgoing.clone(),
+            intent: sending::intent(mode),
+            command: Some(command.id().clone()),
+            time: jiff::Timestamp::now(),
+        };
+        self.leaves(typed, message, ThreadViewEvent::Send(command, outgoing), cx);
+    }
+
+    /// Has `message` show at once, and go by `event`.
+    fn leaves(
+        &mut self,
+        typed: Draft<Staged<attach::Preview>>,
+        message: Leaves,
+        event: ThreadViewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let message = Box::new(message);
+        cx.emit(ThreadViewEvent::Leaves { typed, message });
+        cx.emit(event);
         cx.notify();
     }
 

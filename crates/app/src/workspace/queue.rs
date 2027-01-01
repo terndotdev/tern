@@ -437,6 +437,7 @@ impl Workspace {
                     self.run_job(Job(Box::pin(answered)), cx);
                 }
             }
+            Request::Send { server, send } => self.send_out(server, send),
             Request::Answer {
                 server,
                 command,
@@ -481,7 +482,6 @@ impl Workspace {
     pub(super) fn carry_out(&mut self, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Tell(tell) => self.tell(&tell, cx),
-            Effect::DraftOpened => self.draft_opened(cx),
             Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
             Effect::TitleKept => self.say(sidebar_text(cx).title_kept, cx),
             Effect::TitleFailed(reason) => {
@@ -494,6 +494,9 @@ impl Workspace {
             Effect::SideChatEnded { fork, end } => self.side_chat_ended(fork, end, cx),
             Effect::SubagentNotStarted { message, why } => {
                 self.subagent_not_started(&message, why, cx);
+            }
+            Effect::AskForSdk { server, instance } => {
+                self.ask_for_claude_sdk(server, instance, cx);
             }
             Effect::TreesMoved => self.show_trees(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
@@ -584,10 +587,6 @@ impl Workspace {
             self.state.forms_match(self.stage.pages.forms.keys()),
             "each form that waits hears once"
         );
-        let counts = self.counts(cx);
-        if counts != self.state.counts() {
-            self.take(Input::Counts(counts), cx);
-        }
         let shows = prefs::get(cx)
             .thread_sections
             .is_visible(Section::Resources);
@@ -641,7 +640,8 @@ impl Workspace {
             let views = self.stage.conversations.views();
             for (view, (talk, before)) in views.iter().zip(talks.iter().zip(&self.shown.talks)) {
                 if talk != before {
-                    view.update(cx, |view, cx| view.show_talk(talk.clone(), cx));
+                    let previews = self.stage.conversations.pictures.named(&talk.previews);
+                    view.update(cx, |view, cx| view.show_talk(talk.clone(), previews, cx));
                 }
             }
             if *controls != self.shown.controls {
@@ -684,6 +684,11 @@ impl Workspace {
                 alerts::dismiss(seen, cx);
             }
             self.shown = shown;
+        }
+        // As the conversations are now: one works from the moment that it is given a message.
+        let counts = self.counts(cx);
+        if counts != self.state.counts() {
+            self.take(Input::Counts(counts), cx);
         }
         self.wake_at(self.state.wakes().earliest(), cx);
     }

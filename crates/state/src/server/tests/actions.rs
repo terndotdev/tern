@@ -59,6 +59,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -80,7 +81,6 @@ fn effects(out: Out) -> Vec<String> {
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
-        | Effect::DraftOpened
         | Effect::NoProjectRefused(_)
         | Effect::Moved
         | Effect::PanelCame(_)
@@ -88,6 +88,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
+        | Effect::AskForSdk { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::DrawerClosed
         | Effect::Accounts(_)

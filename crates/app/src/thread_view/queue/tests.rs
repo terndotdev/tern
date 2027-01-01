@@ -7,6 +7,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::{RunStatus, ThreadStreamItem};
 
 use super::{Row, ThreadView};
+use crate::state::DraftPlace;
 
 fn history(count: usize) -> Vec<Value> {
     (0..count)
@@ -129,6 +130,8 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
     view.update(cx, |view, cx| {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
         assert!(view.conversation.thread.run_under_way());
+        let place = DraftPlace::Thread(ThreadId("thread".into()));
+        view.leave_place(Some(place), cx);
         let sent = sent.clone();
         cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
             if let super::super::ThreadViewEvent::Send(
@@ -234,6 +237,8 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
     let sent = Rc::new(RefCell::new(Vec::new()));
     view.update(cx, |view, cx| {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
+        let place = DraftPlace::Thread(ThreadId("thread".into()));
+        view.leave_place(Some(place), cx);
         let sent = sent.clone();
         cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
             if let super::super::ThreadViewEvent::Send(

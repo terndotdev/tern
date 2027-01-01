@@ -21,17 +21,12 @@ impl ThreadView {
     /// images and pages they newly show.
     pub(super) fn set_rows(&mut self, cx: &mut Context<Self>) {
         let _span = crate::perf::span("rows");
-        self.settle_outbox();
+        self.settle_sent(cx);
         if self.conversation.read_context_usage() {
             cx.emit(ThreadViewEvent::ContextUsageChanged);
         }
-        let thread = self.shown_thread().cloned();
         let given = Given {
-            sent: self
-                .outbox
-                .shown(thread.as_ref())
-                .map(Sent::as_message)
-                .collect(),
+            sent: self.talk.sending().shown().map(Sent::as_message).collect(),
             working: self.working(),
             queue: self.has_queued_rows(),
             rewinds: self.rewind_supported,

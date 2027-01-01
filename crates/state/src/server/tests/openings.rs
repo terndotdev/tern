@@ -54,11 +54,11 @@ fn window() -> (Window, ServerId) {
 /// Where the window went by `out` to be as `state` has it, and what it is to say, in words.
 fn went(out: Out, state: &State) -> Vec<String> {
     let went = out.effects.into_iter().filter_map(|effect| match effect {
-        Effect::Moved => Some(match state.selected() {
-            Some(thread) => format!("open {}", thread.0),
-            None => "leave".into(),
+        Effect::Moved => Some(match (state.selected(), state.draft()) {
+            (Some(thread), _) => format!("open {}", thread.0),
+            (None, Some(project)) => format!("draft {}", project.0),
+            (None, None) => "leave".into(),
         }),
-        Effect::DraftOpened => Some(format!("draft {}", state.draft().unwrap().0)),
         // They go along: the panel, and the alert of a thread that is gone.
         Effect::PanelCame(_) | Effect::Tell(_) => None,
         Effect::NoProjectRefused(Refusal::TooOld) => Some("too old".into()),
@@ -67,6 +67,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
+        | Effect::AskForSdk { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
@@ -111,6 +112,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -159,6 +161,7 @@ impl Window {
                 | Request::Stash(_)
                 | Request::WriteFile(_)
                 | Request::Answer { .. }
+                | Request::Send { .. }
                 | Request::TellBrowsers { .. }
                 | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }
@@ -183,7 +186,11 @@ impl Window {
 #[test]
 fn a_thread_that_was_started_opens_once_it_is_listed() {
     let (mut window, server) = window();
-    assert!(window.goes_by(Input::Launched(id("c"))).is_empty());
+    let launched = |thread: &str| Input::Launched {
+        server,
+        thread: id(thread),
+    };
+    assert!(window.goes_by(launched("c")).is_empty());
     // Also when the user went elsewhere meanwhile.
     window.take(Input::Select(Some(id("b"))));
     assert!(window.list(server, listing(&["a", "b"], false)).is_empty());
@@ -222,7 +229,7 @@ fn a_new_thread_without_a_project_waits_for_the_answer_and_the_list() {
         let made = window.made(ticket, Ok(project("project")));
         assert_eq!(made, ["draft project"]);
         // What was typed for the one whose place it took goes along or not.
-        let typed = window.turn(Pane::Main, from, text("Typed"));
+        let typed = window.turned(Pane::Main, from, text("Typed"));
         assert_eq!(typed, text(if carries { "Typed" } else { "" }));
         assert!(!window.state.awaits_no_project());
 
@@ -329,17 +336,21 @@ fn a_moved_thread_is_settled_as_the_one_that_carries_its_work_on_starts() {
         from: id("b"),
         first: first(),
     };
-    let (mut window, _) = window();
+    let (mut window, server) = window();
+    let launched = |thread: &str| Input::Launched {
+        server,
+        thread: id(thread),
+    };
     window.take(moving());
     // Another message that did not go changes nothing.
     window.take(Input::MessageRefused(MessageId("other".into())));
-    let started = window.take(Input::Launched(id("c")));
+    let started = window.take(launched("c"));
     assert_eq!(settles(&started), [&id("b")]);
-    assert!(settles(&window.take(Input::Launched(id("d")))).is_empty());
+    assert!(settles(&window.take(launched("d"))).is_empty());
 
     for ends in [Input::MessageRefused(first()), Input::ServerLeft] {
         window.take(moving());
         window.take(ends);
-        assert!(settles(&window.take(Input::Launched(id("c")))).is_empty());
+        assert!(settles(&window.take(launched("c"))).is_empty());
     }
 }

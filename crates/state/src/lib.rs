@@ -44,6 +44,7 @@ mod panels;
 mod pictures;
 mod place;
 mod seen;
+mod sending;
 mod server;
 mod settings;
 mod setup_terminals;
@@ -64,9 +65,7 @@ pub use accounts::{
 pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
-pub use claude_setup::{
-    ClaudeSetupChange, ClaudeSetupRequest, HeldBack, HeldMessage, HeldSend, Unsent,
-};
+pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
 pub use conversation::Conversation;
 pub use devices::{ClosedDevice, DevicesChange};
@@ -95,6 +94,7 @@ pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
+pub use sending::Leaves;
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -103,7 +103,7 @@ pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::{CannotStart, SubagentChange};
-pub use talk::{Compose, OpenTalk, Pane, ShownTalk, TalkAsk, TalkChange, TalkFailure};
+pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_connections::form::{Form, Step};
@@ -220,8 +220,11 @@ pub enum Input {
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
-    /// The server on screen started a thread for the user.
-    Launched(ThreadId),
+    /// The server started a thread for the user.
+    Launched {
+        server: ServerId,
+        thread: ThreadId,
+    },
     /// The work of a thread goes on in a new one, which starts with this message.
     Moving {
         from: ThreadId,
@@ -445,8 +448,9 @@ pub enum Reply {
     DeviceClosed(ClosedDevice),
     /// What the composer of [`TalkChange::Turned`] holds now.
     Draft(tern_composer::drafts::Draft<File>),
-    /// What goes before the message of [`TalkChange::Declines`].
-    Declines(Vec<Command>),
+    /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
+    /// say so in, where that composer is still there.
+    TakenBack(Option<Pane>),
 }
 
 impl Out {
@@ -588,6 +592,12 @@ pub enum Request {
         server: ServerId,
         request: ClaudeSetupRequest,
     },
+    /// To take a message. How that went comes as [`Input::CommandAnswered`],
+    /// [`Input::Launched`] or [`Input::MessageRefused`].
+    Send {
+        server: ServerId,
+        send: ToSend,
+    },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
         server: ServerId,
@@ -650,7 +660,7 @@ pub enum Request {
 /// Something the window does once.
 #[derive(Debug)]
 pub enum Effect {
-    /// The window is on another thread, or on none. The conversation, the panel and
+    /// The window is on another thread, a new one or none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
     /// Another panel is on screen now.
@@ -672,13 +682,16 @@ pub enum Effect {
         message: MessageId,
         why: CannotStart,
     },
+    /// A message waits for the SDK, which the user is asked to have installed.
+    AskForSdk {
+        server: ServerKey,
+        instance: String,
+    },
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
     TreesMoved,
     /// A server has this to tell the user, on screen or not.
     Tell(Tell),
-    /// The window went to a new thread.
-    DraftOpened,
     /// The server has no No project to start a thread without a project in.
     NoProjectRefused(Refusal),
     /// The server kept a title it was asked to change: it fits already.
@@ -970,7 +983,12 @@ impl State {
                 self.open_started(now, &mut out);
                 return out;
             }
-            Input::Launched(thread) => {
+            Input::Launched { server, thread } => {
+                self.thread_launched(&thread);
+                // The rest is for a thread that opens where the user started it.
+                if self.servers.active().map(Server::id) != Some(server) {
+                    return Out::nothing();
+                }
                 let openings = self.on_screen.openings_mut();
                 openings.await_thread(thread);
                 // The work goes on in the new thread, so the old one is done.
@@ -988,6 +1006,10 @@ impl State {
                 self.on_screen.openings_mut().refuse(&message);
                 self.on_screen.talks_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
+                let mut out = Out::nothing();
+                let taken = self.take_back(&message, &mut out);
+                out.reply = taken.map(Reply::TakenBack);
+                return out;
             }
             Input::StartWithoutProject { carries } => {
                 return self.start_without_project(carries, now);
@@ -1016,6 +1038,9 @@ impl State {
             } => {
                 let mut out = Out::nothing();
                 self.edit_answered(&command, taken.is_some(), &mut out);
+                if taken.is_some() {
+                    self.message_taken(&command);
+                }
                 // All else that waits for an answer is of the server on screen.
                 if self.servers.active().map(Server::id) != Some(server) {
                     return out;
@@ -1369,10 +1394,12 @@ impl State {
         }
         let draft = Draft::new(project, chosen.unwrap_or_default());
         self.go(Place::Draft(draft), now, out);
+        // Begun again, the same one no longer shows what it sent.
+        self.on_screen.talks_mut().of_mut(Pane::Main).launching = None;
         if carries {
             self.carry_draft(from);
         }
-        out.effects.push(Effect::DraftOpened);
+        out.effects.push(Effect::Moved);
     }
 
     fn ask(&mut self, ask: Ask, now: Instant) -> Out {

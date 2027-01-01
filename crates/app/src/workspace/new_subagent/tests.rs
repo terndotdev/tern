@@ -9,7 +9,7 @@ use tern_protocol::command::{
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 
-use crate::state::{Input, SubagentChange};
+use crate::state::{DraftPlace, Input, SubagentChange};
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
@@ -58,6 +58,11 @@ fn start(this: &mut Workspace, command: &CommandId, cx: &mut Context<Workspace>)
     this.take(Input::Subagents(start), cx);
 }
 
+/// The thread whose new subagent the composer beside starts.
+fn starts_from(this: &Workspace) -> Option<DraftPlace> {
+    this.state.talk(Pane::Beside).place
+}
+
 /// `child` as the shell lists it, a subagent of `parent`.
 fn subagent(child: &ThreadId, parent: &str) -> ThreadShell {
     let mut row = test_support::thread(&child.0);
@@ -98,14 +103,7 @@ fn start_in_scratch(cx: &mut TestAppContext) {
 
             this.open_surface(Surface::Subagent, window, cx);
             assert_eq!(this.panel().tabs().tabs(), [PanelTab::NewSubagent]);
-            assert_eq!(
-                this.stage
-                    .conversations
-                    .beside
-                    .read(cx)
-                    .subagent_draft_parent(),
-                Some(&id("a"))
-            );
+            assert_eq!(starts_from(this), Some(DraftPlace::NewSubagent(id("a"))));
             // Its composer picks what the subagent starts on, not the thread's.
             assert_eq!(
                 this.settings_target_in(Pane::Beside),
@@ -218,14 +216,7 @@ fn refusals_in_scratch(cx: &mut TestAppContext) {
 
             // Closed, it lets go of the draft beside the thread.
             this.close_panel_tab(&PanelTab::NewSubagent, cx);
-            assert_eq!(
-                this.stage
-                    .conversations
-                    .beside
-                    .read(cx)
-                    .subagent_draft_parent(),
-                None
-            );
+            assert_eq!(starts_from(this), None);
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });

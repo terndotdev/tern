@@ -1,12 +1,11 @@
 //! A `/side` question never gets lost: one whose side chat does not start
-//! goes back to the composer it was typed in, and one the server refuses as
-//! the side chat's first message goes back to the side chat's composer.
+//! goes back to the composer it was typed in, and one that is the side
+//! chat's first message is of the side chat's composer.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
-use tern_core::command::Attempt;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
@@ -48,6 +47,7 @@ fn view_on<'a>(
                 row: Some(shell(&thread.0)),
                 ..ShownTalk::nothing()
             },
+            Vec::new(),
             cx,
         );
         view.side_chat_support = Some(true);
@@ -95,7 +95,7 @@ fn a_question_for_a_side_chat_goes_back_to_where_it_was_typed(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAppContext) {
+fn a_question_leaves_the_composer_of_its_side_chat(cx: &mut TestAppContext) {
     let (main, main_seen, cx) = view_on("main", cx);
     type_and_send(&main, "/btw 용어가 뭐였지?", cx);
     let draft = main_seen
@@ -108,17 +108,20 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     // question goes as the side chat's own message.
     let side_thread = ThreadId("side".into());
     let sent: Seen = Rc::default();
+    let left = Rc::new(RefCell::new(None));
     let side = cx.update(|window, cx| {
         let side = cx.new(|cx| {
             let mut view = ThreadView::new(window, cx);
             view.set_side_pane();
             view
         });
-        let sent = sent.clone();
-        cx.subscribe(&side, move |_, event: &ThreadViewEvent, _| {
-            if let ThreadViewEvent::Send(command, ..) = event {
-                sent.borrow_mut().1 = Some(command.clone());
+        let (sent, left) = (sent.clone(), left.clone());
+        cx.subscribe(&side, move |_, event: &ThreadViewEvent, _| match event {
+            ThreadViewEvent::Send(command, ..) => sent.borrow_mut().1 = Some(command.clone()),
+            ThreadViewEvent::Leaves { typed, message } => {
+                *left.borrow_mut() = Some((typed.text.clone(), message.clone()));
             }
+            _ => {}
         })
         .detach();
         side
@@ -145,12 +148,11 @@ fn a_first_message_the_server_refuses_goes_back_to_the_side_chat(cx: &mut TestAp
     assert_eq!(thread_id, side_thread);
     assert_eq!(text, "용어가 뭐였지?");
 
-    let taken = side.update(cx, |view, cx| view.take_back(&message_id, cx));
-    let taken = taken.expect("the side chat's pane took it back");
-    assert!(taken.attempt == Attempt::Message && taken.shows);
-    let Restore { place, draft } = taken.restore.unwrap();
-    assert_eq!(place, DraftPlace::Thread(side_thread));
-    assert_eq!(draft.text, "용어가 뭐였지?");
+    // Should the server refuse it, that is where it goes back to.
+    let (typed, left) = left.take().expect("it left a composer");
+    assert_eq!(left.message, message_id);
+    assert_eq!(left.place, DraftPlace::Thread(side_thread));
+    assert_eq!(typed, "용어가 뭐였지?");
     // The main thread's composer stays as the user left it.
     assert_eq!(value(&main, cx), "");
 }

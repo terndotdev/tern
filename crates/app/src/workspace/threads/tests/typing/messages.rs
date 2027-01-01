@@ -350,3 +350,21 @@ fn edit_in_scratch(cx: &mut TestAppContext) {
     }
     assert_eq!(desk.said(), []);
 }
+
+#[test]
+fn the_seconds_count_from_the_moment_that_a_message_goes() {
+    run("messages::counted_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn counted_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let counts = |desk: &mut Desk<'_>| desk.update(|this, _| this.state.counts().talks);
+    desk.type_in(&view, "Hello");
+    assert!(!counts(&mut desk));
+    desk.press(&view, false);
+    // Nothing else comes for a while where it waits for the Claude Agent SDK.
+    assert!(counts(&mut desk));
+}

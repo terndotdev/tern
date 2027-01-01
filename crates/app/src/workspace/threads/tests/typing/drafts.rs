@@ -1,6 +1,7 @@
 //! What is typed for a place waits for that place alone.
 
 use super::*;
+use crate::thread_view::ThreadViewEvent;
 
 /// Begins a new thread in `project` of the server `key`.
 fn begin(desk: &mut Desk<'_>, key: &str, project: &str) {
@@ -165,5 +166,50 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
         if !away {
             assert_eq!(desk.failure(&view).as_deref(), Some(REFUSED));
         }
+    }
+}
+
+#[test]
+fn the_files_of_one_project_are_not_offered_in_another() {
+    run("drafts::menu_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn menu_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| {
+                let mut other = shell.projects[0].clone();
+                other.id = ProjectId("other".into());
+                shell.projects.push(other);
+            },
+            cx,
+        );
+    });
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let asks = asked.clone();
+    desk.cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            if let ThreadViewEvent::SearchFiles(query) = event {
+                asks.borrow_mut().push(query.clone());
+            }
+        })
+        .detach();
+    });
+    for project in ["project", "other"] {
+        begin(&mut desk, SERVER, project);
+        desk.cx.update(|window, cx| {
+            let field = view.read(cx).field().clone();
+            field.focus_handle(cx).focus(window, cx);
+        });
+        desk.type_in(&view, "@notes");
+        desk.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        desk.draw();
+        assert_eq!(asked.take(), ["notes"], "{project}");
     }
 }

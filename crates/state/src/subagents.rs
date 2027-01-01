@@ -13,7 +13,9 @@ use tern_protocol::command::{
 };
 use tern_protocol::ids::{CommandId, MessageId, ThreadId};
 
-use super::{Effect, Out, Panel, Request, Server, State, TabChange, Target};
+use super::claude_setup::ToSend;
+use super::sending::instance_of;
+use super::{Effect, Out, Panel, State, TabChange, Target};
 
 /// What the window knows of them by the thread each starts from, whichever server that is
 /// on. Leaving a server or removing it ends none of it.
@@ -70,11 +72,6 @@ pub enum SubagentChange {
         command: CommandId,
         text: String,
     },
-    /// The same, but the message waits until it can go.
-    Held {
-        parent: ThreadId,
-        command: CommandId,
-    },
 }
 
 /// Why a subagent cannot start.
@@ -115,11 +112,21 @@ impl State {
             } => match self.subagent_start(&parent, command.clone(), &text) {
                 Ok(start) => {
                     self.await_subagent(parent, &command);
-                    let server = self.servers.active().map(Server::id);
-                    out.requests.extend(server.map(|server| Request::Dispatch {
-                        server,
+                    let Command::SubagentStart {
+                        model_selection, ..
+                    } = &start
+                    else {
+                        unreachable!("a subagent starts by its own command, not {start:?}");
+                    };
+                    let instance = instance_of(model_selection);
+                    let message = started_subagent_message(&command);
+                    let thread = started_subagent_thread(&command);
+                    let send = ToSend::Message {
                         command: Box::new(start),
-                    }));
+                        attachments: Vec::new(),
+                        before: Vec::new(),
+                    };
+                    self.set_off(message, thread, instance, send, &mut out);
                 }
                 Err(why) => {
                     let message = started_subagent_message(&command);
@@ -127,13 +134,12 @@ impl State {
                         .push(Effect::SubagentNotStarted { message, why });
                 }
             },
-            SubagentChange::Held { parent, command } => self.await_subagent(parent, &command),
         }
         out
     }
 
     /// What starts a subagent of `parent` with its first message `text`, by `command`.
-    pub fn subagent_start(
+    fn subagent_start(
         &self,
         parent: &ThreadId,
         command: CommandId,

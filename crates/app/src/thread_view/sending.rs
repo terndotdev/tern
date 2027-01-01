@@ -1,24 +1,12 @@
 //! A message shows the moment it is sent, as upstream's optimistic user
 //! messages do: in the conversation, or in the queue, with the thread
-//! working, until the server's copy takes its place. One the server refuses
-//! goes back to the composer it came from, with why.
+//! working, until the server's copy takes its place. The state knows which
+//! are on their way, and gives back what one held that did not go.
 
-use tern_composer::composer_attachments::{Kind, State};
-use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
-use tern_core::outgoing::ChipRecord;
-use tern_protocol::ids::MessageId;
+use tern_conversation::outbox::Intent;
+use tern_conversation_view::sent_images::ratio;
 
 use super::*;
-
-/// What a message that did not go leaves.
-pub struct TakenBack {
-    /// What sending it was meant to do.
-    pub attempt: Attempt,
-    /// Whether it was sent from where the composer is now.
-    pub shows: bool,
-    /// What it held, for the composer it was sent from. A retry held nothing.
-    pub restore: Option<Restore>,
-}
 
 /// What a message held in the composer, to give back if it is not sent.
 #[derive(Debug, Clone)]
@@ -28,157 +16,71 @@ pub struct Restore {
 }
 
 impl ThreadView {
-    /// The thread the conversation shows: the open one, or the new thread
-    /// the draft on screen is starting.
-    pub(super) fn shown_thread(&self) -> Option<&ThreadId> {
-        self.open
-            .as_ref()
-            .or_else(|| self.launching.as_ref().filter(|_| self.draft.is_some()))
-    }
-
     /// Whether the thread works, or a message just sent is about to make it.
     pub(crate) fn working(&self) -> bool {
-        self.conversation.thread.is_working() || self.outbox.busy(self.shown_thread())
+        let is_sent = || self.talk.sending().shown().next().is_some();
+        self.conversation.thread.is_working() || is_sent()
     }
 
-    /// Whether a message sent here waits for the server's copy.
-    pub(super) fn sending_here(&self) -> bool {
-        let thread = self.shown_thread();
-        self.outbox.shown(thread).next().is_some() || self.outbox.queued(thread).next().is_some()
-    }
-
-    /// Shows the message going to `thread` at once. `typed` and `items` are
-    /// what the composer held, `text` the text that goes.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn show_sent(
+    /// Goes on with the messages on their way, as they were `before`. The
+    /// previews stand for the images they carry until the stored ones load.
+    /// One without shows as loading, as it is never fetched.
+    pub(super) fn follow_sent(
         &mut self,
-        thread: ThreadId,
-        message: MessageId,
-        text: String,
-        typed: String,
-        items: Vec<Staged<attach::Preview>>,
-        chips: Vec<Option<ChipRecord>>,
-        intent: Intent,
+        before: &Outbox,
+        previews: Vec<(String, Option<attach::Preview>)>,
         cx: &mut Context<Self>,
     ) {
-        let Some(place) = self.held.place().cloned() else {
+        let sending = self.talk.sending();
+        if sending == before {
             return;
-        };
-        self.show_sent_at(
-            place, thread, message, text, typed, items, chips, intent, cx,
-        );
-    }
-
-    /// Shows the message going to `thread` at once, as [`Self::show_sent`]
-    /// does, giving what it held back to `place` should it not go.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn show_sent_at(
-        &mut self,
-        place: DraftPlace,
-        thread: ThreadId,
-        message: MessageId,
-        text: String,
-        typed: String,
-        items: Vec<Staged<attach::Preview>>,
-        chips: Vec<Option<ChipRecord>>,
-        intent: Intent,
-        cx: &mut Context<Self>,
-    ) {
-        self.conversation.stay_here(cx);
-        let mut attachments = Vec::new();
-        let mut context = Vec::new();
+        }
         {
             let mut images = self.sent_images.borrow_mut();
-            // The chips go in the order of the ready attachments.
-            let ready = items
-                .iter()
-                .filter(|item| matches!(item.state, State::Ready(_)));
-            for (item, chip) in ready.zip(chips.into_iter().chain(std::iter::repeat(None))) {
-                context.extend(chip.map(|chip| chip.record(item.id.clone())));
-                let image = item.kind == Kind::Image;
-                // Its preview stands for the stored image until that loads.
-                // Without one it shows as loading, as it is never fetched.
-                if image {
-                    let shown = match &item.preview {
-                        Some(preview) => attach::SentImage::Ready(
-                            preview.clone(),
-                            tern_conversation_view::sent_images::ratio(preview.bytes()),
-                        ),
-                        None => attach::SentImage::Loading,
-                    };
-                    images.insert(item.id.clone().into(), shown);
-                }
-                attachments.push(LocalAttachment {
-                    id: item.id.clone(),
-                    name: item.name.clone(),
-                    image,
+            for (id, preview) in previews {
+                images.entry(id.into()).or_insert_with(|| match preview {
+                    Some(preview) => {
+                        let ratio = ratio(preview.bytes());
+                        attach::SentImage::Ready(preview, ratio)
+                    }
+                    None => attach::SentImage::Loading,
                 });
             }
+            // Those of a message that did not go are of no more use.
+            let here: HashSet<&str> = sending.images().collect();
+            for gone in before.images().filter(|id| !here.contains(id)) {
+                images.remove(gone);
+            }
         }
-        let restore = Restore {
-            place,
-            draft: drafts::Draft {
-                text: typed,
-                attachments: items,
-            },
-        };
-        self.outbox.push(
-            Sent::new(
-                thread,
-                message,
-                text,
-                attachments,
-                intent,
-                jiff::Timestamp::now().to_string(),
-                restore,
-            )
-            .with_context(context),
-        );
+        // One that was just sent shows at the end.
+        self.conversation.stay_here(cx);
         self.set_rows(cx);
     }
 
     /// Lets the server's copies of sent messages take their place, and their
     /// stored images show the local previews until their own bytes load.
-    pub(super) fn settle_outbox(&mut self) {
-        let handoffs = self.outbox.settle(&self.conversation.thread);
-        images::hand_over(&self.sent_images, handoffs);
+    pub(super) fn settle_sent(&mut self, cx: &mut Context<Self>) {
+        let settled = self.talk.settle_sent(&self.conversation.thread);
+        if settled.is_empty() {
+            return;
+        }
+        let (messages, handoffs): (Vec<_>, Vec<_>) = settled.into_iter().unzip();
+        images::hand_over(&self.sent_images, handoffs.concat());
+        cx.emit(ThreadViewEvent::Echoed(messages));
     }
 
-    /// Takes back a message the server did not take, and gives what it held.
-    /// `None` for one not sent here.
-    pub fn take_back(&mut self, message: &MessageId, cx: &mut Context<Self>) -> Option<TakenBack> {
-        // A retry the server refused offers itself again.
-        if self
-            .conversation
-            .retrying()
-            .is_some_and(|run| *message == command::restart_continuation_message(run))
-        {
+    /// Has the Retry on a restart's notice offer itself again, where `message`
+    /// is what it sent. Tells whether it is.
+    pub fn retry_refused(&mut self, message: &MessageId, cx: &mut Context<Self>) -> bool {
+        let retrying = self.conversation.retrying();
+        let is_its =
+            retrying.is_some_and(|run| *message == command::restart_continuation_message(run));
+        if is_its {
             self.conversation.end_retry();
             self.set_rows(cx);
             cx.notify();
-            return Some(TakenBack {
-                attempt: Attempt::Action,
-                shows: true,
-                restore: None,
-            });
         }
-        let sent = self.outbox.fail(message)?;
-        {
-            let mut images = self.sent_images.borrow_mut();
-            for attachment in &sent.attachments {
-                images.remove(attachment.id.as_str());
-            }
-        }
-        if self.launching.as_ref() == Some(&sent.thread) {
-            self.launching = None;
-        }
-        self.set_rows(cx);
-        cx.notify();
-        Some(TakenBack {
-            attempt: Attempt::Message,
-            shows: self.held.place() == Some(&sent.restore.place),
-            restore: Some(sent.restore),
-        })
+        is_its
     }
 }
 
@@ -188,5 +90,25 @@ pub(super) fn intent(mode: tern_composer::dispatch::DispatchMode) -> Intent {
         tern_composer::dispatch::DispatchMode::Auto => Intent::Turn,
         tern_composer::dispatch::DispatchMode::Steer => Intent::Steer,
         tern_composer::dispatch::DispatchMode::Queue => Intent::Queue,
+    }
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    use tern_conversation::outbox::Sent;
+
+    use super::*;
+
+    /// Has `view` show these messages as on their way to its thread.
+    pub(in crate::thread_view) fn show_sent(
+        view: &mut ThreadView,
+        sent: Vec<Sent>,
+        cx: &mut Context<ThreadView>,
+    ) {
+        let shown = state::ShownTalk {
+            sending: Outbox::new(sent.into_iter().map(Arc::new)),
+            ..state::ShownTalk::nothing()
+        };
+        view.show_talk(shown, Vec::new(), cx);
     }
 }

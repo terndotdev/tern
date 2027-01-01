@@ -125,6 +125,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::Stash(_)
         | Request::WriteFile(_)
         | Request::Answer { .. }
+        | Request::Send { .. }
         | Request::TellBrowsers { .. }
         | Request::CloseDevice { .. }
         | Request::ReadFile { .. }
@@ -378,7 +379,6 @@ impl Window {
                 Effect::Refocus(keys) => Some(keys),
                 Effect::DrawerClosed => None,
                 other @ (Effect::Tell(_)
-                | Effect::DraftOpened
                 | Effect::NoProjectRefused(_)
                 | Effect::Moved
                 | Effect::PanelCame(_)
@@ -386,6 +386,7 @@ impl Window {
                 | Effect::TreesMoved
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
+                | Effect::AskForSdk { .. }
                 | Effect::SubagentNotStarted { .. }
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
