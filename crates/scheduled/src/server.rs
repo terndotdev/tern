@@ -5,8 +5,10 @@ use tern_protocol::scheduled_task::{
     ScheduledTaskList, ScheduledTaskRef, SetScheduledTaskEnabled, UpsertScheduledTask,
 };
 
+#[cfg(not(target_family = "wasm"))]
 mod calls;
 
+#[cfg(not(target_family = "wasm"))]
 pub use calls::call;
 
 /// Where a server's scheduled tasks are.

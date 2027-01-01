@@ -20,11 +20,14 @@ testing = []
 percent-encoding = "2"
 serde.workspace = true
 serde_json.workspace = true
-tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
-tokio.workspace = true
 url.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tern-backend.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

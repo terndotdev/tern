@@ -12,23 +12,34 @@
 //! local servers the tab offers (`servers`, `discovery`), what an agent asks
 //! of a tab (`automation`), where the wheel over a page in the conversation
 //! goes (`wheel`), and the boundary each platform's web view plugs into
-//! (`host`).
+//! (`host`). A browser has no web view to put in a tab, so its build leaves out
+//! what needs one or this computer's files (docs/web.md).
 
+#[cfg(not(target_family = "wasm"))]
 pub mod access;
+#[cfg(not(target_family = "wasm"))]
 pub mod address;
+#[cfg(not(target_family = "wasm"))]
 pub mod automation;
+#[cfg(not(target_family = "wasm"))]
 pub mod discovery;
 pub mod failure;
 pub mod find;
+#[cfg(not(target_family = "wasm"))]
 pub mod host;
+#[cfg(not(target_family = "wasm"))]
 pub mod links;
+#[cfg(not(target_family = "wasm"))]
 pub mod navigation;
+#[cfg(not(target_family = "wasm"))]
 pub mod opening;
 pub mod page;
 pub mod profiles;
 pub mod reopen;
+#[cfg(not(target_family = "wasm"))]
 pub mod servers;
+#[cfg(not(target_family = "wasm"))]
 pub mod session;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(all(any(test, feature = "testing"), not(target_family = "wasm")))]
 pub mod testing;
 pub mod wheel;

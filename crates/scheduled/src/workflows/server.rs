@@ -12,8 +12,10 @@ use super::state::library::{Ask, Browsing, ReadId, Reading, Sample};
 use super::state::{CommandId, Workflows};
 use super::{Command, Done, Failure};
 
+#[cfg(not(target_family = "wasm"))]
 mod calls;
 
+#[cfg(not(target_family = "wasm"))]
 pub use calls::ask;
 
 /// Something the app is to do on a server's backend. The functions here that say what is to
