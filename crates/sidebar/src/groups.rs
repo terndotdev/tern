@@ -6,6 +6,8 @@
 //! holds one server's projects, so a project's folder alone tells it apart,
 //! where upstream adds the environment's id.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use tern_core::paths::{self, key as folder_key};
 use tern_protocol::ids::ProjectId;
@@ -129,15 +131,19 @@ pub fn sorted_groups(spots: &Spots) -> Vec<ProjectGroup<'_>> {
             }),
         }
     }
+    let mut newest: HashMap<&ProjectId, Timestamp> = HashMap::new();
+    for thread in &spots.threads {
+        if let Some(time) = thread.group_time {
+            let newest = newest.entry(&thread.project).or_insert(time);
+            *newest = time.max(*newest);
+        }
+    }
     groups.sort_by_cached_key(|group| {
-        let threads = spots.threads.iter();
-        let newest_thread = threads
-            .filter(|thread| group.contains(&thread.project))
-            .filter_map(|thread| thread.group_time)
-            .max();
-        let of_projects = || group.projects.iter().filter_map(|project| project.time);
+        let projects = || group.projects.iter();
+        let of_threads = projects().filter_map(|project| newest.get(&project.id).copied());
+        let of_projects = || projects().filter_map(|project| project.time);
         (
-            std::cmp::Reverse(newest_thread.or_else(|| of_projects().max())),
+            std::cmp::Reverse(of_threads.max().or_else(|| of_projects().max())),
             group.representative().title.to_lowercase(),
             group.key,
         )
