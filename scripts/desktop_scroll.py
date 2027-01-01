@@ -70,8 +70,17 @@ class Pass:
         view = {name: shown[name] for name in ("width", "height", "scale")}
         view["refresh"] = shown["refresh"] or ASSUMED_REFRESH
         view["refresh_assumed"] = not shown["refresh"]
-        if getattr(self, "view", view) != view:
-            raise Invalid(f"tern's window changed while it scrolled, from {self.view} to {view}")
+        # Something else in the window, such as a notice above the composer, can take the room.
+        changed = [
+            f"{name} from {before} to {view[name]}"
+            for name, before in getattr(self, "view", view).items()
+            if view[name] != before
+        ]
+        if changed:
+            raise Invalid(
+                "the part of the window the conversation shows in changed by the time it was "
+                f"{when}: {', '.join(changed)}"
+            )
         self.view = view
         try:
             ends = check_items(shown, conversation, self.folded)

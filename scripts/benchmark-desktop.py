@@ -50,9 +50,10 @@ import workspace_crates  # noqa: E402
 Invalid, Problem = benchmark.Invalid, benchmark.Problem
 measure_loop, seed_target = benchmark.measure_loop, benchmark.seed_target
 
-# It goes up when the benchmarks measure another way, such as with another number of
-# samples or another time to settle. A workload's goes up with its threads.
-VERSION = 1
+# The version of each benchmark. It goes up when that one measures another way, such as with
+# another number of samples or another time to settle, and its history then starts anew. A
+# workload's goes up with its threads.
+VERSIONS = {"tern/startup": 1, "tern/memory": 1, "tern/scrolling": 2}
 WORKLOAD = 1
 
 # How often each turn starts tern on each profile, and how often before that uncounted.
@@ -70,6 +71,14 @@ PICTURED_SECONDS = 30
 
 # How often each turn opens each long conversation, in a new tern, and scrolls it.
 PASSES = 2
+# How long a new tern rests between its thread list and the conversation it opens. Its server
+# lists the agents it found a moment after it started. The threads' agent is none of them, and a
+# notice above the composer then says so and leaves the conversation less height. On the Windows
+# runner the height fell by 66 points while it was measured, which made it invalid. That this
+# was the notice, coming late, follows from its height and the code. Nobody saw it. Nothing tern
+# prints says when the list is there, so the rest is no guarantee: a conversation whose height
+# still changes stays invalid (`check` in scripts/desktop_scroll.py).
+REST_SECONDS = 3
 
 BUILD_SECONDS = 2 * 60 * 60
 PACK_SECONDS = 10 * 60
@@ -252,7 +261,8 @@ class Side:
                 if self.problem is not None:
                     raise self.problem
                 workloads, missing = BENCHMARKS[name](self)
-                document = {"format": benchmark.FORMAT, "benchmark": name, "version": VERSION}
+                document = {"format": benchmark.FORMAT, "benchmark": name}
+                document["version"] = VERSIONS[name]
                 document = benchmark.validated({**document, "workloads": workloads}, name)
             except (Invalid, Problem, OSError) as problem:
                 if self.problem is None:
@@ -430,6 +440,7 @@ def scrolling(side):
                 side.profile.restore("conversations")
                 with side.start() as app:
                     app.thread_list(threads)
+                    time.sleep(REST_SECONDS)
                     passes.append(desktop_scroll.Pass(app, conversation))
                     app.stop()
             same = [taken.same for taken in passes]

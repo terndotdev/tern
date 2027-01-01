@@ -121,7 +121,7 @@ class StandIns(unittest.TestCase):
         self.folder = Path(folder.name).resolve()
         self.children = str(self.folder / "children")
         Path(self.children).write_text("")
-        for name, value in (("SETTLE_SECONDS", 0), ("STARTS", 2), ("READINGS", 4)):
+        for name, value in (("SETTLE_SECONDS", 0), ("REST_SECONDS", 0), ("STARTS", 2), ("READINGS", 4)):
             patch = mock.patch.object(desktop, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -494,6 +494,28 @@ def conversations():
     return [make() for make in threads.CONVERSATIONS]
 
 
+class Rests(unittest.TestCase):
+    def test_tern_rests_between_its_thread_list_and_the_conversation(self):
+        done = []
+
+        class Pass(FakePass):
+            def __init__(self, tern, conversation):
+                done.append("opened")
+                super().__init__(tern, conversation)
+
+        side = mock.MagicMock()
+        side.converse.return_value = conversations()
+        tern = side.start.return_value.__enter__.return_value
+        tern.thread_list.side_effect = lambda threads: done.append("listed")
+        side.start.return_value.__exit__.return_value = False
+        with mock.patch.object(desktop.time, "sleep", done.append):
+            with mock.patch.object(scroll, "Pass", Pass):
+                _, missing = desktop.scrolling(side)
+        self.assertEqual(missing, {})
+        opened = 3 * desktop.PASSES
+        self.assertEqual(done, ["listed", desktop.REST_SECONDS, "opened"] * opened)
+
+
 class FakePass:
     """A pass of 100 frames, of which the last two are slow and each fourth late."""
 
@@ -586,6 +608,17 @@ class WhatTernShows(unittest.TestCase):
             # An X11 display does not say how long it shows a frame.
             self.assertAlmostEqual(taken.view["refresh"], 1000 / 60)
             self.assertTrue(taken.view["refresh_assumed"])
+
+    def test_a_conversation_that_loses_room_is_refused_with_both_heights(self):
+        looks = []
+
+        def notice(shown):
+            looks.append(shown)
+            if len(looks) > 1:  # It comes above the composer once the conversation is there.
+                shown["height"] -= 66
+
+        reason = "changed by the time it was unfolded: height from 600 to 534$"
+        self.refused(self.work, reason, spoil=notice)
 
     def test_a_page_cut_off_or_missing_is_refused(self):
         def page(change):

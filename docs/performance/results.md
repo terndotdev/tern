@@ -26,7 +26,7 @@ One pull request so far has a gain that two comparisons show: [#1792](#1792-long
 
 - The 99th percentile rests on ten frames of a pass, so it is `not assessed`, however clear it looks.
 - On Linux the conversation is drawn without a graphics card on a display that exists only in memory, and the slowest frames of `messages` there most likely come from [a missing Korean font](../performance.md#font-fallback-in-messages-on-linux).
-- On Windows nothing is known: the two conversations were invalid in every turn of both builds, because tern's window changed its height while they scrolled.
+- On Windows nothing is known: the two conversations were invalid in every turn of both builds, because the part of the window they show in lost height while it was measured. The reason most likely is a notice above the composer that came late ([Long conversations](../performance.md#long-conversations)).
 
 #### macOS
 
@@ -142,7 +142,7 @@ git fetch origin refs/benchmarks/history && git show FETCH_HEAD:README.md
 
 Below are some of its workloads, the same on every system, chosen for what a person waits for: starting tern, opening and scrolling a conversation, the server's answers and the client's own work.
 
-**What came of it.** The history has one measured day so far, 2026-12-31, so **it shows no trend yet**. Two pull requests lie between the release and the `main` that was measured, [#1792](#1792-long-answers-code-and-command-output) and [#1806](https://github.com/terndotdev/tern/pull/1806), and scrolling code on macOS is the one number here that changed by more than the noise. No count, neither of what is allocated nor of what the server's database does, differed from the release on any system.
+**What came of it.** Shown is the first measured day of the history, 2026-12-31, and **one day is no trend**. The days since are in the history itself. Two pull requests lie between the release and the `main` that was measured, [#1792](#1792-long-answers-code-and-command-output) and [#1806](https://github.com/terndotdev/tern/pull/1806), and scrolling code on macOS is the one number here that changed by more than the noise. No count, neither of what is allocated nor of what the server's database does, differed from the release on any system.
 
 **Limits.**
 
