@@ -53,7 +53,7 @@ fn open_thread(
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
     // The viewer's own keys, Escape among them.
-    cx.update(|_, cx| crate::thread_view::init(cx));
+    cx.update(|_, cx| crate::pane_view::init(cx));
     workspace.update(cx, |this, cx| {
         this.select(Some(ThreadId("a".into())), cx);
         answer(this, "a", &[text], cx);

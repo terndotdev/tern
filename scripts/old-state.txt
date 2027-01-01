@@ -3,6 +3,5 @@
 # on a field these structs gain, on a listed one that is gone and on one the base
 # branch does not list, so the list only shrinks.
 
-
 SettingsPage.chosen
 SettingsPage.shown

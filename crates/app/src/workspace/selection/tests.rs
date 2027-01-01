@@ -12,7 +12,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 
-use crate::thread_view::{PaneAsk, ThreadView};
+use crate::pane_view::{PaneAsk, PaneView};
 use crate::workspace::test_support::{self, SERVER, answer, open_window, snapshot, thread};
 use crate::workspace::{Picker, Target, Workspace};
 use tern_conversation_view::conversation::Ask;
@@ -49,7 +49,7 @@ fn opens(asked: Vec<RecordedConversation>) -> Vec<Option<ThreadId>> {
     threads
 }
 
-fn rows(view: &Entity<ThreadView>, cx: &App) -> usize {
+fn rows(view: &Entity<PaneView>, cx: &App) -> usize {
     view.read(cx).scroller(cx).read(cx).item_count()
 }
 

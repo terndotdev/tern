@@ -50,14 +50,14 @@ fn asks(names: &[&str]) -> Told {
 }
 
 /// Presses the button back to the question before.
-fn go_back(desk: &mut Desk<'_>, view: &Entity<ThreadView>) {
+fn go_back(desk: &mut Desk<'_>, view: &Entity<PaneView>) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| view.previous_question(window, cx));
     });
 }
 
 /// Chooses an option of the question shown.
-fn pick(desk: &mut Desk<'_>, view: &Entity<ThreadView>, value: &str) {
+fn pick(desk: &mut Desk<'_>, view: &Entity<PaneView>, value: &str) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| view.option_clicked(value.into(), window, cx));
     });

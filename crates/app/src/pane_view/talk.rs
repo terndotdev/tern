@@ -107,7 +107,7 @@ impl Given {
     }
 }
 
-impl ThreadView {
+impl PaneView {
     /// Goes on with what the state has of the conversation now. `previews` are those of the
     /// images on their way.
     pub fn show_talk(
@@ -134,7 +134,7 @@ impl ThreadView {
     }
 
     /// Starts over where the state says that the thread is sent anew. It goes to another
-    /// thread by [`ThreadView::open`] alone, which keeps the draft of the one before first.
+    /// thread by [`PaneView::open`] alone, which keeps the draft of the one before first.
     pub fn follow_stream(&mut self, talk: &OpenTalk, cx: &mut Context<Self>) {
         if self.talk.thread == talk.thread && self.talk.stream != Some(talk.stream) {
             self.follow(talk.stream, cx);

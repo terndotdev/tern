@@ -8,7 +8,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl ThreadView {
+impl PaneView {
     /// Sets the thread's folder, which step labels show paths relative to
     /// and the images steps opened are found in.
     pub fn set_folder(&mut self, folder: Option<String>, cx: &mut Context<Self>) {

@@ -5,7 +5,7 @@ use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
 use super::super::testing::show_sent;
-use super::ThreadView;
+use super::PaneView;
 use tern_conversation_view::images::SentImage;
 
 fn png() -> Vec<u8> {
@@ -16,13 +16,13 @@ fn png() -> Vec<u8> {
     bytes
 }
 
-/// A thread view with `first` open, which asked for the images `asked`.
+/// A pane with `first` open, which asked for the images `asked`.
 fn view<'a>(
     asked: &[&'static str],
     cx: &'a mut TestAppContext,
-) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+) -> (Entity<PaneView>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
+    let (view, cx) = cx.add_window_view(PaneView::alone);
     view.update(cx, |view, cx| {
         view.go(Some(ThreadId("first".into())), cx);
         for id in asked {
@@ -34,7 +34,7 @@ fn view<'a>(
 }
 
 /// The images held, and whether each is there.
-fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
+fn held(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
     view.read_with(cx, |view, cx| {
         let images = view.images(cx).sent.borrow();
         let mut held: Vec<_> = (images.iter())
@@ -46,7 +46,7 @@ fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, b
 }
 
 /// Puts a message to the open thread, with the image `id`, on its way.
-fn send(view: &mut ThreadView, id: &str, cx: &mut Context<ThreadView>) {
+fn send(view: &mut PaneView, id: &str, cx: &mut Context<PaneView>) {
     let image = LocalAttachment {
         id: id.to_owned(),
         name: "a.png".into(),

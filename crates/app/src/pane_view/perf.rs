@@ -34,7 +34,7 @@ pub(crate) enum Older<'a> {
     Failed(&'a str),
 }
 
-impl ThreadView {
+impl PaneView {
     /// Opens every turn, group of steps and step of the loaded conversation,
     /// as a press on each does.
     pub(crate) fn unfold(&mut self, cx: &mut Context<Self>) {

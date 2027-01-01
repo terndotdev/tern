@@ -15,7 +15,7 @@ mod history_tests;
 mod list_tests;
 
 /// The composer of the conversation that `cx` is of.
-pub(super) fn new(window: &mut Window, cx: &mut Context<ThreadView>) -> Entity<Composer> {
+pub(super) fn new(window: &mut Window, cx: &mut Context<PaneView>) -> Entity<Composer> {
     let uses = Uses {
         settings,
         open_link: crate::workspace::open_link,
@@ -54,7 +54,7 @@ fn settings(cx: &App) -> Settings {
     }
 }
 
-impl ThreadView {
+impl PaneView {
     pub fn composer(&self) -> &Entity<Composer> {
         &self.composer
     }

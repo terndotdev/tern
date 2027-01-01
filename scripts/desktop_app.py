@@ -274,7 +274,7 @@ class App:
         return took, steps if says else None
 
     def shown(self):
-        """What the conversation shows now (`shown` in crates/app/src/thread_view/perf.rs)."""
+        """What the conversation shows now (`shown` in crates/app/src/pane_view/perf.rs)."""
         said = self.wait("what it shows", VIEW, self.ask("look"))[2].group(1)
         try:
             return json.loads(said)

@@ -3,15 +3,15 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 use tern_protocol::ids::ThreadId;
 
-use super::super::ThreadView;
+use super::super::PaneView;
 
-/// The thread view, showing `items` of the types and payloads given.
+/// A pane, showing `items` of the types and payloads given.
 fn thread<'a>(
     items: &[Value],
     cx: &'a mut TestAppContext,
-) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+) -> (Entity<PaneView>, &'a mut VisualTestContext) {
     cx.update(component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
+    let (view, cx) = cx.add_window_view(PaneView::alone);
     cx.simulate_resize(size(px(720.), px(2000.)));
     let rows: Vec<Value> = (items.iter().enumerate())
         .map(|(at, item)| {
@@ -52,7 +52,7 @@ fn a_long_answer_is_missing_until_it_is_parsed(cx: &mut TestAppContext) {
     let long = format!("{}\n\nIts last words.", "A line of it. ".repeat(400));
     let (view, cx) = thread(&[answer("Short."), answer(&long)], cx);
     // Its row is there with the frame, and its text comes from beside the window.
-    let look = |view: &ThreadView, cx: &gpui_kit::App| (view.missing(cx), view.fills_view(cx));
+    let look = |view: &PaneView, cx: &gpui_kit::App| (view.missing(cx), view.fills_view(cx));
     assert_eq!(view.read_with(cx, look), (1, false));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, look), (0, true));
@@ -73,7 +73,7 @@ fn an_open_step_is_missing_until_its_output_came(cx: &mut TestAppContext) {
     let step = json!({ "type": "command_execution", "input": "ls", "outputOmitted": true });
     let (view, cx) = thread(&[step.clone(), step.clone()], cx);
     cx.run_until_parked();
-    let items = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
+    let items = |view: &Entity<PaneView>, cx: &mut VisualTestContext| {
         let shown = view.update_in(cx, |view, window, cx| view.shown(window, cx));
         shown["items"].clone()
     };

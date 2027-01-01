@@ -50,7 +50,7 @@ enum Older {
 /// open, how tall each measured, the queue with what is open and edited,
 /// the menu open, the older rows, and the question with what was picked.
 /// The window's content reads it while it draws, so it is an entity of its
-/// own, as the thread view is to its list.
+/// own.
 struct Example {
     messages: Vec<UserMessage>,
     heights: Rc<RefCell<HashMap<SharedString, f32>>>,

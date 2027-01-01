@@ -11,10 +11,10 @@ mod prefs;
 mod settings_page;
 // The app's second check builds tern-state as a module of the app, where rustc
 // sees what nobody uses of it (docs/ci.md, "The app's second check").
+mod pane_view;
 #[cfg(not(feature = "split"))]
 #[path = "../../state/src/lib.rs"]
 mod state;
-mod thread_view;
 mod tooltips;
 mod window_state;
 mod workspace;
@@ -655,7 +655,7 @@ fn main() -> std::process::ExitCode {
             tern_devices_view::device_panel::init(cx);
             #[cfg(target_os = "linux")]
             cx.set_global(tern_preview_view::panel::LinuxAppId(LINUX_APP_ID));
-            thread_view::init(cx);
+            pane_view::init(cx);
             tern_providers_view::model_picker::init(cx);
             workspace::install_scheduled(cx);
             workspace::install_listings(cx);

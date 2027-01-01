@@ -14,7 +14,7 @@ use tern_providers_view::modes::{self, Shortcut};
 use tern_providers_view::provider_notice;
 use tern_ui::Sends;
 
-use super::ThreadView;
+use super::PaneView;
 
 /// What the controls show and ask.
 pub struct Controls {
@@ -80,7 +80,7 @@ impl Given {
     }
 }
 
-impl ThreadView {
+impl PaneView {
     /// Gives the composer its controls, or has it go without.
     pub fn show_controls(&mut self, controls: Option<Controls>, cx: &mut Context<Self>) {
         self.controls = Given(controls.map(|controls| {

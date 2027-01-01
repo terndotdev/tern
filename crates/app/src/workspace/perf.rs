@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use super::*;
-use crate::thread_view::perf::Older;
+use crate::pane_view::perf::Older;
 
 #[cfg(test)]
 mod tests;

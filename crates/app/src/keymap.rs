@@ -553,7 +553,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Composer,
         "thread.editQueuedMessage",
         Some("alt-up"),
-        Some(thread_view::COMPOSER_INPUT_CONTEXT),
+        Some(pane_view::COMPOSER_INPUT_CONTEXT),
         EditQueued,
         |locale l| tern_composer_view::text::text(l).edit_last_queued
     ),
@@ -561,7 +561,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         Composer,
         "composer.sendAlternate",
         Some(primary_key!("enter")),
-        Some(thread_view::COMPOSER_INPUT_CONTEXT),
+        Some(pane_view::COMPOSER_INPUT_CONTEXT),
         SendAlternate,
         |locale l| tern_composer_view::text::text(l).send_alternate
     ),

@@ -217,8 +217,8 @@ class OldState(unittest.TestCase):
     def test_a_line_names_a_field_of_a_struct_that_moves(self):
         parse = check_layers.parse_old_state
         self.assertEqual(
-            parse("# Why.\n\nWorkspace.a\nThreadView.b # until #1571\n", "list"),
-            {"Workspace.a", "ThreadView.b"},
+            parse("# Why.\n\nWorkspace.a\nPaneView.b # until #1571\n", "list"),
+            {"Workspace.a", "PaneView.b"},
         )
         wrong = ("Workspace", "Workspace a", "Workspace.a.b", "Workspace.a b", "Desk.a", "Server.b")
         for line in wrong:

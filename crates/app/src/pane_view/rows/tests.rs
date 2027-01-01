@@ -15,7 +15,7 @@ use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamIt
 use tern_ui::Sends;
 
 use super::super::testing::show_sent;
-use super::super::{PaneAsk, ThreadView, conversation};
+use super::super::{PaneAsk, PaneView, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -52,13 +52,13 @@ fn page(rows: Vec<Value>, next: Option<&str>) -> ThreadHistoryPage {
 /// The cursors of the older pages that the view asked for.
 type Asked = Arc<Mutex<Vec<String>>>;
 
-/// The thread view, 600 high, showing a snapshot of `rows` with older rows
+/// A pane, 600 high, showing a snapshot of `rows` with older rows
 /// before `cursor`, and the cursors it asks for older pages with.
 fn thread<'a>(
     cx: &'a mut TestAppContext,
     rows: Vec<Value>,
     cursor: Option<&str>,
-) -> (Entity<ThreadView>, Asked, &'a mut VisualTestContext) {
+) -> (Entity<PaneView>, Asked, &'a mut VisualTestContext) {
     listed_thread(cx, rows, None, cursor)
 }
 
@@ -69,7 +69,7 @@ fn listed_thread<'a>(
     rows: Vec<Value>,
     questions: Option<Vec<Value>>,
     cursor: Option<&str>,
-) -> (Entity<ThreadView>, Asked, &'a mut VisualTestContext) {
+) -> (Entity<PaneView>, Asked, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
     let asked = Asked::default();
     let hears = asked.clone();
@@ -79,7 +79,7 @@ fn listed_thread<'a>(
             hears.lock().unwrap().push(cursor);
         }
     });
-    let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(asks, window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| PaneView::new(asks, window, cx));
     cx.simulate_resize(size(px(720.), px(600.)));
     let snapshot: ThreadStreamItem = serde_json::from_value(json!({
         "kind": "snapshot", "snapshotSequence": 0,
@@ -102,7 +102,7 @@ fn listed_thread<'a>(
 }
 
 fn answer(
-    view: &Entity<ThreadView>,
+    view: &Entity<PaneView>,
     cursor: &str,
     result: Result<ThreadHistoryPage, String>,
     cx: &mut VisualTestContext,
@@ -113,7 +113,7 @@ fn answer(
     cx.run_until_parked();
 }
 
-fn shows_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
+fn shows_status(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> bool {
     let conversation = view.read_with(cx, |view, _| view.conversation().clone());
     conversation.update(cx, |conversation, cx| {
         conversation.older_status(cx).is_some()
@@ -349,7 +349,7 @@ fn listed_questions() -> Vec<Value> {
 
 /// The row at the top of the view, or `row` once it is lower, and its place.
 fn place(
-    view: &Entity<ThreadView>,
+    view: &Entity<PaneView>,
     row: Option<&str>,
     cx: &mut VisualTestContext,
 ) -> (String, Pixels) {
@@ -476,7 +476,7 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestAppContext) {
-    type Stop = fn(&mut ThreadView, &mut Context<ThreadView>);
+    type Stop = fn(&mut PaneView, &mut Context<PaneView>);
     let stops: [(&str, Stop, usize); 3] = [
         ("nothing", |_, _| {}, 2),
         (
@@ -568,7 +568,7 @@ fn command(position: usize, id: &str) -> Value {
 
 /// The rows as they show: messages by id, folds and groups by whether they
 /// are open.
-fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
+fn shown(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> Vec<String> {
     use tern_conversation_view::rows::Row;
     use tern_conversation_view::steps::GroupShape;
     view.read_with(cx, |view, cx| {
@@ -655,12 +655,7 @@ fn what_shows_does_not_fold_away_when_older_rows_land(cx: &mut TestAppContext) {
 }
 
 /// Puts a snapshot of `rows` on screen, with what `projection` adds to it.
-fn show(
-    view: &Entity<ThreadView>,
-    rows: Vec<Value>,
-    projection: Value,
-    cx: &mut VisualTestContext,
-) {
+fn show(view: &Entity<PaneView>, rows: Vec<Value>, projection: Value, cx: &mut VisualTestContext) {
     let mut snapshot = json!({
         "kind": "snapshot", "snapshotSequence": 0,
         "projection": {

@@ -14,7 +14,7 @@
 //! dialog, the status of older rows, the thread panel's context section, the
 //! rows all of these show in, a side chat's tab, the rows of the settings of
 //! all this (`settings`), and the conversation's text.
-//! What the conversation has of the other features is [`Uses`]. The thread view,
+//! What the conversation has of the other features is [`Uses`]. The pane,
 //! which holds it beside its composer and hands on what it asks of the server
 //! and the window, is in the app (see `docs/crates.md`).
 

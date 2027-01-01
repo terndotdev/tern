@@ -13,7 +13,7 @@ use tern_conversation_view::queue;
 #[cfg(test)]
 mod tests;
 
-impl ThreadView {
+impl PaneView {
     /// Puts the queued message that starts `run` in the composer to edit,
     /// keeping what the composer held until the edit ends.
     pub(crate) fn begin_queued_edit(

@@ -1,4 +1,6 @@
-//! The conversation of the open thread.
+//! One of the two places where a conversation shows, the main one and the one beside it in the
+//! panel. It draws what the state gives it, puts together the conversation, its composer and the
+//! pages in it, and asks the window for the rest ([`PaneAsk`]).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -51,7 +53,7 @@ mod talk;
 mod testing;
 mod uses;
 
-pub struct ThreadView {
+pub struct PaneView {
     /// What the state gives it to draw, and which stream it follows.
     talk: talk::Given,
     /// The thread on screen as its stream builds it, with its rows and what
@@ -122,7 +124,7 @@ pub fn init(cx: &mut App) {
     tern_preview_view::frame::viewer::init(cx);
 }
 
-impl ThreadView {
+impl PaneView {
     pub(super) fn subagents<'a>(&self, cx: &'a App) -> &'a [tern_protocol::thread::Subagent] {
         let projection = self.conversation.read(cx).thread.projection.as_ref();
         projection.map_or(&[], |projection| projection.subagents.as_slice())
@@ -370,7 +372,7 @@ impl ThreadView {
 }
 
 /// The way to start a new thread without the project it is for.
-fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
+fn start_without_project(cx: &mut Context<PaneView>) -> AnyElement {
     let t = crate::l10n::t(cx);
     Button::new("or-start-without-project")
         .ghost()
@@ -386,7 +388,7 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
         .into_any_element()
 }
 
-impl Render for ThreadView {
+impl Render for PaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let conversation = self.conversation.read(cx);
         let look = conversation.look();
@@ -434,7 +436,7 @@ impl Render for ThreadView {
         };
         let texts = conversation.read(cx).prepare_texts();
         v_flex()
-            .id("thread-view")
+            .id("pane")
             .group(tern_composer_view::attachments::drop_group())
             .relative()
             .size_full()

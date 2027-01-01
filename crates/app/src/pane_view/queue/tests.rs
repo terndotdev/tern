@@ -7,7 +7,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::ThreadStreamItem;
 
 use super::super::testing::{record, show_run};
-use super::{Row, ThreadView};
+use super::{PaneView, Row};
 
 fn history(count: usize) -> Vec<Value> {
     (0..count)
@@ -33,9 +33,9 @@ fn thread(
     cx: &mut TestAppContext,
     history: Vec<Value>,
     queued: usize,
-) -> (Entity<ThreadView>, &mut VisualTestContext) {
+) -> (Entity<PaneView>, &mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
+    let (view, cx) = cx.add_window_view(PaneView::alone);
     cx.simulate_resize(size(px(720.), px(600.)));
     let runs: Vec<_> = (0..queued)
         .map(|index| {

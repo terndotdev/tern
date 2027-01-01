@@ -6,8 +6,8 @@
 use std::rc::Rc;
 
 use super::*;
+use crate::pane_view::controls as composer;
 use crate::state::{CommandsOf, ShownControls};
-use crate::thread_view::controls as composer;
 use tern_composer::command::{Setting, Settings};
 use tern_providers_view::modes as modes_view;
 use tern_ui::Sends;
