@@ -424,9 +424,9 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # tern-state and the crates under it, which are the desktop's rules, build for a
+  # tern-web and the crates under it, which are the desktop's rules, build for a
   # browser (wasm32-unknown-unknown) without a warning, and the tests of
-  # tern-state pass there, in Node (docs/web.md).
+  # tern-state and tern-web pass there, in Node (docs/web.md).
   common-wasm:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
@@ -452,8 +452,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
-      - run: cargo clippy -p tern-state --locked --target wasm32-unknown-unknown
-      - run: cargo test -p tern-state --lib --locked --target wasm32-unknown-unknown
+      - run: cargo clippy -p tern-web --locked --target wasm32-unknown-unknown
+      - run: cargo test -p tern-state -p tern-web --lib --locked --target wasm32-unknown-unknown
 
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the

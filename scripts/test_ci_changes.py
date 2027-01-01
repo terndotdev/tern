@@ -274,7 +274,9 @@ class Rules(unittest.TestCase):
             selection = ci_changes.select([path], fake_graph)
             self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web", "common-web-browser"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
-        self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint", "bridge"})
+        for part in ("protocol", "state"):
+            needs = ci_changes.needs_of(f"web/src/{part}/generated.ts")
+            self.assertEqual(needs, {"web", "lint", "bridge"})
         for path in ("protocol.txt", "server-wire.txt"):
             needs = ci_changes.needs_of(f"crates/protocol/schema/{path}")
             self.assertEqual(needs, {"web", "lint", "crate", "bridge"})
@@ -292,9 +294,9 @@ class Rules(unittest.TestCase):
                 self.assertTrue((Path(ci_changes.ROOT) / path).is_file())
 
     def test_a_change_to_what_a_browser_runs_builds_it_for_one(self):
-        graph = {**FAKE, "tern-state": crate("crates/state", ["tern-usage-view"])}
+        graph = {**FAKE, "tern-web": crate("crates/web", ["tern-usage-view"])}
         jobs = lambda path: ci_changes.job_names(ci_changes.select([path], lambda: graph))  # noqa: E731
-        for path in ("crates/state/src/lib.rs", "crates/protocol/src/lib.rs"):
+        for path in ("crates/web/src/lib.rs", "crates/protocol/src/lib.rs"):
             self.assertIn("common-wasm", jobs(path))
         for path in ("crates/app/src/main.rs", "crates/server/src/lib.rs", "web/src/main.tsx"):
             self.assertNotIn("common-wasm", jobs(path))
