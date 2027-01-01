@@ -20,6 +20,7 @@ use tern_providers::google_accounts::SignInWatch;
 use tern_providers::model_options::RememberedOptions;
 
 use super::accounts::{AccountPrefs, ClaudeAccounts};
+use super::answers_left::AnswersLeft;
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
 use super::drafts::Composers;
@@ -146,6 +147,7 @@ pub(super) struct ForWindow {
     claude_install: Option<Installing>,
     held_messages: HeldMessages,
     composers: Composers,
+    answers_left: AnswersLeft,
     sending: Sending,
     subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
@@ -230,6 +232,7 @@ impl ForWindow {
             claude_install: None,
             held_messages: HeldMessages::default(),
             composers: Composers::none(),
+            answers_left: AnswersLeft::none(),
             sending: Sending::none(),
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
@@ -438,6 +441,19 @@ impl ForWindow {
 
     pub(super) fn composers_mut(&mut self) -> &mut Composers {
         &mut self.composers
+    }
+
+    pub(super) fn answers_left(&self) -> &AnswersLeft {
+        &self.answers_left
+    }
+
+    pub(super) fn answers_left_mut(&mut self) -> &mut AnswersLeft {
+        &mut self.answers_left
+    }
+
+    /// What holds files that no conversation on screen does.
+    pub(super) fn holds_files(&mut self) -> (&mut Composers, &mut AnswersLeft) {
+        (&mut self.composers, &mut self.answers_left)
     }
 
     pub(super) fn sending(&self) -> &Sending {

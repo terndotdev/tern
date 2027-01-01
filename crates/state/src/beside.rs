@@ -6,7 +6,8 @@ use tern_core::panel::PanelTab;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 
-use super::{Effect, Out, State};
+use super::talk::Keeps;
+use super::{Effect, Out, Server, State};
 
 /// What shows beside.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +88,9 @@ impl State {
     /// goes to the conversation of its thread.
     pub(super) fn show_beside(&mut self, shows: Beside, out: &mut Out) {
         if *self.on_screen.beside() != shows {
-            self.on_screen.show_beside(shows);
+            let server = self.servers.active().map(Server::id);
+            let left = self.window.answers_left_mut();
+            self.on_screen.show_beside(shows, Keeps { left, server });
             out.effects.push(Effect::BesideMoved);
         }
     }

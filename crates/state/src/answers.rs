@@ -73,8 +73,8 @@ pub(super) struct Answers {
     questions: Answering<File>,
     /// The question that a single choice was picked for, and when the next one shows.
     moves_on: Option<(Instant, QuestionKey)>,
-    /// What was under way as the stream before ended, by the request, until the thread is
-    /// there again.
+    /// What was under way as the stream before ended or the user left the thread, by the
+    /// request, until the thread is there again.
     carried: HashMap<RuntimeRequestId, Carried>,
 }
 
@@ -83,8 +83,8 @@ pub(super) struct Answers {
 pub enum Carried {
     /// The composer holds its answer, which the user may have gone on with meanwhile.
     Typed,
-    /// Its answer was on its way, and nobody hears how that went any more. The composer gets
-    /// it back.
+    /// Its answer was on its way, and was refused meanwhile, or nobody hears how that went any
+    /// more. The composer gets it back.
     Sent,
 }
 
@@ -93,6 +93,8 @@ struct Response {
     command: CommandId,
     /// The message that it goes before.
     message: Option<MessageId>,
+    /// Whether it is to questions, which have the composer.
+    to_questions: bool,
 }
 
 impl Answers {
@@ -105,25 +107,33 @@ impl Answers {
         }
     }
 
-    /// Those of the next stream of the same thread. What was given for each question stays, as
-    /// it may wait there still. `facts` are those of this one.
+    /// Those of the next stream of the same thread, which may come over another connection.
+    /// `facts` are those of this one.
     pub(super) fn carried_on(self, facts: &Facts) -> Self {
-        let shown = self.questions.active(&pending(facts));
-        let Self {
-            responses,
-            questions,
-            // What it was picked for may be another one's by then.
-            moves_on: _,
-            mut carried,
-        } = self;
-        carried.extend(shown.map(|shown| (shown.request, Carried::Typed)));
-        let sent = responses.into_keys();
-        carried.extend(sent.map(|request| (request, Carried::Sent)));
-        Self {
-            questions,
-            carried,
-            ..Self::none()
+        let mut next = self.put_by(facts);
+        next.lose_responses();
+        next
+    }
+
+    /// Those for when the thread is there again. What was given for each question stays, as it
+    /// may wait there still, and so does what is on its way. `facts` are those of now.
+    pub(super) fn put_by(mut self, facts: &Facts) -> Self {
+        // What it was picked for may be another one's by then.
+        self.moves_on = None;
+        if let Some(shown) = self.questions.active(&pending(facts))
+            // An answer on its way is not in the composer any more.
+            && !self.responses.contains_key(&shown.request)
+        {
+            self.carried.insert(shown.request, Carried::Typed);
         }
+        self
+    }
+
+    /// Nobody hears any more how what is on its way went.
+    pub(super) fn lose_responses(&mut self) {
+        let sent = self.responses.drain();
+        self.carried
+            .extend(sent.map(|(request, _)| (request, Carried::Sent)));
     }
 
     /// Drops what was done about a request that no longer waits. Gives the question that shows
@@ -147,9 +157,16 @@ impl Answers {
         Some((active.key(), was))
     }
 
-    /// Whether the thread is still to say what waits of this.
+    /// Whether the thread, which is not there yet, is still to say if a question waits of
+    /// this, which has the composer.
     pub(super) fn has_carried(&self) -> bool {
-        !self.carried.is_empty()
+        let mut on_their_way = self.responses.values();
+        !self.carried.is_empty() || on_their_way.any(|response| response.to_questions)
+    }
+
+    /// Whether nothing was under way.
+    pub(super) fn is_idle(&self) -> bool {
+        self.carried.is_empty() && self.responses.is_empty()
     }
 
     pub(super) fn responding(&self) -> HashSet<RuntimeRequestId> {
@@ -239,6 +256,7 @@ impl Answers {
             let response = Response {
                 command: decline.id().clone(),
                 message: Some(message.clone()),
+                to_questions: false,
             };
             self.responses.insert(approval.request.clone(), response);
             declines.push(decline);
@@ -253,7 +271,7 @@ impl Answers {
     }
 
     /// The server refused `command`. Tells whether it was the answer to questions, which the
-    /// user can give again.
+    /// user can give again. Where the thread is not there, they can once it is.
     pub(super) fn refused(&mut self, facts: &Facts, command: &CommandId) -> bool {
         let mut refused = self
             .responses
@@ -261,6 +279,10 @@ impl Answers {
         let Some((request, _)) = refused.next() else {
             return false;
         };
+        if !facts.loaded {
+            self.carried.insert(request, Carried::Sent);
+            return false;
+        }
         facts
             .questions
             .iter()
@@ -286,7 +308,7 @@ impl Answers {
                     return None;
                 }
                 let answer = respond_to_approval(to.thread.clone(), request.clone(), decision);
-                self.note(request, &answer);
+                self.note(request, &answer, false);
                 return Some(answer);
             }
             AnswerAsk::Fold(question) => self.questions.toggle_fold(question),
@@ -367,10 +389,11 @@ impl Answers {
         is_open.then_some(active)
     }
 
-    fn note(&mut self, request: RuntimeRequestId, answer: &Command) {
+    fn note(&mut self, request: RuntimeRequestId, answer: &Command, to_questions: bool) {
         let response = Response {
             command: answer.id().clone(),
             message: None,
+            to_questions,
         };
         self.responses.insert(request, response);
     }
@@ -402,7 +425,7 @@ impl Answers {
         });
         let attached = attached.collect();
         let answer = answer_questions(to.thread.clone(), request.clone(), answers);
-        self.note(request.clone(), &answer);
+        self.note(request.clone(), &answer, true);
         out.effects
             .push(to.compose(Some(String::new()), Some(Vec::new())));
         out.requests.push(Request::Answer {

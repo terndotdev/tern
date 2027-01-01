@@ -25,6 +25,7 @@ use tern_protocol::thread::PromptSuggestion;
 use tern_sidebar::awaited::Origin;
 
 use super::answers::{AnswerAsk, Answers, File, QuestionKey, ShownQuestion, To};
+use super::answers_left::AnswersLeft;
 use super::beside::Beside;
 use super::drafts::{DraftPlace, EditAsk, PicksFor, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
@@ -301,12 +302,6 @@ impl Talk {
         self.thread().or(self.launching.as_ref())
     }
 
-    fn turn_to(&mut self, of: Of) {
-        if self.of != of {
-            *self = Self::new(of);
-        }
-    }
-
     pub(super) fn thread(&self) -> Option<&ThreadId> {
         match &self.of {
             Of::Thread(thread) => Some(thread),
@@ -341,11 +336,37 @@ pub(super) struct Talks {
     beside: Talk,
 }
 
+/// What keeps the answers of a thread that a conversation is no longer of, which was of
+/// `server`.
+pub(super) struct Keeps<'a> {
+    pub(super) left: &'a mut AnswersLeft,
+    pub(super) server: Option<ServerId>,
+}
+
 impl Talks {
     pub(super) fn none() -> Self {
         Self {
             main: Talk::new(Of::Nothing),
             beside: Talk::new(Of::Nothing),
+        }
+    }
+
+    /// Has the conversation in `pane` be of this, with what was given there before.
+    fn turn(&mut self, pane: Pane, of: Of, keeps: Keeps<'_>) {
+        let Keeps { left, server } = keeps;
+        let talk = self.of_mut(pane);
+        if talk.of == of {
+            return;
+        }
+        let before = std::mem::replace(talk, Talk::new(of));
+        if let Of::Thread(thread) = before.of
+            && let Some(answers) = before.on_stream.leave()
+        {
+            left.keep(pane, thread, answers, server);
+        }
+        let back = talk.thread().and_then(|thread| left.take(pane, thread));
+        if let Some(answers) = back {
+            talk.on_stream = OnStream::come_back(answers);
         }
     }
 
@@ -430,22 +451,23 @@ impl Talks {
 
     /// The window is at `place`. A new thread keeps its conversation while the window is
     /// nowhere, as it is for a moment as the same one is begun again.
-    pub(super) fn go(&mut self, place: &Place) {
+    pub(super) fn go(&mut self, place: &Place, keeps: Keeps<'_>) {
         let of = match place {
             Place::Nothing if matches!(self.main.of, Of::New(_)) => return,
             Place::Nothing => Of::Nothing,
             Place::Thread(on) => Of::Thread(on.id().clone()),
             Place::Draft(draft) => Of::New(draft.project().clone()),
         };
-        self.main.turn_to(of);
+        self.turn(Pane::Main, of, keeps);
     }
 
-    pub(super) fn show_beside(&mut self, shows: &Beside) {
-        self.beside.turn_to(match shows {
+    pub(super) fn show_beside(&mut self, shows: &Beside, keeps: Keeps<'_>) {
+        let of = match shows {
             Beside::Nothing => Of::Nothing,
             Beside::Thread(thread) => Of::Thread(thread.clone()),
             Beside::NewSubagent(parent) => Of::NewSubagent(parent.clone()),
-        });
+        };
+        self.turn(Pane::Beside, of, keeps);
     }
 
     /// The next connection sends the threads anew, from a snapshot.
@@ -487,6 +509,7 @@ impl State {
     /// The pictures that the window has to hold.
     pub fn pictures(&self) -> HashSet<PictureId> {
         let files = self.on_screen.talks().files();
+        let files = files.chain(self.window.answers_left().files());
         let files = files.chain(self.window.composers().files());
         let files = files.chain(self.window.sending().files());
         let files = files.chain(self.on_screen.side_chats().files());
@@ -547,7 +570,8 @@ impl State {
                 result,
                 preview,
             } => {
-                let kept = self.window.composers_mut().file_mut(&file);
+                let (composers, left) = self.window.holds_files();
+                let kept = composers.file_mut(&file).or_else(|| left.file_mut(&file));
                 if let Some(file) = kept.or_else(|| talks.file_mut(&file)) {
                     file.complete(result, preview);
                 }

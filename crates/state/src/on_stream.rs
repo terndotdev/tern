@@ -36,6 +36,20 @@ impl OnStream {
         }
     }
 
+    /// That of a thread which the user comes back to, with the `answers` that they left.
+    pub(super) fn come_back(answers: Answers) -> Self {
+        Self {
+            answers,
+            ..Self::new()
+        }
+    }
+
+    /// The answers to keep as the user leaves, if anything waits for one.
+    pub(super) fn leave(self) -> Option<Answers> {
+        let answers = self.answers.put_by(&self.facts);
+        (!answers.is_idle()).then_some(answers)
+    }
+
     /// The next stream of the same thread.
     pub(super) fn start_over(&mut self) {
         let answers = std::mem::replace(&mut self.answers, Answers::none());

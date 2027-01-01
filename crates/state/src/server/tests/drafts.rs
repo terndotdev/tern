@@ -390,8 +390,12 @@ fn what_did_not_go_waits_until_no_question_has_the_composer() {
     let draft = window.turned(pane, Some(place()), text("Because"));
     assert_eq!(draft, text(""));
     window.shell(server, listing(&[("a", "/a"), ("b", "/a")]));
+    // What was the answer is one until the thread says that nothing waits.
     let draft = window.goes_with("a", text(""));
-    assert_eq!(draft, text("Because\n\nOne"));
+    assert_eq!(draft, text("Because"));
+    let out = window.tells(window.stream(pane), came());
+    assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+    assert_eq!(window.brings_back(pane, draft), text("Because\n\nOne"));
 }
 
 #[test]
@@ -410,12 +414,8 @@ fn what_did_not_go_waits_for_a_question_also_as_the_user_goes_away_and_back() {
     assert_eq!(window.goes_with("b", text("Because")), text(""));
     // The server says of the thread that something waits before the thread is there.
     assert_eq!(window.goes_with("a", text("")), text("Because"));
-    assert!(
-        window
-            .tells(window.stream(pane), asked())
-            .effects
-            .is_empty()
-    );
+    let out = window.tells(window.stream(pane), asked());
+    assert!(matches!(out.effects[..], [Effect::AnswerCarried(..)]));
     assert_eq!(window.goes_with("b", text("Because")), text(""));
     assert_eq!(window.goes_with("a", text("")), text("Because"));
     let out = window.tells(window.stream(pane), came());

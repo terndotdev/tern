@@ -19,7 +19,7 @@ use super::panels::Panel;
 use super::place::{OnThread, Place, PlaceId};
 use super::side_chats::SideChatsBeside;
 use super::sidebar::PickedAndFound;
-use super::talk::Talks;
+use super::talk::{Keeps, Talks};
 
 /// What lasts until the window works on another server.
 pub(super) struct OnScreen {
@@ -110,12 +110,12 @@ impl OnScreen {
 
     /// Goes to `place`, where the user stays: what would have opened after the
     /// thread they left does not. Another new thread has nothing of the one before.
-    pub(super) fn go(&mut self, place: Place) {
+    pub(super) fn go(&mut self, place: Place, keeps: Keeps<'_>) {
         self.actions.stay();
         if place.draft().is_some() {
             self.new_thread = NewThread::new();
         }
-        self.talks.go(&place);
+        self.talks.go(&place, keeps);
         self.place = place;
         self.stay = PlaceId::fresh();
     }
@@ -198,8 +198,8 @@ impl OnScreen {
         &self.beside
     }
 
-    pub(super) fn show_beside(&mut self, shows: Beside) {
-        self.talks.show_beside(&shows);
+    pub(super) fn show_beside(&mut self, shows: Beside, keeps: Keeps<'_>) {
+        self.talks.show_beside(&shows, keeps);
         self.beside = shows;
     }
 

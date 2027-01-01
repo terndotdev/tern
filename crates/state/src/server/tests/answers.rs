@@ -137,6 +137,16 @@ fn sent(out: &Out) -> Option<(Command, Attached)> {
     Some(((**command).clone(), attached.collect()))
 }
 
+/// The question whose answer is carried on by `out`, and how.
+#[track_caller]
+fn carried(out: &Out) -> Option<(&QuestionKey, Carried)> {
+    match &out.effects[..] {
+        [] => None,
+        [Effect::AnswerCarried(Pane::Main, question, was)] => Some((question, *was)),
+        _ => panic!("something else comes of it"),
+    }
+}
+
 fn decision(out: Out) -> Option<(ThreadIdOf, ApprovalDecision, Command)> {
     let mut requests = out.requests.into_iter();
     let request = requests.next()?;
@@ -455,14 +465,118 @@ fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_come
     let stream = reconnect(&mut window, server);
     window.tells(stream, both());
     assert_eq!(window.shown_question(), Some((key("request", 0), false)));
+}
 
-    // Nor is there once the user was in another thread.
-    window.types(key("request", 0), "Because");
-    window.take(Input::Select(Some(id("b"))));
+#[test]
+fn what_was_given_stays_while_the_user_is_in_another_thread_or_on_another_server() {
+    let another_thread = |window: &mut Window| {
+        window.take(Input::Select(Some(id("b"))));
+    };
+    let another_server = |window: &mut Window| {
+        window.take(Input::Select(None));
+        window.take(Input::ServerLeft);
+        window.take(Input::ServerShown(super::key(HOME)));
+    };
+    for goes in [another_thread, another_server] {
+        let (mut window, _) = window_of_two();
+        let both = || questions("request", &["first", "second"]);
+        window.tells(window.stream(Pane::Main), both());
+        window.types(key("request", 0), "Because");
+        window.step(key("request", 0), Step::Next, vec![file("a.png", true)]);
+        window.types(key("request", 1), "And so");
+        goes(&mut window);
+        assert_eq!(window.state.pictures().len(), 1);
+        // Back for a moment alone, before the thread came.
+        window.take(Input::Select(Some(id("a"))));
+        goes(&mut window);
+        window.take(Input::Select(Some(id("a"))));
+        assert_eq!(window.shown_question(), None);
+        let out = window.tells(window.stream(Pane::Main), both());
+        assert_eq!(carried(&out), Some((&key("request", 1), Carried::Typed)));
+        assert_eq!(window.shown_question(), Some((key("request", 1), true)));
+        let back = window.step(key("request", 1), Step::Previous, Vec::new());
+        let first = (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
+        assert_eq!(composed(back), first);
+
+        // Another request took its place meanwhile, so nothing of it is left.
+        window.step(key("request", 0), Step::Next, vec![file("a.png", true)]);
+        goes(&mut window);
+        window.take(Input::Select(Some(id("a"))));
+        let other = questions("other", &["first", "second"]);
+        assert!(
+            window
+                .tells(window.stream(Pane::Main), other)
+                .effects
+                .is_empty()
+        );
+        assert_eq!(window.shown_question(), Some((key("other", 0), false)));
+        assert!(window.state.pictures().is_empty());
+    }
+}
+
+#[test]
+fn an_answer_on_its_way_goes_once_also_as_the_user_leaves_its_thread() {
+    let asked = || questions("request", &["first"]);
+    let sends = || {
+        let (mut window, server) = window_of_two();
+        window.tells(window.stream(Pane::Main), asked());
+        window.types(key("request", 0), "Because");
+        let out = window.step(key("request", 0), Step::Next, vec![file("a.png", true)]);
+        let (answer, _) = sent(&out).unwrap();
+        window.take(Input::Select(Some(id("b"))));
+        (window, server, answer)
+    };
+    let comes_back = |window: &mut Window| {
+        window.take(Input::Select(Some(id("a"))));
+        window.tells(window.stream(Pane::Main), asked())
+    };
+    let given = || (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
+
+    // It is on its way still, and the composer has it back as it is refused.
+    let (mut window, _, answer) = sends();
+    assert!(comes_back(&mut window).effects.is_empty());
+    assert!(window.talk_shown(Pane::Main).question.unwrap().responding);
+    let again = window.step(key("request", 0), Step::Next, Vec::new());
+    assert!(sent(&again).is_none());
+    let refused = window.refuse_talk(&answer).effects;
+    assert!(matches!(refused[..], [Effect::AnswerRefused(Pane::Main)]));
+
+    // It was refused, or nobody hears of it any more, before the thread was there again.
+    type Ends<'a> = &'a dyn Fn(&mut Window, ServerId, &Command);
+    let connects = |window: &mut Window, server| {
+        let link = Link::Connecting;
+        window.take(Input::Linked { server, link });
+    };
+    let ends: [(&str, Ends<'_>); 4] = [
+        ("refused elsewhere", &|window, _, answer| {
+            assert!(window.refuse_talk(answer).effects.is_empty());
+        }),
+        ("refused on the way back", &|window, _, answer| {
+            window.take(Input::Select(Some(id("a"))));
+            assert!(window.refuse_talk(answer).effects.is_empty());
+        }),
+        ("a connection is lost", &|window, server, _| {
+            connects(window, server);
+        }),
+        ("the server is followed anew", &|window, _, _| {
+            window.follow(HOME, "another");
+        }),
+    ];
+    for (how, end) in ends {
+        let (mut window, server, answer) = sends();
+        end(&mut window, server, &answer);
+        let out = comes_back(&mut window);
+        let back = Some((&key("request", 0), Carried::Sent));
+        assert_eq!(carried(&out), back, "{how}");
+        let back = window.answers(Pane::Main, AnswerAsk::BringBack { text: true });
+        assert_eq!(composed(back), given(), "{how}");
+    }
+
+    // The server took it, so nothing waits.
+    let (mut window, _, _) = sends();
     window.take(Input::Select(Some(id("a"))));
-    let stream = window.stream(Pane::Main);
-    window.tells(stream, both());
-    assert_eq!(window.shown_question(), Some((key("request", 0), false)));
+    window.tells(window.stream(Pane::Main), came());
+    assert!(window.state.pictures().is_empty());
 }
 
 #[test]
