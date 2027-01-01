@@ -4,6 +4,8 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::Paste;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
+use tern_composer::dispatch::FollowUp;
+use tern_protocol::command::{DeliveryIntent, DispatchMode};
 use tern_protocol::shell::ShellStreamItem;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
@@ -855,4 +857,181 @@ fn edit_files_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.shows(&view), mine);
     desk.attach(&view, "shot.png");
     assert_eq!(desk.shows(&view).1, files(&["notes.md", "shot.png"]));
+}
+
+/// How a message goes to a run under way.
+type How = (DispatchMode, Option<DeliveryIntent>);
+
+/// The server decides.
+const AS_IT_IS: How = (DispatchMode::StartImmediately, Some(DeliveryIntent::Auto));
+const STEERS: How = (DispatchMode::StartImmediately, Some(DeliveryIntent::Steer));
+const WAITS: How = (DispatchMode::QueueAfterActive, None);
+
+/// How the messages went that were sent since the last call.
+fn how(desk: &mut Desk<'_>) -> Vec<How> {
+    desk.cx.run_until_parked();
+    let sent = (desk.sent)().into_iter();
+    let sent = sent.filter_map(|sent| match sent {
+        RecordedSaid::Dispatch {
+            command:
+                Command::MessageDispatch {
+                    dispatch_mode,
+                    delivery_intent,
+                    ..
+                },
+            ..
+        } => Some((dispatch_mode, delivery_intent)),
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn follow_up(desk: &mut Desk<'_>, choice: FollowUp) {
+    desk.cx
+        .update(|_, cx| crate::prefs::set_follow_up(choice, cx));
+}
+
+#[test]
+fn a_message_meets_the_run_that_is_under_way_as_it_is_sent() {
+    run("messages::meets_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn meets_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    // What a provider says of itself decides whether a run can be steered.
+    let told = |status: &'static str, steers: bool| {
+        let runs = vec![("run", status, "Go")];
+        let mut told = snapshot(
+            "a",
+            &Told {
+                runs,
+                ..Told::default()
+            },
+        );
+        told["projection"]["providerSessions"] = json!([{
+            "id": "session", "status": "ready",
+            "capabilities": { "turns": { "supportsActiveSteering": steers } },
+        }]);
+        told
+    };
+    for (choice, alternate, steers, goes) in [
+        (FollowUp::Steer, false, true, STEERS),
+        (FollowUp::Steer, true, true, WAITS),
+        (FollowUp::Queue, false, true, WAITS),
+        (FollowUp::Queue, true, true, STEERS),
+        (FollowUp::Steer, false, false, WAITS),
+        (FollowUp::Queue, true, false, WAITS),
+    ] {
+        follow_up(&mut desk, choice);
+        for (status, goes) in [("running", goes), ("completed", AS_IT_IS)] {
+            desk.hears("a", [told(status, steers)]);
+            desk.type_in(&view, "And then");
+            desk.press(&view, alternate);
+            let case = format!("{choice:?}, {alternate}, {steers}, {status}");
+            assert_eq!(how(&mut desk), [goes], "{case}");
+        }
+    }
+
+    // A run that begins or ends in the same update as the press counts too.
+    follow_up(&mut desk, FollowUp::Steer);
+    for (before, after, goes) in [
+        ("completed", "running", STEERS),
+        ("running", "completed", AS_IT_IS),
+    ] {
+        desk.hears("a", [told(before, true)]);
+        desk.type_in(&view, "And then");
+        desk.draw();
+        let item = serde_json::from_value(run_updated(1, "run", 1, after)).unwrap();
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.send_clicked(primary(false), window, cx);
+            });
+            desk.workspace.update(cx, |this, cx| {
+                receive(this, Event::Thread(id("a"), item), cx);
+            });
+        });
+        assert_eq!(how(&mut desk), [goes], "{before}, then {after}");
+    }
+}
+
+/// The commands that sent a queued message since the last call, each with the run it starts
+/// and the one it joins.
+fn sent_now(desk: &mut Desk<'_>) -> Vec<(String, Option<String>)> {
+    desk.cx.run_until_parked();
+    let sent = (desk.sent)().into_iter();
+    let sent = sent.filter_map(|sent| match sent {
+        RecordedSaid::Dispatch {
+            command: Command::QueuedRunStart { run_id, .. },
+            ..
+        } => Some((run_id.0, None)),
+        RecordedSaid::Dispatch {
+            command:
+                Command::QueuedMessagePromoteToSteer {
+                    queued_run_id,
+                    target_run_id,
+                    ..
+                },
+            ..
+        } => Some((queued_run_id.0, Some(target_run_id.0))),
+        _ => None,
+    });
+    sent.collect()
+}
+
+#[test]
+fn a_queued_message_goes_now_by_its_button_by_the_keys_and_by_the_command() {
+    run("messages::now_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn now_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let command = |desk: &mut Desk<'_>| {
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.focus_composer(window, cx));
+        });
+        desk.draw();
+        desk.cx.dispatch_action(crate::SteerQueued);
+        sent_now(desk)
+    };
+    // Nothing waits.
+    desk.hears("a", [snapshot("a", &Told::default())]);
+    assert_eq!(command(&mut desk), []);
+
+    for (status, joins) in [
+        // A run that starts can be joined before its provider is there.
+        ("starting", Some("run")),
+        // Nothing is under way, so it starts its own.
+        ("completed", None),
+    ] {
+        let mut told = queue(&[("first", "One"), ("second", "Two")]);
+        told.runs[0].1 = status;
+        desk.hears("a", [snapshot("a", &told)]);
+        let now = |run: &str| vec![(run.to_owned(), joins.map(str::to_owned))];
+        view.update(desk.cx, |view, cx| {
+            view.send_queued_now(&RunId("second".into()), cx);
+        });
+        assert_eq!(sent_now(&mut desk), now("second"), "{status}");
+        assert_eq!(command(&mut desk), now("first"), "{status}");
+
+        // With nothing typed the keys that would steer send the first of them.
+        for (choice, alternate) in [(FollowUp::Queue, true), (FollowUp::Steer, false)] {
+            follow_up(&mut desk, choice);
+            desk.press(&view, alternate);
+            let goes = alternate && status == "starting";
+            let case = format!("{status}, {choice:?}, {alternate}");
+            let went = if goes { now("first") } else { Vec::new() };
+            assert_eq!(sent_now(&mut desk), went, "{case}");
+        }
+    }
+    // One that is not there any more.
+    view.update(desk.cx, |view, cx| {
+        view.send_queued_now(&RunId("gone".into()), cx);
+    });
+    assert_eq!(sent_now(&mut desk), []);
 }

@@ -411,6 +411,13 @@ fn run_of(run: &str, ordinal: u64, status: &str) -> Value {
     })
 }
 
+/// The change number `sequence` of the thread `a`: its run `run` has this `status` now.
+fn run_updated(sequence: u64, run: &str, ordinal: u64, status: &str) -> Value {
+    json!({ "kind": "event", "sequence": sequence, "event": {
+        "threadId": "a", "type": "run.updated", "payload": run_of(run, ordinal, status),
+    }})
+}
+
 /// The run `run` under way, with `queued` waiting behind it.
 fn queue(queued: &[(&'static str, &'static str)]) -> Told {
     let queued = queued.iter().map(|(run, text)| (*run, "queued", *text));
