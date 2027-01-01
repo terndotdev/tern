@@ -17,7 +17,7 @@ use tern_ui::Sends;
 use tern_ui::scroller::{Scroller, ScrollerState};
 
 use super::rail::{GRACE, REST};
-use super::{Ask, Conversation, Fetch, Look, Setup, finding, older_page, toggle_step};
+use super::{Ask, Conversation, Fetch, Look, Setup};
 use crate::find::Find;
 use crate::steps::Need;
 use crate::testing::{self, USES};
@@ -95,7 +95,7 @@ impl Render for View {
             .size_full()
         });
         let rail = self.conversation.update(cx, |_, cx| {
-            super::message_rail(px(0.), cx).into_any_element()
+            Conversation::message_rail(px(0.), cx).into_any_element()
         });
         div().size_full().relative().children(list).child(rail)
     }
@@ -199,7 +199,7 @@ fn open_find(view: &Entity<View>, query: &str, message: Option<&str>, cx: &mut V
     let conversation = view.read_with(cx, |view, _| view.conversation.clone());
     cx.update(|window, cx| {
         conversation.update(cx, |conversation, cx| {
-            finding::open_at(conversation, query.into(), message, window, cx)
+            conversation.open_find_at(query.into(), message, window, cx)
         })
     });
     cx.run_until_parked();
@@ -222,7 +222,7 @@ fn older(
         })
         .map_err(str::to_owned);
     change(view, cx, |conversation, cx| {
-        older_page(conversation, cursor, page, cx);
+        conversation.older_page(cursor, page, cx);
     });
     cx.run_until_parked();
 }
@@ -352,7 +352,7 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
     let (view, cx) = view(vec![item(0, "c1", content)], None, cx);
     for _ in 0..3 {
         change(&view, cx, |conversation, cx| {
-            toggle_step(conversation, "c1".into(), Need::Fetch, 0, cx)
+            conversation.toggle_step("c1".into(), Need::Fetch, 0, cx)
         });
         cx.run_until_parked();
     }
@@ -372,7 +372,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
         cx,
     );
     cx.simulate_resize(size(px(800.), px(400.)));
-    change(&view, cx, super::load_older);
+    change(&view, cx, Conversation::load_older);
     cx.run_until_parked();
     let middle = point(px(76.), px(200.));
     rest_on(middle, cx);
@@ -753,7 +753,7 @@ fn the_marks_stay_around_the_middle_as_others_join_them(cx: &mut TestAppContext)
     };
     assert_eq!(place(cx), (12, px(200.)));
     // Older history joins above them, and a new question below.
-    change(&view, cx, super::load_older);
+    change(&view, cx, Conversation::load_older);
     older(&view, "page", Ok((ask(12..20), Some("more"))), cx);
     assert_eq!(place(cx), (20, px(200.)));
     receive(&view, ask(12..33), Some("more"), cx);
@@ -838,7 +838,7 @@ fn every_question_has_its_mark_from_the_start_and_a_page_moves_none(cx: &mut Tes
     let place = lit(cx);
     assert_eq!(place, (22, 23));
     for (cursor, page, next) in [("c1", turns(9..22), Some("c2")), ("c2", turns(0..9), None)] {
-        change(&view, cx, super::load_older);
+        change(&view, cx, Conversation::load_older);
         older(&view, cursor, Ok((page, next)), cx);
         assert_eq!(marks(cx), at_first);
         assert_eq!(lit(cx), place);
@@ -937,7 +937,7 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     }
     assert_eq!(before[5], ("Earlier question 6".into(), None));
 
-    change(&view, cx, super::load_older);
+    change(&view, cx, Conversation::load_older);
     older(&view, "c1", Ok((rows, None)), cx);
     let after = cards(cx);
     assert_eq!(after[..5], before[..5]);
@@ -994,13 +994,13 @@ fn a_card_shows_a_plan_only_where_the_agent_wrote_nothing(cx: &mut TestAppContex
         .concat()
         .into_iter()
         .chain(turns[2][..2].to_vec());
-    change(&view, cx, super::load_older);
+    change(&view, cx, Conversation::load_older);
     older(&view, "c1", Ok((older_rows.collect(), None)), cx);
     // The turns are finished, so each folds its plan away.
     assert_eq!(answers(cx), expected);
     for n in 0..4 {
         change(&view, cx, |conversation, cx| {
-            super::toggle_turn(conversation, &format!("run-{n}"), cx)
+            conversation.toggle_turn(&format!("run-{n}"), cx)
         });
     }
     assert_eq!(answers(cx), expected);
@@ -1063,7 +1063,7 @@ fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_que
         ),
         (
             "a loaded question",
-            |conversation, cx| super::rail::jump(conversation, &"q26".into(), cx),
+            |conversation, cx| conversation.jump_to(&"q26".into(), cx),
             "q26",
         ),
         (
@@ -1110,7 +1110,7 @@ fn a_page_that_fails_on_the_way_shows_why_at_the_first_message(cx: &mut TestAppC
         .older_error()
         .is_some()));
     // The retry brings its page and goes no further.
-    change(&view, cx, super::load_older);
+    change(&view, cx, Conversation::load_older);
     older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
     assert_eq!(asked_for(&view, cx), ["c1", "c1"]);
     assert_eq!(reading(&view, cx).0, "q25");
@@ -1128,7 +1128,7 @@ fn a_click_on_the_scrollbar_goes_to_that_part_of_the_whole_thread(cx: &mut TestA
         cx.simulate_click(up, Default::default());
         cx.run_until_parked();
         // As the app does whenever the list says it moved.
-        change(&view, cx, super::load_older_near_top);
+        change(&view, cx, Conversation::load_older_near_top);
         assert_eq!(asked_for(&view, cx), ["c1"]);
         assert_eq!(reading(&view, cx), place);
         if fails {

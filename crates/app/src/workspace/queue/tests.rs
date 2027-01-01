@@ -334,7 +334,6 @@ fn context_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         let main = this.stage.conversations.main.clone();
         main.update(cx, |view, cx| {
-            use tern_conversation_view::older::Host as _;
             view.conversation()
                 .update(cx, |this, cx| this.load_older(cx));
         });

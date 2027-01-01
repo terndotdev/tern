@@ -532,7 +532,8 @@ fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     assert_eq!(*asked.lock().unwrap(), ["c1"]);
     // The button asks once more.
     view.update(cx, |view, cx| {
-        view.conversation.update(cx, conversation::load_older);
+        view.conversation
+            .update(cx, conversation::Conversation::load_older);
     });
     cx.run_until_parked();
     assert_eq!(*asked.lock().unwrap(), ["c1", "c1"]);
@@ -717,7 +718,7 @@ fn what_a_turn_changed_shows_after_its_last_row_folded_or_open(cx: &mut TestAppC
     );
     view.update(cx, |view, cx| {
         view.conversation
-            .update(cx, |this, cx| conversation::toggle_turn(this, "run-1", cx));
+            .update(cx, |this, cx| this.toggle_turn("run-1", cx));
     });
     assert_eq!(
         shown(&view, cx),

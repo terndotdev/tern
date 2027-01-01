@@ -30,16 +30,15 @@ use crate::images::{ImageAsk, Images, SentImages};
 use crate::mcp_sign_in::McpSignIns;
 use crate::rows::{self, DrawPage, List, LiveOutput, Row, Source, Texts, relayout};
 use crate::steps::{Need, StepRetry};
-use crate::{Uses, chip_text, mcp_sign_in, older};
+use crate::{Uses, mcp_sign_in, older};
 
 mod asks;
-pub mod finding;
+mod finding;
 mod hosts;
 mod rail;
 mod sending;
 
 pub use asks::{Ask, Fetch};
-pub use rail::overlay as message_rail;
 pub use sending::Shown;
 
 #[cfg(test)]
@@ -56,36 +55,6 @@ pub struct Look {
     pub diagrams: bool,
     /// Whether the marks of the questions stand beside the rows.
     pub rail: bool,
-}
-
-/// The view the conversation shows in.
-pub trait Host: chip_text::Host {
-    fn conversation(&self) -> &Conversation;
-
-    fn conversation_mut(&mut self) -> &mut Conversation;
-
-    /// Whether the thread works, or a message just sent is about to make it.
-    fn working(&self) -> bool;
-
-    /// The least room at each side of the rows. [`rows::GUTTER`] has room
-    /// for the message rail too.
-    fn gutter(&self) -> Rems {
-        rows::GUTTER
-    }
-
-    /// Reads the rows again, with [`Conversation::read`], and loads what
-    /// they newly show.
-    fn set_rows(&mut self, cx: &mut Context<Self>);
-
-    /// Asks the server for the page of the thread before `cursor`.
-    fn fetch_older(&mut self, cursor: String, cx: &mut Context<Self>);
-
-    /// Asks the server for what the stream left out of the step `item`, as
-    /// `need` says: the whole item, or the output of a running command.
-    fn fetch_step(&mut self, item: TurnItemId, need: Need, cx: &mut Context<Self>);
-
-    /// Closes find ([`Conversation::drop_find`]) and gives its focus back.
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// Hears that the rows were read.
@@ -188,7 +157,7 @@ impl Conversation {
         // no longer fill it, which is the moment to see whether the top is
         // near or older rows are wanted to fill the view.
         cx.observe(&scroller, |this, _, cx| {
-            load_older_near_top(this, cx);
+            this.load_older_near_top(cx);
             // The jump button shows once the reader scrolls away from the
             // newest row.
             cx.notify();
@@ -316,7 +285,7 @@ impl Conversation {
         self.read_named();
         self.load_images(cx);
         (self.on_read)(&self.rows, cx);
-        finding::refresh(self, cx);
+        self.refresh_find(cx);
         cx.notify();
     }
 
@@ -663,7 +632,7 @@ impl Conversation {
 
     /// The status of older rows, while a page is on its way or after one
     /// failed.
-    pub fn older_status<V: older::Host>(&self, cx: &Context<V>) -> Option<AnyElement> {
+    pub fn older_status(&self, cx: &Context<Self>) -> Option<AnyElement> {
         older::status(
             self.thread.loading_older(),
             self.thread.older_error(),
@@ -704,13 +673,6 @@ impl Conversation {
     }
 }
 
-/// What gets long answers ready to be read, to go before [`body`], and while
-/// there is none, so the thread that opens next shows without a wait. It draws
-/// nothing.
-pub fn prepare_texts<V: Host + rows::Host>(view: &V, cx: &Context<V>) -> AnyElement {
-    view.conversation().texts.prepare(cx.weak_entity())
-}
-
 /// What the view that it shows in draws of it.
 pub struct Parts {
     /// How much further right the list alone reaches, under what shows there, so its
@@ -722,65 +684,82 @@ pub struct Parts {
     pub page: DrawPage,
 }
 
-/// The conversation, in a list that scrolls, each row centered in its lane,
-/// with the status of older rows over it.
-pub fn body<V: Host + rows::Host + older::Host>(
-    view: &V,
-    parts: Parts,
-    cx: &mut Context<V>,
-) -> AnyElement {
-    let Parts { beside, over, page } = parts;
-    // The list asks only for rows it was told about, and `read` tells it in
-    // the same update that replaces them. The list spans the main area and
-    // each row is centered in it.
-    let conversation = view.conversation();
-    let Look {
-        width,
-        text_size,
-        diagrams,
-        rail: _,
-    } = conversation.look;
-    let list = rows::list(
-        List {
-            rows: conversation.rows.clone(),
-            scroller: conversation.scroller.clone(),
-            expanded: conversation.expanded.clone(),
-            heights: conversation.heights.clone(),
-            images: view.images().clone(),
+impl Conversation {
+    /// What gets long answers ready to be read, to go before [`Self::body`], and while there is
+    /// none, so the thread that opens next shows without a wait. It draws nothing.
+    pub fn prepare_texts(&self, cx: &Context<Self>) -> AnyElement {
+        self.texts.prepare(cx.weak_entity())
+    }
+
+    /// The conversation, in a list that scrolls, each row centered in its lane,
+    /// with the status of older rows over it.
+    pub fn body(&self, parts: Parts, cx: &mut Context<Self>) -> AnyElement {
+        let Parts { beside, over, page } = parts;
+        let Look {
+            width,
             text_size,
             diagrams,
-            uses: conversation.uses,
-            page,
-            find: conversation.find.as_ref().and_then(|find| find.paint(cx)),
-            width,
-        },
-        cx.weak_entity(),
-    )
-    .gutter(view.gutter())
-    .room_beside(beside)
-    .size_full();
-    div()
-        .relative()
-        .size_full()
-        .child(div().absolute().inset_0().right(-beside).child(list))
-        .children(over)
-        .children(conversation.older_status(cx))
-        .into_any_element()
-}
+            rail: _,
+        } = self.look;
+        // The list asks only for rows it was told about, and `read` tells it in
+        // the same update that replaces them. The list spans the main area and
+        // each row is centered in it.
+        let list = rows::list(
+            List {
+                rows: self.rows.clone(),
+                scroller: self.scroller.clone(),
+                expanded: self.expanded.clone(),
+                heights: self.heights.clone(),
+                images: self.images.clone(),
+                text_size,
+                diagrams,
+                uses: self.uses,
+                page,
+                find: self.find.as_ref().and_then(|find| find.paint(cx)),
+                width,
+            },
+            cx.weak_entity(),
+        )
+        .gutter(self.gutter())
+        .room_beside(beside)
+        .size_full();
+        div()
+            .relative()
+            .size_full()
+            .child(div().absolute().inset_0().right(-beside).child(list))
+            .children(over)
+            .children(self.older_status(cx))
+            .into_any_element()
+    }
 
-/// Opens or closes a finished turn's work.
-pub fn toggle_turn<V: Host>(view: &mut V, key: &str, cx: &mut Context<V>) {
-    toggle(&mut view.conversation_mut().open_turns, key);
-    view.set_rows(cx);
-    cx.notify();
-}
+    /// Asks for what the stream left out of the step `item`, as `need` says: the whole item, or
+    /// the output of a running command.
+    fn fetch_step(&self, item: TurnItemId, need: Need, cx: &mut Context<Self>) {
+        let Some(thread) = self.open.clone() else {
+            return;
+        };
+        let lacks = match need {
+            Need::Nothing => return,
+            Need::Fetch => Fetch::Item(thread, item),
+            Need::Follow => Fetch::Output(thread, item),
+        };
+        self.asks.send(Ask::Fetch(lacks), cx);
+    }
 
-/// Opens or closes a group to show each of its steps. Its row changes height
-/// in place.
-pub fn toggle_group<V: Host>(view: &mut V, group: &str, cx: &mut Context<V>) {
-    toggle(&mut view.conversation_mut().open_groups, group);
-    view.set_rows(cx);
-    cx.notify();
+    /// Opens or closes a finished turn's work.
+    pub fn toggle_turn(&mut self, key: &str, cx: &mut Context<Self>) {
+        toggle(&mut self.open_turns, key);
+        self.set_rows(cx);
+        cx.notify();
+    }
+
+    /// Opens or closes a group to show each of its steps. Its row changes height
+    /// in place.
+    pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
+        toggle(&mut self.open_groups, group);
+        self.set_rows(cx);
+        cx.notify();
+    }
 }
 
 fn toggle(open: &mut HashSet<String>, key: &str) {
@@ -789,102 +768,102 @@ fn toggle(open: &mut HashSet<String>, key: &str) {
     }
 }
 
-/// Opens or closes a step's detail, or a message, in the row `row`, whose
-/// height changes. What the stream left out of a step is fetched the first
-/// time.
-pub fn toggle_step<V: Host>(
-    view: &mut V,
-    step: SharedString,
-    need: Need,
-    row: usize,
-    cx: &mut Context<V>,
-) {
-    let conversation = view.conversation_mut();
-    let expanded = Rc::make_mut(&mut conversation.expanded);
-    if !expanded.remove(&step) {
-        expanded.insert(step.clone());
-        let item = TurnItemId(step.to_string());
-        if need != Need::Nothing && conversation.requested.insert(item.clone()) {
-            view.fetch_step(item, need, cx);
+impl Conversation {
+    /// Opens or closes a step's detail, or a message, in the row `row`, whose
+    /// height changes. What the stream left out of a step is fetched the first
+    /// time.
+    pub fn toggle_step(
+        &mut self,
+        step: SharedString,
+        need: Need,
+        row: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let expanded = Rc::make_mut(&mut self.expanded);
+        if !expanded.remove(&step) {
+            expanded.insert(step.clone());
+            let item = TurnItemId(step.to_string());
+            if need != Need::Nothing && self.requested.insert(item.clone()) {
+                self.fetch_step(item, need, cx);
+            }
         }
-    }
-    view.conversation().remeasure_row(row, cx);
-    cx.notify();
-}
-
-/// Keep a short view filled and load earlier rows as the reader
-/// approaches them. Only one request can be outstanding.
-pub fn load_older_near_top<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let conversation = view.conversation();
-    if conversation.older_to_come()
-        && !conversation.thread.loading_older()
-        && conversation.scroller.read(cx).take_older_request()
-    {
-        load_older(view, cx);
-    }
-}
-
-/// Asks for the page before the loaded rows, unless one is on its way or
-/// there is none.
-pub fn load_older<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    if let Some(cursor) = view.conversation_mut().thread.request_older() {
-        view.fetch_older(cursor, cx);
+        self.remeasure_row(row, cx);
         cx.notify();
     }
-}
 
-/// Puts a fetched page before the loaded rows, or shows why it did not load.
-pub fn older_page<V: Host>(
-    view: &mut V,
-    cursor: &str,
-    result: Result<ThreadHistoryPage, String>,
-    cx: &mut Context<V>,
-) {
-    match result {
-        Ok(page) => {
-            // What showed at the top still shows once older rows land before
-            // it, though they bring the prompt that folds its turn or steps
-            // that join its group.
-            let working = view.working();
-            let conversation = view.conversation();
-            let top = work_log::top(&conversation.entries(), conversation.work_context(working));
-            if view.conversation_mut().thread.apply_older(cursor, page) {
-                if !top.is_empty() {
-                    let working = view.working();
-                    let conversation = view.conversation_mut();
-                    let reopen = work_log::keep_showing(
-                        &top,
-                        &conversation.entries(),
-                        conversation.work_context(working),
-                    );
-                    conversation.open_turns.extend(reopen.turns);
-                    conversation.open_groups.extend(reopen.group);
-                }
-                view.set_rows(cx);
-            }
-            rail::go_on(view, cx);
-            // A page that left the rows as they were tells the list nothing,
-            // so the next is asked for here while they still fall short.
-            // Rows that changed wait for their layout.
-            load_older_near_top(view, cx);
-        }
-        Err(error) => {
-            view.conversation_mut().thread.older_failed(cursor, error);
-            let conversation = view.conversation();
-            if conversation.thread.older_error().is_some() {
-                conversation.scroller.update(cx, |scroller, cx| {
-                    let seeking = scroller.is_seeking();
-                    scroller.cancel_drag();
-                    // The pages up to where the scrollbar was moved end here,
-                    // where why shows, with the retry.
-                    if seeking {
-                        scroller.scroll_to_item(0, cx);
-                    }
-                });
-            }
-            rail::go_on(view, cx);
-            finding::refresh(view, cx);
+    /// Keep a short view filled and load earlier rows as the reader
+    /// approaches them. Only one request can be outstanding.
+    pub fn load_older_near_top(&mut self, cx: &mut Context<Self>) {
+        if self.older_to_come()
+            && !self.thread.loading_older()
+            && self.scroller.read(cx).take_older_request()
+        {
+            self.load_older(cx);
         }
     }
-    cx.notify();
+
+    /// Asks for the page before the loaded rows, unless one is on its way or
+    /// there is none.
+    pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        if let Some(cursor) = self.thread.request_older() {
+            if let Some(thread) = self.open.clone() {
+                let page = Fetch::Older(thread, cursor);
+                self.asks.send(Ask::Fetch(page), cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Puts a fetched page before the loaded rows, or shows why it did not load.
+    pub fn older_page(
+        &mut self,
+        cursor: &str,
+        result: Result<ThreadHistoryPage, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(page) => {
+                // What showed at the top still shows once older rows land before
+                // it, though they bring the prompt that folds its turn or steps
+                // that join its group.
+                let working = self.is_working();
+                let top = work_log::top(&self.entries(), self.work_context(working));
+                if self.thread.apply_older(cursor, page) {
+                    if !top.is_empty() {
+                        let working = self.is_working();
+                        let reopen = work_log::keep_showing(
+                            &top,
+                            &self.entries(),
+                            self.work_context(working),
+                        );
+                        self.open_turns.extend(reopen.turns);
+                        self.open_groups.extend(reopen.group);
+                    }
+                    self.set_rows(cx);
+                }
+                self.go_on_to_wanted(cx);
+                // A page that left the rows as they were tells the list nothing,
+                // so the next is asked for here while they still fall short.
+                // Rows that changed wait for their layout.
+                self.load_older_near_top(cx);
+            }
+            Err(error) => {
+                self.thread.older_failed(cursor, error);
+                if self.thread.older_error().is_some() {
+                    self.scroller.update(cx, |scroller, cx| {
+                        let seeking = scroller.is_seeking();
+                        scroller.cancel_drag();
+                        // The pages up to where the scrollbar was moved end here,
+                        // where why shows, with the retry.
+                        if seeking {
+                            scroller.scroll_to_item(0, cx);
+                        }
+                    });
+                }
+                self.go_on_to_wanted(cx);
+                self.refresh_find(cx);
+            }
+        }
+        cx.notify();
+    }
 }

@@ -31,7 +31,7 @@ impl ThreadView {
         }
         let _span = crate::perf::span("older page");
         self.conversation.update(cx, |conversation, cx| {
-            conversation::older_page(conversation, cursor, result, cx);
+            conversation.older_page(cursor, result, cx);
             crate::perf::mark_with(|| format!("older page, {} rows", conversation.rows().len()));
         });
         self.tell_context(cx)

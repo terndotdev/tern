@@ -6,12 +6,12 @@ use gpui_kit::*;
 use tern_conversation::facts::Silence;
 use tern_conversation::rewind;
 use tern_core::command;
-use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};
+use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::ApprovalDecision;
 use tern_ui::Sends;
 
-use super::{Ask, Conversation, Fetch, Host, load_older, toggle_group, toggle_step, toggle_turn};
+use super::{Ask, Conversation};
 use crate::images::{ImageHost, Images};
 use crate::message_menu::MessageTarget;
 use crate::queue::{self, QueueAsk};
@@ -22,52 +22,9 @@ use crate::{
     answers, approvals, changes, chip_text, message_menu, older, rows, steps, turns, user_messages,
 };
 
-impl Host for Conversation {
-    fn conversation(&self) -> &Conversation {
-        self
-    }
-
-    fn conversation_mut(&mut self) -> &mut Conversation {
-        self
-    }
-
-    fn working(&self) -> bool {
-        self.is_working()
-    }
-
-    fn gutter(&self) -> Rems {
-        Conversation::gutter(self)
-    }
-
-    fn set_rows(&mut self, cx: &mut Context<Self>) {
-        Conversation::set_rows(self, cx);
-    }
-
-    fn fetch_older(&mut self, cursor: String, cx: &mut Context<Self>) {
-        if let Some(thread) = self.open.clone() {
-            let page = Fetch::Older(thread, cursor);
-            self.asks.send(Ask::Fetch(page), cx);
-        }
-    }
-
-    fn fetch_step(&mut self, item: TurnItemId, need: Need, cx: &mut Context<Self>) {
-        if let Some(thread) = self.open.clone() {
-            let lacks = match need {
-                Need::Fetch => Fetch::Item(thread, item),
-                _ => Fetch::Output(thread, item),
-            };
-            self.asks.send(Ask::Fetch(lacks), cx);
-        }
-    }
-
-    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        Conversation::close_find(self, window, cx);
-    }
-}
-
 impl older::Host for Conversation {
     fn load_older(&mut self, cx: &mut Context<Self>) {
-        load_older(self, cx);
+        Conversation::load_older(self, cx);
     }
 }
 
@@ -122,11 +79,11 @@ impl Conversation {
 
 impl steps::Host for Conversation {
     fn toggle_step(&mut self, step: SharedString, need: Need, row: usize, cx: &mut Context<Self>) {
-        toggle_step(self, step, need, row, cx);
+        Conversation::toggle_step(self, step, need, row, cx);
     }
 
     fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>) {
-        toggle_group(self, &group, cx);
+        Conversation::toggle_group(self, &group, cx);
     }
 
     /// Continues `run`, which a server restart cancelled: the Retry on its
@@ -203,7 +160,7 @@ impl approvals::Host for Conversation {
 
 impl turns::Host for Conversation {
     fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        toggle_turn(self, &key, cx);
+        Conversation::toggle_turn(self, &key, cx);
     }
 
     fn stopping(&self) -> bool {
@@ -217,7 +174,7 @@ impl turns::Host for Conversation {
 
 impl user_messages::Host for Conversation {
     fn toggle(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>) {
-        toggle_step(self, key, Need::Nothing, row, cx);
+        Conversation::toggle_step(self, key, Need::Nothing, row, cx);
     }
 
     fn pause_following_tail(&self, cx: &App) {

@@ -45,7 +45,7 @@ impl ThreadView {
                 key, open: false, ..
             } = row
             {
-                conversation.update(cx, |this, cx| conversation::toggle_turn(this, key, cx));
+                conversation.update(cx, |this, cx| this.toggle_turn(key, cx));
             }
         }
         let rows = conversation.read(cx).rows().clone();
@@ -54,9 +54,7 @@ impl ThreadView {
                 && !group.open
                 && group.shape != GroupShape::Single
             {
-                conversation.update(cx, |this, cx| {
-                    conversation::toggle_group(this, &group.id, cx)
-                });
+                conversation.update(cx, |this, cx| this.toggle_group(&group.id, cx));
             }
         }
         let rows = conversation.read(cx).rows().clone();
@@ -67,7 +65,7 @@ impl ThreadView {
             for step in group.steps.iter().filter(|step| step.opens()) {
                 if !conversation.read(cx).is_expanded(&step.id) {
                     conversation.update(cx, |this, cx| {
-                        conversation::toggle_step(this, step.id.clone(), step.need(), at, cx)
+                        this.toggle_step(step.id.clone(), step.need(), at, cx)
                     });
                 }
             }

@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex}
 use gpui_kit::*;
 use serde_json::{Value, json};
 use tern_conversation::mcp::MutedNotices;
-use tern_conversation_view::conversation::{self, Ask, Conversation, Parts, Setup, finding};
+use tern_conversation_view::conversation::{Ask, Conversation, Parts, Setup};
 use tern_conversation_view::rows::Changes;
 use tern_conversation_view::{Uses, testing};
 use tern_protocol::ids::{ThreadId, TurnItemId};
@@ -226,7 +226,7 @@ impl Example {
 
     fn open_find(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.update(cx, |conversation, cx| {
-            finding::open_at(conversation, "clamp".to_owned(), None, window, cx);
+            conversation.open_find_at("clamp".to_owned(), None, window, cx);
         });
     }
 }
@@ -293,10 +293,10 @@ impl Render for Example {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(conversation::prepare_texts(conversation, cx))
-                .child(conversation::body(conversation, parts, cx))
+                .child(conversation.prepare_texts(cx))
+                .child(conversation.body(parts, cx))
                 .children(conversation.find_bar(Empty, cx));
-            let rail = conversation::message_rail(px(0.), cx).into_any_element();
+            let rail = Conversation::message_rail(px(0.), cx).into_any_element();
             (body, rail, conversation.find_open())
         });
         let open = (!find_open).then(|| {

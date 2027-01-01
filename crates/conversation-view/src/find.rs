@@ -28,7 +28,7 @@ use tern_ui::look::{self, Lucide};
 
 use crate::Uses;
 use crate::chip_text::{self, ChipText};
-use crate::conversation::{Host, finding};
+use crate::conversation::Conversation;
 use crate::find_marks::{self, CodeFind, Marks, RowMarks};
 use crate::text::{t, text};
 
@@ -82,19 +82,17 @@ pub enum Drawn<'a> {
 }
 
 impl Find {
-    /// Find with nothing typed, whose field tells `cx`'s view what is typed
+    /// Find with nothing typed, whose field tells the conversation what is typed
     /// and stepped to in it.
-    pub fn new<V: Host>(window: &mut Window, cx: &mut Context<V>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Conversation>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t(cx).find_in_thread)
                 .validate(|text, _| text.chars().count() <= find::QUERY_MAX_LENGTH)
         });
-        let events = cx.subscribe(&input, |view, _, event: &InputEvent, cx| match event {
-            InputEvent::Change => finding::typed(view, cx),
-            InputEvent::PressEnter { shift, .. } => {
-                finding::step(view, if *shift { -1 } else { 1 }, cx)
-            }
+        let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.find_typed(cx),
+            InputEvent::PressEnter { shift, .. } => this.find_step(if *shift { -1 } else { 1 }, cx),
             _ => {}
         });
         Self {
@@ -326,11 +324,11 @@ impl Find {
 /// the previous and next buttons, and close. `loading` is whether rows are
 /// still to come, so the count may grow, and `clear` a child that fills the
 /// bar, which keeps what floats over the window off it.
-pub fn bar<V: Host>(
+pub fn bar(
     find: &Find,
     loading: bool,
     clear: impl IntoElement,
-    cx: &mut Context<V>,
+    cx: &mut Context<Conversation>,
 ) -> AnyElement {
     let t = t(cx);
     let theme = cx.theme();
@@ -399,11 +397,11 @@ pub fn bar<V: Host>(
                 )
                 .child(
                     button("find-previous", Lucide::ChevronUp, t.find_previous)
-                        .on_click(cx.listener(|view, _, _, cx| finding::step(view, -1, cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.find_step(-1, cx))),
                 )
                 .child(
                     button("find-next", Lucide::ChevronDown, t.find_next)
-                        .on_click(cx.listener(|view, _, _, cx| finding::step(view, 1, cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.find_step(1, cx))),
                 )
                 .child(
                     look::icon_button("find-close", Lucide::X, t.find_close)
