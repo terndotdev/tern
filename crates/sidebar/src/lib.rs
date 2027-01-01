@@ -28,6 +28,7 @@ pub mod pin_order;
 pub mod row_layout;
 pub mod rows;
 pub mod search;
+pub mod sections;
 pub mod selection;
 pub mod settings;
 pub mod snooze;
@@ -46,6 +47,7 @@ use jiff::Timestamp;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 
+use sections::{pinned_threads, settled_threads, snoozed_threads};
 pub use settings::SidebarSettings;
 use tern_core::shell::{Section, Shelves, section};
 use tern_core::{Shell, matches_query};
@@ -196,8 +198,7 @@ impl ShellSidebar for Shell {
                 .map(|thread| Entry::Working(thread.id.clone())),
         );
 
-        let pinned: Vec<&ThreadShell> = self
-            .pinned_threads(view.now)
+        let pinned: Vec<&ThreadShell> = pinned_threads(self, view.now)
             .into_iter()
             .filter(|thread| matches_query(&thread.title, view.query))
             .collect();
@@ -268,7 +269,7 @@ impl ShellSidebar for Shell {
             }
             threads.len()
         };
-        let snoozed = self.snoozed_threads(view.now);
+        let snoozed = snoozed_threads(self, view.now);
         if snoozed
             .iter()
             .any(|thread| matches_query(&thread.title, view.query))
@@ -283,7 +284,7 @@ impl ShellSidebar for Shell {
         // The settled threads close the list under their heading, which
         // always shows with how many there are, as upstream's
         // `settled-header`. A search shows it only with a match.
-        let settled = self.settled_threads(view.now);
+        let settled = settled_threads(self, view.now);
         if !searching
             || settled
                 .iter()

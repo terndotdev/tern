@@ -12,6 +12,8 @@ use tern_protocol::shell::ThreadShell;
 
 use tern_core::Shell;
 
+use crate::sections::pinned_threads;
+
 const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const TIER: &str = "0";
 
@@ -190,7 +192,7 @@ pub fn move_in(
     up: bool,
     now: Timestamp,
 ) -> Vec<(ThreadId, String)> {
-    let pinned = shell.pinned_threads(now);
+    let pinned = pinned_threads(shell, now);
     let Some(index) = pinned.iter().position(|row| &row.id == thread) else {
         return Vec::new();
     };
