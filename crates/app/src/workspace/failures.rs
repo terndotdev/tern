@@ -144,7 +144,7 @@ impl Workspace {
             self.fail_in(pane, TalkFailure::Of(attempt, reason.into()), cx);
             return;
         }
-        let server = (!active).then(|| self.server_name(from)).flatten();
+        let server = (!active).then(|| self.state.server_name(from)).flatten();
         let failure = Failure {
             attempt,
             reason: reason.into(),

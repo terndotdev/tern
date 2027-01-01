@@ -158,12 +158,7 @@ impl Workspace {
                 // The token will not work again: the server has to be paired anew.
                 let local = from.origin() == tern_connections_view::local::local_origin(cx);
                 let token = (!local).then(|| server.token().to_owned());
-                let name = self
-                    .server_names()
-                    .into_iter()
-                    .find(|(key, _)| key == from)
-                    .map(|(_, name)| name)
-                    .unwrap_or_default();
+                let name = self.state.server_name(from).unwrap_or_default();
                 self.drop_server(from, cx);
                 let t = servers_text(cx);
                 if self.servers().is_empty() {
@@ -217,7 +212,7 @@ impl Workspace {
                 if unencrypted {
                     // It stays in the list, and the notice says why it will
                     // not connect: tern does not try again on its own.
-                    let name = self.server_name(from).unwrap_or_default();
+                    let name = self.state.server_name(from).unwrap_or_default();
                     let error = (servers_text(cx).server_unencrypted)(&name);
                     self.connection_error(error, cx);
                 }

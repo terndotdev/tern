@@ -2,10 +2,9 @@
 //! branches the other threads are on, which the state reads and keeps, and when
 //! those branches are about to show.
 
-use tern_git::status_reads::{Head, Reread};
+use tern_git::status_reads::Reread;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::vcs::VcsStatus;
-use tern_sidebar::hover_card::Checkout;
 
 use super::*;
 use crate::state::{GitChange, Threads};
@@ -13,36 +12,10 @@ use crate::state::{GitChange, Threads};
 #[cfg(test)]
 mod tests;
 
-/// What the sidebar's hover card shows of what a folder has checked out.
-fn checkout(head: &Head) -> Checkout<'_> {
-    match head {
-        Head::Branch(branch) => Checkout::Branch(branch),
-        Head::Detached => Checkout::Detached,
-        Head::Unavailable => Checkout::Unavailable,
-    }
-}
-
 impl Workspace {
     /// The status shown for the thread on screen ([`State::git_status`]).
     pub(super) fn git_status(&self) -> Option<&VcsStatus> {
         self.state.git_status()
-    }
-
-    pub(super) fn checkout_for(&self, thread: &ThreadShell, active_server: bool) -> Checkout<'_> {
-        if !active_server || !self.is_connected() {
-            return Checkout::RecordedOnly;
-        }
-        // A thread without a project works in a plain folder, whose missing
-        // branch is nothing to tell of.
-        if self.is_without_project(thread) {
-            return Checkout::RecordedOnly;
-        }
-        tern_core::menus::thread_folder(thread, &self.shell().projects)
-            .map_or(Checkout::RecordedOnly, |cwd| self.folder_checkout(cwd))
-    }
-
-    fn folder_checkout(&self, cwd: &str) -> Checkout<'_> {
-        self.state.git_head(cwd).map_or(Checkout::Reading, checkout)
     }
 
     /// A presentation copy for branch-based search and issue/PR matching.
@@ -54,7 +27,8 @@ impl Workspace {
             .map(|thread| {
                 let mut display = thread.clone();
                 display.branch = self
-                    .checkout_for(thread, true)
+                    .state
+                    .checkout(thread)
                     .matching_branch(thread)
                     .map(str::to_owned);
                 display

@@ -241,16 +241,15 @@ impl Workspace {
         let machine = self
             .servers()
             .active_key()
-            .and_then(|active| {
-                self.server_names()
-                    .into_iter()
-                    .find(|(key, _)| key == active)
-                    .map(|(_, name)| name)
-            })
+            .and_then(|active| self.state.server_name(active))
             .filter(|name| !name.is_empty());
         let (folder, worktree) = match self.selected_thread() {
             Some(thread) if self.state.draft().is_none() => match &thread.worktree_path {
-                Some(path) => (Some(path.clone()), !self.is_without_project(thread)),
+                Some(path) => {
+                    let server = self.servers().active();
+                    let is_plain = server.is_some_and(|server| server.is_without_project(thread));
+                    (Some(path.clone()), !is_plain)
+                }
                 None => (self.thread_folder(), false),
             },
             _ if self.state.draft().is_some() => {
@@ -268,7 +267,7 @@ impl Workspace {
     /// The branch, its pull request, the changes and the Git actions.
     fn render_git_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         let thread = self.selected_thread()?;
-        let checkout = self.checkout_for(thread, true);
+        let checkout = self.state.checkout(thread);
         let status = self.git_status().filter(|status| status.is_repo);
         let branch = branch_label(Branch::of(thread, checkout)?, cx);
         let recorded = branch_context(thread, checkout, cx);

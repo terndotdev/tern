@@ -98,7 +98,7 @@ impl Workspace {
             return true;
         }
         let server = (!active)
-            .then(|| self.server_name(&project.server))
+            .then(|| self.state.server_name(&project.server))
             .flatten();
         let failure = Failure {
             attempt: Attempt::Message,

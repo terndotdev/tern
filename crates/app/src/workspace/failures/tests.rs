@@ -621,7 +621,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             this.open_subagent_tab(id("a"), cx);
             begin(this, Pane::Main, cx);
             begin(this, Pane::Beside, cx);
-            let name = this.server_name(&server(SERVER)).unwrap();
+            let name = this.state.server_name(&server(SERVER)).unwrap();
             let of_home = |attempt, cx: &App| Said {
                 footer: Some(format!("{name}: {}", words(attempt, cx))),
                 ..Said::NOWHERE

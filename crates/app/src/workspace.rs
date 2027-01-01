@@ -10,7 +10,7 @@ use tern_composer::new_thread;
 use tern_composer::relocate;
 use tern_connections::form::{Form, Step};
 use tern_connections::node::NoNode;
-use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
+use tern_connections::servers::{ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
 use tern_connections_view::connect::{Fields, add_server, render_connect};
 use tern_connections_view::folder_change;
@@ -59,7 +59,7 @@ use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
     PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange, SendAsk,
-    ServerId, State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
+    ServerId, ServerStatus, State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
@@ -573,31 +573,6 @@ impl Workspace {
     fn environment(&self) -> Option<&str> {
         let config = self.servers().active()?.config()?;
         Some(config.environment.as_ref()?.environment_id.as_str())
-    }
-
-    /// What the sidebar calls each server, in their order.
-    fn server_names(&self) -> Vec<(ServerKey, String)> {
-        let labels: Vec<(&ServerKey, Option<&str>)> = self
-            .servers()
-            .iter()
-            .map(|(key, server)| {
-                let label = server
-                    .config()
-                    .and_then(|config| config.environment.as_ref())
-                    .and_then(|environment| environment.label.as_deref());
-                (key, label)
-            })
-            .collect();
-        let names = servers::names(&labels);
-        self.servers().keys().cloned().zip(names).collect()
-    }
-
-    /// What the sidebar calls the server at `key`.
-    fn server_name(&self, key: &ServerKey) -> Option<String> {
-        self.server_names()
-            .into_iter()
-            .find(|(named, _)| named == key)
-            .map(|(_, name)| name)
     }
 
     /// Does what a conversation, the thread's or the side chat's, asks.
@@ -1263,13 +1238,6 @@ impl Workspace {
         self.state.selected_thread()
     }
 
-    fn status_text(&self, cx: &App) -> SharedString {
-        match self.servers().active() {
-            Some(server) => server_status(server, cx),
-            None => t(cx).not_connected.into(),
-        }
-    }
-
     /// The conversation, drawn again only when it or the workspace changed,
     /// or its place did. A device's frames notify only the device's panel,
     /// and drawing every row's Markdown again for each made the whole window
@@ -1815,24 +1783,24 @@ fn active_shell(state: &State) -> &Shell {
     active.map_or(&NOTHING_YET.0, state::Server::shell)
 }
 
-/// How `server`'s connection is, in words.
-fn server_status(server: &state::Server, cx: &App) -> SharedString {
+/// The words for how a server is.
+fn status_text(status: ServerStatus<'_>, cx: &App) -> SharedString {
     let t = t(cx);
-    match server.link() {
-        Link::Connecting => t.connecting.into(),
-        Link::Connected if server.shell().synchronized => t.connected.into(),
-        Link::Connected => t.loading_threads.into(),
-        Link::Disconnected(reason) => (t.disconnected_retrying)(reason).into(),
-        Link::Unencrypted => t.not_connected.into(),
+    match status {
+        ServerStatus::Connecting => t.connecting.into(),
+        ServerStatus::Connected => t.connected.into(),
+        ServerStatus::Loading => t.loading_threads.into(),
+        ServerStatus::Disconnected(reason) => (t.disconnected_retrying)(reason).into(),
+        ServerStatus::Unencrypted => t.not_connected.into(),
     }
 }
 
 /// The color of the dot beside a server's name.
-fn status_color(server: &state::Server, cx: &App) -> Hsla {
+fn status_color(status: ServerStatus<'_>, cx: &App) -> Hsla {
     let theme = cx.theme();
-    match server.link() {
-        Link::Connected if server.shell().synchronized => theme.success,
-        Link::Connecting | Link::Connected => theme.warning,
-        Link::Disconnected(_) | Link::Unencrypted => theme.danger,
+    match status {
+        ServerStatus::Connected => theme.success,
+        ServerStatus::Connecting | ServerStatus::Loading => theme.warning,
+        ServerStatus::Disconnected(_) | ServerStatus::Unencrypted => theme.danger,
     }
 }

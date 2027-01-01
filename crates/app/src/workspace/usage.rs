@@ -77,12 +77,8 @@ impl Workspace {
     /// server's agent instances with their reset credits and usage pages.
     fn limit_accounts(&self, cx: &App) -> Vec<Account> {
         let locale = text::locale(cx);
-        let server = self.servers().active_key().and_then(|key| {
-            self.server_names()
-                .into_iter()
-                .find(|(named, _)| named == key)
-                .map(|(_, name)| name)
-        });
+        let server = self.servers().active_key();
+        let server = server.and_then(|key| self.state.server_name(key));
         let config = self.servers().active().and_then(|server| server.config());
         let reports = self.servers().active().map(state::Server::usage_reports);
         self.usage_comparison()
@@ -315,6 +311,7 @@ fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
     };
     let workspace = workspace.read(cx);
     workspace
+        .state
         .server_names()
         .into_iter()
         .filter_map(|(key, label)| {
@@ -342,6 +339,7 @@ fn price_targets(cx: &App) -> Vec<tern_usage_view::prices::Target> {
     };
     let workspace = workspace.read(cx);
     workspace
+        .state
         .server_names()
         .into_iter()
         .filter_map(|(key, label)| {

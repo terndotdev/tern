@@ -9,7 +9,7 @@ use tern_notifications::{Ask, Notifier};
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{ProjectId, RunId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
-use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_protocol::shell::{ProjectShell, ShellStreamItem, ThreadShell};
 use tern_providers::claude_accounts::LimitedRuns;
 use tern_providers::claude_homes;
 use tern_providers::model_picker;
@@ -76,6 +76,19 @@ pub enum Link {
     /// It is down, with the reason. The backend keeps trying.
     Disconnected(String),
     /// It is on another computer with no encryption, so tern does not dial it.
+    Unencrypted,
+}
+
+/// How a server is, in short, as the sidebar says it beside its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerStatus<'a> {
+    Connecting,
+    /// It is connected, and its threads are still on their way.
+    Loading,
+    Connected,
+    /// It is down for this reason, and is tried again.
+    Disconnected(&'a str),
+    /// tern does not dial it ([`Link::Unencrypted`]).
     Unencrypted,
 }
 
@@ -210,6 +223,16 @@ impl Server {
         &self.link
     }
 
+    pub fn status(&self) -> ServerStatus<'_> {
+        match &self.link {
+            Link::Connecting => ServerStatus::Connecting,
+            Link::Connected if self.shell.synchronized => ServerStatus::Connected,
+            Link::Connected => ServerStatus::Loading,
+            Link::Disconnected(reason) => ServerStatus::Disconnected(reason),
+            Link::Unencrypted => ServerStatus::Unencrypted,
+        }
+    }
+
     pub fn is_connected(&self) -> bool {
         self.link == Link::Connected
     }
@@ -269,6 +292,13 @@ impl Server {
     pub fn no_project(&self) -> Option<&ProjectShell> {
         let mut projects = self.shell.projects.iter();
         projects.find(|project| self.is_no_project(project))
+    }
+
+    /// Whether `thread` is one without a project, whose folder is a plain one and no
+    /// worktree.
+    pub fn is_without_project(&self, thread: &ThreadShell) -> bool {
+        let mut projects = self.shell.projects.iter();
+        projects.any(|project| project.id == thread.project_id && self.is_no_project(project))
     }
 
     pub(super) fn is_working(&self) -> bool {

@@ -44,13 +44,6 @@ impl Workspace {
             .is_some_and(|server| server.is_no_project(project))
     }
 
-    /// Whether `thread` of the active server is one without a project, whose
-    /// folder is a plain one and no worktree.
-    pub(super) fn is_without_project(&self, thread: &ThreadShell) -> bool {
-        let mut projects = self.shell().projects.iter();
-        projects.any(|project| project.id == thread.project_id && self.is_no_project_here(project))
-    }
-
     /// Whether the active server has no thread to choose and no project but,
     /// at most, its No project.
     pub(super) fn has_no_projects(&self) -> bool {

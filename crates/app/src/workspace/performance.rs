@@ -15,7 +15,7 @@ impl Workspace {
         let name = self
             .servers()
             .active_key()
-            .and_then(|key| self.server_name(key));
+            .and_then(|key| self.state.server_name(key));
         page.update(cx, |page, cx| {
             page.set_performance_server(session, name, cx)
         });

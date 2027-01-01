@@ -49,6 +49,7 @@ mod server;
 mod settings;
 mod setup_terminals;
 mod side_chats;
+mod sidebar;
 mod step_agents;
 mod subagents;
 mod talk;
@@ -97,7 +98,7 @@ pub use seen::{Tell, alert_key};
 pub use sending::{CannotSend, SendAsk, Sought};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
-    is_of_projects,
+    ServerStatus, is_of_projects,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};

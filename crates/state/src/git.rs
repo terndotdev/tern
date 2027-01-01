@@ -329,7 +329,7 @@ impl State {
     }
 
     /// What `folder` has checked out, once that was read over this connection.
-    pub fn git_head(&self, folder: &str) -> Option<&Head> {
+    pub(super) fn git_head(&self, folder: &str) -> Option<&Head> {
         self.on_screen.on_link()?.git().head(folder)
     }
 }
