@@ -1,20 +1,12 @@
-//! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
-//! the workspace's servers here, and what its rows ask is done here, as with
-//! its footer (`tern_sidebar_view::footer`). [`runs`] has the workflows it lists
-//! in the threads' place.
+//! The sidebar's wiring: where its list is and how wide it is, and its footer
+//! (`tern_sidebar_view::footer`). [`rows`] has what the list shows and asks, and [`runs`] the
+//! workflows it lists in the threads' place.
 
 use tern_conversation_view::unsaved;
-use tern_protocol::shell::ProjectShell;
-use tern_providers_view::effort;
-use tern_sidebar::hover_card::{self as hover_facts, Checkout};
-use tern_sidebar::menus::ProjectMenu;
-use tern_sidebar::shown::ShownThread;
-use tern_sidebar::{Shelf, width};
+use tern_sidebar::width;
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
-use tern_sidebar_view::hover_card::AgentModel;
-use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
-use tern_sidebar_view::menus::{self, OfThread};
+use tern_sidebar_view::list::{self, Frame};
 use tern_sidebar_view::tabs::{Live, Tab};
 use tern_ui::Sends;
 use tern_updater_view::updater;
@@ -24,6 +16,7 @@ use crate::state::LeftUnsavedChange;
 
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
+mod rows;
 pub(super) mod runs;
 
 /// What the preferences keep of the sidebar's list.
@@ -104,14 +97,22 @@ impl Workspace {
             width: px(self.sidebar_width(window, cx)),
             focus: self.stage.chrome.sidebar.focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
-            connected: self.backend().is_some(),
             instead: self.sidebar_workflows(),
             banner: self.sidebar_notices(cx),
             footer: footer::footer(self.sidebar_footer(unsaved, cx), &self.footer_asks(cx), cx)
                 .into_any_element(),
         };
-        let sidebar = list::sidebar(self, frame, cx);
-        if self.state.lock_reason().is_some() {
+        let locked = self.state.lock_reason().is_some();
+        let threads = list::Threads {
+            list: &self.stage.chrome.sidebar.list,
+            search: &self.stage.chrome.sidebar.search,
+            connected: self.backend().is_some(),
+            locked,
+            reads: Self::list_reads(cx),
+            asks: self.list_asks(cx),
+        };
+        let sidebar = list::sidebar(threads, frame, cx);
+        if locked {
             return sidebar;
         }
         sidebar
@@ -320,198 +321,6 @@ impl Workspace {
     ) {
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         remove_server_dialog(server, name, cx.weak_entity(), window, cx);
-    }
-}
-
-impl list::Host for Workspace {
-    type Server = ServerKey;
-
-    fn origin(server: &ServerKey) -> &str {
-        server.origin()
-    }
-
-    fn is_locked(&self) -> bool {
-        self.state.lock_reason().is_some()
-    }
-
-    fn sidebar_list(&self) -> &SidebarList<ServerKey> {
-        &self.stage.chrome.sidebar.list
-    }
-
-    fn search_input(&self) -> &Entity<InputState> {
-        &self.stage.chrome.sidebar.search
-    }
-
-    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
-        self.change_sidebar(SidebarChange::ToggleShelf(shelf), cx);
-    }
-
-    fn shell_of(&self, server: &ServerKey) -> Option<&Shell> {
-        self.servers().get(server).map(|server| server.shell())
-    }
-
-    fn is_active(&self, server: &ServerKey) -> bool {
-        self.servers().is_active(server)
-    }
-
-    fn name_of(&self, server: &ServerKey) -> Option<String> {
-        self.state.server_name(server)
-    }
-
-    fn is_no_project(&self, server: &ServerKey, project: &ProjectShell) -> bool {
-        self.servers()
-            .get(server)
-            .is_some_and(|server| server.is_no_project(project))
-    }
-
-    fn status_of(&self, server: &ServerKey, cx: &App) -> Option<SharedString> {
-        self.servers()
-            .get(server)
-            .map(|server| status_text(server.status(), cx))
-    }
-
-    fn status_color_of(&self, server: &ServerKey, cx: &App) -> Option<Hsla> {
-        self.servers()
-            .get(server)
-            .map(|server| status_color(server.status(), cx))
-    }
-
-    fn has_alert(&self, server: &ServerKey, thread: &ThreadId, cx: &App) -> bool {
-        notify::unseen(&ServerThread::new(server.clone(), thread.clone()).key(), cx)
-    }
-
-    fn card_of(&self, server: &ServerKey, thread: &ThreadId, grouped: bool) -> Option<ShownThread> {
-        self.state.sidebar_card(server, thread, grouped)
-    }
-
-    fn checkout_of(&self, server: &ServerKey, thread: &ThreadShell) -> Checkout<'_> {
-        self.state.checkout_on(server, thread)
-    }
-
-    fn agent_mark(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> AnyElement {
-        let config = self
-            .servers()
-            .get(server)
-            .and_then(|server| server.config());
-        let driver = config.and_then(|config| hover_facts::driver(thread, &config.providers));
-        tern_providers_view::usage::provider_icon(driver, 12., cx)
-    }
-
-    fn hover_facts(&self, server: &ServerKey, thread: &ThreadShell, cx: &App) -> HoverFacts {
-        let owner = self.servers().get(server);
-        let providers = owner
-            .and_then(|owner| owner.config())
-            .map_or(&[][..], |config| config.providers.as_slice());
-        let provider = hover_facts::provider(thread, providers);
-        let agent = provider.and_then(|provider| {
-            let driver = provider.driver.as_deref()?;
-            let slug = thread
-                .model_selection
-                .0
-                .get("model")
-                .and_then(|model| model.as_str())
-                .unwrap_or_default();
-            let model = provider.models.iter().find(|model| model.slug == slug);
-            let name = model.map_or_else(
-                || slug.to_owned(),
-                |model| models::short_name(&model.name, model.short_name.as_deref(), Some(driver)),
-            );
-            let options = model
-                .and_then(|model| model.capabilities.as_ref())
-                .map_or(&[][..], |capabilities| {
-                    capabilities.option_descriptors.as_slice()
-                });
-            let effort = effort::chosen(&thread.model_selection, options, text::locale(cx));
-            let instance = provider
-                .display_name
-                .as_ref()
-                .filter(|_| hover_facts::names_instance(provider, providers))
-                .cloned();
-            Some(AgentModel {
-                mark: tern_providers_view::usage::provider_icon(Some(driver), 12., cx),
-                model: name,
-                instance,
-                effort,
-            })
-        });
-        HoverFacts {
-            agent,
-            handed_off_from: hover_facts::handed_off_from(thread, providers),
-            terminals: self
-                .servers()
-                .get(server)
-                .map_or(0, |server| server.terminals().running(&thread.id)),
-        }
-    }
-
-    fn thread_menu(
-        &self,
-        server: &ServerKey,
-        thread: &ThreadId,
-        cx: &App,
-    ) -> Option<OfThread<ServerKey>> {
-        Self::thread_menu(self, server, thread, cx)
-    }
-
-    fn project_menu(
-        &self,
-        server: &ServerKey,
-        project: &ProjectId,
-    ) -> Option<ProjectMenu<ServerKey>> {
-        self.state.project_menu(server, project)
-    }
-
-    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<ServerKey>> {
-        self.sending(|ask| ask, Self::answer_menu, cx)
-    }
-
-    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick_project(window, cx);
-    }
-
-    fn add_thread(&mut self, cx: &mut Context<Self>) {
-        self.new_thread_here(cx);
-    }
-
-    fn add_thread_in(&mut self, server: &ServerKey, project: &ProjectId, cx: &mut Context<Self>) {
-        self.new_thread_on(ServerProject::new(server.clone(), project.clone()), cx);
-    }
-
-    fn open_server(&mut self, server: &ServerKey, cx: &mut Context<Self>) {
-        self.switch_server(server.clone(), |_, _| {}, cx);
-    }
-
-    fn ask_remove_server(
-        &mut self,
-        server: &ServerKey,
-        name: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        Self::ask_remove_server(self, server.clone(), name, window, cx);
-    }
-
-    fn open_thread_on(&mut self, server: &ServerKey, thread: &ThreadId, cx: &mut Context<Self>) {
-        self.select_on(ServerThread::new(server.clone(), thread.clone()), cx);
-    }
-
-    fn press_thread(
-        &mut self,
-        thread: &ThreadId,
-        modifiers: Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.click_thread(thread.clone(), modifiers, window, cx);
-    }
-
-    fn rest_on_thread(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
-        self.ask_folder_branch(thread, cx);
-        cx.notify();
-    }
-
-    fn toggle_group(key: &str, cx: &mut App) {
-        prefs::toggle_group(key, cx);
     }
 }
 
