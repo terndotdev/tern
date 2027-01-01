@@ -442,6 +442,7 @@ impl Composer {
     /// Puts `prompt` in the composer of a new thread, under the draft that it held
     /// (`tern_composer::drafts::with_prompt`), and focuses it.
     pub fn fill(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.held.end_browsing();
         let held = self.held.text(cx);
         self.held.put_text(drafts::with_prompt(&held, prompt));
         self.focus(window, cx);
@@ -450,7 +451,8 @@ impl Composer {
 
     /// Puts the message `text`, which the thread was rewound to before, after what is typed.
     pub fn put_back(&mut self, text: &str, cx: &mut Context<Self>) {
-        let typed = self.held.field.read(cx).value();
+        self.held.end_browsing();
+        let typed = self.held.text(cx);
         self.held.put_text(match typed.trim().is_empty() {
             true => text.to_owned(),
             false => format!("{typed}\n\n{text}"),
