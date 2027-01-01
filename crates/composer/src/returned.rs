@@ -1,6 +1,7 @@
 //! What comes back to a composer, as messages that did not go, and where it goes among what
 //! the composer holds by then. What the user typed and attached since stays as it is, and
-//! what came back goes below it, in the order that it was sent.
+//! what came back goes below it, in the order that it was sent. Only the text of an edit that
+//! was refused goes above.
 
 use std::ops::Range;
 
@@ -15,6 +16,8 @@ const BETWEEN: &str = "\n\n";
 pub struct Returned<P> {
     /// What its draft does not have yet, each with the number that it was sent as.
     waiting: Vec<(u64, Draft<Staged<P>>)>,
+    /// What goes above all that is there by then, in the order that it came.
+    above: Vec<String>,
     /// What its draft got, by the order that it was sent, which is how it was put in.
     joined: Vec<Piece>,
 }
@@ -42,6 +45,7 @@ impl<P> Default for Returned<P> {
     fn default() -> Self {
         Self {
             waiting: Vec::new(),
+            above: Vec::new(),
             joined: Vec::new(),
         }
     }
@@ -54,9 +58,14 @@ impl<P> Returned<P> {
         self.waiting.insert(at, (order, draft));
     }
 
+    /// `text`, which is no message of its own, came back. It goes above what is there.
+    pub fn came_above(&mut self, text: String) {
+        self.above.push(text);
+    }
+
     /// Whether anything is not with the draft yet.
     pub fn waits(&self) -> bool {
-        !self.waiting.is_empty()
+        !self.waiting.is_empty() || !self.above.is_empty()
     }
 
     /// The files of that.
@@ -70,16 +79,28 @@ impl<P> Returned<P> {
     /// goes in after the ones before it did.
     pub fn join(&mut self, text: &str, files: Vec<String>) -> Vec<Insertion<P>> {
         let (mut text, mut files) = (text.to_owned(), files);
-        let waiting = std::mem::take(&mut self.waiting).into_iter();
-        waiting
-            .map(|(order, draft)| {
-                let insertion = self.insertion(order, draft, &text, &files);
-                text.replace_range(insertion.at.clone(), &insertion.text);
-                let ids = insertion.files.iter().map(|file| file.id.clone());
-                files.splice(insertion.files_at..insertion.files_at, ids);
-                insertion
-            })
-            .collect()
+        let mut insertions = Vec::new();
+        for came in std::mem::take(&mut self.above) {
+            let (at, came) = match text.trim().is_empty() {
+                true => (0..text.len(), came),
+                false => (0..0, format!("{came}{BETWEEN}")),
+            };
+            text.replace_range(at.clone(), &came);
+            insertions.push(Insertion {
+                at,
+                text: came,
+                files_at: 0,
+                files: Vec::new(),
+            });
+        }
+        for (order, draft) in std::mem::take(&mut self.waiting) {
+            let insertion = self.insertion(order, draft, &text, &files);
+            text.replace_range(insertion.at.clone(), &insertion.text);
+            let ids = insertion.files.iter().map(|file| file.id.clone());
+            files.splice(insertion.files_at..insertion.files_at, ids);
+            insertions.push(insertion);
+        }
+        insertions
     }
 
     /// The same for a draft that no composer holds.
@@ -268,6 +289,26 @@ mod tests {
         // The first was sent again meanwhile.
         let held = back(&mut returned, held, &[(3, "One", &["a.png"])]);
         assert_eq!(says(&held), ("Two\n\nOne", vec!["b.png", "a.png"]));
+    }
+
+    #[test]
+    fn the_text_of_an_edit_goes_above_all_that_is_there() {
+        for (held, all) in [
+            ("", "Edited\n\nOne"),
+            (" \n", "Edited\n\nOne"),
+            (" Since ", "Edited\n\n Since \n\nOne"),
+        ] {
+            let mut returned = Returned::default();
+            returned.came(1, draft("One", &["a.png"]));
+            returned.came_above("Edited".into());
+            assert!(returned.waits());
+            let held = returned.join_draft(draft(held, &["mine.md"]));
+            assert_eq!(says(&held), (all, vec!["mine.md", "a.png"]));
+            assert!(!returned.waits());
+            // What came back before is known still, so the next goes among it.
+            let held = back(&mut returned, held, &[(2, "Two", &[])]);
+            assert_eq!(held.text, format!("{all}\n\nTwo"));
+        }
     }
 
     #[test]

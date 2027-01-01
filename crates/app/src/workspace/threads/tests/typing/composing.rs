@@ -402,3 +402,58 @@ fn comes_in_scratch(cx: &mut TestAppContext) {
     desk.type_in(&view, "Because of it");
     assert_eq!(answers(&mut desk).as_deref(), Some("Because of it"));
 }
+
+#[test]
+fn what_is_composed_goes_on_as_the_edit_of_a_queued_message_ends() {
+    run("composing::edits_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn edits_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let both = queue(&[("first", "One"), ("second", "Two")]);
+    desk.hears("a", [snapshot("a", &both)]);
+    let composed = |text: &str| (text.to_owned(), text.len(), Some("글".to_owned()));
+    let ends = |desk: &mut Desk<'_>| {
+        field(desk, &view, |field, window, cx| {
+            field.unmark_text(window, cx);
+        });
+    };
+
+    // The server refuses the edit while the next message is written. It is above that once
+    // nothing is composed, and the caret is where it was.
+    begin_edit(&mut desk, &view, "first");
+    desk.type_in(&view, "One, at length");
+    desk.press(&view, false);
+    desk.type_in(&view, "다음 ");
+    compose(&mut desk, &view, "글");
+    let sent = (desk.sent)();
+    let Some(RecordedSaid::Dispatch { command, .. }) = sent.last() else {
+        panic!("the edit goes: {sent:?}");
+    };
+    let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
+    desk.update(|this, cx| this.receive(&server(SERVER), refused, cx));
+    assert_eq!(caret(&mut desk, &view), composed("다음 글"));
+    ends(&mut desk);
+    let all = "One, at length\n\n다음 글";
+    assert_eq!(caret(&mut desk, &view), (all.to_owned(), all.len(), None));
+    desk.cx.dispatch_action(Undo);
+    assert_eq!(desk.shows(&view).0, "다음 글");
+
+    // The run of the message starts while it is edited. What was there before is below it then,
+    // with its files.
+    desk.type_in(&view, "Mine");
+    desk.attach(&view, "notes.md");
+    begin_edit(&mut desk, &view, "second");
+    desk.type_in(&view, "Two, 더 ");
+    compose(&mut desk, &view, "글");
+    desk.hears("a", [run_updated(2, "second", 2, "running")]);
+    assert_eq!(caret(&mut desk, &view), composed("Two, 더 글"));
+    ends(&mut desk);
+    let changed = "Two, 더 글";
+    let all = format!("{changed}\n\nMine");
+    assert_eq!(caret(&mut desk, &view), (all, changed.len(), None));
+    assert_eq!(desk.shows(&view).1, files(&["notes.md"]));
+}

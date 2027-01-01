@@ -4,8 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tern_composer::drafts::{Draft, Drafts, under};
-use tern_composer::queued_edit::{Overtaken, QueuedEdit};
+use tern_composer::drafts::{Draft, Drafts};
+use tern_composer::queued_edit::QueuedEdit;
 use tern_composer::returned::Returned;
 use tern_connections::servers::ServerProject;
 use tern_protocol::command::Command;
@@ -152,6 +152,12 @@ impl Composers {
         }
     }
 
+    /// What came back to `place`, for more to come. Its composer is told of it anew.
+    fn returned_to(&mut self, pane: Pane, place: DraftPlace) -> &mut Returned<PictureId> {
+        self.told.remove(&pane);
+        self.returned.entry((pane, place)).or_default()
+    }
+
     /// What waits for the composer of `pane` at `place`, unless it holds an edit there.
     fn waiting(
         &mut self,
@@ -254,10 +260,8 @@ impl State {
         if draft.is_empty() {
             return;
         }
-        let composers = self.window.composers_mut();
-        composers.told.remove(&pane);
-        let returned = composers.returned.entry((pane, place));
-        returned.or_default().came(order, draft);
+        let returned = self.window.composers_mut().returned_to(pane, place);
+        returned.came(order, draft);
     }
 
     /// Whether a question has the composer of `pane`: what that holds is its answer then, and
@@ -364,7 +368,7 @@ impl State {
 
     /// A server took `command` or refused it. The text of an edit that was refused goes back to
     /// where it was typed, over what is there by now.
-    pub(super) fn edit_answered(&mut self, command: &CommandId, is_taken: bool, out: &mut Out) {
+    pub(super) fn edit_answered(&mut self, command: &CommandId, is_taken: bool) {
         let saved = self.window.composers_mut().saved.remove(command);
         let Some(saved) = saved.filter(|_| !is_taken) else {
             return;
@@ -372,15 +376,8 @@ impl State {
         let Saved {
             pane, place, text, ..
         } = saved;
-        let shows = self.draft_place(pane).as_ref() == Some(&place);
-        let composers = self.window.composers_mut();
-        if shows && composers.edit(pane, Some(&place)).is_none() {
-            out.effects.push(Effect::ComposeOver(pane, text));
-        } else {
-            let key = (pane, place);
-            let draft = composers.drafts.take(&key);
-            composers.drafts.put_away(key, under(text, draft));
-        }
+        let returned = self.window.composers_mut().returned_to(pane, place);
+        returned.came_above(text);
     }
 
     /// Has the composer of `pane` say what it holds, where that is an edit whose message left
@@ -400,21 +397,31 @@ impl State {
 
     /// Ends an edit whose message left the queue, as when its run started, with `text` in the
     /// composer.
-    pub(super) fn end_overtaken(&mut self, pane: Pane, text: String) -> Out {
+    pub(super) fn end_overtaken(&mut self, pane: Pane, text: &str) -> Out {
         let mut out = Out::nothing();
         if !self.overtaken(pane) {
             return out;
         }
         let asks = self.question_has_composer(pane);
-        if let Some((edit, draft)) = self.window.composers_mut().end_edit(pane, asks) {
-            let (draft, notice) = match edit.overtaken(text, draft) {
-                Overtaken::Kept(draft) => (draft, QueueNotice::Kept),
-                Overtaken::Discarded(draft) => (draft, QueueNotice::Discarded),
-            };
-            let talk = self.on_screen.talks_mut().of_mut(pane);
-            talk.queue_notice = Some(notice);
-            out.effects.push(compose(pane, draft));
-        }
+        let composers = self.window.composers_mut();
+        let Some((place, edit)) = composers.edits.remove(&pane) else {
+            return out;
+        };
+        let key = (pane, place);
+        let notice = if edit.is_changed(text) {
+            // The composer goes on with it, and what it held before the edit follows.
+            let before = composers.drafts.take(&key);
+            if !before.is_empty() {
+                composers.returned_to(pane, key.1).came(0, before);
+            }
+            QueueNotice::Kept
+        } else {
+            let before = composers.take(&key, asks);
+            out.effects.push(compose(pane, before));
+            QueueNotice::Discarded
+        };
+        let talk = self.on_screen.talks_mut().of_mut(pane);
+        talk.queue_notice = Some(notice);
         out
     }
 

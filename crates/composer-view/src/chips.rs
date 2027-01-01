@@ -230,6 +230,8 @@ pub(crate) fn bring_back(
             return;
         }
         let start = at.start;
+        // All that is there goes after it then, so the caret does too.
+        let is_above = at == (0..0);
         let (selected, reversed) = (field.selected_range(), field.is_selection_reversed());
         field.set_selected_range(at, cx);
         field.insert(back.text().clone(), window, cx);
@@ -243,7 +245,7 @@ pub(crate) fn bring_back(
         // that it did not take would show as the link that it is.
         let _ = field.set_tokens(content, cx);
         let moved = |offset| {
-            if offset > start {
+            if offset > start || is_above {
                 offset + back.text().len()
             } else {
                 offset
