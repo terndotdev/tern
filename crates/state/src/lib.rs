@@ -72,7 +72,7 @@ pub use clock::Counts;
 pub use conversation::{CommandsOf, Conversation, ShownControls};
 pub use devices::{DevicesChange, DrawnDevice};
 pub use docker::{DockerId, ShownDocker};
-pub use drafts::{DraftPlace, EditAsk, QueueNotice};
+pub use drafts::{DraftPlace, EditAsk, PicksFor, QueueNotice, TakesPicked};
 pub use failure::Failure;
 use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
@@ -474,6 +474,9 @@ pub enum Reply {
     Draft(tern_composer::drafts::Draft<File>),
     /// What goes into the composer of [`TalkChange::BringBack`], one after the other.
     Returned(Vec<tern_composer::returned::Insertion<PictureId>>),
+    /// What takes the files of [`TalkChange::Picked`]. There is none where the conversation
+    /// that they were picked for is gone.
+    Picked(TakesPicked),
     /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
     /// say so in, where that composer is still there.
     TakenBack(Option<Pane>),

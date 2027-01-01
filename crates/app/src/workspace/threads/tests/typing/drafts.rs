@@ -1,7 +1,9 @@
 //! What is typed for a place waits for that place alone.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::test::TestWindowExt as _;
 use tern_composer::composer_attachments::State;
 
 use super::*;
@@ -278,4 +280,108 @@ fn leaving_in_scratch(cx: &mut TestAppContext) {
         assert!(matches!(files[0].state, State::Ready(_)));
         assert!(matches!(files[1].state, State::Failed(_)));
     }
+}
+
+#[test]
+fn files_go_to_the_conversation_whose_button_asked_for_them() {
+    run("drafts::picking_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn picking_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.update(|this, cx| {
+        this.add_server(&server(OTHER), Backend::unconnected(), Shell::default(), cx);
+    });
+    // Those of this process alone.
+    let folder = std::env::current_dir().unwrap();
+    let paths = ["notes.md", "shot.png"].map(|name| folder.join(name));
+    std::fs::write(&paths[0], "# Notes").unwrap();
+    std::fs::write(&paths[1], png()).unwrap();
+    let both = files(&["notes.md", "shot.png"]);
+    let asks = |desk: &mut Desk<'_>| {
+        desk.cx.update(|window, cx| window.click("attach", cx));
+        desk.cx.run_until_parked();
+        assert!(desk.cx.did_prompt_for_paths());
+    };
+    let picks = |desk: &mut Desk<'_>, picked: Option<Vec<PathBuf>>| {
+        desk.cx.simulate_path_prompt_response(|_| picked);
+        desk.cx.run_until_parked();
+    };
+    let goes = |desk: &mut Desk<'_>, thread: &str| {
+        desk.update(|this, cx| this.select(Some(id(thread)), cx));
+        desk.draw();
+    };
+
+    // The user stays, or is in another conversation, also of another server.
+    for elsewhere in [None, Some(SERVER), Some(OTHER)] {
+        goes(&mut desk, "a");
+        desk.type_in(&view, "See");
+        asks(&mut desk);
+        match elsewhere {
+            Some(OTHER) => desk.update(|this, cx| this.switch_to(&server(OTHER), cx)),
+            Some(_) => goes(&mut desk, "b"),
+            None => {}
+        }
+        desk.draw();
+        picks(&mut desk, Some(paths.to_vec()));
+        if let Some(elsewhere) = elsewhere {
+            assert_eq!(desk.holds(&view), (String::new(), files(&[])));
+            assert_eq!(desk.attach_error(&view), None);
+            if elsewhere == OTHER {
+                desk.update(|this, cx| this.switch_to(&server(SERVER), cx));
+            }
+            goes(&mut desk, "a");
+        }
+        let (text, holds) = desk.shows(&view);
+        assert_eq!(holds, both, "{elsewhere:?}");
+        let chips: String = view.update(desk.cx, |view, cx| {
+            view.with_files(cx, |files| {
+                let chips = files.items().iter().map(|file| file.chip() + " ");
+                chips.collect()
+            })
+        });
+        assert_eq!(text, format!("See {chips}"), "{elsewhere:?}");
+        desk.type_in(&view, "");
+    }
+
+    // They pick none.
+    asks(&mut desk);
+    goes(&mut desk, "b");
+    picks(&mut desk, None);
+    goes(&mut desk, "a");
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+
+    // They edit a queued message by then, which takes none and says so.
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    asks(&mut desk);
+    begin_edit(&mut desk, &view, "first");
+    picks(&mut desk, Some(paths.to_vec()));
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    assert!(desk.attach_error(&view).is_some());
+    goes(&mut desk, "b");
+
+    // The conversation is gone by then.
+    goes(&mut desk, "a");
+    asks(&mut desk);
+    goes(&mut desk, "b");
+    desk.update(|this, cx| {
+        this.change_shell(
+            |shell| {
+                shell.synchronized = true;
+                shell.threads.retain(|thread| thread.id != id("a"));
+            },
+            cx,
+        );
+    });
+    picks(&mut desk, Some(paths.to_vec()));
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    assert_eq!(desk.attach_error(&view), None);
+    desk.update(|this, cx| {
+        this.change_shell(|shell| shell.threads.push(test_support::thread("a")), cx);
+    });
+    goes(&mut desk, "a");
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
 }

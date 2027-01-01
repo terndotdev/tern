@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use tern_composer::drafts::{Draft, Drafts};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer::returned::Returned;
-use tern_connections::servers::ServerProject;
+use tern_connections::servers::{ServerKey, ServerProject};
+use tern_core::Shell;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, RunId, ThreadId};
 
@@ -26,6 +27,26 @@ pub enum DraftPlace {
     New(ServerProject),
     /// The new subagent that this thread is about to start.
     NewSubagent(ThreadId),
+}
+
+/// Whose composer the user picks files for, as of when they were asked for them
+/// ([`State::picks_for`]).
+pub struct PicksFor {
+    server: ServerKey,
+    pane: Pane,
+    place: DraftPlace,
+    /// Whether the server listed it then. One that the lists leave out may be there still.
+    is_listed: bool,
+}
+
+/// What takes the files that the user picked.
+#[derive(Debug, PartialEq)]
+pub enum TakesPicked {
+    /// The composer that they were picked for, as it is there still.
+    Composer,
+    /// The draft that waits for it, which has these files, by their ids, until they are read
+    /// ([`TalkChange::FileRead`](super::TalkChange::FileRead)).
+    Draft(Vec<String>),
 }
 
 /// What the user does about a queued message in the composer.
@@ -78,6 +99,18 @@ struct Saved {
     text: String,
     /// The connection that it went by.
     went: Option<ServerId>,
+}
+
+impl DraftPlace {
+    /// Whether the server of `shell` lists what it belongs to.
+    fn is_listed(&self, shell: &Shell) -> bool {
+        match self {
+            Self::Thread(thread) | Self::NewSubagent(thread) => {
+                shell.threads.iter().any(|row| row.id == *thread)
+            }
+            Self::New(project) => shell.projects.iter().any(|row| row.id == project.id),
+        }
+    }
 }
 
 impl Composers {
@@ -248,6 +281,49 @@ impl State {
         self.let_sent_go();
         let mut out = Out::nothing();
         out.reply = Some(Reply::Draft(draft));
+        out
+    }
+
+    /// Notes whose composer the user is asked for files for: that of `pane`, at `place`. It is
+    /// for [`TalkChange::Picked`](super::TalkChange::Picked).
+    pub fn picks_for(&self, pane: Pane, place: DraftPlace) -> Option<PicksFor> {
+        let server = self.servers.active_key()?.clone();
+        let is_listed = place.is_listed(self.servers.active()?.shell());
+        Some(PicksFor {
+            server,
+            pane,
+            place,
+            is_listed,
+        })
+    }
+
+    /// The user picked files of these `names`, and may have gone elsewhere meanwhile. Nothing
+    /// takes them where the conversation is gone, or its server.
+    pub(super) fn take_picked(&mut self, picks: PicksFor, names: &[String]) -> Out {
+        let PicksFor {
+            server,
+            pane,
+            place,
+            is_listed,
+        } = picks;
+        let mut out = Out::nothing();
+        let Some(shell) = self.servers.get(&server).map(Server::shell) else {
+            return out;
+        };
+        if self.draft_place(pane).as_ref() == Some(&place) {
+            out.reply = Some(Reply::Picked(TakesPicked::Composer));
+            return out;
+        }
+        // Until the list is whole, one that is not on it may still be there.
+        if is_listed && shell.synchronized && !place.is_listed(shell) {
+            return out;
+        }
+        let drafts = &mut self.window.composers_mut().drafts;
+        let key = (pane, place);
+        let mut draft = drafts.take(&key);
+        let files = draft.begin(names);
+        drafts.put_away(key, draft);
+        out.reply = Some(Reply::Picked(TakesPicked::Draft(files)));
         out
     }
 

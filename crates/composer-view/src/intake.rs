@@ -6,7 +6,7 @@
 //! image.
 
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::input::InlineToken;
@@ -36,10 +36,7 @@ enum Source {
 impl Source {
     fn name(&self) -> String {
         match self {
-            Source::Path(path) => path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "file".into()),
+            Source::Path(path) => file_name(path),
             Source::Image(image) => match image.format {
                 // TIFF and BMP, as a screenshot or a browser may copy, go as PNG.
                 ImageFormat::Tiff | ImageFormat::Bmp => "image.png".into(),
@@ -129,19 +126,49 @@ impl Composer {
                     InlineToken::new(staged.context_id(), staged.chip()).with_label(name.clone()),
                 );
             }
-            jobs.push((staged.id.clone(), name, source));
+            jobs.push((staged.id.clone(), source));
         }
         // What failed before goes as new files come in.
         self.ask(Ask::Attach, cx);
         self.attach_error = None;
         chips::insert(&field, chips, window, cx);
+        self.read(jobs, window, cx);
+        cx.notify();
+    }
+
+    /// Attaches the files at `paths`, which the user picked for it.
+    pub fn attach_picked(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sources = paths.into_iter().map(Source::Path).collect();
+        self.attach(sources, window, cx);
+    }
+
+    /// Reads the files at these paths, which the draft of another place began by these ids.
+    /// It hands each on ([`Ask::FileRead`]), or keeps it where it holds that draft by then.
+    pub fn read_picked(
+        &self,
+        files: impl IntoIterator<Item = (String, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = files.into_iter();
+        let files = files.map(|(id, path)| (id, Source::Path(path)));
+        self.read(files.collect(), window, cx);
+    }
+
+    /// Reads and encodes these off the UI thread, each by its id.
+    fn read(&self, jobs: Vec<(String, Source)>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |composer, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move {
                     jobs.into_iter()
-                        .map(|(id, name, source)| {
-                            let (result, preview) = prepare(&name, source);
+                        .map(|(id, source)| {
+                            let (result, preview) = prepare(&source.name(), source);
                             (id, result, preview)
                         })
                         .collect::<Vec<_>>()
@@ -156,7 +183,6 @@ impl Composer {
             });
         })
         .detach();
-        cx.notify();
     }
 
     /// Says above the card why nothing is attached now.
@@ -165,28 +191,13 @@ impl Composer {
         cx.notify();
     }
 
-    /// Asks for files and attaches them: the + button. It asks for none while a
+    /// Has the user asked for files to attach: the + button. They are asked for none while a
     /// queued message is edited.
-    pub(crate) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
         if self.intake() == Intake::Editing {
             return self.turn_away(t(cx).edit_takes_no_files, cx);
         }
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(t(cx).attach.into()),
-        });
-        cx.spawn_in(window, async move |composer, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let _ = composer.update_in(cx, |composer, window, cx| {
-                let sources = paths.into_iter().map(Source::Path).collect();
-                composer.attach(sources, window, cx)
-            });
-        })
-        .detach();
+        self.ask(Ask::Pick, cx);
     }
 
     /// Attaches the files dropped on the view that it is in.
@@ -246,6 +257,25 @@ impl Composer {
         }
         cx.notify();
     }
+}
+
+/// Asks the user for files to attach, in the system's dialog. There are none where they pick
+/// none.
+pub fn ask_for_files(cx: &App) -> impl Future<Output = Option<Vec<PathBuf>>> + use<> {
+    let paths = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some(t(cx).attach.into()),
+    });
+    async move { paths.await.ok()?.ok()? }
+}
+
+/// What a picked file is named.
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into())
 }
 
 fn by_id<'a>(

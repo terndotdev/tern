@@ -23,7 +23,7 @@ use tern_composer::shown::{Question, Shown};
 use tern_composer_view::card::{Failure, Parts};
 use tern_composer_view::composer::{Ask, Composer};
 use tern_composer_view::text::t;
-use tern_composer_view::{attachments, testing};
+use tern_composer_view::{attachments, intake, testing};
 use tern_core::command::Attempt;
 use tern_protocol::ids::{RunId, RuntimeRequestId};
 use tern_protocol::thread::PromptSuggestion;
@@ -193,6 +193,19 @@ impl Example {
                     composer.update(cx, |composer, cx| {
                         let found = testing::files(&query);
                         composer.take_files(query, Ok(found), cx);
+                    });
+                })
+                .detach();
+            }
+            Ask::Pick => {
+                let paths = intake::ask_for_files(cx);
+                let composer = self.composer.clone();
+                cx.spawn_in(window, async move |_, cx| {
+                    let Some(paths) = paths.await else {
+                        return;
+                    };
+                    let _ = composer.update_in(cx, |composer, window, cx| {
+                        composer.attach_picked(paths, window, cx);
                     });
                 })
                 .detach();
