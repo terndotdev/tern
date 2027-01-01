@@ -3,6 +3,7 @@ use std::time::Instant;
 use tern_connections::servers::ServerProject;
 use tern_core::Shell;
 use tern_core::panel::owners::Panels;
+use tern_devices::DeviceKey;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;
 use tern_sidebar::awaited::Origin;
@@ -36,6 +37,9 @@ pub(super) struct OnScreen {
     beside: Beside,
     side_chats: SideChatsBeside,
     files: FilesAsked,
+    /// The devices of the thread on screen that something draws, in the order they came.
+    /// Only [`DevicesChange::Show`](super::DevicesChange::Show) changes them.
+    devices: Vec<DeviceKey>,
     /// `Some` while the connection to it is up.
     on_link: Option<OnLink>,
 }
@@ -56,6 +60,7 @@ impl OnScreen {
             beside: Beside::Nothing,
             side_chats: SideChatsBeside::none(),
             files: FilesAsked::none(),
+            devices: Vec::new(),
             on_link: None,
         }
     }
@@ -187,6 +192,14 @@ impl OnScreen {
 
     pub(super) fn files_mut(&mut self) -> &mut FilesAsked {
         &mut self.files
+    }
+
+    pub(super) fn devices(&self) -> &[DeviceKey] {
+        &self.devices
+    }
+
+    pub(super) fn devices_mut(&mut self) -> &mut Vec<DeviceKey> {
+        &mut self.devices
     }
 
     pub(super) fn link(&mut self, on_link: Option<OnLink>) {

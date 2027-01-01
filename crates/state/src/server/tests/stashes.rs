@@ -80,6 +80,7 @@ impl Window {
                 Request::Dispatch { .. }
                 | Request::WriteFile(_)
                 | Request::TellBrowsers { .. }
+                | Request::CloseDevice { .. }
                 | Request::ReadFile { .. }
                 | Request::SearchFiles { .. }
                 | Request::StopSearch { .. }

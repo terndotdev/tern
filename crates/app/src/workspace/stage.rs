@@ -5,6 +5,7 @@ use tern_git::cli::Located;
 
 mod chrome;
 mod conversations;
+mod devices;
 mod modals;
 mod panels;
 mod pickers;
@@ -12,6 +13,7 @@ mod terminals;
 
 pub(super) use chrome::Chrome;
 pub(super) use conversations::{Asker, Conversations};
+pub(super) use devices::{Devices, ShownDevice};
 pub(super) use modals::Modals;
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
@@ -22,6 +24,7 @@ pub(super) struct Stage {
     pub(super) conversations: Conversations,
     pub(super) pickers: Pickers,
     pub(super) panels: Panels,
+    pub(super) devices: Devices,
     pub(super) terminals: Terminals,
     /// The `git` CLI of this computer. It is looked for on the disk as it is first
     /// needed, which the state does not do.

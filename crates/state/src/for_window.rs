@@ -6,6 +6,7 @@ use tern_conversation::file_saves::FileSaves;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
+use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
 use tern_protocol::preview_automation::ReportInput;
 #[cfg(test)]
@@ -128,6 +129,9 @@ pub(super) struct ForWindow {
     subagents: Subagents,
     /// Who `agy` was last signed in as on this computer.
     google_sign_in: SignInWatch,
+    /// The devices that the user opened, by thread, as their tabs close otherwise than those
+    /// of an agent's. They outlast the stay on their server.
+    user_devices: UserDevices,
     /// Which browser tabs a server was last told of. It outlasts the stay on that server,
     /// which has none once the window works on another.
     browsers_told: Option<(ServerId, ReportInput)>,
@@ -189,6 +193,7 @@ impl ForWindow {
             held_messages: HeldMessages::default(),
             subagents: Subagents::none(),
             google_sign_in: SignInWatch::default(),
+            user_devices: UserDevices::default(),
             browsers_told: None,
         }
     }
@@ -390,6 +395,14 @@ impl ForWindow {
 
     pub(super) fn google_sign_in_mut(&mut self) -> &mut SignInWatch {
         &mut self.google_sign_in
+    }
+
+    pub(super) fn user_devices(&self) -> &UserDevices {
+        &self.user_devices
+    }
+
+    pub(super) fn user_devices_mut(&mut self) -> &mut UserDevices {
+        &mut self.user_devices
     }
 
     pub(super) fn browsers_told(&self) -> &Option<(ServerId, ReportInput)> {

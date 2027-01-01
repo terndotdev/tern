@@ -129,9 +129,11 @@ impl Workspace {
             watches,
             awake,
             panels,
+            devices,
         } = self.state.open();
         self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
+        self.keep_devices(devices, cx);
         self.keep_terminal_views(terminals, cx);
         self.keep_setup_terminals(setup_terminals, cx);
         for (server, news) in news {
@@ -341,6 +343,15 @@ impl Workspace {
                 }
             }
             Request::WriteFile(request) => self.write_file(request, cx),
+            Request::CloseDevice { server, input } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    // Sent at once. The next state of the devices says how it went.
+                    drop(tern_devices::server::call(
+                        backend,
+                        tern_devices::server::DeviceCall::Close(input),
+                    ));
+                }
+            }
             Request::TellBrowsers { server, report } => {
                 if let Some(backend) = self.runs.backend(server) {
                     let told = tern_preview::automation::report(backend, report);

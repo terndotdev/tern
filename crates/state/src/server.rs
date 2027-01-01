@@ -7,6 +7,7 @@ use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
 use tern_notifications::{Ask, Notifier};
+use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{ProjectId, RunId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
@@ -107,6 +108,9 @@ pub struct Server {
     /// The terminals of its threads, which run on while the connection is down.
     terminals: Terminals,
     limits: Limits,
+    /// Its devices and which thread has which open, once it said. They stay while the
+    /// connection is down.
+    devices: Option<DeviceServiceState>,
     /// Its Claude runs that a usage limit stopped, as its threads last said.
     limited_runs: LimitedRuns,
     /// What was last asked of it for as long as it is followed. The backend asks
@@ -170,6 +174,7 @@ impl Server {
             checked: Kept::default(),
             terminals: Terminals::new(),
             limits: Limits::new(),
+            devices: None,
             limited_runs: LimitedRuns::default(),
             followed: Followed {
                 setup: Vec::new(),
@@ -291,6 +296,14 @@ impl Server {
             moved,
             ..Out::nothing()
         }
+    }
+
+    pub fn devices(&self) -> Option<&DeviceServiceState> {
+        self.devices.as_ref()
+    }
+
+    pub(super) fn take_devices(&mut self, devices: DeviceServiceState) {
+        self.devices = Some(devices);
     }
 
     pub(super) fn limited_runs(&self) -> &LimitedRuns {

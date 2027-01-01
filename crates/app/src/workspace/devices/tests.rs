@@ -18,11 +18,25 @@ use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
 use crate::prefs;
+use crate::state::{DevicesChange, Input};
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
     self, SERVER, device, devices, open_window, tell_devices, thread,
 };
 use crate::workspace::{ServerKey, Workspace};
+
+mod server;
+
+impl Workspace {
+    /// The user opened `device` on `thread` from the list.
+    fn user_opens(&mut self, thread: &str, name: &str, cx: &mut gpui_kit::Context<Self>) {
+        let opened = DevicesChange::Opened {
+            thread: ThreadId(thread.into()),
+            device: device(name),
+        };
+        self.take(Input::Devices(opened), cx);
+    }
+}
 
 /// The tabs of the devices `ids`.
 fn tabs_of(ids: &[&str]) -> Vec<PanelTab> {
@@ -119,7 +133,7 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
         workspace.update(cx, |this, cx| {
             if case.by_user {
                 let id = ThreadId(id.into());
-                this.user_devices.open(&id, &device("phone"));
+                this.user_opens(id.as_str(), "phone", cx);
                 this.user_picked(&id, &device("phone"), cx);
             }
             let phone = Source::Device(device("phone"));
@@ -251,7 +265,9 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
         cx.executor().advance_clock(RESTART_WAIT);
         let gone = places(&workspace, cx);
         assert_eq!((gone.card, gone.window), (None, None), "{case:?}");
-        workspace.read_with(cx, |this, _| assert!(this.device.is_empty(), "{case:?}"));
+        workspace.read_with(cx, |this, _| {
+            assert!(this.stage.devices.shown.is_empty(), "{case:?}")
+        });
         // Its place is there still, should it come back later.
         tell_devices(&workspace, devices(&[(&id, "phone")], &[]), cx);
         let later = places(&workspace, cx);
@@ -698,7 +714,9 @@ fn window_leaves_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(places(&workspace, cx).window, None, "{case:?}");
         tell_devices(&workspace, devices(&both, &[]), cx);
         assert_eq!(places(&workspace, cx).window, None, "{case:?}");
-        workspace.read_with(cx, |this, _| assert!(this.device.is_empty(), "{case:?}"));
+        workspace.read_with(cx, |this, _| {
+            assert!(this.stage.devices.shown.is_empty(), "{case:?}")
+        });
     }
 }
 
@@ -725,7 +743,7 @@ fn power_off_in_scratch(cx: &mut TestAppContext) {
                 tell_devices(&workspace, both.clone(), cx);
                 workspace.update(cx, |this, cx| {
                     if by_user {
-                        this.user_devices.open(&a, &device("tablet"));
+                        this.user_opens("a", "tablet", cx);
                     }
                     this.user_picked(&a, &device("phone"), cx);
                 });
@@ -781,7 +799,7 @@ fn only_power_off_in_scratch(cx: &mut TestAppContext) {
     for state_first in [true, false] {
         tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
         workspace.update(cx, |this, cx| {
-            this.user_devices.open(&a, &device("phone"));
+            this.user_opens("a", "phone", cx);
             this.user_picked(&a, &device("phone"), cx);
         });
         let off = devices(&[], &["phone"]);
@@ -829,7 +847,7 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let emulator = device("emulator-5554");
             if by_user {
-                this.user_devices.open(&id, &emulator);
+                this.user_opens(thread, "emulator-5554", cx);
                 this.user_picked(&id, &emulator, cx);
             } else {
                 this.show_device(&emulator, cx);
@@ -872,7 +890,9 @@ fn drawn_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         workspace.read_with(cx, |this, cx| {
             let drawn = this
-                .device
+                .stage
+                .devices
+                .shown
                 .iter()
                 .filter(|shown| shown.panel.read(cx).is_drawn());
             let mut drawn: Vec<_> = drawn.map(|shown| shown.device.device_id.clone()).collect();

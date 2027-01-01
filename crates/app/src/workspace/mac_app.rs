@@ -72,6 +72,8 @@ impl Workspace {
         match event {
             MacAppEvent::Ready => {
                 let window = self
+                    .stage
+                    .devices
                     .mac_app
                     .as_ref()
                     .and_then(|panel| panel.read(cx).shared());
@@ -85,7 +87,7 @@ impl Workspace {
                 let Some(backend) = self.local_backend(cx) else {
                     return;
                 };
-                let done = match &self.mac_app {
+                let done = match &self.stage.devices.mac_app {
                     Some(panel) => {
                         panel.update(cx, |panel, cx| panel.agent_request(window_id, action, cx))
                     }
