@@ -54,7 +54,7 @@ impl Workspace {
     }
 
     /// Asking changes nothing on screen, as each folder shows its last answer until the
-    /// next. The sidebar asks as it is drawn.
+    /// next.
     fn show_branches(&mut self, of: Threads, reread: Reread, cx: &mut Context<Self>) {
         let show = GitChange::BranchesShow { of, reread };
         self.take_quietly(Input::Git(show), cx);

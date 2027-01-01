@@ -25,12 +25,15 @@ use super::workflows::OfWorkflows;
 use super::{Out, Request};
 
 mod limits;
+mod rows;
 #[cfg(test)]
 mod tests;
 
 pub(super) use limits::Access;
 use limits::Limits;
 pub use limits::{AccessId, LimitsChange, LimitsRequest};
+use rows::Rows;
+pub(super) use rows::Touched;
 
 /// One following of a server, from when the window starts it until it lets go. A
 /// server paired again gets another, so what the one before still sends reaches
@@ -100,9 +103,7 @@ pub struct Server {
     token: String,
     link: Link,
     /// Its projects and threads, which stay while the connection is down.
-    shell: Shell,
-    /// Another one each time a row of its changes.
-    rows_revision: Unique,
+    rows: Rows,
     /// What it can run, once it said.
     config: Kept<Option<ServerConfig>>,
     /// What its providers offer, worked out from the config while it is on screen.
@@ -180,8 +181,7 @@ impl Server {
             id,
             token,
             link: Link::Connecting,
-            shell: Shell::default(),
-            rows_revision: Unique::fresh(),
+            rows: Rows::new(),
             config: Kept::new(None),
             models: Memo::new(|config| {
                 config
@@ -226,7 +226,7 @@ impl Server {
     pub fn status(&self) -> ServerStatus<'_> {
         match &self.link {
             Link::Connecting => ServerStatus::Connecting,
-            Link::Connected if self.shell.synchronized => ServerStatus::Connected,
+            Link::Connected if self.shell().synchronized => ServerStatus::Connected,
             Link::Connected => ServerStatus::Loading,
             Link::Disconnected(reason) => ServerStatus::Disconnected(reason),
             Link::Unencrypted => ServerStatus::Unencrypted,
@@ -244,11 +244,11 @@ impl Server {
     }
 
     pub fn shell(&self) -> &Shell {
-        &self.shell
+        self.rows.shell()
     }
 
     pub(super) fn rows_revision(&self) -> Unique {
-        self.rows_revision
+        self.rows.revision()
     }
 
     pub fn config(&self) -> Option<&ServerConfig> {
@@ -290,15 +290,25 @@ impl Server {
 
     /// Its No project, once it has one and listed it.
     pub fn no_project(&self) -> Option<&ProjectShell> {
-        let mut projects = self.shell.projects.iter();
+        let mut projects = self.shell().projects.iter();
         projects.find(|project| self.is_no_project(project))
     }
 
     /// Whether `thread` is one without a project, whose folder is a plain one and no
     /// worktree.
     pub fn is_without_project(&self, thread: &ThreadShell) -> bool {
-        let mut projects = self.shell.projects.iter();
+        let mut projects = self.shell().projects.iter();
         projects.any(|project| project.id == thread.project_id && self.is_no_project(project))
+    }
+
+    /// Which rows may be of folders that the sidebar shows the branches of and that were not
+    /// looked at for that.
+    pub(super) fn unread_rows(&self) -> &Touched {
+        self.rows.unread()
+    }
+
+    pub(super) fn take_unread_rows(&mut self) -> Touched {
+        self.rows.take_unread()
     }
 
     pub(super) fn is_working(&self) -> bool {
@@ -333,10 +343,7 @@ impl Server {
         } else {
             Vec::new()
         };
-        let changed = self.shell.apply(item);
-        if changed {
-            self.rows_revision = Unique::fresh();
-        }
+        let changed = self.rows.apply(item);
         if of_projects {
             self.name_no_project(locale);
         }
@@ -387,12 +394,13 @@ impl Server {
     pub(super) fn see_limited_runs(&mut self) -> Vec<(ThreadId, RunId)> {
         let config = self.config.get().as_ref();
         let is_claude = |thread: &_| claude_homes::is_claude(thread, config);
-        self.limited_runs.observe(&self.shell.threads, is_claude)
+        self.limited_runs
+            .observe(&self.rows.shell().threads, is_claude)
     }
 
     /// The folder of each project.
     fn folders(&self) -> Vec<(ProjectId, String)> {
-        let projects = self.shell.projects.iter();
+        let projects = self.shell().projects.iter();
         projects
             .map(|project| (project.id.clone(), project.workspace_root.clone()))
             .collect()
@@ -402,7 +410,7 @@ impl Server {
     /// or new did not move.
     fn moved_since(&self, before: Vec<(ProjectId, String)>) -> Vec<ProjectMoved> {
         let moved = before.into_iter().filter_map(|(project, old)| {
-            let mut projects = self.shell.projects.iter();
+            let mut projects = self.shell().projects.iter();
             let new = &projects.find(|shown| shown.id == project)?.workspace_root;
             (*new != old).then(|| ProjectMoved {
                 project,
@@ -416,7 +424,7 @@ impl Server {
     /// What its threads came to since the last time. `now` and `time` are the same
     /// moment, by the window's clock and by the computer's.
     pub(super) fn news_of_threads(&mut self, now: Instant, time: Timestamp) -> News {
-        let news = self.notifier.news(&self.shell, time);
+        let news = self.notifier.news(self.rows.shell(), time);
         if let Some(connected) = &mut self.connected {
             connected.hold(self.notifier.due(), now, time);
         }
@@ -645,6 +653,6 @@ impl Server {
     pub(super) fn name_no_project(&mut self, locale: Locale) {
         let config = self.config.get().as_ref();
         let folder = config.and_then(|config| config.scratch_workspace_root.as_deref());
-        no_project::name_in(&mut self.shell.projects, folder, locale);
+        self.rows.name_no_project(folder, locale);
     }
 }

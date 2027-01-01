@@ -398,7 +398,8 @@ pub enum Input {
     /// An update of the window is over, so what shows now stays. What a server streams only
     /// while it shows follows here, and not with each input: a thread that the window passed
     /// through is not asked about, and one that it came back to goes on. The terminal in front
-    /// in the panel or in the drawer gets its view, and the servers hear which browser tabs
+    /// in the panel or in the drawer gets its view, the branches are asked for that the
+    /// sidebar shows, and the servers hear which browser tabs
     /// there are and that the user sees a thread that a page covered. It is known then as well
     /// when the notice of a usage limit reads differently, by what time it is. It comes where
     /// the state [lags](State::lags).
@@ -1366,6 +1367,7 @@ impl State {
                 let mut out = self.follow_watches();
                 self.tell_browsers(&mut out);
                 self.follow_visit(now, &mut out);
+                self.read_listed_branches(now, &mut out);
                 return out;
             }
             Input::Woke(time) => {
@@ -1637,6 +1639,7 @@ impl State {
             || self.drawer_lags()
             || self.visit_lags()
             || self.limits_lag()
+            || self.listed_branches_lag()
     }
 
     /// `None` for one the window no longer follows, whose last news came late.

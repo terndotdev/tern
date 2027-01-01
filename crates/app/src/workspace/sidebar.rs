@@ -99,9 +99,6 @@ impl Workspace {
         if self.sidebar.is_of(&key) {
             return;
         }
-        if key.settings.shows_branches() {
-            self.read_sidebar_branches(Reread::Never, cx);
-        }
         let servers: Vec<_> = self
             .servers()
             .iter()
