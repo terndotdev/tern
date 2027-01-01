@@ -14,9 +14,9 @@
 //! dialog, the status of older rows, the thread panel's context section, the
 //! rows all of these show in, a side chat's tab, the rows of the settings of
 //! all this (`settings`), and the conversation's text.
-//! The thread view itself, which holds the conversation and answers what it
-//! asks of the server and the workspace, stays in the app, where it meets the
-//! composer (see `docs/crates.md`).
+//! What the conversation has of the other features is [`Uses`]. The thread view,
+//! which holds it beside its composer and hands on what it asks of the server
+//! and the window, is in the app (see `docs/crates.md`).
 
 pub mod answers;
 pub mod approvals;

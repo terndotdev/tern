@@ -1,7 +1,6 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
 use tern_backend::{Backend, Event, RecordedConversation};
-use tern_conversation_view::steps::Host as _;
 use tern_core::panel::PanelTab;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
@@ -320,7 +319,8 @@ fn folder_in_scratch(cx: &mut TestAppContext) {
         this.open_subagent_tab(id("one"), cx);
         let folder = |this: &Workspace, cx: &Context<Workspace>| {
             let beside = this.stage.conversations.beside.read(cx);
-            beside.folder().map(|folder| folder.to_string())
+            let folder = beside.conversation().read(cx).folder();
+            folder.map(|folder| folder.to_string())
         };
         assert_eq!(folder(this, cx).as_deref(), Some(test_support::FOLDER));
         // An item of the thread can come in the same batch as its row, before anything draws.

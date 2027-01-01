@@ -15,25 +15,17 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::{Value, json};
-use tern_conversation::facts::Silence;
 use tern_conversation::mcp::MutedNotices;
-use tern_conversation_view::conversation::{self, Conversation, Given, finding};
-use tern_conversation_view::images::{ImageHost, Images, SentImages};
-use tern_conversation_view::message_menu::{self, MessageTarget};
-use tern_conversation_view::rewind_dialog::Rewind;
-use tern_conversation_view::rows::{self, Changes};
-use tern_conversation_view::steps::{self, Need};
-use tern_conversation_view::{
-    answers, approvals, changes, chip_text, older, testing, turns, user_messages,
-};
-use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};
-use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::{ApprovalDecision, ThreadProjection, ThreadStreamItem};
-use tern_ui::text;
+use tern_conversation_view::conversation::{self, Ask, Conversation, Parts, Setup, finding};
+use tern_conversation_view::rows::Changes;
+use tern_conversation_view::{Uses, testing};
+use tern_protocol::ids::{ThreadId, TurnItemId};
+use tern_protocol::thread::{ThreadProjection, ThreadStreamItem};
+use tern_ui::scroller::ScrollerState;
+use tern_ui::{Sends, text};
 
 /// The conversation's items, in the order they came.
 fn items() -> Vec<Value> {
@@ -198,239 +190,116 @@ fn turn_changes(projection: &ThreadProjection) -> HashMap<&TurnItemId, Changes> 
     .collect()
 }
 
+static USES: Uses = Uses {
+    changes: turn_changes,
+    ..testing::USES
+};
+
 /// The conversation, with no composer under it.
 struct Example {
-    conversation: Conversation,
-    images: Images,
+    conversation: Entity<Conversation>,
 }
 
 impl Example {
     fn new(snapshot: ThreadStreamItem, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut example = Self {
-            conversation: Conversation::new(
-                text::locale(cx),
-                MutedNotices::default(),
-                testing::LOOK,
-                &testing::USES,
-                cx,
-            ),
-            images: Images::alone(SentImages::default()),
+        let setup = Setup {
+            scroller: cx.new(|cx| ScrollerState::new(0, cx)),
+            look: testing::LOOK,
+            muted_notices: MutedNotices::default(),
+            uses: &USES,
+            images: Sends::unheard(),
+            home: cx.focus_handle(),
+            on_read: Box::new(|_, _| {}),
         };
-        example.conversation.thread.apply(snapshot);
+        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
+        let asks = Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take);
+        conversation.update(cx, |conversation, cx| {
+            conversation.ask_by(asks);
+            conversation.go(Some(ThreadId("thread".into())), cx);
+            conversation.apply(snapshot, cx);
+        });
+        let example = Self { conversation };
         example.open_find(window, cx);
         example
     }
 
-    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        finding::open_at(self, "clamp".to_owned(), None, window, cx);
+    fn open_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.update(cx, |conversation, cx| {
+            finding::open_at(conversation, "clamp".to_owned(), None, window, cx);
+        });
     }
 }
 
-impl conversation::Host for Example {
-    fn conversation(&self) -> &Conversation {
-        &self.conversation
-    }
-
-    fn conversation_mut(&mut self) -> &mut Conversation {
-        &mut self.conversation
-    }
-
-    fn working(&self) -> bool {
-        self.conversation.thread.is_working()
-    }
-
-    fn set_rows(&mut self, cx: &mut Context<Self>) {
-        let given = Given {
-            sent: Vec::new(),
-            working: self.conversation.thread.is_working(),
-            queue: false,
-            rewinds: false,
-            changes: turn_changes,
-        };
-        self.conversation.read(given, cx);
-        finding::refresh(self, cx);
-    }
-
-    // The snapshot holds the whole thread, and the items all their details,
-    // so there is none to ask a server for.
-    fn fetch_older(&mut self, _: String, _: &mut Context<Self>) {}
-
-    fn fetch_step(&mut self, _: TurnItemId, _: Need, _: &mut Context<Self>) {}
-
-    fn close_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.drop_find();
-        cx.notify();
-    }
-}
-
-impl older::Host for Example {
-    fn load_older(&mut self, cx: &mut Context<Self>) {
-        conversation::load_older(self, cx);
-    }
-}
-
-impl rows::Host for Example {
-    // No message waits in a queue here, so there is no such row to draw.
-    fn render_queue(&self, _: &Entity<Self>, _: &Window, _: &App) -> AnyElement {
-        div().into_any_element()
-    }
-
-    /// The page's place with its attachment, as a page is drawn in a web view
-    /// of the app's.
-    fn render_page(&self, attachment: &SharedString, height: f32, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .h(px(height))
-            .justify_center()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground)
-            .child(attachment.clone())
-            .into_any_element()
-    }
-}
-
-impl turns::Host for Example {
-    fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        conversation::toggle_turn(self, &key, cx);
-    }
-
-    fn stopping(&self) -> bool {
-        false
-    }
-
-    fn silence(&self) -> Option<&Silence> {
-        None
-    }
-}
-
-impl steps::Host for Example {
-    fn toggle_step(&mut self, step: SharedString, need: Need, row: usize, cx: &mut Context<Self>) {
-        conversation::toggle_step(self, step, need, row, cx);
-    }
-
-    fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>) {
-        conversation::toggle_group(self, &group, cx);
-    }
-
-    fn retry_restarted_run(&mut self, run: RunId, _: &mut Context<Self>) {
-        println!("Continue {}", run.as_str());
-    }
-
-    fn sign_in(&mut self, target: McpSignInStartInput, _: Option<String>, _: &mut Context<Self>) {
-        println!("Sign in to {}", target.server);
-    }
-
-    fn folder(&self) -> Option<SharedString> {
-        None
-    }
-
-    fn change_project_folder(&mut self, _: &mut Context<Self>) {
-        println!("Change the project's folder");
-    }
-}
-
-impl changes::Host for Example {
-    fn show_changes(&mut self, turn_count: u64, _: &mut Context<Self>) {
-        println!("Show the changes of turn {turn_count}");
-    }
-}
-
-impl approvals::Host for Example {
-    // An answer takes the approval away at once.
-    fn responding(&self, _: &RuntimeRequestId) -> bool {
-        false
-    }
-
-    fn respond(
-        &mut self,
-        request: RuntimeRequestId,
-        decision: ApprovalDecision,
-        cx: &mut Context<Self>,
-    ) {
-        println!("Answer {} with {decision:?}", request.0);
-        if let Some(projection) = &mut self.conversation.thread.projection {
-            projection
-                .runtime_requests
-                .retain(|pending| pending.id != request);
+/// Says what the conversation asks, and takes an approval that is answered away.
+fn take(example: &mut Example, ask: Ask, _: &mut Window, cx: &mut Context<Example>) {
+    match ask {
+        Ask::Respond { request, decision } => {
+            println!("Answer {} with {decision:?}", request.0);
+            example.conversation.update(cx, |conversation, cx| {
+                if let Some(projection) = &mut conversation.thread.projection {
+                    projection
+                        .runtime_requests
+                        .retain(|pending| pending.id != request);
+                }
+                conversation.set_rows(cx);
+            });
         }
-        conversation::Host::set_rows(self, cx);
+        Ask::Rewind { .. } => println!("Rewind the thread"),
+        Ask::Fork(thread, run) => println!("Fork {} from {}", thread.as_str(), run.as_str()),
+        Ask::RunInTerminal(command) => println!("Run {command} in a terminal"),
+        Ask::OpenAttachment(_, name) => println!("Open {name}"),
+        Ask::ShowChanges(turn) => println!("Show the changes of turn {turn}"),
+        Ask::ChangeProjectFolder => println!("Change the project's folder"),
+        Ask::McpSignIn(target, _) => println!("Sign in to {}", target.server),
+        // The `messages` example opens the menu itself.
+        Ask::Menu(..) => println!("Open the menu of a message"),
+        Ask::Fail(why) => println!("{why}"),
+        // The snapshot holds the whole thread, and the items all their details. None of them
+        // carries an image, and no message waits.
+        Ask::Fetch(_)
+        | Ask::Send(_)
+        | Ask::SendQueued(_)
+        | Ask::EditQueued(_)
+        | Ask::CancelEdit
+        | Ask::CancelQueued(_)
+        | Ask::Echoed(_) => {}
     }
 }
 
-impl message_menu::Host for Example {
-    // The `messages` example opens the menu itself.
-    fn open_message_menu(
-        &mut self,
-        target: MessageTarget,
-        _: Option<SharedString>,
-        _: String,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        println!("Open the menu of \"{}\"", target.text);
-    }
-}
-
-impl ImageHost for Example {
-    // No message or step here holds an image, so there is none to open.
-    fn images(&self) -> &Images {
-        &self.images
-    }
-}
-
-impl user_messages::Host for Example {
-    fn toggle(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>) {
-        conversation::toggle_step(self, key, Need::Nothing, row, cx);
-    }
-
-    fn pause_following_tail(&self, cx: &App) {
-        self.conversation.pause_following_tail(cx);
-    }
-
-    fn remeasure_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.conversation.remeasure_row(row, cx);
-        cx.notify();
-    }
-
-    fn ask_rewind(&mut self, rewind: Rewind, _: &mut Window, _: &mut Context<Self>) {
-        println!("Rewind to turn {}", rewind.turn_count);
-    }
-}
-
-impl chip_text::Host for Example {
-    fn open_attachment(&mut self, _: String, file_name: String, _: &mut Context<Self>) {
-        println!("Open {file_name}");
-    }
-}
-
-impl answers::Host for Example {
-    fn folder(&self) -> Option<SharedString> {
-        None
-    }
-
-    fn kept_text(&self, id: &SharedString) -> Option<Entity<TextViewState>> {
-        self.conversation.kept_text(id)
-    }
-
-    fn run_in_terminal(&mut self, command: String, _: &mut Context<Self>) {
-        println!("Run {command} in a terminal");
-    }
-
-    fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
-        println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
+/// The page's place with its attachment, as a page is drawn in a web view of the app's.
+fn page(attachment: &SharedString, height: f32, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .h(px(height))
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(theme.border)
+        .text_color(theme.muted_foreground)
+        .child(attachment.clone())
+        .into_any_element()
 }
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let texts = conversation::prepare_texts(self, cx);
-        let body = conversation::body(self, px(0.), None, cx);
-        let rail = conversation::message_rail(px(0.), cx);
-        let bar = self.conversation.find_bar(Empty, cx);
-        let open = (!self.conversation.find_open()).then(|| {
+        let parts = Parts {
+            beside: px(0.),
+            over: None,
+            page: Box::new(page),
+        };
+        let (body, rail, find_open) = self.conversation.update(cx, |conversation, cx| {
+            let body = div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(conversation::prepare_texts(conversation, cx))
+                .child(conversation::body(conversation, parts, cx))
+                .children(conversation.find_bar(Empty, cx));
+            let rail = conversation::message_rail(px(0.), cx).into_any_element();
+            (body, rail, conversation.find_open())
+        });
+        let open = (!find_open).then(|| {
             h_flex().p_2().child(
                 Button::new("open-find")
                     .xsmall()
@@ -443,15 +312,7 @@ impl Render for Example {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(texts)
-                    .child(body)
-                    .children(bar),
-            )
+            .child(body)
             .children(open)
             .child(rail)
     }

@@ -22,7 +22,7 @@ fn stop_in_scratch(cx: &mut TestAppContext) {
     };
     desk.hears("a", [snapshot("a", &working)]);
     view.update(desk.cx, |view, cx| view.stop(cx));
-    let stopping = |desk: &mut Desk<'_>| view.read_with(desk.cx, |view, _| view.stopping());
+    let stopping = |desk: &mut Desk<'_>| view.read_with(desk.cx, |view, cx| view.stopping(cx));
     assert!(stopping(&mut desk));
 
     // Both in one update of the window.
@@ -69,12 +69,12 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
         let down = Event::Status(ConnectionStatus::Disconnected("gone".into()));
         receive(this, down, cx);
     });
-    view.read_with(desk.cx, |view, _| {
-        assert!(view.stopping() && view.responding(&approval));
+    view.read_with(desk.cx, |view, cx| {
+        assert!(view.stopping(cx) && view.responding(&approval, cx));
     });
     desk.reconnect();
-    view.read_with(desk.cx, |view, _| {
-        assert!(!view.stopping() && !view.responding(&approval));
+    view.read_with(desk.cx, |view, cx| {
+        assert!(!view.stopping(cx) && !view.responding(&approval, cx));
     });
     assert_eq!(desk.failure(&view).as_deref(), Some(REFUSED));
     let draft = ("Half a thought".to_owned(), files(&["shot.png"]));
@@ -117,7 +117,8 @@ fn rewind_in_scratch(cx: &mut TestAppContext) {
             turn_count: 0,
             text: "Go".into(),
         };
-        view.update(desk.cx, |view, cx| view.rewind(asked, false, cx));
+        let conversation = view.read_with(desk.cx, |view, _| view.conversation().clone());
+        conversation.update(desk.cx, |this, cx| this.rewind(asked, false, cx));
         desk.cx.run_until_parked();
         let sent = (desk.sent)().into_iter();
         let rewound = sent.filter_map(|sent| match sent {
@@ -173,7 +174,9 @@ fn menu_in_scratch(cx: &mut TestAppContext) {
         desk.update(|this, cx| this.select(Some(id("a")), cx));
         desk.hears("a", [told("a")]);
         desk.draw();
-        let row = view.read_with(desk.cx, |view, cx| view.scroller().read(cx).item_bounds(0));
+        let row = view.read_with(desk.cx, |view, cx| {
+            view.scroller(cx).read(cx).item_bounds(0)
+        });
         let at = row.expect("the message is laid out").center();
         desk.cx
             .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());

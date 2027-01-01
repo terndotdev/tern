@@ -1,9 +1,9 @@
 //! The open thread's conversation on screen: the thread as its stream builds
 //! it, the rows read from it, what is open in them, the older rows it loads
-//! and find over them ([`finding`]). The view it shows in holds a
-//! [`Conversation`], reads its rows again with what other features bring to
-//! them ([`Conversation::read`]), and answers through [`Host`] what it asks
-//! of the server.
+//! and find over them ([`finding`]). The view it shows in hands on what the
+//! server sends of the thread and what the state has of it ([`Shown`]), draws
+//! it ([`body`]) and is drawn again with it. What it needs of the server and
+//! of the window it asks for ([`Ask`]).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -13,23 +13,33 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
 use tern_conversation::context::ContextUsage;
 use tern_conversation::mcp::MutedNotices;
+use tern_conversation::outbox::Sent;
 use tern_conversation::timeline::{self, Entry};
-use tern_conversation::{Message, Thread, work_log};
+use tern_conversation::{Thread, work_log};
+use tern_core::command::restart_continuation_message;
 use tern_l10n::Locale;
-use tern_protocol::ids::{RunId, TurnItemId};
-use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadProjection, TurnItem};
+use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
+use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem};
 use tern_ui::scroller::ScrollerState;
+use tern_ui::{Sends, text};
 
 use crate::blank::Blank;
 use crate::find::Find;
-use crate::rows::{self, Changes, List, LiveOutput, Row, Source, Texts, relayout};
+use crate::images::{ImageAsk, Images, SentImages};
+use crate::mcp_sign_in::McpSignIns;
+use crate::rows::{self, DrawPage, List, LiveOutput, Row, Source, Texts, relayout};
 use crate::steps::{Need, StepRetry};
 use crate::{Uses, chip_text, mcp_sign_in, older};
 
+mod asks;
 pub mod finding;
+mod hosts;
 mod rail;
+mod sending;
 
+pub use asks::{Ask, Fetch};
 pub use rail::overlay as message_rail;
+pub use sending::Shown;
 
 #[cfg(test)]
 mod tests;
@@ -77,25 +87,40 @@ pub trait Host: chip_text::Host {
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
-/// What the rows show beyond the thread itself.
-pub struct Given<'a> {
-    /// The messages on their way to the server, which show after the
-    /// conversation until its copies take their place.
-    pub sent: Vec<Message<'a>>,
-    /// Whether the thread works, as [`Host::working`] says.
-    pub working: bool,
-    /// Whether messages wait in the queue.
-    pub queue: bool,
-    /// Whether the thread's provider can rewind a conversation.
-    pub rewinds: bool,
-    /// What each turn changed, by the last item it shows.
-    pub changes: fn(&ThreadProjection) -> HashMap<&TurnItemId, Changes>,
+/// Hears that the rows were read.
+pub type OnRead = Box<dyn Fn(&[Row], &mut App)>;
+
+/// What a conversation is made with, and has until it is gone.
+pub struct Setup {
+    /// The list that its rows scroll in, which other parts of the view may follow too.
+    pub scroller: Entity<ScrollerState>,
+    pub look: Look,
+    /// The MCP startup notices that the user hid.
+    pub muted_notices: MutedNotices,
+    pub uses: &'static Uses,
+    /// Who hears what the user asks of an image.
+    pub images: Sends<ImageAsk>,
+    /// Where the keys go as find closes, which is the composer.
+    pub home: FocusHandle,
+    pub on_read: OnRead,
 }
 
 /// The open thread, its rows and what is open in them.
 pub struct Conversation {
     uses: &'static Uses,
     look: Look,
+    asks: Sends<Ask>,
+    images: Images,
+    home: FocusHandle,
+    on_read: OnRead,
+    /// The thread it is of. What the server sends of any other is not for it.
+    open: Option<ThreadId>,
+    /// Whether it is in the panel beside the thread on screen.
+    side: bool,
+    /// Whether the thread's provider can rewind a conversation.
+    can_rewind: bool,
+    /// What the state has of it.
+    shown: Shown,
     pub thread: Thread,
     /// Why the thread's stream ended, if it did.
     pub closed: Option<SharedString>,
@@ -143,26 +168,51 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// No thread yet, to be shown in `locale` without the notices
-    /// `muted_notices` says the user hid.
-    pub fn new(
-        locale: Locale,
-        muted_notices: MutedNotices,
-        look: Look,
-        uses: &'static Uses,
-        cx: &mut App,
-    ) -> Self {
+    /// No thread yet. Nobody hears what it asks until [`Self::ask_by`].
+    pub fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
+        let Setup {
+            scroller,
+            look,
+            muted_notices,
+            uses,
+            images,
+            home,
+            on_read,
+        } = setup;
+        // The scroller tells its observers of every scroll and of rows that
+        // no longer fill it, which is the moment to see whether the top is
+        // near or older rows are wanted to fill the view.
+        cx.observe(&scroller, |this, _, cx| {
+            load_older_near_top(this, cx);
+            // The jump button shows once the reader scrolls away from the
+            // newest row.
+            cx.notify();
+        })
+        .detach();
+        // Each notice says where its sign-in is, wherever it was started.
+        cx.observe_global::<McpSignIns>(Self::set_rows).detach();
         Self {
             uses,
             look,
+            asks: Sends::unheard(),
+            images: Images {
+                asks: images,
+                sent: SentImages::default(),
+            },
+            home,
+            on_read,
+            open: None,
+            side: false,
+            can_rewind: true,
+            shown: Shown::default(),
             thread: Thread::default(),
             closed: None,
-            locale,
+            locale: text::locale(cx),
             folder: None,
             rows: Rc::from([]),
             rail: rail::Rail::default(),
             stale: false,
-            scroller: cx.new(|cx| ScrollerState::new(0, cx)),
+            scroller,
             context: None,
             expanded: Rc::default(),
             open_turns: HashSet::new(),
@@ -180,9 +230,124 @@ impl Conversation {
         }
     }
 
+    /// Has `asks` hear what it asks from now on, as another stream brings its thread.
+    pub fn ask_by(&mut self, asks: Sends<Ask>) {
+        self.asks = asks;
+    }
+
+    /// Says whether it is in the panel beside the thread on screen, which is narrow. The
+    /// Changes tab shows the turns of the thread on screen, so there it offers no card that
+    /// opens them.
+    pub fn set_side(&mut self, side: bool) {
+        self.side = side;
+    }
+
+    pub fn is_side(&self) -> bool {
+        self.side
+    }
+
+    /// Goes to `thread`, empty until its first snapshot lands.
+    pub fn go(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
+        self.queue_show_all = false;
+        self.queue_open.clear();
+        // Find belongs to the thread it was opened in.
+        self.drop_find();
+        self.open = thread;
+        self.leave_images();
+        self.reset(cx);
+        // Another thread opens at its newest row, wherever the reader was in
+        // the one before.
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+    }
+
+    /// Forgets what the thread held and what was open in it. After a reconnect
+    /// the server sends a new snapshot, and until then the old conversation may
+    /// be out of date.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.scroller.read(cx).cancel_drag();
+        self.forget();
+        self.retry_images();
+        self.set_rows(cx);
+    }
+
+    /// Takes in what the server sent of the thread. A snapshot shows at once, and the rows of
+    /// anything else are read with [`Self::flush_rows`], once for all that came together.
+    pub fn apply(&mut self, item: ThreadStreamItem, cx: &mut Context<Self>) {
+        let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
+        self.thread.apply(item);
+        if snapshot {
+            // It drops a page still on its way, so none would go on to a
+            // question picked on the rail.
+            self.stay_here(cx);
+            self.set_rows(cx);
+        } else {
+            self.stale = true;
+            cx.notify();
+        }
+    }
+
+    /// Reads the rows where the thread has changed since.
+    pub fn flush_rows(&mut self, cx: &mut Context<Self>) {
+        if self.stale {
+            self.set_rows(cx);
+        }
+    }
+
+    /// Ends with why, as the server ended the stream of the thread.
+    pub fn close(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.closed = Some(reason.into());
+        cx.notify();
+    }
+
+    /// Reads the rows from the thread and what is there beside it, and asks for
+    /// the images they newly show.
+    pub fn set_rows(&mut self, cx: &mut Context<Self>) {
+        self.settle_sent(cx);
+        self.context = self.thread.context_usage();
+        self.read(cx);
+        self.load_images(cx);
+        (self.on_read)(&self.rows, cx);
+        finding::refresh(self, cx);
+        cx.notify();
+    }
+
+    /// Shows its text in `locale`, rebuilding what was built in another.
+    pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
+        self.locale = locale;
+        self.relocalize_find(locale, window, cx);
+        self.set_rows(cx);
+    }
+
+    /// Goes on with whether the thread's provider can rewind, as the server says.
+    pub fn set_can_rewind(&mut self, can_rewind: bool, cx: &mut Context<Self>) {
+        if self.can_rewind != can_rewind {
+            self.can_rewind = can_rewind;
+            self.set_rows(cx);
+        }
+    }
+
+    /// The least room at each side of the rows. A side chat and a subagent's tab are narrow,
+    /// and have less.
+    pub fn gutter(&self) -> Rems {
+        if self.side { rems(0.75) } else { rows::GUTTER }
+    }
+
+    /// Closes find and gives the keys back.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_find() {
+            self.home.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
     /// Forgets the thread and what was open in it. The rows stay until they
     /// are read again.
-    pub fn reset(&mut self) {
+    fn forget(&mut self) {
         self.thread = Thread::default();
         self.rail.dismiss();
         self.rail.stay();
@@ -209,38 +374,37 @@ impl Conversation {
         self.folder.as_ref()
     }
 
-    /// Sets the thread's folder. Returns whether it was another, so the rows
-    /// are to be read again.
-    pub fn set_folder(&mut self, folder: Option<SharedString>) -> bool {
-        let changed = self.folder != folder;
-        self.folder = folder;
-        changed
+    /// Sets the thread's folder.
+    pub fn set_folder(&mut self, folder: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.folder != folder {
+            self.folder = folder;
+            self.set_rows(cx);
+        }
     }
 
-    /// Sets the notices the user hid. Returns whether they changed, so the
-    /// rows are to be read again.
-    pub fn set_muted_notices(&mut self, muted: &MutedNotices) -> bool {
-        let changed = self.muted_notices != *muted;
-        if changed {
+    /// Sets the notices the user hid.
+    pub fn set_muted_notices(&mut self, muted: &MutedNotices, cx: &mut Context<Self>) {
+        if self.muted_notices != *muted {
             self.muted_notices = muted.clone();
+            self.set_rows(cx);
         }
-        changed
     }
 
     pub fn look(&self) -> Look {
         self.look
     }
 
-    /// Goes on with what the user chose. Returns whether that is something else, so it is
-    /// to be drawn again.
-    pub fn set_look(&mut self, look: Look, cx: &mut App) -> bool {
+    /// Goes on with what the user chose.
+    pub fn set_look(&mut self, look: Look, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.look, look);
         if (before.width, before.text_size) != (look.width, look.text_size) {
             // The rows wrap anew at another width or text size.
             self.scroller
                 .update(cx, |scroller, cx| scroller.remeasure(cx));
         }
-        before != look
+        if before != look {
+            cx.notify();
+        }
     }
 
     /// What shows in the conversation's place while it has no rows.
@@ -262,11 +426,6 @@ impl Conversation {
         self.context.as_ref()
     }
 
-    /// Reads how full the model's context is again.
-    pub fn read_context_usage(&mut self) {
-        self.context = self.thread.context_usage();
-    }
-
     /// Whether the step or message `id` is open.
     pub fn is_expanded(&self, id: &SharedString) -> bool {
         self.expanded.contains(id)
@@ -280,7 +439,7 @@ impl Conversation {
     /// Notes that a retry goes out for `run`, which a server restart
     /// cancelled: its notice spins until the run goes on or the server
     /// refuses it. Returns false while another is on its way.
-    pub fn begin_retry(&mut self, run: RunId) -> bool {
+    fn begin_retry(&mut self, run: RunId) -> bool {
         if self.retrying.is_some() {
             return false;
         }
@@ -288,36 +447,51 @@ impl Conversation {
         true
     }
 
-    /// The run a retry went out for.
-    pub fn retrying(&self) -> Option<&RunId> {
-        self.retrying.as_ref()
+    /// Has the Retry on a restart's notice offer itself again, where `message`
+    /// is what it sent. Tells whether it is.
+    pub fn retry_refused(&mut self, message: &MessageId, cx: &mut Context<Self>) -> bool {
+        let its = self.retrying.as_ref().map(restart_continuation_message);
+        let is_its = its.as_ref() == Some(message);
+        if is_its {
+            self.retrying = None;
+            self.set_rows(cx);
+        }
+        is_its
     }
 
-    /// Lets the notice offer its retry again. Returns whether one was on its
-    /// way, so the rows are to be read again.
-    pub fn end_retry(&mut self) -> bool {
-        self.retrying.take().is_some()
-    }
-
-    /// Adds a frame of a running command's output, for the rows read next.
-    pub fn command_output(&mut self, item: TurnItemId, frame: &CommandOutputFrame) {
+    /// Adds a frame of a running command's output.
+    pub fn command_output(
+        &mut self,
+        item: TurnItemId,
+        frame: &CommandOutputFrame,
+        cx: &mut Context<Self>,
+    ) {
         self.live_output.apply(item, frame);
+        self.set_rows(cx);
     }
 
-    /// Keeps an item fetched whole, whose details the rows read next show.
-    pub fn fetched(&mut self, item: TurnItem) {
+    /// Keeps an item fetched whole, and shows its details.
+    pub fn fetched(&mut self, item: TurnItem, cx: &mut Context<Self>) {
         self.fetched.insert(item.id.clone(), item);
+        self.set_rows(cx);
+    }
+
+    /// Whether messages wait in the queue.
+    fn has_queued_rows(&self) -> bool {
+        self.shown.sending.queued().next().is_some() || !self.thread.queued_messages().is_empty()
     }
 
     /// Reads the rows from the thread and tells the list which of them
     /// changed.
-    pub fn read(&mut self, given: Given<'_>, cx: &mut App) {
+    fn read(&mut self, cx: &mut App) {
+        let (working, queue) = (self.is_working(), self.has_queued_rows());
         self.stale = false;
         let projection = self.thread.projection.as_ref();
         let items = projection.map_or(&[][..], |projection| &projection.visible_turn_items);
         let notices = mcp_sign_in::note_requests(items, cx);
-        let rewinds = self.thread.rewind_targets(given.rewinds);
-        let changes = projection.map(given.changes).unwrap_or_default();
+        let rewinds = self.thread.rewind_targets(self.can_rewind);
+        let changes =
+            (projection.filter(|_| !self.side).map(self.uses.changes)).unwrap_or_default();
         let retry = self
             .thread
             .restart_retry(jiff::Timestamp::now())
@@ -337,7 +511,8 @@ impl Conversation {
         );
         // Find searches what the server holds, not what was just sent.
         let searched = self.find.is_some().then_some(entries.len());
-        entries.extend(given.sent.into_iter().map(Entry::Message));
+        let sent = self.shown.sending.shown().map(Sent::as_message);
+        entries.extend(sent.map(Entry::Message));
         #[cfg(debug_assertions)]
         entries.extend(timeline::without_muted(
             tern_conversation::debug_mcp::entries(self.locale),
@@ -352,7 +527,7 @@ impl Conversation {
             entries,
             work_log::Context {
                 runs: projection.map_or(&[], |projection| &projection.runs),
-                working: given.working,
+                working,
                 open_turns: &self.open_turns,
                 open_groups: &self.open_groups,
                 locale: self.locale,
@@ -378,7 +553,7 @@ impl Conversation {
                 live: &self.live_output,
                 changes: &changes,
                 approvals: self.thread.pending_approvals(self.locale),
-                queue: given.queue,
+                queue,
                 locale: self.locale,
             },
         )
@@ -493,16 +668,25 @@ pub fn prepare_texts<V: Host + rows::Host>(view: &V, cx: &Context<V>) -> AnyElem
     view.conversation().texts.prepare(cx.weak_entity())
 }
 
+/// What the view that it shows in draws of it.
+pub struct Parts {
+    /// How much further right the list alone reaches, under what shows there, so its
+    /// scrollbar is at the edge of that.
+    pub beside: Pixels,
+    /// What is drawn over the rows.
+    pub over: Option<AnyElement>,
+    /// Draws the page that an attachment holds, this tall until it is measured.
+    pub page: DrawPage,
+}
+
 /// The conversation, in a list that scrolls, each row centered in its lane,
-/// with `over` drawn over it, as is the status of older rows.
-/// The list alone reaches out `beside` further right, under what shows there,
-/// so its scrollbar is at the edge of that.
+/// with the status of older rows over it.
 pub fn body<V: Host + rows::Host + older::Host>(
     view: &V,
-    beside: Pixels,
-    over: Option<AnyElement>,
+    parts: Parts,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    let Parts { beside, over, page } = parts;
     // The list asks only for rows it was told about, and `read` tells it in
     // the same update that replaces them. The list spans the main area and
     // each row is centered in it.
@@ -523,6 +707,7 @@ pub fn body<V: Host + rows::Host + older::Host>(
             text_size,
             diagrams,
             uses: conversation.uses,
+            page,
             find: conversation.find.as_ref().and_then(|find| find.paint(cx)),
             width,
         },

@@ -45,10 +45,6 @@ pub trait Host:
 {
     /// The queued messages after the conversation. `view` is this view.
     fn render_queue(&self, view: &Entity<Self>, window: &Window, cx: &App) -> AnyElement;
-
-    /// The page an agent shows that the attachment `attachment` holds,
-    /// `height` tall until it is measured.
-    fn render_page(&self, attachment: &SharedString, height: f32, cx: &App) -> AnyElement;
 }
 
 /// One entry of the conversation as the list draws it. Texts are shared
@@ -228,6 +224,9 @@ pub fn sent_prompts(rows: &[Row]) -> Vec<SharedString> {
 /// which the message rail's marks stand in while the pane is narrow.
 pub const GUTTER: Rems = rems(1.5);
 
+/// Draws the page that the attachment of this id holds, this tall until it is measured.
+pub type DrawPage = Box<dyn Fn(&SharedString, f32, &App) -> AnyElement>;
+
 /// What the list of rows draws.
 pub struct List {
     pub rows: Rc<[Row]>,
@@ -244,6 +243,7 @@ pub struct List {
     /// Whether a Mermaid fence shows as its diagram before its code.
     pub diagrams: bool,
     pub uses: &'static Uses,
+    pub page: DrawPage,
     /// What find marks, while it has a query.
     pub find: Option<Rc<FindPaint>>,
     /// The widest a row grows, or `None` for the whole width.
@@ -263,6 +263,7 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         text_size,
         diagrams,
         uses,
+        page,
         find,
         width,
     } = list;
@@ -303,6 +304,7 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
             text_size,
             diagrams,
             uses,
+            page: &page,
         };
         in_lane(
             render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
@@ -410,6 +412,7 @@ struct RowDraw<'a, V> {
     text_size: f32,
     diagrams: bool,
     uses: &'static Uses,
+    page: &'a DrawPage,
 }
 
 fn render_row<V: Host>(
@@ -428,6 +431,7 @@ fn render_row<V: Host>(
         text_size,
         diagrams,
         uses,
+        page,
     } = *draw;
     match row {
         Row::Queue => view
@@ -436,10 +440,7 @@ fn render_row<V: Host>(
             .unwrap_or_else(|| div().into_any_element()),
         Row::Page {
             attachment, height, ..
-        } => view
-            .upgrade()
-            .map(|view| view.read(cx).render_page(attachment, *height, cx))
-            .unwrap_or_else(|| div().into_any_element()),
+        } => page(attachment, *height, cx),
         Row::Message {
             id,
             author,

@@ -227,20 +227,6 @@ impl message_menu::Host for Example {
     }
 }
 
-/// The labels in English, as the composer's are another feature's.
-const LABELS: queue::Labels = queue::Labels {
-    send_now: "Send now",
-    send_now_start_tooltip: |_| "Start this message's run now".to_owned(),
-    send_now_steer_tooltip: |_| "Send into the run under way".to_owned(),
-    saving: "Saving",
-    editing_in_composer: "Editing in the composer",
-    cancel: "Cancel",
-    edit_in_composer: |_| "Edit in the composer".to_owned(),
-    remove_from_queue: "Remove from queue",
-    show_all_queued: |count| format!("Show all {count} queued"),
-    show_fewer: "Show fewer",
-};
-
 impl older::Host for Example {
     fn load_older(&mut self, cx: &mut Context<Self>) {
         self.older = Older::Loading;
@@ -342,11 +328,9 @@ impl Render for Page {
                 }],
                 show_all: example.show_all,
                 editing: example.editing.clone(),
-                blocked: None,
+                blocked: false,
                 open: &example.queue_open,
-                steer_shortcut: Some("⌘↵".to_owned()),
-                edit_shortcut: Some("⌥↑".to_owned()),
-                labels: LABELS,
+                words: (testing::USES.queue)(cx),
             },
             &example.images,
             &Sends::new(

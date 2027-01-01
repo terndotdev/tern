@@ -335,7 +335,8 @@ fn context_in_scratch(cx: &mut TestAppContext) {
         let main = this.stage.conversations.main.clone();
         main.update(cx, |view, cx| {
             use tern_conversation_view::older::Host as _;
-            view.load_older(cx);
+            view.conversation()
+                .update(cx, |this, cx| this.load_older(cx));
         });
     });
     send_all(vec![page], cx);

@@ -32,7 +32,9 @@ pub(super) fn new(window: &mut Window, cx: &mut Context<ThreadView>) -> Entity<C
             let view = view.as_ref().map(|view| view.read(cx));
             // A conversation of no thread has none.
             let view = view.filter(|view| view.open.is_some());
-            view.map_or_else(Vec::new, |view| sent_prompts(view.conversation.rows()))
+            view.map_or_else(Vec::new, |view| {
+                sent_prompts(view.conversation.read(cx).rows())
+            })
         });
     });
     composer
@@ -64,8 +66,10 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let controls = self.controls.draw(cx);
+        let conversation = self.conversation.read(cx);
+        let (locale, finds) = (conversation.locale, conversation.find_open());
         let question = self.question().map(|shown| QuestionWords {
-            placeholder: question_banner::placeholder(&shown.active, self.conversation.locale),
+            placeholder: question_banner::placeholder(&shown.active, locale),
             previous: t(cx).previous_question,
             next: question_banner::next_label(&shown.active, shown.responding, cx),
         });
@@ -78,8 +82,8 @@ impl ThreadView {
             question,
             queue_notice: self.queue_notice(cx),
             failure: self.failure_notice(cx),
-            gallery: attach::gallery(self.images.asks.clone()),
-            leaves_escape: self.conversation.find_open(),
+            gallery: attach::gallery(self.asks.with(PaneAsk::Image)),
+            leaves_escape: finds,
         };
         let alternate = cx.listener(|this, _: &SendAlternate, window, cx| {
             let composer = this.composer.clone();

@@ -189,7 +189,7 @@ fn turn_wheel(window: &mut Window, cx: &mut App) {
     let view = workspace.read(cx).stage.conversations.main.read(cx);
     let mut turns = true;
     if scroll.left.is_none() && view.is_at_top(cx) {
-        match view.older() {
+        match view.older(cx) {
             Older::None => return crate::perf::mark("scrolled"),
             Older::Failed(error) => {
                 return crate::perf::mark(&format!("could not read the older messages: {error}"));

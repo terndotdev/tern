@@ -1,7 +1,6 @@
 //! Find over the open thread (Cmd-F), which
 //! `tern_conversation_view::conversation` keeps, searches and moves through.
-//! The thread view opens it over a thread, gives its focus back to the
-//! composer and keeps toasts off its bar.
+//! The thread view opens it over a thread and keeps toasts off its bar.
 
 use tern_notifications_view::toast;
 use tern_protocol::ids::MessageId;
@@ -12,7 +11,9 @@ impl ThreadView {
     /// Opens find over the conversation, or brings the open one forward.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
-            finding::open(self, window, cx);
+            self.conversation.update(cx, |conversation, cx| {
+                finding::open(conversation, window, cx)
+            });
         }
     }
 
@@ -26,15 +27,9 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         if self.open.is_some() {
-            finding::open_at(self, query, message, window, cx);
-        }
-    }
-
-    /// Closes find and puts the caret back in the composer.
-    pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conversation.drop_find() {
-            self.focus_composer(window, cx);
-            cx.notify();
+            self.conversation.update(cx, |conversation, cx| {
+                finding::open_at(conversation, query, message, window, cx);
+            });
         }
     }
 
@@ -44,10 +39,11 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.conversation.find_open() {
+        if !self.conversation.read(cx).find_open() {
             return None;
         }
         let clear = toast::keep_clear("find-bar-clear", window, cx);
-        self.conversation.find_bar(clear, cx)
+        self.conversation
+            .update(cx, |conversation, cx| conversation.find_bar(clear, cx))
     }
 }

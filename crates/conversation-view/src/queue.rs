@@ -61,6 +61,17 @@ pub struct Labels {
     /// What shows the rest of a queue of this many.
     pub show_all_queued: fn(usize) -> String,
     pub show_fewer: &'static str,
+    /// Why no message can be edited while a question holds the composer.
+    pub edit_blocked: &'static str,
+}
+
+/// How the composer and the keys go by, for the queue.
+pub struct Words {
+    pub labels: Labels,
+    /// The shortcut that sends the first message now.
+    pub steer_shortcut: Option<String>,
+    /// The shortcut that edits the last message.
+    pub edit_shortcut: Option<String>,
 }
 
 /// A message just sent to the queue, before the server has it.
@@ -82,16 +93,11 @@ pub struct Queue<'a> {
     pub show_all: bool,
     /// The run of the message the composer edits.
     pub editing: Option<RunId>,
-    /// Why queued messages cannot be edited now, if they cannot.
-    pub blocked: Option<&'static str>,
+    /// Whether a question holds the composer, so that none can be edited.
+    pub blocked: bool,
     /// The runs of the folded messages open.
     pub open: &'a HashSet<RunId>,
-    /// The shortcut that sends the first message now.
-    pub steer_shortcut: Option<String>,
-    /// The shortcut that edits the last message.
-    pub edit_shortcut: Option<String>,
-    /// What its buttons say, as the composer names them.
-    pub labels: Labels,
+    pub words: Words,
 }
 
 /// The messages waiting behind the run in the timeline footer. A message names
@@ -110,10 +116,14 @@ pub fn queue(
         editing,
         blocked,
         open,
+        words,
+    } = queue;
+    let Words {
+        labels: t,
         steer_shortcut,
         edit_shortcut,
-        labels: t,
-    } = queue;
+    } = words;
+    let blocked = blocked.then_some(t.edit_blocked);
     let total = queued.len() + sending.len();
     if total == 0 {
         return div().into_any_element();

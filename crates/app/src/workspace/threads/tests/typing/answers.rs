@@ -371,9 +371,9 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     view.update(desk.cx, |view, cx| view.stop(cx));
     desk.cx.run_until_parked();
     let waits = |desk: &mut Desk<'_>| {
-        view.read_with(desk.cx, |view, _| {
-            let responding = ["one", "two"].map(|name| view.responding(&request(name)));
-            (responding, view.stopping())
+        view.read_with(desk.cx, |view, cx| {
+            let responding = ["one", "two"].map(|name| view.responding(&request(name), cx));
+            (responding, view.stopping(cx))
         })
     };
     refuse(&mut desk, &tern_core::command::delete_thread(id("a")));

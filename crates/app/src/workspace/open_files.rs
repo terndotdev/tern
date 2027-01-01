@@ -9,9 +9,7 @@ use std::path::PathBuf;
 use tern_conversation::file_links::{FileLink, OpenHtmlWith};
 use tern_conversation::file_open::{self, Opening, ReadError, Refused, Why};
 use tern_conversation_view::file_panel::FilePanel;
-use tern_conversation_view::images::{
-    ImageAsk, ImageHost as _, SentImage, ViewerItem, server_file_key,
-};
+use tern_conversation_view::images::{ImageAsk, SentImage, ViewerItem, server_file_key};
 use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::panel::owners::Owner;
@@ -127,7 +125,7 @@ impl Workspace {
                 backend.load_media(thread, file.path.clone());
                 // Read again each time, as the file may have changed. It loads until its
                 // bytes come ([`Self::media_bytes`]).
-                let images = self.stage.conversations.main.read(cx).images();
+                let images = self.stage.conversations.main.read(cx).images(cx);
                 let key = server_file_key(&file.path);
                 images.sent.borrow_mut().insert(key, SentImage::Loading);
                 let ask = PaneAsk::Image(ImageAsk::view(ViewerItem::server_file(&file.path)));

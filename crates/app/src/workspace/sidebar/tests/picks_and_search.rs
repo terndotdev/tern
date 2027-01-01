@@ -329,7 +329,7 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     });
     desk.update(|this, _, cx| {
         let view = this.stage.conversations.main.read(cx);
-        assert_eq!(view.scroller().read(cx).item_count(), 3);
+        assert_eq!(view.scroller(cx).read(cx).item_count(), 3);
     });
 }
 

@@ -17,7 +17,7 @@ impl Workspace {
         agents::summary(
             parent,
             child,
-            self.stage.conversations.main.read(cx).subagents(),
+            self.stage.conversations.main.read(cx).subagents(cx),
             &self.shell().threads,
             self.agent_providers(),
             cx,
@@ -40,7 +40,7 @@ impl Workspace {
                 .conversations
                 .main
                 .read(cx)
-                .subagents()
+                .subagents(cx)
                 .iter()
                 .any(|agent| agent.child_thread_id.is_some() && agent.status.is_active())
     }
@@ -51,7 +51,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Option<(AnyElement, Option<String>)> {
         let parent = self.state.selected()?;
-        let records = self.stage.conversations.main.read(cx).subagents();
+        let records = self.stage.conversations.main.read(cx).subagents(cx);
         let providers = self.agent_providers();
         let handoffs = self.selected_thread().map_or_else(Vec::new, |thread| {
             tern_sidebar::hover_card::handoffs(thread, providers)

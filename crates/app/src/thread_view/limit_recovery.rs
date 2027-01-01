@@ -21,7 +21,7 @@ impl ThreadView {
         Some(limit_banner::banner(
             &recovery,
             Timestamp::now(),
-            self.conversation.locale,
+            self.conversation.read(cx).locale,
             &sends,
             cx,
         ))

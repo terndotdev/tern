@@ -15,6 +15,7 @@ use tern_protocol::shell::ModelSelection;
 use crate::thread_view::{PaneAsk, ThreadView};
 use crate::workspace::test_support::{self, SERVER, answer, open_window, snapshot, thread};
 use crate::workspace::{Picker, Target, Workspace};
+use tern_conversation_view::conversation::Ask;
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -49,7 +50,7 @@ fn opens(asked: Vec<RecordedConversation>) -> Vec<Option<ThreadId>> {
 }
 
 fn rows(view: &Entity<ThreadView>, cx: &App) -> usize {
-    view.read(cx).scroller().read(cx).item_count()
+    view.read(cx).scroller(cx).read(cx).item_count()
 }
 
 /// `count` answers of a thread, one row each.
@@ -184,10 +185,10 @@ fn pieces_in_scratch(cx: &mut TestAppContext) {
             let closed = Event::ThreadClosed(id(thread), "gone".into());
             this.receive(&server(OTHER), closed, cx);
         }
-        assert!(!main.read(cx).is_closed() && !beside.read(cx).is_closed());
+        assert!(!main.read(cx).is_closed(cx) && !beside.read(cx).is_closed(cx));
         let closed = Event::ThreadClosed(id("child"), "gone".into());
         this.receive(&server(SERVER), closed, cx);
-        assert!(!main.read(cx).is_closed() && beside.read(cx).is_closed());
+        assert!(!main.read(cx).is_closed(cx) && beside.read(cx).is_closed(cx));
     });
 }
 
@@ -204,7 +205,8 @@ fn files(this: &Workspace, of: &str) -> Vec<String> {
 }
 
 fn click_attachment(this: &Workspace, attachment: &str, cx: &mut Context<Workspace>) {
-    let open = PaneAsk::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
+    let open = Ask::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
+    let open = PaneAsk::Conversation(None, open);
     let view = this.stage.conversations.main.clone();
     view.update(cx, |view, cx| view.ask_window(open, cx));
 }

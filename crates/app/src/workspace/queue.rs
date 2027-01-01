@@ -506,7 +506,7 @@ impl Workspace {
             Effect::LookFor(pane, sought) => {
                 let view = self.stage.conversations.of(pane).read(cx);
                 let sought = sought.into_iter();
-                let looked = sought.map(|sought| (view.has(&sought), sought));
+                let looked = sought.map(|sought| (view.has(&sought, cx), sought));
                 let looked = looked.map(|(has, sought)| (sought, has)).collect();
                 self.take(Input::Talk(TalkChange::LookedFor(looked)), cx);
             }

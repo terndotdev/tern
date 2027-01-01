@@ -52,7 +52,7 @@ impl Workspace {
         read(&Pick {
             choice,
             selection: settings.as_ref().map(|(selection, _, _)| selection),
-            conversation: view.and_then(|view| view.conversation_for(id)),
+            conversation: view.and_then(|view| view.conversation_for(id, cx)),
             config: server.and_then(|server| server.config()),
             models: self.state.models(),
             connected: server.is_some_and(|server| server.is_connected()),
