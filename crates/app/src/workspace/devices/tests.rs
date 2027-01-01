@@ -26,6 +26,7 @@ use crate::workspace::test_support::{
 use crate::workspace::{ServerKey, Workspace};
 
 mod server;
+mod stays;
 
 impl Workspace {
     /// The user opened `device` on `thread` from the list.

@@ -14,6 +14,9 @@ use tern_connections_view::front;
 use tern_conversation::file_save::SaveTarget;
 use tern_core::Shell;
 use tern_core::panel::PanelTab;
+use tern_devices::mini_player::Source;
+use tern_devices::server::DeviceEvent;
+use tern_devices_view::mini_player::Host as _;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
@@ -22,7 +25,8 @@ use tern_updater_view::updater::testing::{found, tried_to_download};
 use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
 use crate::state::{Input, Layer};
-use crate::workspace::test_support::{self, FOLDER, SERVER};
+use crate::workspace::events::Incoming;
+use crate::workspace::test_support::{self, FOLDER, SERVER, cards, device, devices};
 use crate::workspace::{Links, Workspace};
 
 fn run(test: &str) {
@@ -428,6 +432,40 @@ fn lets_go_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, _| window.activate_window());
     draw(cx);
     assert!(!locked(&workspace, cx));
+}
+
+#[test]
+fn a_card_stays_where_it_was_dragged_to_as_the_window_locks() {
+    run("dragged_card_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn dragged_card_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let phone = Source::Device(device("phone"));
+    workspace.update(cx, |this, cx| {
+        for said in [devices(&[], &["phone"]), devices(&[("a", "phone")], &[])] {
+            let said = Incoming::Device(DeviceEvent::State(said));
+            this.take_in(this.id_of(&here()), said, cx);
+        }
+        this.toggle_window(phone.clone(), cx);
+    });
+    draw(cx);
+    draw(cx);
+    let (before, by) = (cards::corner(cx), point(px(-60.), px(-40.)));
+    let at = cards::drag(by, cx);
+    assert_eq!(cards::corner(cx), before + by);
+
+    start_with(missing(), &workspace, cx);
+    assert!(locked(&workspace, cx));
+    start_with(node("v26.13.1"), &workspace, cx);
+    assert!(!locked(&workspace, cx));
+    draw(cx);
+    cards::go_on(at, cx);
+    assert_eq!(cards::corner(cx), before + by);
+    // Its window is over the start screen no longer, and does not come back by itself.
+    workspace.read_with(cx, |this, _| assert!(!this.in_window(&phone)));
 }
 
 #[test]
