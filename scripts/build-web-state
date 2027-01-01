@@ -25,8 +25,8 @@ if [[ $("$bindgen" --version) != "wasm-bindgen $version" ]]; then
 	exit 1
 fi
 
-# Small before fast, as a phone loads it. These are given here and not as a profile, since
-# seed-target.py compares the profiles of Cargo.toml.
+# Small before fast, as a phone loads it: the sizes and times of each are in docs/web.md. These are
+# given here and not as a profile, since seed-target.py compares the profiles of Cargo.toml.
 scripts/cargo-slot cargo rustc -p tern-web --lib --crate-type cdylib --locked \
 	--target wasm32-unknown-unknown --release \
 	--config "profile.release.opt-level=${TERN_WEB_OPT_LEVEL:-\"s\"}" \

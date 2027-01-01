@@ -1,5 +1,5 @@
 //! The calls a page makes, by wasm-bindgen. Everything crosses as JSON text, which a
-//! browser reads and writes natively.
+//! browser reads and writes natively: measured in docs/web.md.
 
 use std::time::Duration;
 
