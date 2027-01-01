@@ -51,6 +51,8 @@ mod sending;
 mod talk;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod tests;
 mod uses;
 
 pub struct PaneView {
