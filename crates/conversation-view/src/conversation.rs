@@ -329,6 +329,7 @@ impl Conversation {
             shown,
             Source {
                 old: &self.rows,
+                thread: projection.map(|projection| &projection.thread.id),
                 rewinds: &rewinds,
                 closing: &closing,
                 notices: &notices,

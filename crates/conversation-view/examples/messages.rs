@@ -158,18 +158,7 @@ impl user_messages::Host for Example {
     }
 
     /// Asks as the thread view does, with the files offered too.
-    fn ask_rewind(
-        &mut self,
-        turn_count: u64,
-        text: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rewind = Rewind {
-            thread: ThreadId("example".into()),
-            turn_count,
-            text,
-        };
+    fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>) {
         rewind_dialog::ask(rewind, true, cx.weak_entity(), window, cx);
     }
 
@@ -373,7 +362,7 @@ impl Render for Page {
                         text: &message.text,
                         streaming: false,
                         attachments: &message.attachments,
-                        rewind: message.rewind,
+                        rewind: &message.rewind,
                         time: &message.time,
                         scheduled_task: message.scheduled_task.as_ref(),
                         attribution: message.attribution,
@@ -415,7 +404,7 @@ impl Render for Page {
                     author: Author::User,
                     text: message.text.clone(),
                     fork: None,
-                    rewind: message.rewind,
+                    rewind: message.rewind.clone(),
                 };
                 message_menu::with_menu(row, &message.id, target, &view)
             })

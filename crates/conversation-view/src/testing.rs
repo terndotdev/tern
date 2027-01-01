@@ -434,7 +434,7 @@ pub struct UserMessage {
     pub id: SharedString,
     pub text: SharedString,
     pub attachments: Option<SharedString>,
-    pub rewind: Option<u64>,
+    pub rewind: Option<(ThreadId, u64)>,
     pub time: Option<SharedString>,
     pub scheduled_task: Option<ScheduledTaskId>,
     pub attribution: Option<Attribution>,
@@ -582,7 +582,7 @@ pub fn user_messages() -> Vec<UserMessage> {
     let (task, _) = TASK;
     vec![
         UserMessage {
-            rewind: Some(1),
+            rewind: Some((ThreadId("example".to_owned()), 1)),
             ..user_message("short", "Add a totals column to the report.")
         },
         UserMessage {

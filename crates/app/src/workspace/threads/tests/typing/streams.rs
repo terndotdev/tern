@@ -1,5 +1,7 @@
 //! What of a conversation ends as its stream starts over, and what stays.
 
+use gpui_kit::MouseButton;
+use gpui_kit::component::WindowExt as _;
 use tern_conversation_view::rewind_dialog::{Host as _, Rewind};
 
 use super::*;
@@ -129,4 +131,68 @@ fn rewind_in_scratch(cx: &mut TestAppContext) {
     };
     assert_eq!(open("b"), (Vec::new(), String::new()));
     assert_eq!(open("a"), (vec![id("a")], "Go".to_owned()));
+}
+
+#[test]
+fn the_menu_of_a_message_is_about_the_thread_that_it_was_opened_in() {
+    run("streams::menu_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn menu_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let told = |thread: &str| {
+        let mut told = snapshot(thread, &Told::default());
+        told["projection"]["checkpoints"] = json!([{
+            "id": "start", "scopeId": "scope", "runId": null, "ordinalWithinScope": 0,
+            "status": "ready", "files": [],
+        }]);
+        told["projection"]["runs"] = json!([run_of("run", 1, "completed")]);
+        // The provider can go back to where it began.
+        told["projection"]["thread"] = json!({
+            "id": thread, "activeProviderThreadId": "provider",
+            "modelSelection": { "instanceId": "codex", "model": "fake-model" },
+        });
+        told["projection"]["providerThreads"] = json!([{
+            "id": "provider", "providerSessionId": "session", "providerInstanceId": "codex",
+        }]);
+        told["projection"]["visibleTurnItems"] = json!([{
+            "position": 0, "visibility": "local", "sourceThreadId": thread,
+            "sourceItemId": "said",
+            "item": {
+                "id": "said", "threadId": thread, "ordinal": 0, "status": "completed",
+                "runId": "run", "type": "user_message", "messageId": "said",
+                "inputIntent": "turn_start", "text": "Go", "attachments": [],
+            },
+        }]);
+        told
+    };
+    let mut asks = |goes: Option<&str>| {
+        desk.update(|this, cx| this.select(Some(id("a")), cx));
+        desk.hears("a", [told("a")]);
+        desk.draw();
+        let row = view.read_with(desk.cx, |view, cx| view.scroller().read(cx).item_bounds(0));
+        let at = row.expect("the message is laid out").center();
+        desk.cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        desk.cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        desk.draw();
+        if let Some(thread) = goes {
+            desk.update(|this, cx| this.select(Some(id(thread)), cx));
+            desk.hears(thread, [told(thread)]);
+            desk.draw();
+        }
+        desk.cx.simulate_keystrokes("down down enter");
+        desk.draw();
+        desk.cx.update(|window, cx| {
+            let asks = window.has_active_dialog(cx);
+            window.close_all_dialogs(cx);
+            asks
+        })
+    };
+    assert!(asks(None));
+    assert!(!asks(Some("b")));
 }

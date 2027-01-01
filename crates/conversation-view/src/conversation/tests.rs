@@ -17,6 +17,7 @@ use super::rail::{GRACE, REST};
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Images, SentImages};
+use crate::rewind_dialog::Rewind;
 use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
@@ -120,7 +121,7 @@ impl user_messages::Host for View {
 
     fn remeasure_row(&mut self, _: usize, _: &mut Context<Self>) {}
 
-    fn ask_rewind(&mut self, _: u64, _: SharedString, _: &mut Window, _: &mut Context<Self>) {}
+    fn ask_rewind(&mut self, _: Rewind, _: &mut Window, _: &mut Context<Self>) {}
 
     fn text_size(_: &App) -> f32 {
         16.

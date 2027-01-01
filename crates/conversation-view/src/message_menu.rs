@@ -16,6 +16,7 @@ use tern_conversation::markdown;
 use tern_protocol::ids::{RunId, ThreadId};
 
 use crate::images::ImageMenuOpened;
+use crate::rewind_dialog::Rewind;
 use crate::text::t;
 use crate::{answers, message_actions, user_messages};
 
@@ -62,8 +63,9 @@ pub struct MessageTarget {
     pub author: Author,
     pub text: SharedString,
     pub fork: Option<(ThreadId, RunId)>,
-    /// The turn count a rewind to before a user message goes to.
-    pub rewind: Option<u64>,
+    /// For a user message, the thread that a rewind to before it is of, and the
+    /// turn count it goes to.
+    pub rewind: Option<(ThreadId, u64)>,
 }
 
 /// Whether a link click was the right button, which asks for a menu rather
@@ -180,16 +182,21 @@ pub fn menu<V: Host>(
                 let _ = view.update(cx, |view, cx| view.fork(thread, run, cx));
             }));
     }
-    if let Some(turn_count) = target.rewind {
-        let (view, text) = (view.clone(), target.text.clone());
+    if let Some((thread, turn_count)) = target.rewind.clone() {
+        let text = target.text.clone();
+        let rewind = Rewind {
+            thread,
+            turn_count,
+            text,
+        };
+        let view = view.clone();
         menu = menu
             .separator()
             .item(
                 PopupMenuItem::new(t.rewind_ellipsis).on_click(move |_, window, cx| {
-                    let text = text.clone();
+                    let rewind = rewind.clone();
                     // The view outlives its menus.
-                    let _ =
-                        view.update(cx, |view, cx| view.ask_rewind(turn_count, text, window, cx));
+                    let _ = view.update(cx, |view, cx| view.ask_rewind(rewind, window, cx));
                 }),
             );
     }

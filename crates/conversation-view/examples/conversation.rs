@@ -26,6 +26,7 @@ use tern_conversation::mcp::MutedNotices;
 use tern_conversation_view::conversation::{self, Conversation, Given, finding};
 use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
+use tern_conversation_view::rewind_dialog::Rewind;
 use tern_conversation_view::rows::{self, Changes};
 use tern_conversation_view::steps::{self, Need};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
@@ -418,14 +419,8 @@ impl user_messages::Host for Example {
         cx.notify();
     }
 
-    fn ask_rewind(
-        &mut self,
-        turn_count: u64,
-        _: SharedString,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        println!("Rewind to turn {turn_count}");
+    fn ask_rewind(&mut self, rewind: Rewind, _: &mut Window, _: &mut Context<Self>) {
+        println!("Rewind to turn {}", rewind.turn_count);
     }
 
     fn text_size(_: &App) -> f32 {

@@ -8,6 +8,7 @@ use std::ops::Range;
 use tern_conversation::outbox::Sent;
 use tern_conversation_view::chip_text;
 use tern_conversation_view::conversation::Given;
+use tern_conversation_view::rewind_dialog::Rewind;
 use tern_conversation_view::rows::{self, Changes};
 use tern_protocol::thread::ThreadProjection;
 
@@ -317,14 +318,8 @@ impl user_messages::Host for ThreadView {
         self.conversation.remeasure_row(row, cx);
     }
 
-    fn ask_rewind(
-        &mut self,
-        turn_count: u64,
-        text: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        ThreadView::ask_rewind(self, turn_count, text, window, cx);
+    fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>) {
+        ThreadView::ask_rewind(self, rewind, window, cx);
     }
 
     fn text_size(cx: &App) -> f32 {

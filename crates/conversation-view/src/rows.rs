@@ -72,8 +72,9 @@ pub enum Row {
         fork: Option<(ThreadId, RunId)>,
         /// For an answer that did not complete, its status.
         unfinished: Option<&'static str>,
-        /// For a user message, the turn count a rewind to before it goes to.
-        rewind: Option<u64>,
+        /// For a user message, the thread that a rewind to before it is of, and the
+        /// turn count it goes to.
+        rewind: Option<(ThreadId, u64)>,
         /// When it last changed, once it stopped streaming.
         time: Option<SharedString>,
         /// For a user message a schedule sent, its task.
@@ -443,7 +444,7 @@ fn render_row<V: Host>(
                 author: *author,
                 text: text.clone(),
                 fork: fork.clone(),
-                rewind: *rewind,
+                rewind: rewind.clone(),
             };
             let message = match author {
                 // The user's words are shown as typed, not read as Markdown.
@@ -454,7 +455,7 @@ fn render_row<V: Host>(
                         text,
                         streaming: *streaming,
                         attachments,
-                        rewind: *rewind,
+                        rewind,
                         time,
                         scheduled_task: scheduled_task.as_ref(),
                         attribution: *attribution,

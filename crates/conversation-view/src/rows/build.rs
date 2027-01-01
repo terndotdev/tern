@@ -17,7 +17,7 @@ use tern_conversation::{Author, Message, PendingApproval, work_log};
 use tern_core::label_text::composed;
 use tern_core::timestamps;
 use tern_l10n::Locale;
-use tern_protocol::ids::TurnItemId;
+use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::CommandOutputFrame;
 use tern_ui::long_text::LongText;
@@ -34,6 +34,8 @@ use crate::text::text;
 pub struct Source<'a> {
     /// The rows on screen, whose texts are used again.
     pub old: &'a [Row],
+    /// The thread that the rows are of, once it is there.
+    pub thread: Option<&'a ThreadId>,
     /// The turn count a rewind to before each of the user's messages goes to.
     pub rewinds: &'a HashMap<&'a TurnItemId, u64>,
     /// The answers that close their response.
@@ -202,6 +204,7 @@ fn row<V: chip_text::Host>(
     source: &Source<'_>,
 ) -> Row {
     let Source {
+        thread,
         rewinds,
         closing,
         notices,
@@ -211,7 +214,8 @@ fn row<V: chip_text::Host>(
     } = *source;
     match shown {
         work_log::Row::Message(message) => {
-            let rewind = rewinds.get(message.id).copied();
+            let rewind = thread.zip(rewinds.get(message.id));
+            let rewind = rewind.map(|(thread, turn_count)| (thread.clone(), *turn_count));
             let old_text = match old {
                 Some(Row::Message { id, text, .. }) if id.as_ref() == message.id.as_str() => {
                     Some(text)

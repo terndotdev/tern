@@ -22,6 +22,7 @@ use tern_ui::look::{self, Lucide};
 
 use crate::find_marks::RowMarks;
 use crate::message_actions;
+use crate::rewind_dialog::Rewind;
 use crate::text::t;
 
 /// The view the user's messages show in: it opens and closes a message and
@@ -39,15 +40,8 @@ pub trait Host: Sized + 'static {
     /// Measures the row `row` again, after its height changed.
     fn remeasure_row(&mut self, row: usize, cx: &mut Context<Self>);
 
-    /// Asks whether to rewind the thread to the turn count `turn_count`,
-    /// before the message whose words are `text`.
-    fn ask_rewind(
-        &mut self,
-        turn_count: u64,
-        text: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
+    /// Asks how to do `rewind`, which goes to before a message.
+    fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>);
 
     /// The text size the user chose, in pixels, which a long message's fold
     /// is measured in.
@@ -100,8 +94,8 @@ pub struct UserMessage<'a> {
     /// The names of the files that came with it, less those its chips stand
     /// for.
     pub attachments: &'a Option<SharedString>,
-    /// The turn count a rewind to before it goes to.
-    pub rewind: Option<u64>,
+    /// The thread that a rewind to before it is of, and the turn count it goes to.
+    pub rewind: &'a Option<(ThreadId, u64)>,
     /// When it last changed, once it stopped streaming.
     pub time: &'a Option<SharedString>,
     /// For a message a schedule sent, its task.
@@ -151,17 +145,22 @@ pub fn message<V: Host>(
     let copy = message_actions::copy_button(id, text, streaming, cx);
     let actions = message_actions::actions(id);
     let time = message_actions::time(time.clone(), cx);
-    let rewind = rewind.map(|turn_count| {
+    let rewind = rewind.clone().map(|(thread, turn_count)| {
         let (view, text) = (view.clone(), text.clone());
+        let rewind = Rewind {
+            thread,
+            turn_count,
+            text,
+        };
         look::icon_button(
             SharedString::from(format!("rewind-{id}")),
             Lucide::Undo2,
             t(cx).rewind_tooltip,
         )
         .on_click(move |_, window, cx| {
-            let text = text.clone();
+            let rewind = rewind.clone();
             // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.ask_rewind(turn_count, text, window, cx));
+            let _ = view.update(cx, |view, cx| view.ask_rewind(rewind, window, cx));
         })
     });
     let t = t(cx);
