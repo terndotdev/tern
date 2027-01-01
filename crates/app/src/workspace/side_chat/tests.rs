@@ -537,11 +537,11 @@ fn left_question_in_scratch(cx: &mut TestAppContext) {
             desk.fill(typed);
             desk.update(leave);
             desk.update(|this, cx| this.select(Some(id(thread)), cx));
-            // What was typed there since stays, as it does over a message that failed.
+            // It is below what was typed there since, as a message that did not go is.
             let expected = if typed.is_empty() {
-                "/side Is it so?"
+                "/side Is it so?".to_owned()
             } else {
-                typed
+                format!("{typed}\n\n/side Is it so?")
             };
             assert_eq!(desk.typed(), expected, "{name}");
             assert_eq!(desk.said(), [], "{name}");

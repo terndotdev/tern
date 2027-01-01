@@ -58,6 +58,8 @@ pub enum CannotSend {
     NotConnected,
     /// The edit of a queued message, which stays in its thread.
     SideChatNotQueued,
+    /// The same. Its text alone changes.
+    EditTakesNoFiles,
     SideChatBlocked(Blocked),
     SideChatNotStarted(NoSideChat),
     /// A subagent starts from its text alone.
@@ -73,7 +75,7 @@ pub enum CannotSend {
 impl CannotSend {
     pub fn attempt(self) -> Attempt {
         match self {
-            Self::SideChatNotQueued => Attempt::Change,
+            Self::SideChatNotQueued | Self::EditTakesNoFiles => Attempt::Change,
             Self::NotConnected
             | Self::SideChatBlocked(_)
             | Self::SideChatNotStarted(_)
@@ -101,9 +103,12 @@ pub enum Sought {
 /// The messages on their way, for as long as the window is open.
 pub(super) struct Sending {
     sent: Vec<OnItsWay>,
+    /// The number of the last one that left a composer. What comes back goes by it.
+    last: u64,
 }
 
 struct OnItsWay {
+    order: u64,
     /// The composer that it was sent from, and where that was.
     pane: Pane,
     place: DraftPlace,
@@ -133,7 +138,16 @@ struct Leaves {
 
 impl Sending {
     pub(super) fn none() -> Self {
-        Self { sent: Vec::new() }
+        Self {
+            sent: Vec::new(),
+            last: 0,
+        }
+    }
+
+    /// The number of what leaves a composer now.
+    fn next_order(&mut self) -> u64 {
+        self.last += 1;
+        self.last
     }
 
     pub(super) fn files(&self) -> impl Iterator<Item = &File> {
@@ -241,6 +255,9 @@ impl State {
         if editing.is_some() {
             if aside.is_some() {
                 return Err(CannotSend::SideChatNotQueued);
+            }
+            if !held.attachments.is_empty() {
+                return Err(CannotSend::EditTakesNoFiles);
             }
             let command = self.edit_queued(pane, EditAsk::Save(held.text), out);
             self.send_from(pane, command, now, out);
@@ -468,7 +485,10 @@ impl State {
         let (message, thread) = (sent.message.clone(), sent.thread.clone());
         let waits = instance.map(|instance| (self.turn_sdk(&key, &instance), instance));
         let waits = waits.filter(|(sdk, _)| *sdk != TurnSdk::Ready);
-        self.window.sending_mut().sent.push(OnItsWay {
+        let sending = self.window.sending_mut();
+        let order = sending.next_order();
+        sending.sent.push(OnItsWay {
+            order,
             pane,
             place,
             server: key.clone(),
@@ -519,7 +539,9 @@ impl State {
         };
         self.start_side_chat(Fork::of(parent), at.0, out)
             .map_err(CannotSend::SideChatNotStarted)?;
+        let order = self.window.sending_mut().next_order();
         self.on_screen.side_chats_mut().asks(Question {
+            order,
             place,
             typed,
             asked,
@@ -541,6 +563,7 @@ impl State {
         out: &mut Out,
     ) {
         let Question {
+            order: _,
             place: _,
             typed,
             asked,
@@ -562,10 +585,11 @@ impl State {
     /// `message` did not go, for whichever reason, so what it held goes back to where it was
     /// typed. Gives the conversation to say so in: that of its composer, where that is still
     /// there. `None` for one that no composer sent.
-    pub(super) fn take_back(&mut self, message: &MessageId, out: &mut Out) -> Option<Option<Pane>> {
+    pub(super) fn take_back(&mut self, message: &MessageId) -> Option<Option<Pane>> {
         let sent = &mut self.window.sending_mut().sent;
         let at = sent.iter().position(|sent| sent.sent.message == *message)?;
         let OnItsWay {
+            order,
             pane,
             place,
             sent,
@@ -576,7 +600,7 @@ impl State {
         talk.launching.take_if(|thread| *thread == sent.thread);
         let shows = self.draft_place(pane).as_ref() == Some(&place);
         if let Some(typed) = typed {
-            self.give_draft_back(pane, place, typed, out);
+            self.give_draft_back(pane, place, (order, typed));
         }
         Some(shows.then_some(pane))
     }

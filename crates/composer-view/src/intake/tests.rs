@@ -178,7 +178,11 @@ fn a_file_read_after_its_draft_was_put_away_is_ready_there(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn a_composer_that_takes_no_files_says_why_or_keeps_quiet(cx: &mut TestAppContext) {
     let (view, cx) = composer("See", 3, cx);
-    for (intake, says) in [(Intake::Question, true), (Intake::Nowhere, false)] {
+    for (intake, says) in [
+        (Intake::Question, true),
+        (Intake::Editing, true),
+        (Intake::Nowhere, false),
+    ] {
         view.update(cx, |view, _| {
             view.intake = intake;
             view.error = None;

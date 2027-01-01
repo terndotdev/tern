@@ -1,15 +1,17 @@
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Textarea, TextareaState, Undo};
 use gpui_kit::{
     Context, Entity, IntoElement, Render, SharedString, TestAppContext, VisualTestContext, Window,
 };
-use tern_composer::drafts::Drafts;
+use tern_composer::composer_attachments::{ComposerAttachments, Staged};
+use tern_composer::drafts::{Draft, Drafts};
+use tern_composer::returned::Returned;
 
-use super::Held;
+use super::{Held, Preview};
 
 struct View {
     held: Held<&'static str>,
     /// As whoever keeps the drafts does.
-    drafts: Drafts<&'static str, super::Staged<super::Preview>>,
+    drafts: Drafts<&'static str, Staged<Preview>>,
 }
 
 impl View {
@@ -101,23 +103,76 @@ fn a_user_who_only_browsed_leaves_with_their_draft(cx: &mut TestAppContext) {
     assert_eq!(shown(&view, cx), "Mine");
 }
 
-#[gpui_kit::test]
-fn it_has_room_for_a_draft_until_it_holds_something(cx: &mut TestAppContext) {
-    let (view, cx) = view(" \n", cx);
-    let is_empty = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        view.read_with(cx, |view, cx| view.held.is_empty(cx))
-    };
-    assert!(is_empty(cx));
-    type_in(&view, "Typed", cx);
-    assert!(!is_empty(cx));
-    type_in(&view, "", cx);
-    // What waits for the next render is held already.
-    view.update(cx, |view, cx| {
-        view.held.put_text("Back".into());
-        assert!(!view.held.is_empty(cx));
-        cx.notify();
+/// Has the composer take `came` back, as the whole of what came back to it.
+fn take_back(view: &Entity<View>, came: Draft<Staged<Preview>>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let files = view.held.attachments.items().iter();
+            let files = files.map(|file| file.id.clone()).collect();
+            let mut returned = Returned::default();
+            returned.came(1, came);
+            for insertion in returned.join(&view.held.text(cx), files) {
+                view.held.take_back(insertion, window, cx).unwrap();
+            }
+        })
     });
-    assert!(!is_empty(cx));
-    assert_eq!(shown(&view, cx), "Back");
+}
+
+#[gpui_kit::test]
+fn what_comes_back_leaves_the_caret_and_the_undo_of_the_user_alone(cx: &mut TestAppContext) {
+    let (view, cx) = view("", cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    type Edit<'a> = &'a dyn Fn(&mut TextareaState, &mut Window, &mut Context<TextareaState>);
+    let edit = |cx: &mut VisualTestContext, edit: Edit<'_>| {
+        cx.update(|window, cx| field.update(cx, |field, cx| edit(field, window, cx)))
+    };
+    edit(cx, &|field, window, cx| {
+        field.focus(window, cx);
+        field.insert("Mine ", window, cx);
+        field.insert("since", window, cx);
+        // From the end to the start of the last word.
+        field.set_selected_range_with_direction(5..10, true, cx);
+    });
+
+    let mut files = ComposerAttachments::default();
+    let chip = files.begin("shot.png", true).chip();
+    let text = format!("See {chip} of @me");
+    let attachments = files.into_items();
+    take_back(&view, Draft { text, attachments }, cx);
+    let all = format!("Mine since\n\nSee {chip} of @me");
+    assert_eq!(shown(&view, cx), all);
+    let held = |view: &Entity<View>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let chips = view.held.field.read(cx).tokens().iter();
+            let chips: Vec<_> = chips.map(|chip| all[chip.range()].to_owned()).collect();
+            (chips, view.held.attachments.items().len())
+        })
+    };
+    assert_eq!(held(&view, cx), (vec![chip], 1));
+    field.read_with(cx, |field, _| {
+        assert_eq!(field.selected_range(), 5..10);
+        assert!(field.is_selection_reversed());
+    });
+    // What is typed next goes where the user was.
+    edit(cx, &|field, window, cx| field.replace("still", window, cx));
+    assert!(shown(&view, cx).starts_with("Mine still\n\nSee "));
+    for before in [all.as_str(), "Mine since", "Mine "] {
+        cx.dispatch_action(Undo);
+        assert_eq!(shown(&view, cx), before);
+    }
+}
+
+#[gpui_kit::test]
+fn what_comes_back_to_an_empty_composer_is_what_it_holds(cx: &mut TestAppContext) {
+    let (view, cx) = view(" \n", cx);
+    let draft = Draft {
+        text: "Back ".into(),
+        attachments: Vec::new(),
+    };
+    take_back(&view, draft.clone(), cx);
+    assert_eq!(shown(&view, cx), "Back ");
+    // Below what waits for the next render too, which it holds already.
+    view.update(cx, |view, _| view.held.put_text("Put".into()));
+    take_back(&view, draft, cx);
+    assert_eq!(shown(&view, cx), "Put\n\nBack");
 }

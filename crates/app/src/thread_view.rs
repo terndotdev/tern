@@ -108,7 +108,7 @@ pub struct ThreadView {
     /// The question banner's focus, which a click on it takes from the
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
-    _composer_events: Subscription,
+    _composer_events: [Subscription; 2],
     /// Loads older rows when the user scrolls near the top.
     _scrolling: Subscription,
     /// The chat width and text size the rows were measured at.
@@ -206,6 +206,8 @@ pub enum ThreadViewEvent {
         editing: Option<RunId>,
         alternate: bool,
     },
+    /// The composer can take what came back to it.
+    TakeDraft,
     /// The server's copies of these messages show now.
     Echoed(Vec<MessageId>),
     /// The project of the thread on screen, to point at the folder it was
@@ -301,6 +303,13 @@ impl ThreadView {
                 }
                 _ => {}
             });
+        // An input method that takes back what it composed changes no text, and
+        // only this tells of it.
+        let composing = cx.observe_in(&composer, window, |this, _, window, cx| {
+            if this.held.draft_waits && this.text_composed(window, cx).is_none() {
+                cx.emit(ThreadViewEvent::TakeDraft);
+            }
+        });
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
         let pages = Pages::new(conversation.scroller().clone());
         // The scroller tells its observers of every scroll and of rows that
@@ -357,7 +366,7 @@ impl ThreadView {
             sent_images: attach::SentImages::default(),
             pages,
             question_focus: cx.focus_handle(),
-            _composer_events: composer_events,
+            _composer_events: [composer_events, composing],
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
             show_message_rail: prefs::get(cx).show_message_rail,

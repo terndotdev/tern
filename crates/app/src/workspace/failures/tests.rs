@@ -520,16 +520,18 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
                 }
                 refuse_from(this, &server(SERVER), fork, cx);
                 assert!(this.state.starting_side_chat().is_none());
-                // Its question is back either way.
-                assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
                 let expected = if covered {
                     Said::in_footer(Attempt::Action, cx)
                 } else {
                     Said::in_conversation(Attempt::Action, cx)
                 };
                 assert_eq!(said(this, cx), expected);
-                this.select(None, cx);
             });
+        });
+        workspace.update(cx, |this, cx| {
+            // Its question is back either way.
+            assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
+            this.select(None, cx);
         });
     }
 }
@@ -557,9 +559,11 @@ fn message_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             refuse_message(this, message, "a", cx);
-            assert_eq!(this.stage.conversations.main.read(cx).typed(cx), "First");
             assert_eq!(said(this, cx), Said::in_conversation(Attempt::Message, cx));
         });
+    });
+    workspace.read_with(cx, |this, cx| {
+        assert_eq!(this.stage.conversations.main.read(cx).typed(cx), "First");
     });
 
     // Its thread is gone from the screen before the answer comes.

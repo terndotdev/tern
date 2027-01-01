@@ -1,6 +1,9 @@
 //! Where a message is once it was sent, and once it did not go.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::input::Paste;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
 use tern_protocol::shell::ShellStreamItem;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
@@ -93,9 +96,9 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk_of_two(cx);
     for (place, open) in [THREAD, NEW_THREAD, SUBAGENT, NEW_SUBAGENT] {
         // A subagent starts from its text alone.
-        let names: &[&str] = match place {
-            "a new subagent" => &[],
-            _ => &["notes.md", "shot.png"],
+        let (names, mine): (&[&str], &[&str]) = match place {
+            "a new subagent" => (&[], &[]),
+            _ => (&["notes.md", "shot.png"], &["mine.png"]),
         };
         for (leave, leaves) in LEAVES {
             for since in ["", "Typed since"] {
@@ -112,15 +115,22 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(desk.shows(&view), (String::new(), files(&[])), "{case}");
 
                 desk.type_in(&view, since);
-                desk.update(leaves);
-                desk.refuse_from(&server(SERVER), &said);
-                back(&mut desk);
-                let view = open(&mut desk);
                 let expected = if since.is_empty() {
                     ("Look at this".to_owned(), files(names))
                 } else {
-                    (since.to_owned(), files(&[]))
+                    for name in mine {
+                        desk.attach(&view, name);
+                    }
+                    let all = [mine, names].concat();
+                    (format!("{since}\n\nLook at this"), files(&all))
                 };
+                desk.update(leaves);
+                // The server may say so twice.
+                for _ in 0..2 {
+                    desk.refuse_from(&server(SERVER), &said);
+                }
+                back(&mut desk);
+                let view = open(&mut desk);
                 assert_eq!(desk.shows(&view), expected, "{case}");
                 assert_eq!(desk.said(), [], "nothing goes by itself: {case}");
 
@@ -646,4 +656,203 @@ fn waits_in_scratch(cx: &mut TestAppContext) {
             view.update(desk.cx, |view, _| drop(view.attachments().take()));
         }
     }
+}
+
+#[test]
+fn messages_that_come_back_to_one_composer_are_all_there_in_the_order_they_were_sent() {
+    run("messages::all_back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn all_back_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    let view = desk.main();
+    let all = (
+        "One\n\nTwo\n\nThree".to_owned(),
+        files(&["a.png", "notes.md", "c.png"]),
+    );
+    let send_three = |desk: &mut Desk<'_>| {
+        ["One", "Two", "Three"]
+            .into_iter()
+            .zip(["a.png", "notes.md", "c.png"])
+            .map(|(text, file)| {
+                desk.type_in(&view, text);
+                desk.attach(&view, file);
+                desk.press(&view, false);
+                desk.said_once()
+            })
+            .collect::<Vec<_>>()
+    };
+    let empty = |desk: &mut Desk<'_>| {
+        view.update(desk.cx, |view, _| drop(view.attachments().take()));
+        desk.type_in(&view, "");
+    };
+    // The composer is there or not, and the first to come back is not the first that was sent.
+    for (leave, leaves) in &LEAVES[..3] {
+        for order in [[0, 1, 2], [1, 2, 0]] {
+            let case = format!("{leave}, {order:?}");
+            let sent = send_three(&mut desk);
+            desk.update(*leaves);
+            for at in order {
+                desk.refuse_from(&server(SERVER), &sent[at]);
+            }
+            back(&mut desk);
+            desk.update(|this, cx| this.select(Some(id("a")), cx));
+            assert_eq!(desk.shows(&view), all, "{case}");
+            // They go as one message, and nothing of them stays behind.
+            desk.press(&view, false);
+            let said = desk.said_once();
+            assert_eq!((said.text, said.files.len()), (all.0.clone(), 3), "{case}");
+            assert_eq!(desk.shows(&view), (String::new(), files(&[])), "{case}");
+        }
+    }
+
+    // One that the user went on with stays as they have it.
+    let sent = send_three(&mut desk);
+    desk.refuse(&sent[0]);
+    desk.type_in(&view, "One, at length");
+    desk.refuse(&sent[2]);
+    desk.refuse(&sent[1]);
+    let text = "One, at length\n\nTwo\n\nThree";
+    assert_eq!(desk.shows(&view), (text.into(), all.1.clone()));
+    empty(&mut desk);
+
+    // They wait while a queued message is edited, and are below what was typed before.
+    desk.hears("a", [snapshot("a", &queue(&[("first", "Queued")]))]);
+    let sent = send_three(&mut desk);
+    desk.type_in(&view, "Since");
+    desk.attach(&view, "mine.md");
+    begin_edit(&mut desk, &view, "first");
+    for at in [2, 0, 1] {
+        desk.refuse(&sent[at]);
+        assert_eq!(desk.shows(&view), ("Queued".into(), files(&[])));
+    }
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.cancel_queued_edit(cx)));
+    let all = (
+        format!("Since\n\n{}", all.0),
+        files(&["mine.md", "a.png", "notes.md", "c.png"]),
+    );
+    assert_eq!(desk.shows(&view), all);
+    empty(&mut desk);
+
+    // More files than one message takes are all there, and the composer says so.
+    let many = |desk: &mut Desk<'_>, text: &str| {
+        desk.type_in(&view, text);
+        view.update(desk.cx, |view, _| {
+            for at in 0..60 {
+                let name = format!("{text}-{at}.md");
+                let file = view.attachments().begin(&name, false).id.clone();
+                let read = attachments::attach(&name, name.clone().into());
+                view.attachments().finish(&file, read, None);
+            }
+        });
+    };
+    many(&mut desk, "One");
+    desk.press(&view, false);
+    let said = desk.said_once();
+    many(&mut desk, "Since");
+    assert_eq!(desk.attach_error(&view), None);
+    desk.refuse(&said);
+    assert_eq!(desk.shows(&view).1.len(), 120);
+    let says = desk.attach_error(&view).unwrap();
+    assert!(says.contains("100"), "{says}");
+}
+
+#[test]
+fn an_edit_of_a_queued_message_takes_no_files_and_says_so() {
+    run("messages::edit_files_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn edit_files_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &queue(&[("first", "One")]))]);
+    // That of this process alone.
+    let path = std::env::current_dir().unwrap().join("shot.png");
+    std::fs::write(&path, png()).unwrap();
+    let mine = ("Mine".to_owned(), files(&["notes.md"]));
+    desk.type_in(&view, "Mine");
+    desk.attach(&view, "notes.md");
+    let paths = ExternalPaths(vec![path].into());
+    let image = Image::from_bytes(ImageFormat::Png, png());
+    type Attach<'a> = (&'a str, Box<dyn Fn(&mut Desk<'_>) + 'a>);
+    let paste = |item: ClipboardItem| {
+        let view = view.clone();
+        move |desk: &mut Desk<'_>| {
+            // The clipboard of the tests, which is not the computer's.
+            desk.cx.write_to_clipboard(item.clone());
+            desk.cx.update(|window, cx| {
+                view.read(cx).field().focus_handle(cx).focus(window, cx);
+            });
+            desk.cx.dispatch_action(Paste);
+        }
+    };
+    let ways: [Attach<'_>; 4] = [
+        (
+            "dropped",
+            Box::new(|desk| {
+                desk.cx.update(|window, cx| {
+                    view.update(cx, |view, cx| {
+                        intake::drop_files(view, &paths, window, cx);
+                    });
+                });
+            }),
+        ),
+        (
+            "the button",
+            Box::new(|desk| {
+                desk.cx.update(|window, cx| window.click("attach", cx));
+                assert!(!desk.cx.did_prompt_for_paths(), "it asks for none");
+            }),
+        ),
+        (
+            "a copied file",
+            Box::new(paste(ClipboardItem {
+                entries: vec![ClipboardEntry::ExternalPaths(paths.clone())],
+            })),
+        ),
+        (
+            "a copied picture",
+            Box::new(paste(ClipboardItem::new_image(&image))),
+        ),
+    ];
+    for (way, attach) in ways {
+        begin_edit(&mut desk, &view, "first");
+        assert_eq!(desk.shows(&view), ("One".into(), files(&[])), "{way}");
+        assert_eq!(desk.attach_error(&view), None, "{way}");
+        attach(&mut desk);
+        assert_eq!(desk.shows(&view), ("One".into(), files(&[])), "{way}");
+        let says = desk.attach_error(&view).expect(way);
+        assert!(says.contains("queued message"), "{way}: {says}");
+        // Words and mentions go in as they do.
+        desk.type_in(&view, "One, see @notes.md ");
+        desk.press(&view, false);
+        let edited = (desk.sent)().into_iter().any(|sent| {
+            matches!(sent, RecordedSaid::Dispatch {
+                command: Command::QueuedRunEdit { text, .. }, ..
+            } if text == "One, see @notes.md ")
+        });
+        assert!(edited, "{way}");
+        // The composer has what it held before, and takes files again.
+        assert_eq!(desk.shows(&view), mine, "{way}");
+        assert_eq!(desk.attach_error(&view), None, "{way}");
+    }
+
+    // Files that were asked for before it began, and are picked by then.
+    desk.cx.update(|window, cx| window.click("attach", cx));
+    begin_edit(&mut desk, &view, "first");
+    let picked = paths.paths().to_vec();
+    desk.cx.simulate_path_prompt_response(|_| Some(picked));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.shows(&view), ("One".into(), files(&[])));
+    assert!(desk.attach_error(&view).is_some());
+    desk.cx
+        .update(|_, cx| view.update(cx, |view, cx| view.cancel_queued_edit(cx)));
+    assert_eq!(desk.shows(&view), mine);
+    desk.attach(&view, "shot.png");
+    assert_eq!(desk.shows(&view).1, files(&["notes.md", "shot.png"]));
 }

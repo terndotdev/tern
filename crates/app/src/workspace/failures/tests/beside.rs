@@ -325,8 +325,10 @@ fn message_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(said(this, cx), expected, "{name}");
                 this.dismiss_error(cx);
                 this.open_subagent_tab(id("child"), cx);
-                assert!(side.read(cx).typed(cx).contains(&text), "{name}");
             });
+        });
+        side.read_with(cx, |side, cx| {
+            assert!(side.typed(cx).contains(&text), "{name}");
         });
         // Taken out of the composer for the next.
         fill(&side, "", cx);
@@ -394,10 +396,12 @@ fn starting_in_scratch(cx: &mut TestAppContext) {
                 };
                 assert_eq!(said(this, cx), expected);
                 this.select(Some(id("a")), cx);
-                assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
-                this.dismiss_error(cx);
-                this.select(None, cx);
             });
+        });
+        workspace.update(cx, |this, cx| {
+            assert_eq!(this.stage.conversations.main.read(cx).typed(cx), QUESTION);
+            this.dismiss_error(cx);
+            this.select(None, cx);
         });
         // Taken out of the composer for the next.
         let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());

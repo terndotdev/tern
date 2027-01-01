@@ -22,7 +22,7 @@ impl<A> Draft<A> {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
 }
@@ -51,8 +51,8 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
         to.map_or_else(Draft::nothing, |to| self.take(to))
     }
 
-    /// Keeps `draft` as the one of `place`. One with nothing in it leaves what came back
-    /// there as the composer went elsewhere.
+    /// Keeps `draft` as the one of `place`. One with nothing in it leaves what is kept there,
+    /// as the text of an edit that came back.
     pub fn put_away(&mut self, place: K, draft: Draft<A>) {
         if !draft.is_empty() {
             self.kept.insert(place, draft);
@@ -67,17 +67,6 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
     /// Whether one is kept for `place`.
     pub fn has(&self, place: &K) -> bool {
         self.kept.contains_key(place)
-    }
-
-    /// Keeps `draft` for `place` when nothing is kept there, as a message
-    /// that failed to send goes back to its composer. Returns whether it was
-    /// kept, which it is not over a draft typed since.
-    pub fn put_back(&mut self, place: K, draft: Draft<A>) -> bool {
-        if draft.is_empty() || self.kept.contains_key(&place) {
-            return false;
-        }
-        self.kept.insert(place, draft);
-        true
     }
 
     /// The attachments of every kept draft.
@@ -166,19 +155,6 @@ mod tests {
         // Coming back after the draft was sent leaves nothing behind.
         drafts.switch(Some("a"), draft("  \n"), Some(&"b"));
         assert_eq!(drafts.switch(Some("b"), draft(""), Some(&"a")), draft(""));
-    }
-
-    #[test]
-    fn a_failed_message_goes_back_unless_a_draft_was_typed_since() {
-        let mut drafts = Drafts::default();
-        assert!(drafts.put_back("a", draft("failed")));
-        assert_eq!(drafts.switch(None, draft(""), Some(&"a")), draft("failed"));
-        drafts.switch(Some("b"), draft("typed since"), None);
-        assert!(!drafts.put_back("b", draft("failed")));
-        assert_eq!(
-            drafts.switch(None, draft(""), Some(&"b")),
-            draft("typed since")
-        );
     }
 
     #[test]
