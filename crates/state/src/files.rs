@@ -2,10 +2,10 @@
 //! the text of them all. The window has the text that comes, and hears here who it is for.
 //! The notice that a file could not open is here as well, wherever that was to come from.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tern_core::Unique;
 use tern_core::panel::owners::Owner;
+use tern_core::{Instant, Unique};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::SearchContentsInput;
 

@@ -7,11 +7,12 @@ use tern_core::{Endpoint, RpcError, Unique};
 use tern_protocol::device::{
     DEVICE_ACTION, DEVICE_CLOSE, DEVICE_CONFIGURE, DEVICE_DETAIL, DEVICE_LIST, DEVICE_OPEN,
     DEVICE_SHUTDOWN, DeviceActionInput, DeviceCloseInput, DeviceConfigureInput, DeviceDetail,
-    DeviceDetailInput, DeviceError, DeviceListInput, DeviceOpenInput, DevicePlatform,
-    DeviceServiceState, DeviceSession, DeviceShutdownInput, SUBSCRIBE_DEVICE_STATE,
+    DeviceDetailInput, DeviceListInput, DeviceOpenInput, DevicePlatform, DeviceServiceState,
+    DeviceSession, DeviceShutdownInput, SUBSCRIBE_DEVICE_STATE,
 };
 
 use crate::DeviceKey;
+pub use crate::call_error::DeviceCallError;
 use crate::device::ScreenConfig;
 
 /// What the devices feature hears from the server and its hub, sent to the
@@ -40,25 +41,6 @@ pub enum DeviceCall {
     List(DeviceListInput),
     Close(DeviceCloseInput),
     Shutdown(DeviceShutdownInput),
-}
-
-/// Why a device call failed: one of the server's device errors, or another
-/// failure in its words.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DeviceCallError {
-    Device(DeviceError),
-    Other(String),
-}
-
-impl From<RpcError> for DeviceCallError {
-    fn from(error: RpcError) -> Self {
-        match &error {
-            RpcError::Failed(value) => serde_json::from_value(value.clone())
-                .map(DeviceCallError::Device)
-                .unwrap_or_else(|_| DeviceCallError::Other(error.to_string())),
-            _ => DeviceCallError::Other(error.to_string()),
-        }
-    }
 }
 
 /// Follows the server's devices on every connection. Each state arrives as

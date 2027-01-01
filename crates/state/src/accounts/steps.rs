@@ -2,10 +2,9 @@
 //! the disk with a copy of the list, one at a time.
 
 use std::path::PathBuf;
-use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_core::{Answer, Asked};
+use tern_core::{Answer, Asked, Instant};
 use tern_providers::claude_accounts::{AccountError, Accounts, Home};
 use tern_providers::claude_auto_switch::{Run, Why};
 use tern_providers::provider_settings::{self, Service};

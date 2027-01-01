@@ -85,7 +85,7 @@ fn same_model(one: &Value, other: &Value) -> bool {
 impl Startable {
     /// What the server `said` as it was asked to `ask`. `None` when no version
     /// can start.
-    pub(crate) fn of(ask: Ask, said: Said) -> Option<Self> {
+    pub fn of(ask: Ask, said: Said) -> Option<Self> {
         match (ask, said) {
             (_, Said::Definition(detail)) => {
                 let content = match detail.definition.status {

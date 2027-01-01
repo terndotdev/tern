@@ -25,8 +25,8 @@
 
 use std::cmp::Ordering;
 
-pub use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
+pub use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_protocol::workflow::{
@@ -346,7 +346,7 @@ impl Failure {
     }
 
     /// Why a command came back without having been done.
-    fn undone(error: &RpcError) -> Self {
+    pub fn undone(error: &RpcError) -> Self {
         match error {
             RpcError::Interrupted | RpcError::Closed(_) | RpcError::Decode(_) => Self::Unanswered,
             RpcError::Failed(_) | RpcError::Defect(_) | RpcError::Encode(_) => Self::said(error),

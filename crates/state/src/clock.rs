@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tern_core::Instant;
 
 const SECOND: Duration = Duration::from_secs(1);
 const HALF_MINUTE: Duration = Duration::from_secs(30);

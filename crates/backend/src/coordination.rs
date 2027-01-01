@@ -5,18 +5,6 @@
 use super::*;
 use tern_protocol::coordination::{CoordinationItem, SUBSCRIBE};
 
-/// What a server that says it has them ([`ServerConfig::supports_coordination`])
-/// sends of the threads agents started. Another is not asked.
-#[derive(Debug)]
-pub enum CoordinationEvent {
-    /// All of them first on each connection, then what changed.
-    Item(CoordinationItem),
-    /// The connection is up, but the server refused or ended the stream, or sent
-    /// a change tern cannot read, so what came before is out of date.
-    /// [`Backend::follow_coordination`] asks again.
-    Failed(RpcError),
-}
-
 impl Backend {
     /// Asks for all of them again, as after [`CoordinationEvent::Failed`]. Each
     /// connection asks on its own.

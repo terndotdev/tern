@@ -78,7 +78,7 @@ fn asks_about_a_name_windows_reads_differently() {
 
 A test gives the same result on a slow computer as on a fast one.
 
-- **A rule with a time in it:** the code takes the time as an argument, or reads a clock a test can stop: `cx.background_executor().now()` in a view, tokio's paused clock in async code that waits for no program, file or socket. The app passes `Instant::now()`. The test picks the times and checks the rule just before it ends and as it ends.
+- **A rule with a time in it:** the code takes the time as an argument, or reads a clock a test can stop: `cx.background_executor().now()` in a view, tokio's paused clock in async code that waits for no program, file or socket. The app passes `Instant::now()`. Crates that also build for a browser take `tern_core::Instant`, as the standard library's has no clock there ([Web client](web.md#what-builds-for-a-browser)). The test picks the times and checks the rule just before it ends and as it ends.
 - **Something that must come:** wait for the event itself, or look for it in a loop, with the crate's one long limit of a minute, such as `PATIENCE`. The limit only stops a test that hangs, so never tune it.
 - **Something that must not take long:** show it without a clock, such as by counting calls. Where only real time can, set the bound far over what a slow runner needs and well under what the wrong behavior would take: a minute for a program that would run for ten.
 - **Something that must not come:** a short wait is fine, since a slow computer cannot fail it. Better, wait for a sign that the work is done, then look.

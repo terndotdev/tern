@@ -9,6 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use tern_core::Endpoint;
+use tern_core::address::is_loopback;
 use tern_core::transport::{self, ReachError};
 
 /// The query or hash parameter that carries a pairing code.
@@ -139,7 +140,7 @@ fn parse_url(input: &str) -> Result<Url, PairingError> {
         return Url::parse(input).map_err(|_| bad());
     }
     let plain = Url::parse(&format!("http://{input}")).map_err(|_| bad())?;
-    if transport::is_loopback(&origin(&plain)) {
+    if is_loopback(&origin(&plain)) {
         return Ok(plain);
     }
     Url::parse(&format!("https://{input}")).map_err(|_| bad())

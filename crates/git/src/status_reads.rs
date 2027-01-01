@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tern_core::Instant;
 use tern_protocol::vcs::VcsStatus;
 
 use crate::git_actions::Reason;
@@ -332,8 +333,9 @@ impl GitReads {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
+    use tern_core::Instant;
     use tern_protocol::vcs::VcsStatus;
 
     use super::{FRESH_FOR, GitReads, Head, Reread};

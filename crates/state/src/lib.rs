@@ -56,7 +56,7 @@ mod terminals;
 mod watches;
 mod workflows;
 
-use std::time::Instant;
+use tern_core::Instant;
 
 pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
@@ -107,7 +107,7 @@ pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, 
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
 use tern_connections::form::{Form, Step};
-use tern_connections::node::NoNode;
+use tern_connections::no_node::NoNode;
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_conversation::side_chat::Fork;

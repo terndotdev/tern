@@ -6,11 +6,9 @@
 //! in another folder. Its edits are written then, or wait for the user with auto save off
 //! ([`State::leave_file`]).
 
-use std::time::Instant;
-
 use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::{PanelTab, ToolLayout};
-use tern_core::{Unique, paths};
+use tern_core::{Instant, Unique, paths};
 
 use super::panels::{Panel, Slot};
 use super::{Effect, Out, Reply, State};

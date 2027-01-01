@@ -18,10 +18,13 @@ serde_json.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-ureq.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio.workspace = true
+ureq.workspace = true
 
 # Tests play a server on another computer, behind TLS.
 [dev-dependencies]

@@ -2,7 +2,7 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::json;
-use tern_backend::{ConnectionStatus, CoordinationEvent};
+use tern_core::server_events::{ConnectionStatus, CoordinationEvent};
 use tern_protocol::coordination::{
     CoordinationAsk, CoordinationAskKind, CoordinationGraph, CoordinationIssue, CoordinationItem,
     CoordinationOrigin, CoordinationStatus, CoordinationThread, CoordinationWait,

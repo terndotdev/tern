@@ -7,8 +7,9 @@
 //! shown or hidden, and on the first input after a quiet spell.
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::Instant;
 use jiff::Timestamp;
 use tern_protocol::activity::{AppState, BackgroundScope, ClientActivityReport, ClientKind};
 

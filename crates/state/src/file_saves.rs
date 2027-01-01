@@ -6,12 +6,12 @@
 //! by then. It is kept until it is written or the user lets it go, also while no tab shows
 //! the file and while its server is not there.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation::file_saves::{self, FileSaves, Newer, Refreshed, Step};
-use tern_core::{Answer, Asked, Ticket};
+use tern_core::{Answer, Asked, Instant, Ticket};
 use tern_protocol::project::ReadFileResult;
 
 use super::{Effect, Out, Reply, Request, ServerId, State};

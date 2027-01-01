@@ -8,6 +8,7 @@
 //! `upstream/apps/web/src/components/settings`. The built-in services are
 //! Codex, Claude Code and Google. Local ACP agents live in [`local_acp`].
 
+#[cfg(not(target_family = "wasm"))]
 pub mod local_acp;
 
 use std::path::{Path, PathBuf, is_separator};
@@ -1220,6 +1221,7 @@ pub fn check_path(
 }
 
 /// What is at `path` on this computer.
+#[cfg(not(target_family = "wasm"))]
 pub fn probe(path: &Path) -> PathKind {
     match std::fs::metadata(path) {
         Err(_) => PathKind::Missing,

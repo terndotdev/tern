@@ -20,11 +20,14 @@ testing = ["dep:serde_json"]
 jiff.workspace = true
 serde_json = { workspace = true, optional = true }
 tern-core.workspace = true
-tern-process-memory.workspace = true
 tern-protocol.workspace = true
 tern-providers-interface.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 # How much tern itself uses, in the Performance settings section.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tern-process-memory.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

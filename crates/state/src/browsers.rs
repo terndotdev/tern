@@ -3,11 +3,10 @@
 //! is there keeps its page. Whether its web view is loaded, the view decides.
 
 use std::sync::LazyLock;
-use std::time::Instant;
 
-use tern_core::Unique;
 use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolLayout};
+use tern_core::{Instant, Unique};
 use tern_preview::profiles::Profile;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::{ReportInput, ReportedTab};

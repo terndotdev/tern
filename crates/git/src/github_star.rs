@@ -5,9 +5,9 @@
 //! [`KNOWN_FOR`], a failure for the shorter [`FAILED_FOR`]. Only the star button stars; a check
 //! never does.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tern_core::RpcError;
+use tern_core::{Instant, RpcError};
 use tern_protocol::source_control::{
     STAR_NOT_ALLOWED, STAR_OFFLINE, STAR_RATE_LIMITED, STAR_SIGNED_OUT, StarError,
 };

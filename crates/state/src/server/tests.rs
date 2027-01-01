@@ -1,8 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tern_connections::servers::{ServerKey, ServerProject};
+use tern_core::Instant;
 use tern_l10n::Locale;
 use tern_protocol::command::Command as ThreadCommand;
 use tern_protocol::ids::ProjectId;

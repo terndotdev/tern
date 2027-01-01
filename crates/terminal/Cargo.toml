@@ -17,11 +17,14 @@ part = "logic"
 testing = []
 
 [dependencies]
-alacritty_terminal.workspace = true
 serde_json.workspace = true
-tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+alacritty_terminal.workspace = true
+tern-backend.workspace = true
 tokio.workspace = true
 
 # Times the emulator, with a `main` of its own; see docs/performance.md.

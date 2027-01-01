@@ -1,8 +1,6 @@
-use std::time::Instant;
-
 use tern_connections::servers::ServerProject;
-use tern_core::Shell;
 use tern_core::panel::owners::Panels;
+use tern_core::{Instant, Shell};
 use tern_devices::DeviceKey;
 use tern_protocol::command::Command;
 use tern_protocol::ids::CommandId;

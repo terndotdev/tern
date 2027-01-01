@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_composer::attachments::AttachError;
@@ -12,6 +11,7 @@ use tern_composer::drafts::Draft;
 use tern_conversation::facts::Facts;
 use tern_conversation::limit_recovery::{Recovery, recovery};
 use tern_conversation::outbox::Outbox;
+use tern_core::Instant;
 use tern_core::command::{Attempt, stop_thread};
 use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;

@@ -1,12 +1,11 @@
 use std::collections::HashMap;
-use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
 use tern_conversation::file_saves::FileSaves;
-use tern_core::Kept;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
+use tern_core::{Instant, Kept};
 use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
 use tern_notifications::mutes::Mutes;

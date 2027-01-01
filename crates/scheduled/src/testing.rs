@@ -3,8 +3,8 @@
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::json;
-use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
+use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{ProjectId, ScheduledTaskId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::scheduled_task::{RunStatus, Schedule, ScheduledTask, ScheduledTaskList};
 use tern_protocol::shell::ModelSelection;

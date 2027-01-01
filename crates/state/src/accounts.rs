@@ -5,12 +5,11 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::time::Instant;
 
 use jiff::Timestamp;
 use tern_connections::local_server;
 use tern_connections::servers::ServerKey;
-use tern_core::{Answer, Asked, Ticket};
+use tern_core::{Answer, Asked, Instant, Ticket};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{Account, AccountError, Accounts, Identity, ShownName};

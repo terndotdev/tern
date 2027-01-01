@@ -10,14 +10,17 @@
 //! many cells fit, how output is batched, and the emulated screen.
 
 pub mod batch;
+#[cfg(not(target_family = "wasm"))]
 pub mod emulator;
 pub mod grid;
 pub mod keys;
+#[cfg(not(target_family = "wasm"))]
 pub mod server;
 pub mod sessions;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+#[cfg(not(target_family = "wasm"))]
 pub use emulator::{Cursor, CursorShape, Emulator, Frame, Palette, SelectionKind, Span};
 pub use grid::GridSize;
 pub use sessions::{Label, Sessions, Tab, Toggled};

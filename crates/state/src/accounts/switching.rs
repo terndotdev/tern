@@ -8,11 +8,12 @@
 //! just after a switch does a little later, if that switch still holds. Each is looked at
 //! once more right before ([`State::resume_runs`]).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use tern_connections::local_server;
 use tern_connections::servers::ServerKey;
+use tern_core::Instant;
 use tern_core::command::continue_run;
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::UsageLimits;

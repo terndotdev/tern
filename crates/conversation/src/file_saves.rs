@@ -15,9 +15,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tern_core::{RpcError, Unique};
+use tern_core::{Instant, RpcError, Unique};
 use tern_protocol::project::ReadFileResult;
 
 use crate::file_save::{Next, SaveQueue, SaveTarget};

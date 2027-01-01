@@ -3,10 +3,9 @@
 //! user runs, the stashes of that folder, and where a new thread works.
 
 use std::collections::HashSet;
-use std::time::Instant;
 
 use tern_core::menus::thread_folder;
-use tern_core::{Answer, Ticket};
+use tern_core::{Answer, Instant, Ticket};
 use tern_git::branches::Refs;
 use tern_git::git_actions::{Failed, Reason};
 use tern_git::status_reads::{Head, Reread, request_id};

@@ -10,7 +10,7 @@ use tern_protocol::device::{
     OperationFailure,
 };
 
-use crate::server::DeviceCallError;
+use crate::call_error::DeviceCallError;
 
 /// The text sizes the panel offers, in its order.
 pub const TEXT_SIZES: [DeviceTextSize; 4] = [

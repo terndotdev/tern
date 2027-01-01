@@ -1,9 +1,8 @@
 //! What the user sees of what servers have: which alerts show nothing new to them, and when
 //! a server hears that they saw a thread.
 
-use std::time::Instant;
-
 use tern_connections::servers::{ServerKey, ServerRun, ServerThread};
+use tern_core::Instant;
 use tern_notifications::About;
 use tern_notifications::present::DismissToasts;
 use tern_notifications::workflows::News;

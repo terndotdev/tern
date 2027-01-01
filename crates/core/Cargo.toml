@@ -15,21 +15,33 @@ testing = []
 
 [dependencies]
 base64.workspace = true
-futures-util.workspace = true
+http = "1"
 icu_normalizer.workspace = true
 jiff.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.8"
 serde.workspace = true
 serde_json.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 thiserror.workspace = true
+unicode-properties.workspace = true
+uuid.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+futures-util.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
 tokio.workspace = true
 tokio-tungstenite.workspace = true
-unicode-properties.workspace = true
 ureq.workspace = true
-uuid.workspace = true
+
+# What a browser has a feature or a crate of its own for. They are turned on here,
+# for all crates above.
+[target.'cfg(target_family = "wasm")'.dependencies]
+jiff = { workspace = true, features = ["js"] }
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
+uuid = { workspace = true, features = ["js"] }
+web-time = "1"
 
 # Times applying the shell stream, with a `main` of its own; see
 # docs/performance.md.

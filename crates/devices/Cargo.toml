@@ -19,9 +19,12 @@ testing = []
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
+
+# What a browser cannot run stays out of its build (docs/web.md).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tern-backend.workspace = true
 # The hub's streams the tools read reach the view on channels.
 tokio = { workspace = true, features = ["io-util", "process"] }
 ureq.workspace = true

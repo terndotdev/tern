@@ -9244,6 +9244,7 @@ version = "1.20261231.1"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
+ "http",
  "icu_normalizer",
  "jiff",
  "rustls",
@@ -9258,6 +9259,7 @@ dependencies = [
  "unicode-properties",
  "ureq",
  "uuid",
+ "web-time",
 ]
 
 [[package]]

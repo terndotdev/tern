@@ -4,12 +4,13 @@
 //! shows, so the state is given it as the user moves on, and says what takes its place.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tern_composer::composer_attachments::{ComposerAttachments, Staged, State as FileState};
 use tern_conversation::PendingQuestions;
 use tern_conversation::facts::Facts;
 use tern_conversation::questions::{ActiveQuestion, Advance, Answering, Draft};
+use tern_core::Instant;
 use tern_core::command::{answer_questions, respond_to_approval};
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, MessageId, RuntimeRequestId, ThreadId};

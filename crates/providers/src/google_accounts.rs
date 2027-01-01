@@ -19,8 +19,10 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::Value;
 
+#[cfg(not(target_family = "wasm"))]
 mod cli;
 
+#[cfg(not(target_family = "wasm"))]
 pub use cli::Cli;
 
 /// The Keychain service `agy` keeps its OAuth token under.

@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt as _, StreamExt as _};
 use jiff::Timestamp;
 use serde_json::{Value, json};
-use tern_backend::{Event, Route, Sink};
+use tern_backend::{Backend, Event, Route, Sink};
 use tern_core::Endpoint;
 use tern_core::activity::Presence;
 use tern_protocol::ids::WorkflowQuestionId;
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
 use tern_protocol::workflow::{
-    SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
-    WorkflowAnswerInput, WorkflowCancelInput, WorkflowErrorReason, WorkflowRun, WorkflowRunRef,
+    ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, READ_WORKFLOW_DEFINITION,
+    RESUME_WORKFLOW_RUN, SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN,
+    SUBSCRIBE_WORKFLOWS, WORKFLOW_HISTORY, WorkflowAnswerInput, WorkflowCancelInput,
+    WorkflowErrorReason, WorkflowRun, WorkflowRunRef,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};

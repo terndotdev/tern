@@ -1,10 +1,8 @@
 //! The terminals in which an agent is set up on a server: signed in to, or installed. They
 //! are no thread's, so they are not among [`super::terminals`].
 
-use std::time::Instant;
-
 use tern_connections::servers::ServerKey;
-use tern_core::Unique;
+use tern_core::{Instant, Unique};
 use tern_protocol::ids::ThreadId;
 use tern_providers::claude_add::TERMINAL_THREAD;
 use tern_providers::claude_install::InstallClaude;

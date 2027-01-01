@@ -12,7 +12,7 @@
 //! [`server::follow_definitions`]: crate::workflows::server::follow_definitions
 
 use serde_json::{Map, Value, json};
-use tern_backend::ConnectionStatus;
+use tern_core::server_events::ConnectionStatus;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{

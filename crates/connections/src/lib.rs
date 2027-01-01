@@ -8,12 +8,19 @@
 
 pub mod folders;
 pub mod form;
+#[cfg(not(target_family = "wasm"))]
 pub mod front;
 pub mod local_server;
+pub mod no_node;
+#[cfg(not(target_family = "wasm"))]
 pub mod node;
+#[cfg(not(target_family = "wasm"))]
 pub mod node_lock;
+#[cfg(not(target_family = "wasm"))]
 pub mod pairing;
 pub mod project;
+#[cfg(not(target_family = "wasm"))]
 pub mod saved;
 pub mod servers;
+#[cfg(not(target_family = "wasm"))]
 pub mod take_in;

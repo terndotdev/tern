@@ -15,9 +15,9 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
-use tern_backend::ConnectionStatus;
-pub use tern_backend::CoordinationEvent;
 use tern_core::RpcError;
+use tern_core::server_events::ConnectionStatus;
+pub use tern_core::server_events::CoordinationEvent;
 use tern_protocol::coordination::{
     CoordinationAsk, CoordinationGraph, CoordinationItem, CoordinationStatus, CoordinationThread,
     CoordinationWait,

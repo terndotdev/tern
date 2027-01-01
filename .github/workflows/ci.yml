@@ -60,6 +60,7 @@ jobs:
       lint: ${{ steps.jobs.outputs.lint }}
       bridge: ${{ steps.jobs.outputs.bridge }}
       web: ${{ steps.jobs.outputs.web }}
+      wasm: ${{ steps.jobs.outputs.wasm }}
       macos: ${{ steps.jobs.outputs.macos }}
       node: ${{ steps.jobs.outputs.node }}
       client: ${{ steps.jobs.outputs.client }}
@@ -390,6 +391,37 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # tern-state and the crates under it, which are the desktop's rules, build for a
+  # browser (wasm32-unknown-unknown) without a warning, and the tests of
+  # tern-state pass there, in Node (docs/web.md).
+  common-wasm:
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+      CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: node ${{ github.workspace }}/scripts/wasm-test-runner.mjs
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: common-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The program and the crate have to be of one version.
+      - id: bindgen
+        shell: bash
+        run: |
+          sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/version=\1/p;}' Cargo.lock | tee -a "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - run: cargo clippy -p tern-state --locked --target wasm32-unknown-unknown
+      - run: cargo test -p tern-state --lib --locked --target wasm32-unknown-unknown
+
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
   # files it should and no Claude Agent SDK and answers its handshake with and
@@ -439,7 +471,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -448,6 +480,7 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.common-bridge.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web-browser.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-wasm.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-test.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-server.result) &&
@@ -493,7 +526,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
