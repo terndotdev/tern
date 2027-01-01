@@ -387,6 +387,7 @@ impl Window {
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
                 | Effect::AskForSdk { .. }
+                | Effect::LookFor(..)
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
@@ -401,6 +402,7 @@ impl Window {
                 | Effect::DraftBack(_)
                 | Effect::EditOvertaken(_)
                 | Effect::AnswerOn(_)
+                | Effect::AnswerCarried(..)
                 | Effect::AnswerRefused(_)) => panic!("{other:?}"),
             })
     }

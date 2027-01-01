@@ -2,7 +2,7 @@ use tern_conversation::facts::Facts;
 use tern_core::Unique;
 use tern_protocol::ids::CommandId;
 
-use super::answers::Answers;
+use super::answers::{Answers, Carried, QuestionKey};
 
 /// One stream of a conversation's items. It gets another each time the server sends its thread
 /// anew, so what comes of the one before changes nothing.
@@ -29,6 +29,15 @@ impl OnStream {
         }
     }
 
+    /// The next stream of the same thread.
+    pub(super) fn start_over(&mut self) {
+        let answers = std::mem::replace(&mut self.answers, Answers::none());
+        *self = Self {
+            answers: answers.carried_on(&self.facts),
+            ..Self::new()
+        };
+    }
+
     pub(super) fn id(&self) -> StreamId {
         self.id
     }
@@ -38,9 +47,13 @@ impl OnStream {
     }
 
     /// Takes in what the conversation says of itself now, and drops what was done about
-    /// something that is over.
-    pub(super) fn hear(&mut self, facts: Facts) {
+    /// something that is over. Gives the question that shows if it did as the stream before
+    /// ended.
+    #[must_use]
+    pub(super) fn hear(&mut self, facts: Facts) -> Option<(QuestionKey, Carried)> {
         let Facts {
+            // What it lacks is looked for as this changes, by the state.
+            loaded: _,
             working,
             // Read from the facts as it is needed.
             completed: _,
@@ -53,8 +66,9 @@ impl OnStream {
         if !working {
             self.stopping = None;
         }
-        self.answers.hear(&facts);
+        let carried = self.answers.hear(&facts);
         self.facts = facts;
+        carried
     }
 
     pub(super) fn answers(&self) -> &Answers {

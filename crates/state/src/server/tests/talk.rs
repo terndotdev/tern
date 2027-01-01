@@ -26,7 +26,7 @@ fn facts(working: bool, completed: Option<&str>) -> Facts {
     Facts {
         working,
         completed: completed.map(|run| RunId(run.into())),
-        ..Facts::none()
+        ..came()
     }
 }
 
@@ -36,6 +36,14 @@ pub(super) fn window_of_two() -> (Window, ServerId) {
     window.tab(TabChange::Open(PanelTab::Subagent(id("child"))));
     assert_eq!(window.state.talk(Pane::Beside).thread, Some(id("child")));
     (window, server)
+}
+
+/// A thread whose first snapshot came, with nothing in it.
+pub(super) fn came() -> Facts {
+    Facts {
+        loaded: true,
+        ..Facts::none()
+    }
 }
 
 impl Window {

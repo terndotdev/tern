@@ -1,6 +1,7 @@
 //! Where a message is once it was sent, and once it did not go.
 
 use gpui_kit::component::WindowExt as _;
+use tern_protocol::shell::ShellStreamItem;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
@@ -222,6 +223,95 @@ fn twice_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.shows(&view).0, "");
     desk.list_side_chat();
     assert_eq!(desk.said_once().text, "Is it so?");
+}
+
+#[test]
+fn a_message_that_nobody_answers_for_any_more_comes_back_if_its_thread_lacks_it() {
+    run("messages::paired_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn paired_again_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let mine = ("Hello".to_owned(), files(&["shot.png"]));
+    for arrived in [false, true] {
+        desk.type_in(&view, "Hello");
+        desk.attach(&view, "shot.png");
+        desk.press(&view, false);
+        let said = desk.said_once();
+        // Its connection goes with whoever waited for the answer.
+        desk.update(|this, cx| {
+            let shell = this.shell().clone();
+            let started = (
+                Backend::unconnected(),
+                tokio::sync::mpsc::unbounded_channel(),
+            );
+            this.finish_start(server(SERVER), "again".into(), Ok(started), cx);
+            this.change_shell(|now| *now = shell, cx);
+            this.select(Some(id("a")), cx);
+        });
+        assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        let empty = snapshot("a", &Told::default());
+        let mut whole = snapshot(
+            "a",
+            &Told {
+                runs: vec![("run", "running", "Hello")],
+                ..Told::default()
+            },
+        );
+        whole["projection"]["messages"][0]["id"] = json!(said.message.0);
+        desk.hears("a", [if arrived { whole.clone() } else { empty }]);
+        if arrived {
+            assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        } else {
+            assert_eq!(desk.shows(&view), mine);
+            // The old connection may still have brought it by then. It shows, the text
+            // stays, and nothing goes by itself.
+            desk.hears("a", [whole]);
+            assert_eq!(desk.shows(&view), mine);
+            desk.type_in(&view, "");
+            view.update(desk.cx, |view, _| view.attachments().take());
+        }
+        let sent = desk.update(serve);
+        desk.sent = sent;
+    }
+}
+
+#[test]
+fn what_a_server_off_screen_did_not_start_comes_back_as_that_lists_its_threads() {
+    run("messages::off_screen_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn off_screen_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    let view = (NEW_THREAD.1)(&mut desk);
+    desk.type_in(&view, "Hello");
+    desk.attach(&view, "shot.png");
+    desk.press(&view, false);
+    desk.said_once();
+    desk.update(|this, cx| {
+        let shell = this.shell().clone();
+        this.switch_to(&server(OTHER), cx);
+        let started = (
+            Backend::unconnected(),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        this.finish_start(server(SERVER), "again".into(), Ok(started), cx);
+        let rows = [test_support::snapshot(shell), ShellStreamItem::Synchronized];
+        for item in rows {
+            this.receive(&server(SERVER), Event::Shell(item), cx);
+        }
+    });
+    assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+    // Its rows do not come again.
+    desk.update(|this, cx| this.switch_to(&server(SERVER), cx));
+    let view = (NEW_THREAD.1)(&mut desk);
+    let hello = ("Hello".to_owned(), files(&["shot.png"]));
+    assert_eq!(desk.shows(&view), hello);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use tern_composer::composer_attachments::{ComposerAttachments, Kind, State as Fi
 use tern_composer::dispatch::DispatchMode;
 use tern_composer::drafts::Draft;
 use tern_composer::{new_thread, side_chat as aside};
-use tern_connections::servers::ServerProject;
+use tern_connections::servers::{ServerKey, ServerProject};
 use tern_conversation::outbox::{Intent, LocalAttachment, Outbox, Sent};
 use tern_conversation::side_chat::{Blocked, Fork, blocked_on_screen};
 use tern_core::command::{Attempt, new_id};
@@ -26,12 +26,12 @@ use tern_providers::provider_settings::TurnSdk;
 use tern_sidebar::awaited::Origin;
 
 use super::answers::{AnswerAsk, File, QuestionKey, Step};
-use super::claude_setup::{HeldMessage, ToSend};
+use super::claude_setup::{HeldMessage, ToSend, Unsent};
 use super::drafts::{DraftPlace, EditAsk};
 use super::pictures::PictureId;
 use super::side_chats::{NoSideChat, Question};
 use super::talk::{Pane, TalkFailure};
-use super::{Effect, Out, PanelChange, Request, Server, State, Target};
+use super::{Effect, HeldBack, Out, PanelChange, Request, Server, ServerId, State, Target};
 
 /// The user sends what a composer holds, as the key or the button was drawn.
 pub struct SendAsk {
@@ -85,6 +85,19 @@ impl CannotSend {
     }
 }
 
+/// Something that went to a server which was paired again or removed since. Nobody hears how
+/// that ended, so the thread is looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sought {
+    Message(MessageId),
+    /// The edit by `command`, which has the message that starts `run` say `text`.
+    Edit {
+        command: CommandId,
+        run: RunId,
+        text: String,
+    },
+}
+
 /// The messages on their way, for as long as the window is open.
 pub(super) struct Sending {
     sent: Vec<OnItsWay>,
@@ -94,6 +107,9 @@ struct OnItsWay {
     /// The composer that it was sent from, and where that was.
     pane: Pane,
     place: DraftPlace,
+    server: ServerKey,
+    /// The connection that it went by. `None` while it waits.
+    went: Option<ServerId>,
     /// The command whose answer is its own, or `None` where it starts a thread by a launch.
     command: Option<CommandId>,
     sent: Arc<Sent>,
@@ -167,6 +183,14 @@ impl Sending {
     fn taken(&mut self, is_it: impl Fn(&OnItsWay) -> bool) {
         for sent in self.sent.iter_mut().filter(|sent| is_it(sent)) {
             sent.typed = None;
+        }
+    }
+
+    /// A message that waited goes to `server` now.
+    pub(super) fn went(&mut self, message: &MessageId, server: ServerId) {
+        let mut sent = self.sent.iter_mut();
+        if let Some(sent) = sent.find(|sent| sent.sent.message == *message) {
+            sent.went = Some(server);
         }
     }
 }
@@ -447,6 +471,8 @@ impl State {
         self.window.sending_mut().sent.push(OnItsWay {
             pane,
             place,
+            server: key.clone(),
+            went: waits.is_none().then_some(server),
             command,
             sent: Arc::new(sent),
             previews: images.map(|file| (file.id.clone(), file.preview)).collect(),
@@ -574,6 +600,96 @@ impl State {
         let talks = self.on_screen.talks();
         let shows = |pane| talks.of(pane).shows().cloned();
         self.window.sending_mut().let_go(shows);
+    }
+
+    /// Has the conversation in `pane`, whose thread just came, look for what went to it by a
+    /// connection that is no more.
+    pub(super) fn look_for_lost(&self, pane: Pane, out: &mut Out) {
+        let Some(thread) = self.on_screen.talks().of(pane).thread() else {
+            return;
+        };
+        let sent = self.window.sending().sent.iter();
+        let lost = sent.filter(|sent| {
+            sent.sent.thread == *thread && sent.typed.is_some() && self.is_lost(sent.went)
+        });
+        let messages = lost.map(|sent| Sought::Message(sent.sent.message.clone()));
+        let is_lost = |went| self.is_lost(went);
+        let edits = self.window.composers().lost_edits(thread, is_lost);
+        let sought: Vec<Sought> = messages.chain(edits).collect();
+        if !sought.is_empty() {
+            out.effects.push(Effect::LookFor(pane, sought));
+        }
+    }
+
+    /// The conversation looked for these, each of which it `has` or not.
+    pub(super) fn looked_for(&mut self, looked: Vec<(Sought, bool)>) -> Out {
+        let mut out = Out::nothing();
+        for (sought, has) in looked {
+            match sought {
+                Sought::Message(message) if has => {
+                    self.window
+                        .sending_mut()
+                        .taken(|sent| sent.sent.message == message);
+                }
+                Sought::Message(message) => {
+                    self.tell_lost(|sent| sent.sent.message == message, &mut out);
+                }
+                Sought::Edit { command, .. } => self.edit_answered(&command, has, &mut out),
+            }
+        }
+        self.let_sent_go();
+        out
+    }
+
+    /// Looks for the threads that were to start on the server at `key` by a connection that is
+    /// no more, once that lists all it has.
+    pub(super) fn look_for_started(&mut self, key: &ServerKey, out: &mut Out) {
+        let Some(server) = self.servers.get(key) else {
+            return;
+        };
+        let shell = server.shell();
+        if !shell.synchronized {
+            return;
+        }
+        let sent = self.window.sending().sent.iter();
+        let lost = sent.filter(|sent| {
+            let starts = !matches!(sent.place, DraftPlace::Thread(_));
+            starts && sent.server == *key && sent.typed.is_some() && self.is_lost(sent.went)
+        });
+        let lists = |thread: &ThreadId| shell.threads.iter().any(|row| row.id == *thread);
+        let (started, missing): (Vec<_>, Vec<_>) = lost
+            .map(|sent| (sent.sent.message.clone(), lists(&sent.sent.thread)))
+            .partition(|(_, is_listed)| *is_listed);
+        let is_in = |messages: &[(MessageId, bool)], sent: &OnItsWay| {
+            messages
+                .iter()
+                .any(|(message, _)| *message == sent.sent.message)
+        };
+        self.window
+            .sending_mut()
+            .taken(|sent| is_in(&started, sent));
+        self.let_sent_go();
+        self.tell_lost(|sent| is_in(&missing, sent), out);
+    }
+
+    /// Whether nobody hears any more how what `went` by a connection ended, as the window does
+    /// not follow that now. One that it follows still answers, also while another server is on
+    /// screen, or the same one by another address.
+    fn is_lost(&self, went: Option<ServerId>) -> bool {
+        went.is_some_and(|went| self.key_of(went).is_none())
+    }
+
+    /// Has the window say that these messages did not go, which has them come back.
+    fn tell_lost(&self, is_it: impl Fn(&OnItsWay) -> bool, out: &mut Out) {
+        let sent = self.window.sending().sent.iter();
+        out.effects
+            .extend(sent.filter(|sent| is_it(sent)).map(|sent| {
+                Effect::HeldBack(HeldBack {
+                    server: sent.server.clone(),
+                    messages: vec![(sent.sent.message.clone(), sent.sent.thread.clone())],
+                    why: Unsent::Disconnected,
+                })
+            }));
     }
 }
 

@@ -89,6 +89,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::AskForSdk { .. }
+        | Effect::LookFor(..)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
@@ -102,6 +103,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::DraftBack(_)
         | Effect::EditOvertaken(_)
         | Effect::AnswerOn(_)
+        | Effect::AnswerCarried(..)
         | Effect::AnswerRefused(_) => panic!("nothing else goes on"),
     });
     effects.collect()

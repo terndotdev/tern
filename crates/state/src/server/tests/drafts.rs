@@ -15,7 +15,7 @@ use super::super::super::{
 };
 use super::answers::{file, questions};
 use super::beside::{id, select};
-use super::talk::window_of_two;
+use super::talk::{came, window_of_two};
 use super::*;
 
 pub(super) fn text(text: &str) -> Draft<File> {
@@ -41,7 +41,7 @@ pub(super) fn queue(queued: &[(&str, &str)]) -> Facts {
     Facts {
         working: true,
         queued: queued.collect::<Arc<[_]>>(),
-        ..Facts::none()
+        ..came()
     }
 }
 

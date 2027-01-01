@@ -11,8 +11,9 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, RunId, ThreadId};
 
 use super::answers::File;
+use super::sending::Sought;
 use super::talk::Of;
-use super::{Compose, Effect, Out, Pane, Reply, State};
+use super::{Compose, Effect, Out, Pane, Reply, Server, ServerId, State};
 
 /// Where a draft belongs. A composer is at one at a time, or at none.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -63,7 +64,10 @@ pub(super) struct Composers {
 struct Saved {
     pane: Pane,
     place: DraftPlace,
+    run: RunId,
     text: String,
+    /// The connection that it went by.
+    went: Option<ServerId>,
 }
 
 impl Composers {
@@ -83,6 +87,23 @@ impl Composers {
     /// The file `id` of a draft, to finish it.
     pub(super) fn file_mut(&mut self, id: &str) -> Option<&mut File> {
         self.drafts.attachments_mut().find(|file| file.id == id)
+    }
+
+    /// The edits of messages of `thread` that went by a connection which `is_lost`.
+    pub(super) fn lost_edits(
+        &self,
+        thread: &ThreadId,
+        is_lost: impl Fn(Option<ServerId>) -> bool,
+    ) -> impl Iterator<Item = Sought> {
+        let place = DraftPlace::Thread(thread.clone());
+        let saved = self.saved.iter();
+        saved
+            .filter(move |(_, saved)| saved.place == place && is_lost(saved.went))
+            .map(|(command, saved)| Sought::Edit {
+                command: command.clone(),
+                run: saved.run.clone(),
+                text: saved.text.clone(),
+            })
     }
 
     /// The edit that the composer of `pane` holds, if it is at `place`.
@@ -207,6 +228,7 @@ impl State {
         out: &mut Out,
     ) -> Option<Command> {
         let place = self.draft_place(pane)?;
+        let server = self.servers.active().map(Server::id);
         let DraftPlace::Thread(thread) = &place else {
             return None;
         };
@@ -240,8 +262,15 @@ impl State {
             EditAsk::Save(text) => {
                 let (edit, draft) = composers.end_edit(pane)?;
                 out.effects.push(compose(pane, draft));
+                let run = edit.run().clone();
                 let edit = edit.save(thread.clone(), &talk.facts().queued, &text)?;
-                let saved = Saved { pane, place, text };
+                let saved = Saved {
+                    pane,
+                    place,
+                    run,
+                    text,
+                    went: server,
+                };
                 composers.saved.insert(edit.id().clone(), saved);
                 Some(edit)
             }
@@ -252,9 +281,12 @@ impl State {
     /// where it was typed, over what is there by now.
     pub(super) fn edit_answered(&mut self, command: &CommandId, is_taken: bool, out: &mut Out) {
         let saved = self.window.composers_mut().saved.remove(command);
-        let Some(Saved { pane, place, text }) = saved.filter(|_| !is_taken) else {
+        let Some(saved) = saved.filter(|_| !is_taken) else {
             return;
         };
+        let Saved {
+            pane, place, text, ..
+        } = saved;
         let shows = self.draft_place(pane).as_ref() == Some(&place);
         let composers = self.window.composers_mut();
         if shows && composers.edit(pane, Some(&place)).is_none() {

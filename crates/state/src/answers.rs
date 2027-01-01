@@ -54,6 +54,11 @@ pub enum AnswerAsk {
         question: QuestionKey,
         text: String,
     },
+    /// The composer holds this for it as its thread came again.
+    Holds {
+        question: QuestionKey,
+        text: String,
+    },
     Step {
         question: QuestionKey,
         step: Step,
@@ -89,6 +94,19 @@ pub(super) struct Answers {
     questions: Answering<File>,
     /// The question that a single choice was picked for, and when the next one shows.
     moves_on: Option<(Instant, QuestionKey)>,
+    /// What was under way as the stream before ended, by the request, until the thread is
+    /// there again.
+    carried: HashMap<RuntimeRequestId, Carried>,
+}
+
+/// What becomes of a question that waits still as its thread came again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carried {
+    /// The composer holds its answer, which the user may have gone on with meanwhile.
+    Typed,
+    /// Its answer was on its way, and nobody hears how that went any more. The composer gets
+    /// it back.
+    Sent,
 }
 
 struct Response {
@@ -104,18 +122,50 @@ impl Answers {
             responses: HashMap::new(),
             questions: Answering::default(),
             moves_on: None,
+            carried: HashMap::new(),
         }
     }
 
-    /// Drops what was done about a request that no longer waits.
-    pub(super) fn hear(&mut self, facts: &Facts) {
+    /// Those of the next stream of the same thread. What was given for each question stays, as
+    /// it may wait there still. `facts` are those of this one.
+    pub(super) fn carried_on(self, facts: &Facts) -> Self {
+        let shown = self.questions.active(&pending(facts));
+        let Self {
+            responses,
+            questions,
+            // What it was picked for may be another one's by then.
+            moves_on: _,
+            mut carried,
+        } = self;
+        carried.extend(shown.map(|shown| (shown.request, Carried::Typed)));
+        let sent = responses.into_keys();
+        carried.extend(sent.map(|request| (request, Carried::Sent)));
+        Self {
+            questions,
+            carried,
+            ..Self::none()
+        }
+    }
+
+    /// Drops what was done about a request that no longer waits. Gives the question that shows
+    /// if it did as the stream before ended.
+    pub(super) fn hear(&mut self, facts: &Facts) -> Option<(QuestionKey, Carried)> {
+        // A thread that is still on its way says nothing of what waits.
+        if !facts.loaded {
+            return None;
+        }
         let approvals = facts.approvals.iter().map(|approval| &approval.request);
         let questions = facts.questions.iter().map(|questions| &questions.request);
         let waiting: HashSet<RuntimeRequestId> = approvals.chain(questions).cloned().collect();
         self.responses
             .retain(|request, _| waiting.contains(request));
         self.questions.retain(&waiting);
-        self.questions.prepare(&pending(facts), false);
+        let pending = pending(facts);
+        self.questions.prepare(&pending, false);
+        let mut carried = std::mem::take(&mut self.carried);
+        let active = self.questions.active(&pending)?;
+        let was = carried.remove(&active.request)?;
+        Some((active.key(), was))
     }
 
     pub(super) fn responding(&self) -> HashSet<RuntimeRequestId> {
@@ -254,6 +304,18 @@ impl Answers {
             AnswerAsk::Type { question, text } => {
                 self.shows(facts, &question)?;
                 self.questions.type_answer(&pending, &text);
+            }
+            AnswerAsk::Holds { question, text } => {
+                let active = self.shows(facts, &question)?;
+                let typed = self.questions.draft(&active);
+                let typed = typed.and_then(|draft| draft.custom.as_deref());
+                // To type what is typed already can take away an option that was picked.
+                let is_known = typed.unwrap_or_default() == text;
+                // The answer that a question suggests is not in the composer.
+                let is_suggested = typed == active.question.initial_answer.as_deref();
+                if !is_known && !(text.is_empty() && is_suggested) {
+                    self.questions.type_answer(&pending, &text);
+                }
             }
             AnswerAsk::Step {
                 question,

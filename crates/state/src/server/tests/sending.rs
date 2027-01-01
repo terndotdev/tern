@@ -11,11 +11,13 @@ use tern_providers::setup::Progress;
 
 use super::super::super::{
     CannotSend, ClaudeSetupChange, Compose, DraftPlace, EditAsk, File, HeldBack, NoSideChat, Pane,
-    PictureId, Reply, SendAsk, SideChatEnd, SubagentChange, TalkChange, TalkFailure, ToSend,
+    PictureId, Reply, SendAsk, SideChatEnd, Sought, SubagentChange, TalkChange, TalkFailure,
+    ToSend,
 };
 use super::answers::{file, questions};
 use super::beside::{id, listing, select, window};
 use super::drafts::{queue, text, with_file};
+use super::talk::came;
 use super::*;
 
 /// What went to a server.
@@ -631,6 +633,201 @@ fn a_message_that_waits_for_the_sdk_shows_and_goes_or_comes_back_once() {
 
 fn message_to_a(text: &str) -> Went {
     message("a", text)
+}
+
+#[test]
+fn what_went_by_a_connection_that_is_no_more_is_looked_for_in_its_thread() {
+    let threads = [("a", "/a"), ("b", "/b")];
+    let held = with_file("Look", "shot.png");
+    for has in [false, true] {
+        let (mut window, _) = window();
+        let sent = message_of(&window.sends_held(MAIN, held.clone()));
+        let from = window.state.talk(MAIN).place;
+        window.pairs_again(&threads);
+        // Another thread says nothing of it, and it waits where it is.
+        window.take(select("b"));
+        window.turned(MAIN, from, text(""));
+        let stream = window.stream(MAIN);
+        assert!(window.tells(stream, came()).effects.is_empty());
+        window.goes_with("a", text(""));
+        assert_eq!(window.on_its_way(MAIN), [(sent.clone(), "Look".into())]);
+
+        let stream = window.stream(MAIN);
+        let out = window.tells(stream, came());
+        let sought = Sought::Message(sent.clone());
+        let [Effect::LookFor(Pane::Main, looks)] = &out.effects[..] else {
+            panic!("it is looked for");
+        };
+        assert_eq!((looks.len(), &looks[0]), (1, &sought));
+        let looked = TalkChange::LookedFor(vec![(sought, has)]);
+        let out = window.take(Input::Talk(looked));
+        if has {
+            assert!(out.effects.is_empty());
+            assert!(window.state.pictures().is_empty());
+            // It shows as the server's copy, which the view says next.
+            assert!(
+                window
+                    .take(Input::Talk(TalkChange::Echoed(vec![sent])))
+                    .effects
+                    .is_empty()
+            );
+        } else {
+            // It takes the way back that all others take.
+            assert!(matches!(out.effects[..], [Effect::HeldBack(_)]));
+            assert_eq!(window.refuses(&sent, MAIN, true), Some(held.clone()));
+        }
+        // The thread is asked once.
+        assert!(window.tells(stream, came()).effects.is_empty());
+    }
+}
+
+#[test]
+fn a_message_waits_while_its_server_is_not_there() {
+    let (mut window, _) = window();
+    let held = with_file("Look", "shot.png");
+    let sent = message_of(&window.sends_held(MAIN, held.clone()));
+    let from = window.state.talk(MAIN).place;
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerDropped(key(HOME)));
+    window.turned(MAIN, from, text(""));
+    assert_eq!(window.state.pictures().len(), 1, "it is not dropped");
+    window.pairs_again(&[("a", "/a")]);
+    window.take(select("a"));
+    window.turned(MAIN, None, text(""));
+    let stream = window.stream(MAIN);
+    window.tells(stream, came());
+    window.take(Input::Talk(TalkChange::LookedFor(vec![(
+        Sought::Message(sent.clone()),
+        false,
+    )])));
+    assert_eq!(window.refuses(&sent, MAIN, true), Some(held));
+}
+
+#[test]
+fn a_thread_that_was_to_start_by_a_connection_that_is_no_more_is_looked_for_in_the_list() {
+    for started in [false, true] {
+        let (mut window, _) = window();
+        window.take(new_thread("project"));
+        let from = window.state.talk(MAIN).place;
+        let out = window.sends(MAIN, "Look");
+        let (thread, sent) = launched(&out);
+        let mut threads = vec![("a", "/a")];
+        if started {
+            threads.push((thread.as_str(), "/a"));
+        }
+        let (_, out) = window.pairs_again(&threads);
+        let back = |effect: &Effect| matches!(effect, Effect::HeldBack(_));
+        assert_eq!(out.effects.iter().any(back), !started);
+        window.turned(MAIN, from.clone(), text(""));
+        let out = window.take(Input::MessageRefused(sent));
+        if started {
+            // The server has it.
+            assert!(out.reply.is_none());
+        } else {
+            window.take(new_thread("project"));
+            assert_eq!(window.turned(MAIN, None, text("")), text("Look"));
+        }
+    }
+}
+
+#[test]
+fn an_edit_by_a_connection_that_is_no_more_is_looked_for_too() {
+    for has in [false, true] {
+        let (mut window, _) = window();
+        let stream = window.stream(MAIN);
+        window.tells(stream, queue(&[("one", "One")]));
+        let ask = EditAsk::Begin {
+            run: RunId("one".into()),
+            held: text(""),
+        };
+        window.take(Input::Talk(TalkChange::Edit { stream, ask }));
+        window.sends(MAIN, "One, at length");
+        window.pairs_again(&[("a", "/a")]);
+        window.take(select("a"));
+        let stream = window.stream(MAIN);
+        let out = window.tells(stream, came());
+        let [Effect::LookFor(Pane::Main, sought)] = &out.effects[..] else {
+            panic!("it is looked for");
+        };
+        let [Sought::Edit { run, text, .. }] = &sought[..] else {
+            panic!("only the edit is");
+        };
+        assert_eq!((run.0.as_str(), text.as_str()), ("one", "One, at length"));
+        let looked = TalkChange::LookedFor(vec![(sought[0].clone(), has)]);
+        let out = window.take(Input::Talk(looked));
+        assert_eq!(
+            matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]),
+            !has
+        );
+    }
+}
+
+/// Goes to the server at [`AWAY`], which is the one at [`HOME`] by another address: it lists
+/// the same threads, and that at [`HOME`] is still followed. Opens `a` there, and gives what
+/// follows as that came.
+fn goes_to_the_same_by_another_address(window: &mut Window) -> Out {
+    let from = window.state.talk(MAIN).place;
+    let away = window.follow(AWAY, "away");
+    window.take(Input::ServerLeft);
+    window.turned(MAIN, from, text(""));
+    window.take(Input::ServerShown(key(AWAY)));
+    window.link(away, Link::Connected);
+    window.shell(away, listing(&[("a", "/a")]));
+    window.shell(away, json!({ "kind": "synchronized" }));
+    window.take(select("a"));
+    window.turned(MAIN, None, text(""));
+    let stream = window.stream(MAIN);
+    window.tells(stream, came())
+}
+
+#[test]
+fn a_message_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
+    let held = with_file("Look", "shot.png");
+    for taken in [true, false] {
+        let (mut window, home) = window();
+        let out = window.sends_held(MAIN, held.clone());
+        let looked = goes_to_the_same_by_another_address(&mut window);
+        assert!(looked.effects.is_empty(), "nothing is lost");
+        assert_eq!(window.state.pictures().len(), 1);
+        if taken {
+            window.take(Input::CommandAnswered {
+                server: home,
+                command: command_of(&out).id().clone(),
+                taken: Some(9),
+            });
+            assert!(window.state.pictures().is_empty());
+        } else {
+            let back = window.refuses(&message_of(&out), MAIN, true);
+            assert_eq!(back, Some(held.clone()));
+        }
+    }
+}
+
+#[test]
+fn an_edit_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
+    for taken in [true, false] {
+        let (mut window, home) = window();
+        let stream = window.stream(MAIN);
+        window.tells(stream, queue(&[("one", "One")]));
+        let ask = EditAsk::Begin {
+            run: RunId("one".into()),
+            held: text(""),
+        };
+        window.take(Input::Talk(TalkChange::Edit { stream, ask }));
+        let out = window.sends(MAIN, "One, at length");
+        let [Request::Dispatch { command, .. }] = &out.requests[..] else {
+            panic!("the edit goes");
+        };
+        let looked = goes_to_the_same_by_another_address(&mut window);
+        assert!(looked.effects.is_empty(), "nothing is lost");
+        let out = window.take(Input::CommandAnswered {
+            server: home,
+            command: command.id().clone(),
+            taken: taken.then_some(9),
+        });
+        let back = matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]);
+        assert_eq!(back, !taken);
+    }
 }
 
 #[test]

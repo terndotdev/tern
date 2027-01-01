@@ -62,7 +62,7 @@ pub use accounts::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest,
     AccountStep, Looked, Reading, Save, StepEnd, Stepped,
 };
-pub use answers::{AnswerAsk, File, QuestionKey, ShownQuestion, Step as AnswerStep};
+pub use answers::{AnswerAsk, Carried, File, QuestionKey, ShownQuestion, Step as AnswerStep};
 pub use beside::{Beside, BesideConversation, Target};
 pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedBrowser};
 pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
@@ -94,7 +94,7 @@ pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
 pub use seen::{Tell, alert_key};
-pub use sending::{CannotSend, SendAsk};
+pub use sending::{CannotSend, SendAsk, Sought};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -684,6 +684,9 @@ pub enum Effect {
         server: ServerKey,
         instance: String,
     },
+    /// This conversation looks for what went to its thread by a connection that is no more,
+    /// and says what of it is there ([`TalkChange::LookedFor`]).
+    LookFor(Pane, Vec<Sought>),
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
     TreesMoved,
@@ -731,6 +734,9 @@ pub enum Effect {
     /// A single choice showed for long enough, so the user goes on from it with what the
     /// composer holds.
     AnswerOn(Pane),
+    /// This question waits still as its thread came again, so what the composer holds is its
+    /// answer ([`AnswerAsk::Holds`]), and one that was sent is back as one that was refused.
+    AnswerCarried(Pane, QuestionKey, Carried),
     /// The answer from this composer was refused. It gets back what it does not have
     /// something else for by now ([`AnswerAsk::BringBack`]).
     AnswerRefused(Pane),
@@ -1160,6 +1166,7 @@ impl State {
                     }
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
+                self.look_for_started(&key, &mut out);
                 return out;
             }
             Input::Config {

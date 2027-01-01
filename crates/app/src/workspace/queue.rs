@@ -15,8 +15,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Compose, Counts, DraftChange, DraftPlace, Effect, GitChange, GitEffect, GitRequest, Layer,
-    LayerId, Open, Out, Reply, Request, Shown, WorkflowsChange,
+    Carried, Compose, Counts, DraftChange, DraftPlace, Effect, GitChange, GitEffect, GitRequest,
+    Layer, LayerId, Open, Out, Reply, Request, Shown, WorkflowsChange,
 };
 
 #[cfg(test)]
@@ -497,6 +497,13 @@ impl Workspace {
             Effect::AskForSdk { server, instance } => {
                 self.ask_for_claude_sdk(server, instance, cx);
             }
+            Effect::LookFor(pane, sought) => {
+                let view = self.stage.conversations.of(pane).read(cx);
+                let sought = sought.into_iter();
+                let looked = sought.map(|sought| (view.has(&sought), sought));
+                let looked = looked.map(|(has, sought)| (sought, has)).collect();
+                self.take(Input::Talk(TalkChange::LookedFor(looked)), cx);
+            }
             Effect::TreesMoved => self.show_trees(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
@@ -527,6 +534,19 @@ impl Workspace {
                 self.take(Input::Talk(TalkChange::EditOvertaken { pane, text }), cx);
             }
             Effect::AnswerOn(pane) => self.go_on_from(pane, cx),
+            Effect::AnswerCarried(pane, question, was) => {
+                let text = self.stage.conversations.of(pane).read(cx).typed(cx);
+                // One that was sent left its composer empty, which takes nothing of it away.
+                if was == Carried::Typed || !text.is_empty() {
+                    let stream = self.state.talk(pane).stream;
+                    let ask = TalkAsk::Answer(AnswerAsk::Holds { question, text });
+                    self.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
+                }
+                if was == Carried::Sent {
+                    let view = self.stage.conversations.of(pane);
+                    view.update(cx, |view, cx| view.answer_refused(cx));
+                }
+            }
             Effect::AnswerRefused(pane) => {
                 let view = self.stage.conversations.of(pane);
                 view.update(cx, |view, cx| view.answer_refused(cx));

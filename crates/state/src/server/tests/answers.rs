@@ -9,10 +9,11 @@ use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::ApprovalDecision;
 
 use super::super::super::{
-    AnswerAsk, AnswerStep, Compose, File, Pane, PictureId, QuestionKey, TalkAsk, TalkChange, ToSend,
+    AnswerAsk, AnswerStep, Carried, Compose, File, Pane, PictureId, QuestionKey, TalkAsk,
+    TalkChange, ToSend,
 };
 use super::beside::id;
-use super::talk::window_of_two;
+use super::talk::{came, window_of_two};
 use super::*;
 
 const PICKED: Duration = Duration::from_millis(200);
@@ -34,7 +35,7 @@ fn approvals(waiting: &[(&str, bool)]) -> Facts {
     Facts {
         working: true,
         approvals: waiting.collect(),
-        ..Facts::none()
+        ..came()
     }
 }
 
@@ -56,7 +57,7 @@ pub(super) fn questions(name: &str, names: &[&str]) -> Facts {
     Facts {
         working: true,
         questions: Arc::from([waiting]),
-        ..Facts::none()
+        ..came()
     }
 }
 
@@ -316,7 +317,7 @@ fn questions_keep_what_was_given_for_each_until_all_go() {
     ));
     let back = window.answers(Pane::Main, AnswerAsk::BringBack { text: true });
     assert_eq!(composed(back), (None, Some(vec!["b.png".into()])));
-    window.tells(stream, Facts::none());
+    window.tells(stream, came());
     assert_eq!(window.shown_question(), None);
     assert!(window.state.pictures().is_empty(), "nothing waits for them");
 }
@@ -393,4 +394,157 @@ fn a_single_choice_moves_on_by_itself_while_its_question_shows() {
     window.take(Input::Select(Some(id("b"))));
     window.now += PICKED;
     assert_eq!(wake(&mut window), 0);
+}
+
+#[test]
+fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_comes_back() {
+    let reconnect = |window: &mut Window, server| {
+        let link = Link::Connecting;
+        window.take(Input::Linked { server, link });
+        // The thread is on its way, and nothing shows until it came.
+        assert_eq!(window.shown_question(), None);
+        window.stream(Pane::Main)
+    };
+    let (mut window, server) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    let both = || questions("request", &["first", "second"]);
+    window.tells(stream, both());
+    window.types(key("request", 0), "Because");
+    let files = vec![file("a.png", true)];
+    window.step(key("request", 0), AnswerStep::Next, files);
+    // A choice that was about to go on does not, and is picked still.
+    let pick = AnswerAsk::Pick {
+        question: key("request", 1),
+        value: "yes".into(),
+    };
+    window.answers(Pane::Main, pick);
+    let stream = reconnect(&mut window, server);
+    assert_eq!(window.state.pictures().len(), 1);
+    let out = window.tells(stream, both());
+    let [Effect::AnswerCarried(Pane::Main, question, Carried::Typed)] = &out.effects[..] else {
+        panic!("the composer has its answer");
+    };
+    assert_eq!(*question, key("request", 1));
+    let holds = AnswerAsk::Holds {
+        question: question.clone(),
+        text: String::new(),
+    };
+    window.answers(Pane::Main, holds);
+    assert_eq!(window.shown_question(), Some((key("request", 1), true)));
+    window.now += PICKED;
+    let time = window.time();
+    assert!(window.take(Input::Woke(time)).effects.is_empty());
+    let back = window.step(key("request", 1), AnswerStep::Previous, Vec::new());
+    let first = (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
+    assert_eq!(composed(back), first);
+
+    // Another request took its place, so nothing of it is left.
+    let stream = reconnect(&mut window, server);
+    window.tells(stream, questions("other", &["first"]));
+    assert_eq!(window.shown_question(), Some((key("other", 0), false)));
+    let stream = reconnect(&mut window, server);
+    window.tells(stream, both());
+    assert_eq!(window.shown_question(), Some((key("request", 0), false)));
+
+    // Nor is there once the user was in another thread.
+    window.types(key("request", 0), "Because");
+    window.take(Input::Select(Some(id("b"))));
+    window.take(Input::Select(Some(id("a"))));
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, both());
+    assert_eq!(window.shown_question(), Some((key("request", 0), false)));
+}
+
+#[test]
+fn an_answer_that_nobody_heard_of_can_be_given_again_if_its_question_waits_still() {
+    let (mut window, server) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    let asked = || questions("request", &["first"]);
+    window.tells(stream, asked());
+    window.types(key("request", 0), "Because");
+    let files = vec![file("a.png", true)];
+    let out = window.step(key("request", 0), AnswerStep::Next, files.clone());
+    let (answer, _) = sent(&out).unwrap();
+    // Once more before the thread came.
+    for _ in 0..2 {
+        let link = Link::Connecting;
+        window.take(Input::Linked { server, link });
+    }
+    // The refusal that comes of it is of nothing any more.
+    assert!(window.refuse_talk(&answer).effects.is_empty());
+    let stream = window.stream(Pane::Main);
+    let out = window.tells(stream, asked());
+    assert!(matches!(
+        out.effects[..],
+        [Effect::AnswerCarried(Pane::Main, _, Carried::Sent)]
+    ));
+    assert!(!window.talk_shown(Pane::Main).question.unwrap().responding);
+    let back = window.answers(Pane::Main, AnswerAsk::BringBack { text: true });
+    let given = (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
+    assert_eq!(composed(back), given);
+    assert!(window.tells(stream, asked()).effects.is_empty(), "once");
+    let out = window.step(key("request", 0), AnswerStep::Next, files);
+    assert!(sent(&out).is_some());
+
+    // The server had it, so nothing waits.
+    let link = Link::Connecting;
+    window.take(Input::Linked { server, link });
+    let stream = window.stream(Pane::Main);
+    assert!(window.tells(stream, came()).effects.is_empty());
+    assert!(window.state.pictures().is_empty());
+}
+
+#[test]
+fn a_suggested_answer_stays_as_its_thread_came_again_unless_something_was_typed() {
+    let (mut window, server) = window_of_two();
+    let mut asked = questions("request", &["first"]);
+    let mut waiting = asked.questions[0].clone();
+    waiting.questions[0].initial_answer = Some("As it is".into());
+    asked.questions = Arc::from([waiting]);
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked.clone());
+    let link = Link::Connecting;
+    window.take(Input::Linked { server, link });
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked);
+    let holds = |text: &str| AnswerAsk::Holds {
+        question: key("request", 0),
+        text: text.into(),
+    };
+    // The composer never held what the question suggests, so nothing there takes that away.
+    // Once something was typed, taking that out again leaves nothing.
+    for (text, custom) in [("", "As it is"), ("Mine", "Mine"), ("", "")] {
+        window.answers(Pane::Main, holds(text));
+        let shown = window.talk_shown(Pane::Main).question.unwrap();
+        assert_eq!(shown.draft.unwrap().custom.as_deref(), Some(custom));
+    }
+}
+
+#[test]
+fn an_option_stays_picked_as_its_thread_came_again_also_where_an_answer_is_suggested() {
+    let (mut window, server) = window_of_two();
+    let mut asked = questions("request", &["first"]);
+    let mut waiting = asked.questions[0].clone();
+    waiting.questions[0].initial_answer = Some("As it is".into());
+    asked.questions = Arc::from([waiting]);
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked.clone());
+    let pick = AnswerAsk::Pick {
+        question: key("request", 0),
+        value: "yes".into(),
+    };
+    window.answers(Pane::Main, pick);
+    let given = |window: &Window| window.talk_shown(Pane::Main).question.unwrap().draft;
+    let before = given(&window);
+    let link = Link::Connecting;
+    window.take(Input::Linked { server, link });
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, asked);
+    let holds = AnswerAsk::Holds {
+        question: key("request", 0),
+        text: String::new(),
+    };
+    window.answers(Pane::Main, holds);
+    assert_eq!(given(&window), before);
+    assert_eq!(before.unwrap().selected, ["yes"]);
 }

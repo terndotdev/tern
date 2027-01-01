@@ -285,7 +285,8 @@ impl State {
         {
             Settled::Waiting => {}
             Settled::Go(messages) => {
-                for HeldMessage { send, .. } in messages {
+                for HeldMessage { message, send, .. } in messages {
+                    self.window.sending_mut().went(&message, id);
                     out.requests.push(Request::Send { server: id, send });
                 }
             }

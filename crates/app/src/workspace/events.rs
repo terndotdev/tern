@@ -440,6 +440,12 @@ impl Workspace {
             if changed {
                 self.let_go_of_unused(cx);
             }
+        } else {
+            // Nothing opens by the rows of a server off screen, but a message to it can come
+            // back.
+            for effect in rest {
+                self.carry_out(effect, cx);
+            }
         }
         // Once a gone thread is off the screen.
         if let Some(present) = &present {

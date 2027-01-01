@@ -62,6 +62,20 @@ impl ThreadView {
         cx.emit(ThreadViewEvent::Echoed(messages));
     }
 
+    /// Whether the server's copy of the open thread has `sought`.
+    pub fn has(&self, sought: &Sought) -> bool {
+        let Some(projection) = &self.conversation.thread.projection else {
+            return false;
+        };
+        let mut messages = projection.messages.iter();
+        messages.any(|message| match sought {
+            Sought::Message(id) => message.id == *id,
+            Sought::Edit { run, text, .. } => {
+                message.run_id.as_ref() == Some(run) && message.text == *text
+            }
+        })
+    }
+
     /// Has the Retry on a restart's notice offer itself again, where `message`
     /// is what it sent. Tells whether it is.
     pub fn retry_refused(&mut self, message: &MessageId, cx: &mut Context<Self>) -> bool {
