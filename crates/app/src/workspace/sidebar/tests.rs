@@ -219,3 +219,4 @@ fn buttons_tooltip_in_scratch(cx: &mut TestAppContext) {
 
 mod list;
 mod picks_and_search;
+mod reorder;
