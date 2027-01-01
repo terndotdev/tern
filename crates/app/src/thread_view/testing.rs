@@ -9,8 +9,7 @@ use tern_composer::shown::Shown;
 use tern_composer_view::composer::Ask;
 use tern_conversation::facts::UnderWay;
 use tern_conversation::outbox::{Outbox, Sent};
-use tern_conversation_view::approvals::Host as _;
-use tern_conversation_view::turns::Host as _;
+use tern_conversation_view::rows::RowAsk;
 use tern_protocol::command::{Command, DispatchMode};
 use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::ApprovalDecision;
@@ -103,6 +102,12 @@ impl ThreadView {
         self.asks.send(ask, cx);
     }
 
+    /// Does this in a row, as a click there does.
+    pub(crate) fn ask_in_row(&self, ask: RowAsk, cx: &mut Context<Self>) {
+        let context = self.conversation.read(cx).row_context();
+        context.asks.send(ask, cx);
+    }
+
     /// Answers an approval, as a click on its button does.
     pub(crate) fn respond(
         &self,
@@ -110,18 +115,21 @@ impl ThreadView {
         decision: ApprovalDecision,
         cx: &mut Context<Self>,
     ) {
-        self.conversation
-            .update(cx, |this, cx| this.respond(request, decision, cx));
+        self.ask_in_row(
+            RowAsk::Window(conversation::Ask::Respond { request, decision }),
+            cx,
+        );
     }
 
     /// Whether the answer to `request` is on its way.
     pub(crate) fn responding(&self, request: &RuntimeRequestId, cx: &App) -> bool {
-        self.conversation.read(cx).responding(request)
+        let context = self.conversation.read(cx).row_context();
+        context.responding.contains(request)
     }
 
     /// Whether the run under way is being stopped.
     pub(crate) fn stopping(&self, cx: &App) -> bool {
-        self.conversation.read(cx).stopping()
+        self.conversation.read(cx).row_context().stopping
     }
 
     /// The images of sent messages that it holds, by their ids.

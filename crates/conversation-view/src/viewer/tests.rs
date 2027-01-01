@@ -14,7 +14,7 @@ use tern_conversation::image_viewer::Extent;
 use tern_ui::Sends;
 
 use super::{Close, ImageViewer, Load};
-use crate::images::{self, ImageAsk, ImageHost, Images, Items, SentImages, ViewerItem};
+use crate::images::{self, ImageAsk, Images, Items, SentImages, ViewerItem};
 
 mod diagrams;
 mod zoom;
@@ -44,12 +44,6 @@ impl View {
         });
         self.viewer = Some((viewer, closed));
         cx.notify();
-    }
-}
-
-impl ImageHost for View {
-    fn images(&self) -> &Images {
-        &self.images
     }
 }
 

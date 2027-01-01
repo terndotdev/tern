@@ -1,6 +1,8 @@
 //! What the state gives a conversation, and how the view tells it what the thread says and
 //! what the user asks (docs/state.md).
 
+use std::rc::Rc;
+
 use tern_composer::shown::Shown;
 use tern_conversation::context::ContextUsage;
 
@@ -102,7 +104,7 @@ impl ThreadView {
             sending: std::mem::take(&mut shown.sending),
             stopping: composer.stopping,
             silence: shown.silence.take(),
-            responding: std::mem::take(&mut shown.responding),
+            responding: Rc::new(std::mem::take(&mut shown.responding)),
             editing: composer.editing.clone(),
             asks: shown.question.is_some(),
         };

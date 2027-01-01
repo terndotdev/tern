@@ -8,6 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
+use tern_ui::Sends;
 
 use crate::text::t;
 
@@ -22,28 +23,26 @@ pub struct Rewind {
     pub text: SharedString,
 }
 
-/// The view the dialog rewinds.
-pub trait Host: Sized + 'static {
-    /// Does as the user chose, with the files of the thread too when `restore_files`.
-    fn rewind(&mut self, rewind: Rewind, restore_files: bool, cx: &mut Context<Self>);
+/// How the user chose to rewind.
+pub struct Chosen {
+    pub rewind: Rewind,
+    /// Whether the files of the thread go back too.
+    pub restore_files: bool,
 }
 
 /// Asks how to `rewind`. `files` is whether a snapshot of the files lets them go back too.
-pub fn ask<V: Host>(
-    rewind: Rewind,
-    files: bool,
-    view: WeakEntity<V>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn ask(rewind: Rewind, files: bool, asks: Sends<Chosen>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = t(cx);
         let choice = |id: &'static str, label: &'static str, restore_files: bool| {
-            let (view, rewind) = (view.clone(), rewind.clone());
+            let (asks, rewind) = (asks.clone(), rewind.clone());
             Button::new(id).label(label).on_click(move |_, window, cx| {
                 let rewind = rewind.clone();
-                // The view outlives its dialogs.
-                let _ = view.update(cx, |view, cx| view.rewind(rewind, restore_files, cx));
+                let chosen = Chosen {
+                    rewind,
+                    restore_files,
+                };
+                asks.send(chosen, cx);
                 window.close_dialog(cx);
             })
         };

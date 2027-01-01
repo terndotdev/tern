@@ -13,129 +13,29 @@
 //! Run, a fork, a link, the card and an approval's answer print what they
 //! would do, as there is no thread to do it in.
 
-use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
-use tern_conversation::facts::Silence;
-use tern_conversation_view::images::{ImageHost, Images, SentImages};
+use tern_conversation_view::conversation::Ask;
 use tern_conversation_view::message_actions::MESSAGE_GROUP;
-use tern_conversation_view::rows::Changes;
+use tern_conversation_view::rows::{Changes, RowAsk, RowContext};
 use tern_conversation_view::testing::{self, Approval, TurnLine};
 use tern_conversation_view::{answers, approvals, changes, turns};
-use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
-use tern_protocol::thread::ApprovalDecision;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
-/// What the lines, the answers, the card and the approvals ask of: the
-/// turns, whether the run is being stopped and the answers on their way.
-/// The window's content reads it while it draws, so it is an entity of its
-/// own, as the thread view is to its list.
+/// The window's content: the lines, Stop, the plan, the answers, the card
+/// and the approvals, with what they are drawn with.
 struct Example {
     turns: Vec<TurnLine>,
     since: SharedString,
-    stopping: bool,
-    silence: Option<Silence>,
-    images: Images,
     approvals: Vec<Approval>,
-    responding: HashSet<RuntimeRequestId>,
+    context: RowContext,
 }
 
 impl Example {
-    fn new() -> Self {
-        Self {
-            turns: testing::turn_lines(),
-            since: testing::working_since(),
-            stopping: false,
-            silence: None,
-            images: Images::alone(SentImages::default()),
-            approvals: testing::approvals(),
-            responding: HashSet::new(),
-        }
-    }
-}
-
-impl ImageHost for Example {
-    fn images(&self) -> &Images {
-        &self.images
-    }
-}
-
-impl answers::Host for Example {
-    fn folder(&self) -> Option<SharedString> {
-        // A folder, so the shell block offers Run.
-        Some(env!("CARGO_MANIFEST_DIR").into())
-    }
-
-    fn kept_text(&self, _: &SharedString) -> Option<Entity<TextViewState>> {
-        // The text view keeps its own parsed text.
-        None
-    }
-
-    fn run_in_terminal(&mut self, command: String, _: &mut Context<Self>) {
-        println!("Run in a terminal: {command}");
-    }
-
-    fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
-        println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
-}
-
-impl turns::Host for Example {
-    fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>) {
-        for turn in &mut self.turns {
-            if turn.key == key {
-                turn.open = !turn.open;
-            }
-        }
-        cx.notify();
-    }
-
-    fn stopping(&self) -> bool {
-        self.stopping
-    }
-
-    fn silence(&self) -> Option<&Silence> {
-        self.silence.as_ref()
-    }
-}
-
-impl changes::Host for Example {
-    fn show_changes(&mut self, turn_count: u64, _: &mut Context<Self>) {
-        println!("Show what turn {turn_count} changed");
-    }
-}
-
-impl approvals::Host for Example {
-    fn responding(&self, request: &RuntimeRequestId) -> bool {
-        self.responding.contains(request)
-    }
-
-    fn respond(
-        &mut self,
-        request: RuntimeRequestId,
-        decision: ApprovalDecision,
-        cx: &mut Context<Self>,
-    ) {
-        println!("Answer {} with {decision:?}", request.as_str());
-        self.responding.insert(request);
-        cx.notify();
-    }
-}
-
-/// The window's content: the lines, Stop, the plan, the answers, the card
-/// and the approvals.
-struct Page {
-    host: Entity<Example>,
-    _observe: Subscription,
-}
-
-impl Page {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let host = cx.new(|_| Example::new());
-        let observe = cx.observe(&host, |_, _, cx| cx.notify());
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The working line counts up each second, as the thread view's
         // clock repaints it.
         cx.spawn(async |this, cx| {
@@ -149,10 +49,40 @@ impl Page {
             }
         })
         .detach();
+        let asks = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            Self::take,
+        );
         Self {
-            host,
-            _observe: observe,
+            turns: testing::turn_lines(),
+            since: testing::working_since(),
+            approvals: testing::approvals(),
+            context: RowContext {
+                // A folder, so the shell block offers Run.
+                folder: Some(env!("CARGO_MANIFEST_DIR").into()),
+                ..testing::row_context(asks)
+            },
         }
+    }
+
+    fn take(&mut self, ask: RowAsk, _: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            RowAsk::ToggleTurn(key) => {
+                for turn in self.turns.iter_mut().filter(|turn| turn.key == key) {
+                    turn.open = !turn.open;
+                }
+            }
+            RowAsk::Window(ask) => {
+                testing::tell(&ask);
+                if let Ask::Respond { request, .. } = ask {
+                    Rc::make_mut(&mut self.context.responding).insert(request);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 }
 
@@ -162,42 +92,36 @@ fn in_message_group(id: &'static str, row: AnyElement) -> Stateful<Div> {
     div().id(id).group(MESSAGE_GROUP).w_full().child(row)
 }
 
-impl Render for Page {
+impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.host.downgrade();
-        let example = self.host.read(cx);
-        let turns = example
-            .turns
-            .iter()
-            .map(|turn| turns::turn_line(&turn.key, &turn.label, turn.open, &view, cx))
+        let context = &self.context;
+        let turns = self.turns.iter();
+        let turns = turns
+            .map(|turn| turns::turn_line(&turn.key, &turn.label, turn.open, &context.asks, cx))
             .collect::<Vec<_>>();
-        let working = turns::working_line(Some(&example.since), &view, cx);
-        let host = self.host.clone();
+        let silence = context.silence.as_ref();
+        let working = turns::working_line(Some(&self.since), context.stopping, silence, cx);
         let silent = Button::new("silent")
             .ghost()
             .xsmall()
             .label("Silent")
-            .on_click(move |_, _, cx| {
-                host.update(cx, |example, cx| {
-                    example.silence = testing::next_silence(example.silence.take());
-                    cx.notify();
-                })
-            });
-        let host = self.host.clone();
+            .on_click(cx.listener(|example, _, _, cx| {
+                let shown = example.context.silence.take();
+                example.context.silence = testing::next_silence(shown);
+                cx.notify();
+            }));
         let stop = Button::new("stop")
             .ghost()
             .xsmall()
-            .label(if example.stopping {
+            .label(if context.stopping {
                 "Keep Working"
             } else {
                 "Stop"
             })
-            .on_click(move |_, _, cx| {
-                host.update(cx, |example, cx| {
-                    example.stopping = !example.stopping;
-                    cx.notify();
-                })
-            });
+            .on_click(cx.listener(|example, _, _, cx| {
+                example.context.stopping = !example.context.stopping;
+                cx.notify();
+            }));
         let fork = Some(testing::fork());
         let time = Some(SharedString::from(testing::ANSWER_TIME));
         let closing = answers::answer(
@@ -209,10 +133,8 @@ impl Render for Page {
                 unfinished: None,
                 time: &time,
                 closing: true,
-                diagrams: true,
-                uses: &testing::USES,
             },
-            &view,
+            context,
             None,
             cx,
         );
@@ -226,10 +148,8 @@ impl Render for Page {
                 unfinished: Some(stopped_status),
                 time: &time,
                 closing: true,
-                diagrams: true,
-                uses: &testing::USES,
             },
-            &view,
+            context,
             None,
             cx,
         );
@@ -241,8 +161,8 @@ impl Render for Page {
             additions: turn.additions,
             deletions: turn.deletions,
         };
-        let card = changes::card(&changes, &view, &testing::USES, cx);
-        let approvals = example
+        let card = changes::card(&changes, context, cx);
+        let approvals = self
             .approvals
             .iter()
             .enumerate()
@@ -256,7 +176,7 @@ impl Render for Page {
                     approval.reason.as_ref(),
                     &approval.options,
                     approval.can_respond,
-                    &view,
+                    context,
                     cx,
                 )
             })
@@ -275,8 +195,7 @@ impl Render for Page {
             .child(answers::plan(
                 &"plan".into(),
                 &testing::PLAN.into(),
-                true,
-                &view,
+                context,
                 None,
                 cx,
             ))
@@ -285,8 +204,8 @@ impl Render for Page {
                     "answer".into(),
                     testing::ANSWER.into(),
                     cx.theme().foreground.opacity(0.9),
-                    testing::DIAGRAMS,
-                    &view,
+                    false,
+                    context,
                     None,
                     cx,
                 )
@@ -318,7 +237,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(Page::new)
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

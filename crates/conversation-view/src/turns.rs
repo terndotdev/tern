@@ -1,41 +1,27 @@
 //! The lines a turn opens with, as the conversation shows them: the muted
 //! line a finished turn's work folds under, which opens or closes it, and
 //! the line the turn under way starts with, counting how long it has run.
-//! The thread view keeps which turns are open and whether the run is being
-//! stopped; it hears a click through [`Host`].
 
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_conversation::facts::Silence;
 use tern_conversation::work_log;
 use tern_ui::look::Lucide;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
+use crate::rows::RowAsk;
 use crate::text::t;
-
-/// The view the turn lines show in: it opens and closes a finished turn and
-/// knows whether the run under way is being stopped or its agent is silent.
-pub trait Host: Sized + 'static {
-    /// Opens or closes the finished turn `key` names.
-    fn toggle_turn(&mut self, key: SharedString, cx: &mut Context<Self>);
-
-    /// Whether the run under way is being stopped.
-    fn stopping(&self) -> bool;
-
-    /// The agent of the run under way, while it does not answer.
-    fn silence(&self) -> Option<&Silence>;
-}
 
 /// A finished turn's line, `label` and a chevron that says whether it is
 /// `open`. Clicking it opens or closes the turn `key` names.
-pub fn turn_line<V: Host>(
+pub fn turn_line(
     key: &SharedString,
     label: &SharedString,
     open: bool,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     cx: &App,
 ) -> AnyElement {
-    let (view, key) = (view.clone(), key.clone());
+    let (asks, key) = (asks.clone(), key.clone());
     let theme = cx.theme();
     // Upstream's turn fold: the time in muted text, a chevron, and a
     // line under it that closes off the turn's header.
@@ -66,27 +52,22 @@ pub fn turn_line<V: Host>(
                     .size_3p5(),
                 )
                 .on_click(move |_, _, cx| {
-                    let key = key.clone();
-                    // The view outlives its list, so the update only fails while it closes.
-                    let _ = view.update(cx, |view, cx| view.toggle_turn(key, cx));
+                    asks.send(RowAsk::ToggleTurn(key.clone()), cx);
                 }),
         )
         .into_any_element()
 }
 
 /// The line the turn under way starts with: how long it has worked since
-/// `since`, or that it is working, or that it is being stopped, or for how
-/// long its agent has not answered.
-pub fn working_line<V: Host>(
+/// `since`, or that it is working, or that it is being stopped (`stopping`), or
+/// for how long its agent has not answered (`silence`).
+pub fn working_line(
     since: Option<&SharedString>,
-    view: &WeakEntity<V>,
+    stopping: bool,
+    silence: Option<&Silence>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let view = view.upgrade();
-    let view = view.as_ref().map(|view| view.read(cx));
-    let stopping = view.is_some_and(|view| view.stopping());
-    let silence = view.and_then(|view| view.silence());
     let t = t(cx);
     let (now, locale) = (jiff::Timestamp::now(), text::locale(cx));
     let line = h_flex()

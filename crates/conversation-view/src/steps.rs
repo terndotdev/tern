@@ -1,11 +1,9 @@
 //! The steps the agent took between two messages, as the conversation shows
 //! them: a group of steps under the line that sums them up, each step with
 //! its status, its label and what it offers, and the detail it opens to, then
-//! the images the group's steps opened. The thread view builds the groups
-//! from the thread and keeps which are open; it hears what a group asks
-//! through [`Host`].
+//! the images the group's steps opened. [`rows::build`](crate::rows::build)
+//! makes the groups from the thread.
 
-use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -21,45 +19,15 @@ use tern_conversation::work_log::Action;
 use tern_protocol::ids::RunId;
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
+use tern_ui::Sends;
 use tern_ui::long_text::{LongText, LongTextView};
 use tern_ui::look::{self, Lucide, Spinner};
 
 use crate::Uses;
-use crate::images::{self, ImageHost};
+use crate::conversation::Ask;
+use crate::images;
+use crate::rows::{RowAsk, RowContext};
 use crate::text::t;
-
-/// The view the steps show in: it opens and closes steps and groups, signs
-/// in to an MCP server a notice asks for, and continues a run a restart
-/// cancelled. A step's images open in its viewer, as [`ImageHost`] says.
-pub trait Host: ImageHost {
-    /// Opens or closes `step`'s detail, asking the server for what `need`
-    /// says the first time. `row` is the row the step is in, whose height
-    /// changes.
-    fn toggle_step(&mut self, step: SharedString, need: Need, row: usize, cx: &mut Context<Self>);
-
-    /// Opens or closes the group whose first step is `group`.
-    fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>);
-
-    /// Continues `run`, which a server restart cancelled.
-    fn retry_restarted_run(&mut self, run: RunId, cx: &mut Context<Self>);
-
-    /// Signs in to the MCP server `target` names, from the notice raised at
-    /// `notice_at`.
-    fn sign_in(
-        &mut self,
-        target: McpSignInStartInput,
-        notice_at: Option<String>,
-        cx: &mut Context<Self>,
-    );
-
-    /// The thread's folder, which relative paths of the images a step opened
-    /// are under.
-    fn folder(&self) -> Option<SharedString>;
-
-    /// Asks where the folder of the thread's project is now, from the error of
-    /// a run that did not find it.
-    fn change_project_folder(&mut self, cx: &mut Context<Self>);
-}
 
 /// Steps between two messages, under one line or as one step.
 #[derive(Debug, Clone, PartialEq)]
@@ -315,20 +283,12 @@ fn action_icon(action: Option<Action>) -> Lucide {
 
 /// A group of steps: one step as it is, or a line that sums them up and
 /// opens to show each, then the images they opened.
-pub fn render_group<V: Host>(
-    row: usize,
-    group: &Group,
-    expanded: &HashSet<SharedString>,
-    text_size: f32,
-    view: &WeakEntity<V>,
-    uses: &'static Uses,
-    cx: &App,
-) -> AnyElement {
+pub fn render_group(row: usize, group: &Group, context: &RowContext, cx: &App) -> AnyElement {
     let steps = || {
         group
             .steps
             .iter()
-            .map(|step| render_step(row, step, expanded.contains(&step.id), view, uses, cx))
+            .map(|step| render_step(row, step, context, cx))
     };
     let header = match &group.shape {
         GroupShape::Single => None,
@@ -342,7 +302,7 @@ pub fn render_group<V: Host>(
             text.clone(),
             *failed,
             false,
-            view,
+            &context.asks,
             cx,
         )),
         GroupShape::Live {
@@ -355,7 +315,7 @@ pub fn render_group<V: Host>(
             label.clone(),
             0,
             *running,
-            view,
+            &context.asks,
             cx,
         )),
     };
@@ -364,7 +324,7 @@ pub fn render_group<V: Host>(
         .children(header)
         .when(show_steps, |this| this.children(steps()))
         .when(!group.images.is_empty(), |this| {
-            this.child(render_images(row, &group.images, text_size, view, cx))
+            this.child(render_images(row, &group.images, context, cx))
         })
         .into_any_element()
 }
@@ -372,19 +332,19 @@ pub fn render_group<V: Host>(
 /// A group's own line: its icon, what it did, how many steps failed, and a
 /// chevron. The line of the turn under way names the step it is on, with a
 /// spinner while that step runs.
-fn group_line<V: Host>(
+fn group_line(
     group: &Group,
     icon: Lucide,
     label: SharedString,
     failed: usize,
     running: bool,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let live = matches!(group.shape, GroupShape::Live { .. });
     let hover = SharedString::from(format!("group-{}", group.id));
-    let (view, id) = (view.clone(), group.id.clone());
+    let (asks, id) = (asks.clone(), group.id.clone());
     // Upstream's `WorkLogLine`: a 24px icon slot, then the label, in a row
     // at least 24px high, with no fill on hover.
     h_flex()
@@ -453,11 +413,7 @@ fn group_line<V: Host>(
                     .size_3p5(),
                 ),
         )
-        .on_click(move |_, _, cx| {
-            let id = id.clone();
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.toggle_group(id, cx));
-        })
+        .on_click(move |_, _, cx| asks.send(RowAsk::ToggleGroup(id.clone()), cx))
         .into_any_element()
 }
 
@@ -465,20 +421,16 @@ fn group_line<V: Host>(
 /// `ViewedImagesTimelineRow`: thumbnails at most 10rem high in their own
 /// shape, which open in the viewer among the group's other images. A path
 /// the thread's folder does not hold shows nothing.
-fn render_images<V: Host>(
+fn render_images(
     row: usize,
     images: &[SharedString],
-    text_size: f32,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     cx: &App,
 ) -> AnyElement {
-    let Some(view) = view.upgrade().map(|view| view.read(cx)) else {
-        return div().into_any_element();
-    };
-    let (folder, asks) = (view.folder(), &view.images().asks);
+    let (folder, text_size) = (context.folder.as_deref(), context.text_size);
     let gallery: images::Items = images
         .iter()
-        .filter_map(|path| image_path(path, folder.as_deref()))
+        .filter_map(|path| image_path(path, folder))
         .map(images::ViewerItem::file)
         .collect();
     let most = tern_conversation::image_viewer::Extent::new(30. * text_size, 10. * text_size);
@@ -491,7 +443,12 @@ fn render_images<V: Host>(
         .children(gallery.iter().enumerate().filter_map(|(index, item)| {
             let id = SharedString::from(format!("step-image-{row}-{index}"));
             let thumbnail = images::thumbnail(id, item, most, cx)?;
-            Some(images::viewable(thumbnail, &gallery, index, asks))
+            Some(images::viewable(
+                thumbnail,
+                &gallery,
+                index,
+                &context.images.asks,
+            ))
         }))
         .into_any_element()
 }
@@ -509,14 +466,14 @@ pub(crate) fn image_path(path: &str, folder: Option<&str>) -> Option<std::path::
 }
 
 /// Ported from `WorkLogRow` in `upstream/apps/web`, as one line per step.
-fn render_step<V: Host>(
+fn render_step(
     row: usize,
     step: &Step,
-    expanded: bool,
-    view: &WeakEntity<V>,
-    uses: &'static Uses,
+    context: &RowContext,
     cx: &App,
-) -> impl IntoElement + use<V> {
+) -> impl IntoElement + use<> {
+    let expanded = context.expanded.contains(&step.id);
+    let (asks, uses) = (&context.asks, context.uses);
     let theme = cx.theme();
     // Upstream's work row: the status, then the label in muted text that
     // brightens on hover, then a chevron at the end when there is more to
@@ -606,27 +563,28 @@ fn render_step<V: Host>(
         .when_some(
             step.sign_in
                 .as_ref()
-                .and_then(|sign_in| sign_in_action(row, sign_in, view, cx)),
+                .and_then(|sign_in| sign_in_action(row, sign_in, asks, cx)),
             |this, action| this.child(action),
         )
         .when_some(switch_account_action(step, uses, cx), |this, action| {
             this.child(action)
         })
-        .when_some(change_folder_action(row, step, view, cx), |this, action| {
-            this.child(action)
-        })
+        .when_some(
+            change_folder_action(row, step, context, cx),
+            |this, action| this.child(action),
+        )
         .when_some(step.mute.as_ref(), |this, (server, failure)| {
             this.child(mute_action(row, server, *failure, uses, cx))
         })
         .when_some(
             step.retry
                 .as_ref()
-                .map(|retry| restart_retry_action(row, retry, view, cx)),
+                .map(|retry| restart_retry_action(row, retry, asks, cx)),
             |this, action| this.child(action),
         )
         .when(step.opens(), |this| {
             let need = step.need();
-            let (view, id) = (view.clone(), step.id.clone());
+            let (asks, id) = (asks.clone(), step.id.clone());
             let foreground = theme.foreground;
             this.cursor_pointer()
                 .child(
@@ -648,8 +606,7 @@ fn render_step<V: Host>(
                 )
                 .on_click(move |_, _, cx| {
                     let id = id.clone();
-                    // The view outlives its list, so the update only fails while it closes.
-                    let _ = view.update(cx, |view, cx| view.toggle_step(id, need, row, cx));
+                    asks.send(RowAsk::Toggle { id, need, row }, cx);
                 })
                 .group_hover(group.clone(), move |style| style.text_color(foreground))
         });
@@ -908,10 +865,10 @@ fn sign_in_label(sign_in: &StepSignIn, cx: &App) -> AnyElement {
 /// What a sign-in notice offers: Sign In while it needs one, Try Again once
 /// one failed, and nothing while one is under way or done, as upstream's
 /// `McpSignInAction`.
-fn sign_in_action<V: Host>(
+fn sign_in_action(
     row: usize,
     sign_in: &StepSignIn,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     cx: &App,
 ) -> Option<AnyElement> {
     let t = t(cx);
@@ -920,8 +877,8 @@ fn sign_in_action<V: Host>(
         NoticeState::Failed(_) => (Lucide::RotateCcw, t.mcp_try_again),
         NoticeState::Running | NoticeState::SignedIn => return None,
     };
-    let (view, target, at) = (
-        view.clone(),
+    let (asks, target, at) = (
+        asks.clone(),
         sign_in.target.clone(),
         sign_in.notice_at.clone(),
     );
@@ -931,8 +888,8 @@ fn sign_in_action<V: Host>(
             .tooltip((t.mcp_sign_in_title)(&sign_in.target.server))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let (target, at) = (target.clone(), at.clone());
-                let _ = view.update(cx, |view, cx| view.sign_in(target, at, cx));
+                let sign_in = Ask::McpSignIn(target.clone(), at.clone());
+                asks.send(RowAsk::Window(sign_in), cx);
             })
             .into_any_element(),
     )
@@ -962,10 +919,10 @@ fn mute_action(
 /// On the latest notice that a server restart cancelled a turn, while the
 /// turn can be continued: Retry, which continues it as the server's own
 /// continuation does, spinning until the run starts or the server refuses.
-fn restart_retry_action<V: Host>(
+fn restart_retry_action(
     row: usize,
     retry: &StepRetry,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     cx: &App,
 ) -> AnyElement {
     let t = t(cx);
@@ -974,7 +931,7 @@ fn restart_retry_action<V: Host>(
     } else {
         t.restart_retry
     };
-    let (view, run) = (view.clone(), retry.run.clone());
+    let (asks, run) = (asks.clone(), retry.run.clone());
     look::row_button(("restart-retry", row), Lucide::RotateCcw, label)
         .flex_none()
         .loading(retry.pending)
@@ -982,8 +939,7 @@ fn restart_retry_action<V: Host>(
         .tooltip(t.restart_retry_title)
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            let run = run.clone();
-            let _ = view.update(cx, |view, cx| view.retry_restarted_run(run, cx));
+            asks.send(RowAsk::Retry(run.clone()), cx);
         })
         .into_any_element()
 }
@@ -997,21 +953,21 @@ fn switch_account_action(step: &Step, uses: &Uses, cx: &App) -> Option<AnyElemen
 
 /// On the error of a run that did not find the project's folder, while the
 /// project still has that folder: a way to change it.
-fn change_folder_action<V: Host>(
+fn change_folder_action(
     row: usize,
     step: &Step,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     cx: &App,
 ) -> Option<AnyElement> {
     let Some(StepDetail::Text(error)) = step.detail.as_ref().filter(|_| step.folder_missing) else {
         return None;
     };
-    let folder = view.upgrade()?.read(cx).folder()?;
+    let folder = context.folder.as_ref()?;
     // Only the message names the folder, with a sentence after it.
     if !error.contains(&format!(": {folder}. ")) {
         return None;
     }
-    let view = view.clone();
+    let asks = context.asks.clone();
     let button = look::row_button(
         ("change-project-folder", row),
         Lucide::Folder,
@@ -1022,7 +978,7 @@ fn change_folder_action<V: Host>(
             .flex_none()
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = view.update(cx, |view, cx| view.change_project_folder(cx));
+                asks.send(RowAsk::Window(Ask::ChangeProjectFolder), cx);
             })
             .into_any_element(),
     )

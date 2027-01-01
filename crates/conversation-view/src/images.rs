@@ -206,11 +206,6 @@ impl Images {
     }
 }
 
-/// The view that the conversation's images show in.
-pub trait ImageHost: Sized + 'static {
-    fn images(&self) -> &Images;
-}
-
 /// An image a sent message carries, as fetched from the server.
 #[derive(Clone)]
 pub enum SentImage {

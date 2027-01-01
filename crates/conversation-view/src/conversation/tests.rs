@@ -43,7 +43,7 @@ struct View {
 }
 
 impl View {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let setup = Setup {
             scroller: cx.new(|cx| ScrollerState::new(0, cx)),
             look: LOOK,
@@ -53,7 +53,7 @@ impl View {
             home: cx.focus_handle(),
             on_read: Box::new(|_, _| {}),
         };
-        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        let conversation = cx.new(|cx| Conversation::new(setup, window, cx));
         cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
         let asked = Arc::<Mutex<Vec<String>>>::default();
         let hears = asked.clone();
@@ -154,7 +154,7 @@ fn view<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<View>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(|_, cx| View::new(cx));
+    let (view, cx) = cx.add_window_view(View::new);
     receive(&view, items, cursor, cx);
     (view, cx)
 }

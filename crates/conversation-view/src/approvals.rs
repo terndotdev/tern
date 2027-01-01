@@ -1,6 +1,6 @@
 //! An approval the provider waits on, as a row at the end of the
-//! conversation. The thread view sends the answer and knows which answers
-//! are on their way; it gives both through [`Host`].
+//! conversation. It asks for the answer to be sent, and waits while that is on
+//! its way.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -11,22 +11,9 @@ use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::{ApprovalDecision, ApprovalOption, RuntimeRequestKind};
 use tern_ui::look::Lucide;
 
+use crate::conversation::Ask;
+use crate::rows::{RowAsk, RowContext};
 use crate::text::{self, t};
-
-/// The view the approvals show in: it answers them and knows which answers
-/// are on their way.
-pub trait Host: Sized + 'static {
-    /// Whether the answer to `request` is on its way.
-    fn responding(&self, request: &RuntimeRequestId) -> bool;
-
-    /// Answers `request` with `decision`.
-    fn respond(
-        &mut self,
-        request: RuntimeRequestId,
-        decision: ApprovalDecision,
-        cx: &mut Context<Self>,
-    );
-}
 
 /// The icon of an approval's kind, as upstream's `APPROVAL_PRESENTATION`.
 fn approval_icon(kind: RuntimeRequestKind) -> Lucide {
@@ -45,7 +32,7 @@ fn approval_icon(kind: RuntimeRequestKind) -> Lucide {
 /// under it "승인 대기 중 · 거절 승인 더 보기", Cancel and "always allow this
 /// session" sitting in the More menu.
 #[allow(clippy::too_many_arguments)]
-pub fn approval_row<V: Host>(
+pub fn approval_row(
     index: usize,
     request: &RuntimeRequestId,
     kind: RuntimeRequestKind,
@@ -54,22 +41,18 @@ pub fn approval_row<V: Host>(
     reason: Option<&SharedString>,
     options: &[ApprovalOption],
     can_respond: bool,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let t = t(cx);
     let (label, _) = approval_labels(kind, t);
-    let responding = view
-        .upgrade()
-        .is_some_and(|view| view.read(cx).responding(request));
-    let disabled = responding || !can_respond;
+    let disabled = context.responding.contains(request) || !can_respond;
     let respond = |decision: ApprovalDecision| {
-        let (view, request) = (view.clone(), request.clone());
+        let (asks, request) = (context.asks.clone(), request.clone());
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             let request = request.clone();
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.respond(request, decision, cx));
+            asks.send(RowAsk::Window(Ask::Respond { request, decision }), cx);
         }
     };
     // Decline and Approve read inline; the rest wait in More.
@@ -130,7 +113,7 @@ pub fn approval_row<V: Host>(
             }
         }))
         .when(!more.is_empty(), |this| {
-            let (view, request) = (view.clone(), request.clone());
+            let (asks, request) = (context.asks.clone(), request.clone());
             this.child(
                 // Upstream's muted `InlineButton`: plain text that turns
                 // `foreground` under the pointer, beside Decline and Approve.
@@ -143,13 +126,13 @@ pub fn approval_row<V: Host>(
                     .disabled(disabled)
                     .dropdown_menu(move |menu, _, _| {
                         more.iter().fold(menu, |menu, option| {
-                            let (view, request, decision) =
-                                (view.clone(), request.clone(), option.decision);
+                            let (asks, request, decision) =
+                                (asks.clone(), request.clone(), option.decision);
                             menu.item(PopupMenuItem::new(option.label.clone()).on_click(
                                 move |_, _, cx| {
                                     let request = request.clone();
-                                    let _ = view
-                                        .update(cx, |view, cx| view.respond(request, decision, cx));
+                                    let respond = Ask::Respond { request, decision };
+                                    asks.send(RowAsk::Window(respond), cx);
                                 },
                             ))
                         })

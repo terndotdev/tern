@@ -2,7 +2,7 @@
 
 use gpui_kit::MouseButton;
 use gpui_kit::component::WindowExt as _;
-use tern_conversation_view::rewind_dialog::{Host as _, Rewind};
+use tern_conversation_view::rewind_dialog::{Chosen, Rewind};
 
 use super::*;
 
@@ -118,7 +118,11 @@ fn rewind_in_scratch(cx: &mut TestAppContext) {
             text: "Go".into(),
         };
         let conversation = view.read_with(desk.cx, |view, _| view.conversation().clone());
-        conversation.update(desk.cx, |this, cx| this.rewind(asked, false, cx));
+        let chosen = Chosen {
+            rewind: asked,
+            restore_files: false,
+        };
+        conversation.update_in(desk.cx, |this, window, cx| this.rewind(chosen, window, cx));
         desk.cx.run_until_parked();
         let sent = (desk.sent)().into_iter();
         let rewound = sent.filter_map(|sent| match sent {

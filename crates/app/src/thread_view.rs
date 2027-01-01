@@ -149,7 +149,7 @@ impl ThreadView {
             home,
             on_read: pages::follow(&pages),
         };
-        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        let conversation = cx.new(|cx| Conversation::new(setup, window, cx));
         // The view draws both, so it is drawn again with them.
         cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
         cx.observe(&pages, |_, _, cx| cx.notify()).detach();
@@ -451,7 +451,7 @@ impl Render for ThreadView {
                 conversation.update(cx, |this, cx| this.body(parts, cx))
             }
         };
-        let texts = conversation.update(cx, |this, cx| this.prepare_texts(cx));
+        let texts = conversation.read(cx).prepare_texts();
         v_flex()
             .id("thread-view")
             .group(tern_composer_view::attachments::drop_group())

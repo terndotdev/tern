@@ -28,14 +28,17 @@ use crate::blank::Blank;
 use crate::find::Find;
 use crate::images::{ImageAsk, Images, SentImages};
 use crate::mcp_sign_in::McpSignIns;
-use crate::rows::{self, DrawPage, List, LiveOutput, Row, Source, Texts, relayout};
+use crate::queue::QueueAsk;
+use crate::rows::{
+    self, DrawPage, List, LiveOutput, Row, RowAsk, RowContext, Source, Texts, relayout,
+};
 use crate::steps::{Need, StepRetry};
 use crate::{Uses, mcp_sign_in, older};
 
 mod asks;
 mod finding;
-mod hosts;
 mod rail;
+mod row_asks;
 mod sending;
 
 pub use asks::{Ask, Fetch};
@@ -80,6 +83,9 @@ pub struct Conversation {
     uses: &'static Uses,
     look: Look,
     asks: Sends<Ask>,
+    /// What the user does in its rows comes back to it.
+    row_asks: Sends<RowAsk>,
+    queue_asks: Sends<QueueAsk>,
     images: Images,
     home: FocusHandle,
     on_read: OnRead,
@@ -143,7 +149,7 @@ pub struct Conversation {
 
 impl Conversation {
     /// No thread yet. Nobody hears what it asks until [`Self::ask_by`].
-    pub fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
+    pub fn new(setup: Setup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Setup {
             scroller,
             look,
@@ -169,6 +175,18 @@ impl Conversation {
             uses,
             look,
             asks: Sends::unheard(),
+            row_asks: Sends::new(
+                cx.weak_entity(),
+                window.window_handle(),
+                |ask| ask,
+                Self::take_row_ask,
+            ),
+            queue_asks: Sends::new(
+                cx.weak_entity(),
+                window.window_handle(),
+                |ask| ask,
+                Self::take_queue_ask,
+            ),
             images: Images {
                 asks: images,
                 sent: SentImages::default(),
@@ -636,7 +654,7 @@ impl Conversation {
         older::status(
             self.thread.loading_older(),
             self.thread.older_error(),
-            &cx.weak_entity(),
+            &self.row_asks,
             cx,
         )
     }
@@ -687,39 +705,44 @@ pub struct Parts {
 impl Conversation {
     /// What gets long answers ready to be read, to go before [`Self::body`], and while there is
     /// none, so the thread that opens next shows without a wait. It draws nothing.
-    pub fn prepare_texts(&self, cx: &Context<Self>) -> AnyElement {
-        self.texts.prepare(cx.weak_entity())
+    pub fn prepare_texts(&self) -> AnyElement {
+        self.texts.prepare(self.row_context())
+    }
+
+    /// What its rows are drawn with now.
+    pub fn row_context(&self) -> RowContext {
+        RowContext {
+            uses: self.uses,
+            asks: self.row_asks.clone(),
+            images: self.images.clone(),
+            folder: self.folder.clone(),
+            texts: self.texts.kept(),
+            expanded: self.expanded.clone(),
+            text_size: self.look.text_size,
+            diagrams: self.look.diagrams,
+            stopping: self.shown.stopping,
+            silence: self.shown.silence.clone(),
+            responding: self.shown.responding.clone(),
+        }
     }
 
     /// The conversation, in a list that scrolls, each row centered in its lane,
     /// with the status of older rows over it.
     pub fn body(&self, parts: Parts, cx: &mut Context<Self>) -> AnyElement {
         let Parts { beside, over, page } = parts;
-        let Look {
-            width,
-            text_size,
-            diagrams,
-            rail: _,
-        } = self.look;
         // The list asks only for rows it was told about, and `read` tells it in
         // the same update that replaces them. The list spans the main area and
         // each row is centered in it.
-        let list = rows::list(
-            List {
-                rows: self.rows.clone(),
-                scroller: self.scroller.clone(),
-                expanded: self.expanded.clone(),
-                heights: self.heights.clone(),
-                images: self.images.clone(),
-                text_size,
-                diagrams,
-                uses: self.uses,
-                page,
-                find: self.find.as_ref().and_then(|find| find.paint(cx)),
-                width,
-            },
-            cx.weak_entity(),
-        )
+        let list = rows::list(List {
+            rows: self.rows.clone(),
+            scroller: self.scroller.clone(),
+            heights: self.heights.clone(),
+            context: self.row_context(),
+            page,
+            queue: self.draw_queue(cx),
+            find: self.find.as_ref().and_then(|find| find.paint(cx)),
+            width: self.look.width,
+        })
         .gutter(self.gutter())
         .room_beside(beside)
         .size_full();

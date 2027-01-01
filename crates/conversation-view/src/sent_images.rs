@@ -1,5 +1,5 @@
 //! The images a sent message carries, above its bubble, as upstream's
-//! standalone media. The thread view fetches them and keeps them in its
+//! standalone media. The conversation fetches them and keeps them in its
 //! [`SentImages`](crate::images::SentImages); this draws them from there, and a click
 //! asks for the viewer ([`Images::asks`]).
 
