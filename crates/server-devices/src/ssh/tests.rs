@@ -30,8 +30,7 @@ target = args[args.index('--') + 1]
 command = ' '.join(args[args.index('--') + 2:])
 
 def record(**extra):
-    with open(name, 'a') as f:
-        f.write(json.dumps(dict(args=args, **extra)) + '\n')
+    append_line(name, json.dumps(dict(args=args, **extra)))
 
 if '-G' in args:
     record()
