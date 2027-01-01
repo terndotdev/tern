@@ -1,6 +1,6 @@
-//! When background provider checks run (`background/BackgroundPolicy.ts` and
-//! `shared/backgroundActivitySettings.ts`): a client keeps a lease alive while it shows
-//! provider status, and a provider's periodic check runs only while such a lease asks for it.
+//! When background provider checks run (`background/BackgroundPolicy.ts`): a client keeps a lease
+//! alive while it shows provider status, and a provider's periodic check runs only while such a
+//! lease asks for it.
 //!
 //! tern-server has no feed of the host's power state (upstream's desktop app reports it), so
 //! the host never counts as constrained, as upstream's policy treats a stale reading.
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde_json::Value;
+use tern_server_store::settings::background_activity::Resolved;
 
 /// A lease without its own time to live lasts this long.
 const DEFAULT_TTL: Duration = Duration::from_millis(45_000);
@@ -18,101 +19,6 @@ const MIN_TTL: Duration = Duration::from_millis(1_000);
 const MAX_TTL: Duration = Duration::from_millis(120_000);
 /// The leases one connection may hold; a new one replaces its oldest.
 const MAX_LEASES_PER_CONNECTION: usize = 16;
-
-/// The provider health interval of the default profile (`balanced`).
-pub const DEFAULT_PROVIDER_HEALTH_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const DEFAULT_GIT_FETCH_INTERVAL_MS: u64 = 30_000;
-
-/// What the provider area reads of the background activity settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Resolved {
-    /// The `performance` profile runs scope work for leases in the background too.
-    pub performance: bool,
-    pub provider_health_interval: Duration,
-    pub pause_when_client_low_power: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Profile {
-    Performance,
-    Balanced,
-    BatterySaver,
-}
-
-impl Profile {
-    fn parse(value: &Value) -> Option<Self> {
-        match value.as_str()? {
-            "performance" => Some(Self::Performance),
-            "balanced" => Some(Self::Balanced),
-            "battery-saver" => Some(Self::BatterySaver),
-            _ => None,
-        }
-    }
-
-    /// The preset's provider health interval and git fetch interval, in milliseconds, and
-    /// whether it pauses for a client on low power.
-    fn preset(self) -> (u64, u64, bool) {
-        match self {
-            Self::Performance => (60_000, 15_000, false),
-            Self::Balanced => (300_000, DEFAULT_GIT_FETCH_INTERVAL_MS, true),
-            Self::BatterySaver => (900_000, 0, true),
-        }
-    }
-
-    fn resolved(self, interval: Option<u64>, client_low_power: Option<bool>) -> Resolved {
-        let (preset_interval, _, preset_low_power) = self.preset();
-        Resolved {
-            performance: self == Self::Performance,
-            provider_health_interval: Duration::from_millis(interval.unwrap_or(preset_interval)),
-            pause_when_client_low_power: client_low_power.unwrap_or(preset_low_power),
-        }
-    }
-}
-
-/// `resolveServerBackgroundActivitySettings`, for the provider area: `backgroundActivity`, or
-/// the legacy top-level fields while `backgroundActivity` is untouched and they are not.
-pub fn resolve(settings: &Value) -> Resolved {
-    let activity = &settings["backgroundActivity"];
-    let overrides = &activity["overrides"];
-    let untouched = activity["profile"]
-        .as_str()
-        .is_none_or(|profile| profile == "balanced")
-        && activity.get("baseProfile").is_none_or(Value::is_null)
-        && overrides
-            .as_object()
-            .is_none_or(|overrides| overrides.is_empty());
-    let millis = |value: &Value| {
-        value
-            .as_f64()
-            .filter(|value| *value >= 0.0)
-            .map(|value| value as u64)
-    };
-    let legacy =
-        Profile::parse(&settings["backgroundActivityProfile"]).unwrap_or(Profile::Balanced);
-    let legacy_interval = millis(&settings["providerHealthRefreshInterval"]).unwrap_or(300_000);
-    let legacy_fetch =
-        millis(&settings["automaticGitFetchInterval"]).unwrap_or(DEFAULT_GIT_FETCH_INTERVAL_MS);
-    if untouched
-        && (legacy != Profile::Balanced
-            || legacy_interval != 300_000
-            || legacy_fetch != DEFAULT_GIT_FETCH_INTERVAL_MS)
-    {
-        let (preset_interval, _, _) = legacy.preset();
-        let interval = (legacy_interval != preset_interval).then_some(legacy_interval);
-        return legacy.resolved(interval, None);
-    }
-    let base = match activity["profile"].as_str() {
-        Some("custom") => Profile::parse(&activity["baseProfile"]).unwrap_or(Profile::Balanced),
-        _ => Profile::parse(&activity["profile"]).unwrap_or(Profile::Balanced),
-    };
-    if activity["profile"] != "custom" {
-        return base.resolved(None, None);
-    }
-    base.resolved(
-        millis(&overrides["providerHealthRefreshInterval"]),
-        overrides["pauseWhenClientLowPower"].as_bool(),
-    )
-}
 
 /// What a client reports of itself (`ClientActivityReportInput`), as far as the policy reads it.
 #[derive(Clone, Debug)]
@@ -269,6 +175,7 @@ impl Background {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tern_server_store::settings::background_activity::resolve;
 
     use super::*;
 
@@ -316,29 +223,5 @@ mod tests {
         assert!(!wanted(&resolve(&json!({}))));
         let performance = resolve(&json!({ "backgroundActivity": { "profile": "performance" } }));
         assert!(wanted(&performance));
-    }
-
-    #[test]
-    fn the_interval_follows_the_profile_its_overrides_and_the_legacy_fields() {
-        assert_eq!(
-            resolve(&json!({})).provider_health_interval,
-            Duration::from_secs(300)
-        );
-        let saver =
-            json!({ "backgroundActivity": { "profile": "battery-saver", "overrides": {} } });
-        assert_eq!(
-            resolve(&saver).provider_health_interval,
-            Duration::from_secs(900)
-        );
-        let custom = json!({ "backgroundActivity": { "profile": "custom", "baseProfile": "performance",
-            "overrides": { "providerHealthRefreshInterval": 120000 } } });
-        let custom = resolve(&custom);
-        assert_eq!(custom.provider_health_interval, Duration::from_secs(120));
-        assert!(custom.performance);
-        let legacy = json!({ "providerHealthRefreshInterval": 600000 });
-        assert_eq!(
-            resolve(&legacy).provider_health_interval,
-            Duration::from_secs(600)
-        );
     }
 }

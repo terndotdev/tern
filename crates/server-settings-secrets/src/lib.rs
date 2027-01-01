@@ -17,6 +17,11 @@
 //!
 //! Which fields hold credentials is recorded from upstream's schemas
 //! (`baseline/settings-secrets.json`).
+//!
+//! Beside them is how much the server does by itself ([`background_activity`]), which needs no
+//! disk either.
+
+pub mod background_activity;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;

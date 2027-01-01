@@ -25,6 +25,7 @@ use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
+pub use tern_server_settings_secrets::background_activity;
 
 mod google;
 mod mcp_servers;

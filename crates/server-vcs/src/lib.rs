@@ -36,7 +36,7 @@ pub use crate::status::default_branch_of;
 use git::Fail;
 use tern_server_files::{Outcome, node, real_path, refs, wire};
 use tern_server_store::db::Database;
-use tern_server_store::settings::Settings;
+use tern_server_store::settings::{Settings, background_activity};
 use tern_server_wire::Answer;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -152,7 +152,7 @@ impl Vcs {
         // The remote part first, so the local part reads the refs a fetch moved, as upstream
         // reads it again when the fetch changed them.
         let common_dir = refs::repository_paths(cwd, &layout).map(|paths| paths.git_common_dir);
-        let fetch_enabled = self.fetch_interval_ms() != 0;
+        let fetch_enabled = self.fetches();
         let fetched = self.fetched.clone();
         let remote = status::remote(cwd, |_, remote| {
             if let (true, Some(common_dir)) = (fetch_enabled, common_dir.as_deref()) {
@@ -406,10 +406,11 @@ impl Vcs {
         Ok(())
     }
 
-    /// The resolved `automaticGitFetchInterval`, as `resolveServerBackgroundActivitySettings`
-    /// reads it from the settings and their older keys.
-    fn fetch_interval_ms(&self) -> u64 {
-        fetch_interval_ms(&self.settings.current())
+    /// Whether a status fetches from the remote first.
+    fn fetches(&self) -> bool {
+        !background_activity::resolve(&self.settings.current())
+            .git_fetch_interval
+            .is_zero()
     }
 
     /// `vcs.switchRef`.
@@ -605,79 +606,9 @@ fn fetch_for_status(
     }
 }
 
-/// The background fetch interval in milliseconds: the `backgroundActivity` profile's, with a
-/// custom override, else the older `automaticGitFetchInterval` key, else 30 s.
-fn fetch_interval_ms(settings: &Value) -> u64 {
-    const DEFAULT_MS: u64 = 30_000;
-    let preset = |profile: &str| match profile {
-        "performance" => Some(15_000),
-        "balanced" => Some(DEFAULT_MS),
-        "battery-saver" => Some(0),
-        _ => None,
-    };
-    let activity = settings.get("backgroundActivity");
-    let profile = activity
-        .and_then(|activity| activity.get("profile"))
-        .and_then(Value::as_str)
-        .unwrap_or("balanced");
-    let base_profile = activity
-        .and_then(|activity| activity.get("baseProfile"))
-        .and_then(Value::as_str);
-    let overrides = activity
-        .and_then(|activity| activity.get("overrides"))
-        .and_then(Value::as_object)
-        .filter(|overrides| !overrides.is_empty());
-    let is_default = profile == "balanced" && base_profile.is_none() && overrides.is_none();
-    if is_default {
-        return settings
-            .get("automaticGitFetchInterval")
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_MS);
-    }
-    let base = if profile == "custom" {
-        base_profile.unwrap_or("balanced")
-    } else {
-        profile
-    };
-    let custom = (profile == "custom")
-        .then(|| overrides.and_then(|overrides| overrides.get("automaticGitFetchInterval")))
-        .flatten()
-        .and_then(Value::as_u64);
-    custom.or_else(|| preset(base)).unwrap_or(DEFAULT_MS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_the_fetch_interval_from_profiles_and_older_keys() {
-        assert_eq!(fetch_interval_ms(&json!({})), 30_000);
-        assert_eq!(
-            fetch_interval_ms(&json!({ "backgroundActivity": { "profile": "battery-saver" } })),
-            0
-        );
-        assert_eq!(
-            fetch_interval_ms(&json!({
-                "backgroundActivity": {
-                    "profile": "custom",
-                    "baseProfile": "performance",
-                    "overrides": { "automaticGitFetchInterval": 0 },
-                }
-            })),
-            0
-        );
-        assert_eq!(
-            fetch_interval_ms(&json!({
-                "backgroundActivity": { "profile": "custom", "baseProfile": "performance" }
-            })),
-            15_000
-        );
-        assert_eq!(
-            fetch_interval_ms(&json!({ "automaticGitFetchInterval": 0 })),
-            0
-        );
-    }
 
     #[test]
     fn refusals_name_what_own_mode_does_not_read() {

@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_provider::instance_environment::HostEnvironment;
-use tern_server_store::settings::Settings;
+use tern_server_store::settings::{Settings, background_activity};
 
 use crate::auth::AuthFlow;
-use crate::background::{self, Background};
+use crate::background::Background;
 use crate::manifest::Manifest;
 use crate::snapshot::ManagedSnapshot;
 
@@ -140,8 +140,8 @@ impl Host {
     }
 
     /// The background activity settings now.
-    pub fn background_settings(&self) -> background::Resolved {
-        background::resolve(&self.settings.current())
+    pub fn background_settings(&self) -> background_activity::Resolved {
+        background_activity::resolve(&self.settings.current())
     }
 
     /// Where provider status files are kept.
