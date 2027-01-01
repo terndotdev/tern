@@ -4,7 +4,7 @@
 
 use tern_protocol::command::Command;
 use tern_sidebar::visits;
-use tern_sidebar_view::footer::{Host as _, Page};
+use tern_sidebar_view::footer::Page;
 
 use super::*;
 

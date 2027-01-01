@@ -13,6 +13,7 @@ use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
 use tern_sidebar_view::tabs::{Live, Tab};
+use tern_ui::Sends;
 use tern_updater_view::updater;
 
 use super::*;
@@ -93,7 +94,8 @@ impl Workspace {
             connected: self.backend().is_some(),
             instead: self.sidebar_workflows(),
             banner: self.sidebar_notices(cx),
-            footer: footer::footer(self.sidebar_footer(unsaved, cx), cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(unsaved, cx), &self.footer_asks(cx), cx)
+                .into_any_element(),
         };
         let sidebar = list::sidebar(self, frame, cx);
         if self.state.lock_reason().is_some() {
@@ -232,8 +234,38 @@ fn update(cx: &App) -> Option<footer::Update> {
     Some(footer::Update { button, callout })
 }
 
-impl footer::Host for Workspace {
-    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+/// What the user asks for in the footer.
+impl Workspace {
+    fn footer_asks(&self, cx: &Context<Self>) -> Sends<footer::Ask<ServerKey>> {
+        self.sending(|ask| ask, Self::answer_footer, cx)
+    }
+
+    fn answer_footer(
+        &mut self,
+        ask: footer::Ask<ServerKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use footer::Ask;
+        match ask {
+            Ask::Open(page) => self.open_page(page, window, cx),
+            Ask::GoBack => self.go_back(window, cx),
+            Ask::AddServer => tern_connections_view::connect::add_server(self, window, cx),
+            Ask::RemoveServer { server, name } => self.ask_remove_server(server, name, window, cx),
+            Ask::Undo => self.take(Input::Undo(Timestamp::now()), cx),
+            Ask::DismissNotice => self.dismiss_notice(cx),
+            Ask::DismissError => self.dismiss_error(cx),
+            Ask::ChangeFolder => {
+                let failure = self.state.failure();
+                let project = failure.and_then(|failure| failure.without_folder.clone());
+                if let Some(project) = project {
+                    self.change_project_folder(project, window, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         match page {
             Page::Settings => self.open_settings(window, cx),
             Page::PullRequests => self.toggle_listing(ListingKind::Pulls, window, cx),
@@ -243,7 +275,7 @@ impl footer::Host for Workspace {
         }
     }
 
-    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.is_open(Layer::Archive) {
             self.close_archive(window, cx);
         } else if self.state.is_open(Layer::Workflows) {
@@ -253,29 +285,26 @@ impl footer::Host for Workspace {
         }
     }
 
-    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tern_connections_view::connect::add_server(self, window, cx);
-    }
-
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        self.take(Input::Undo(Timestamp::now()), cx);
-    }
-
-    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         self.take(Input::Notice(None), cx);
         self.take(Input::LeftUnsaved(LeftUnsavedChange::PutAway), cx);
     }
 
-    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.forget_failure(cx);
         cx.notify();
     }
 
-    fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let failure = self.state.failure();
-        if let Some(project) = failure.and_then(|failure| failure.without_folder.clone()) {
-            self.change_project_folder(project, window, cx);
-        }
+    /// Asks before the server is forgotten, which goes by `name`.
+    fn ask_remove_server(
+        &mut self,
+        server: ServerKey,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+        remove_server_dialog(server, name, cx.weak_entity(), window, cx);
     }
 }
 
@@ -432,8 +461,7 @@ impl list::Host for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        remove_server_dialog(server.clone(), name, cx.weak_entity(), window, cx);
+        Self::ask_remove_server(self, server.clone(), name, window, cx);
     }
 
     fn open_thread_on(&mut self, server: &ServerKey, thread: &ThreadId, cx: &mut Context<Self>) {

@@ -14,7 +14,7 @@ use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{MessageId, ProjectId, RuntimeRequestId, ThreadId};
 use tern_protocol::thread::ApprovalDecision;
-use tern_sidebar_view::footer::{Host as _, Page};
+use tern_sidebar_view::footer::Page;
 
 use crate::prefs;
 use crate::state::{AnswerAsk, Input, Pane, TalkAsk, TalkChange, TalkFailure};

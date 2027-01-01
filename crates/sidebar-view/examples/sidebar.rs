@@ -36,7 +36,7 @@ use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
 use tern_sidebar_view::menus::{self, Picked};
 use tern_sidebar_view::prefs;
 use tern_sidebar_view::tabs::{self, Live, Tab};
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// The workflow runs that go on, on a server that has none.
 const LIVE: Live = Live {
@@ -393,44 +393,49 @@ impl list::Host for Example {
     }
 }
 
-impl footer::Host for Example {
-    fn open_page(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match page {
-            Page::Archive => Shown::Archive,
-            Page::PullRequests => Shown::PullRequests,
-            Page::Issues => Shown::Issues,
-            Page::Settings | Page::Usage => self.shown,
-        };
-        self.say(format!("Open {page:?}"), cx);
+impl Example {
+    fn answer_footer(&mut self, ask: footer::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
+        use footer::Ask;
+        match ask {
+            Ask::Open(page) => {
+                self.shown = match page {
+                    Page::Archive => Shown::Archive,
+                    Page::PullRequests => Shown::PullRequests,
+                    Page::Issues => Shown::Issues,
+                    Page::Settings | Page::Usage => self.shown,
+                };
+                self.say(format!("Open {page:?}"), cx);
+            }
+            Ask::GoBack => {
+                self.shown = Shown::Thread;
+                self.say("Back to the thread", cx);
+            }
+            Ask::AddServer => self.say("Add a server", cx),
+            Ask::RemoveServer { name, .. } => self.say(format!("Ask before removing {name}"), cx),
+            Ask::Undo => {
+                self.undo = None;
+                self.say("Undone", cx);
+            }
+            Ask::DismissNotice => {
+                self.said = None;
+                cx.notify();
+            }
+            Ask::DismissError => {
+                self.error = None;
+                cx.notify();
+            }
+            Ask::ChangeFolder => self.say("Change the project's folder", cx),
+        }
     }
+}
 
-    fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = Shown::Thread;
-        self.say("Back to the thread", cx);
-    }
-
-    fn add_server(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("Add a server", cx);
-    }
-
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        self.undo = None;
-        self.say("Undone", cx);
-    }
-
-    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.said = None;
-        cx.notify();
-    }
-
-    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-    }
-
-    fn change_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("Change the project's folder", cx);
-    }
+/// Sends what the user asks for to `take`.
+fn asks<T: 'static>(
+    take: fn(&mut Example, T, &mut Window, &mut Context<Example>),
+    window: &Window,
+    cx: &Context<Example>,
+) -> Sends<T> {
+    Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take)
 }
 
 impl Render for Example {
@@ -473,7 +478,8 @@ impl Render for Example {
                     .into_any_element()
             }),
             banner: None,
-            footer: footer::footer(shown, cx).into_any_element(),
+            footer: footer::footer(shown, &asks(Self::answer_footer, window, cx), cx)
+                .into_any_element(),
         };
         let example = cx.weak_entity();
         let show = move |tab, _: &mut Window, cx: &mut App| {
