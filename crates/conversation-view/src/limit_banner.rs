@@ -1,8 +1,7 @@
 //! The notice over the composer while a usage limit holds the open
 //! thread's run: upstream's `UsageLimitRecoveryBanner`, with its buttons to
-//! resume the run at the reset and to snooze the thread until then. The
-//! thread view decides when it shows and sends what its buttons make; it
-//! gives that through [`Host`].
+//! resume the run at the reset and to snooze the thread until then, which
+//! send the command that they make.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -12,6 +11,7 @@ use tern_conversation::limit_recovery::{Description, Recovery, ResumeAction, Sno
 use tern_core::timestamps;
 use tern_l10n::Locale;
 use tern_protocol::command::Command;
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -24,21 +24,13 @@ const BANNER_TUCK: f32 = 17.;
 /// `--chat-composer-drawer-inset`.
 const BANNER_INSET: f32 = 22.;
 
-/// The view the notice shows in: it sends what the notice's buttons make.
-pub trait Host: Sized + 'static {
-    /// Sends `command`, which resuming or snoozing the run made, when there
-    /// is one.
-    fn send_limit_recovery(&mut self, command: Option<Command>, cx: &mut Context<Self>);
-}
-
 /// The notice for `recovery` at `now`, as a banner attached above the
-/// composer, with its times in `locale`. Its buttons hand what they make to
-/// `view`.
-pub fn banner<V: Host>(
+/// composer, with its times in `locale`. `sends` hears what its buttons make.
+pub fn banner(
     recovery: &Recovery,
     now: Timestamp,
     locale: Locale,
-    view: &WeakEntity<V>,
+    sends: &Sends<Command>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -75,7 +67,7 @@ pub fn banner<V: Host>(
         };
         let snooze_disabled = recovery.snooze_disabled(now);
         let (on_resume, on_snooze) = (recovery.clone(), recovery.clone());
-        let (resume_view, snooze_view) = (view.clone(), view.clone());
+        let (resumes, snoozes) = (sends.clone(), sends.clone());
         h_flex()
             .flex_none()
             .flex_wrap()
@@ -84,17 +76,18 @@ pub fn banner<V: Host>(
             .px_1()
             .child(
                 inline("limit-resume", resume, false).on_click(move |_, _, cx| {
-                    let command = on_resume.toggle_resume();
-                    let _ =
-                        resume_view.update(cx, |view, cx| view.send_limit_recovery(command, cx));
+                    if let Some(command) = on_resume.toggle_resume() {
+                        resumes.send(command, cx);
+                    }
                 }),
             )
             .child(
                 inline("limit-snooze", snooze, snooze_disabled).when(!snooze_disabled, |this| {
                     this.on_click(move |_, _, cx| {
-                        let command = on_snooze.toggle_snooze(Timestamp::now());
-                        let _ = snooze_view
-                            .update(cx, |view, cx| view.send_limit_recovery(command, cx));
+                        // There is nothing to sleep until once the limit has reset.
+                        if let Some(command) = on_snooze.toggle_snooze(Timestamp::now()) {
+                            snoozes.send(command, cx);
+                        }
                     })
                 }),
             )

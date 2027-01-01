@@ -25,6 +25,17 @@ pub struct Draft {
     pub attached: bool,
 }
 
+/// The question that shows, as its banner and the composer draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownQuestion {
+    pub active: ActiveQuestion,
+    pub folded: bool,
+    /// What was given for it so far.
+    pub draft: Option<Draft>,
+    /// Whether the answers are on their way.
+    pub responding: bool,
+}
+
 /// What an option sends. Without a value, its label.
 pub fn option_value(option: &tern_protocol::thread::UserInputOption) -> &str {
     option.value.as_deref().unwrap_or(option.label.trim())

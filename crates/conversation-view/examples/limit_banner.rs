@@ -12,24 +12,14 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_conversation::limit_recovery;
 use tern_conversation::testing;
-use tern_conversation_view::limit_banner::{self, Host};
+use tern_conversation_view::limit_banner;
 use tern_protocol::command::Command;
 use tern_protocol::shell::ThreadShell;
-use tern_ui::look;
-use tern_ui::text;
+use tern_ui::{Sends, look, text};
 
 /// The threads the notices are for.
 struct Example {
     threads: Vec<ThreadShell>,
-}
-
-impl Host for Example {
-    fn send_limit_recovery(&mut self, command: Option<Command>, _: &mut Context<Self>) {
-        match command {
-            Some(command) => println!("Would send: {command:?}"),
-            None => println!("Nothing to send"),
-        }
-    }
 }
 
 impl Render for Example {
@@ -43,12 +33,12 @@ impl Render for Example {
         let (border, muted) = (theme.border, theme.muted_foreground);
         let now = Timestamp::now();
         let locale = text::locale(cx);
-        let view = cx.weak_entity();
+        let sends = Sends::heard_by(|command: Command, _| println!("Would send: {command:?}"));
         let notices = self.threads.iter().filter_map(|thread| {
             let recovery = limit_recovery::recovery(thread)?;
             Some(
                 v_flex()
-                    .child(limit_banner::banner(&recovery, now, locale, &view, cx))
+                    .child(limit_banner::banner(&recovery, now, locale, &sends, cx))
                     // A stand-in for the composer card the notice tucks under.
                     .child(
                         div()

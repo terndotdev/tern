@@ -16,7 +16,6 @@ use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
-use tern_protocol::command::Command;
 use tern_protocol::ids::{
     MessageId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId,
 };

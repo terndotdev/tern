@@ -11,8 +11,8 @@ use tern_composer::shown::Question;
 pub use tern_composer::shown::Step;
 use tern_conversation::PendingQuestions;
 use tern_conversation::facts::Facts;
-pub use tern_conversation::questions::QuestionKey;
-use tern_conversation::questions::{ActiveQuestion, Advance, Answering, Draft};
+use tern_conversation::questions::{ActiveQuestion, Advance, Answering};
+pub use tern_conversation::questions::{QuestionKey, ShownQuestion};
 use tern_core::Instant;
 use tern_core::command::{answer_questions, respond_to_approval};
 use tern_protocol::command::Command;
@@ -64,17 +64,6 @@ pub enum AnswerAsk {
     BringBack {
         text: bool,
     },
-}
-
-/// The question that shows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShownQuestion {
-    pub active: ActiveQuestion,
-    pub folded: bool,
-    /// What was given for it so far.
-    pub draft: Option<Draft>,
-    /// Whether the answers are on their way.
-    pub responding: bool,
 }
 
 /// What is done about the requests that wait.

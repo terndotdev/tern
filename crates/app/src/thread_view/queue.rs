@@ -9,7 +9,7 @@ use crate::keymap;
 use crate::state::QueueNotice;
 use tern_composer::command;
 use tern_composer_view::text::t;
-use tern_conversation_view::queue;
+use tern_conversation_view::queue::{self, QueueAsk};
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ impl ThreadView {
 
     /// Puts the queued message that starts `run` in the composer to edit,
     /// keeping what the composer held until the edit ends.
-    pub(super) fn begin_queued_edit(
+    pub(crate) fn begin_queued_edit(
         &mut self,
         run: RunId,
         window: &mut Window,
@@ -42,7 +42,7 @@ impl ThreadView {
     }
 
     /// Ends the edit and gives the composer back what it held before.
-    pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(stream) = self.talk.stream() {
             self.asks.send(PaneAsk::CancelEdit(stream), cx);
         }
@@ -81,7 +81,26 @@ impl ThreadView {
         }
     }
 
-    pub(super) fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>) {
+    /// Does what the user did to the queue.
+    fn take_queue_ask(&mut self, ask: QueueAsk, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            QueueAsk::SendNow(run) => self.ask(TalkAsk::SendQueued(run), cx),
+            QueueAsk::Edit(run) => self.begin_queued_edit(run, window, cx),
+            QueueAsk::CancelEdit => self.cancel_queued_edit(cx),
+            QueueAsk::Remove(run) => self.cancel_queued(run, cx),
+            QueueAsk::Fold(run) => {
+                self.conversation.toggle_queued(&run, cx);
+                cx.notify();
+            }
+            QueueAsk::ShowAll => {
+                self.conversation.queue_show_all = !self.conversation.queue_show_all;
+                self.conversation.remeasure_queue(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>) {
         let Some(thread) = self.open.clone() else {
             return;
         };
@@ -120,53 +139,27 @@ impl ThreadView {
             open: &self.conversation.queue_open,
             steer_shortcut: keymap::symbols_for("thread.steerQueuedMessage", cx),
             edit_shortcut: keymap::symbols_for("thread.editQueuedMessage", cx),
+            labels: labels(cx),
         };
-        queue::queue(queue, view, window, cx)
+        let (view, window) = (view.downgrade(), window.window_handle());
+        let asks = Sends::new(view, window, |ask| ask, Self::take_queue_ask);
+        queue::queue::<Self>(queue, &self.images, &asks, cx)
     }
 }
 
-/// What the queue asks of the thread view.
-impl queue::Host for ThreadView {
-    fn send_queued_now(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        self.ask(TalkAsk::SendQueued(run.clone()), cx);
-    }
-
-    fn begin_queued_edit(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {
-        ThreadView::begin_queued_edit(self, run, window, cx);
-    }
-
-    fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
-        ThreadView::cancel_queued_edit(self, cx);
-    }
-
-    fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>) {
-        ThreadView::cancel_queued(self, run, cx);
-    }
-
-    fn toggle_queued_fold(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        self.conversation.toggle_queued(run, cx);
-        cx.notify();
-    }
-
-    fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
-        self.conversation.queue_show_all = !self.conversation.queue_show_all;
-        self.conversation.remeasure_queue(cx);
-        cx.notify();
-    }
-
-    fn labels(cx: &App) -> queue::Labels {
-        let t = t(cx);
-        queue::Labels {
-            send_now: t.send_now,
-            send_now_start_tooltip: t.send_now_start_tooltip,
-            send_now_steer_tooltip: t.send_now_steer_tooltip,
-            saving: t.saving,
-            editing_in_composer: t.editing_in_composer,
-            cancel: t.cancel,
-            edit_in_composer: t.edit_in_composer,
-            remove_from_queue: t.remove_from_queue,
-            show_all_queued: t.show_all_queued,
-            show_fewer: t.show_fewer,
-        }
+/// What the queue's buttons say, as the composer names them.
+fn labels(cx: &App) -> queue::Labels {
+    let t = t(cx);
+    queue::Labels {
+        send_now: t.send_now,
+        send_now_start_tooltip: t.send_now_start_tooltip,
+        send_now_steer_tooltip: t.send_now_steer_tooltip,
+        saving: t.saving,
+        editing_in_composer: t.editing_in_composer,
+        cancel: t.cancel,
+        edit_in_composer: t.edit_in_composer,
+        remove_from_queue: t.remove_from_queue,
+        show_all_queued: t.show_all_queued,
+        show_fewer: t.show_fewer,
     }
 }

@@ -3,10 +3,11 @@
 //! banner `tern_conversation_view::question_banner`; which question shows and
 //! what was given for each the state knows. The composer holds the answer to
 //! the one that shows.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+
+use tern_conversation_view::question_banner::QuestionAsk;
 
 use super::*;
-use crate::state::{AnswerAsk, QuestionKey, ShownQuestion};
+use crate::state::{AnswerAsk, ShownQuestion};
 
 impl ThreadView {
     pub(super) fn respond(
@@ -26,63 +27,21 @@ impl ThreadView {
         self.talk.question()
     }
 
-    /// Picks `value` for the question shown, as a click or a digit key does.
-    fn pick_option(&self, value: String, cx: &mut Context<Self>) {
-        if let Some(shown) = self.question() {
-            let question = shown.active.key();
-            self.ask(TalkAsk::Answer(AnswerAsk::Pick { question, value }), cx);
-        }
-    }
-
-    /// Picks an option of the question shown with its digit, 1 to 9, while
-    /// the composer does not have focus, as upstream's shortcuts.
-    pub(super) fn question_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.keystroke.modifiers.modified() || self.composer.read(cx).is_focused(window, cx) {
-            return;
-        }
-        let Some(shown) = self.question().filter(|shown| !shown.folded) else {
-            return;
-        };
-        if let Some(value) = shown.active.option_for_key(&event.keystroke.key) {
-            let value = value.to_owned();
-            cx.stop_propagation();
-            self.pick_option(value, cx);
-        }
-    }
-
-    /// The question shown, as a banner attached above the composer, drawn
-    /// by `tern_conversation_view::question_banner`.
-    pub(super) fn render_question_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shown = self.question()?;
+    /// The question shown, as a banner attached above the composer.
+    pub(super) fn render_question_banner(&self, cx: &App) -> Option<AnyElement> {
+        let (shown, stream) = (self.question()?, self.talk.stream()?);
+        let asks = self.asks.with(move |ask| {
+            let answer = match ask {
+                QuestionAsk::Fold(question) => AnswerAsk::Fold(question),
+                QuestionAsk::Pick { question, value } => AnswerAsk::Pick { question, value },
+            };
+            PaneAsk::Talk(stream, TalkAsk::Answer(answer))
+        });
         Some(question_banner::banner(
-            &shown.active,
-            shown.folded,
-            shown.draft.as_ref(),
-            shown.responding,
+            shown,
             &self.question_focus,
-            &cx.weak_entity(),
+            &asks,
             cx,
         ))
-    }
-}
-
-/// What the question banner asks of the thread view.
-impl question_banner::Host for ThreadView {
-    fn toggle_question_fold(&mut self, key: QuestionKey, cx: &mut Context<Self>) {
-        self.ask(TalkAsk::Answer(AnswerAsk::Fold(key)), cx);
-    }
-
-    fn option_clicked(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.question_focus.focus(window, cx);
-        self.pick_option(value, cx)
-    }
-
-    fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        ThreadView::question_key(self, event, window, cx);
     }
 }

@@ -9,10 +9,11 @@ use tern_composer::shown::Shown;
 use tern_composer_view::composer::Ask;
 use tern_conversation::facts::UnderWay;
 use tern_conversation::outbox::Sent;
-use tern_protocol::command::DispatchMode;
+use tern_protocol::command::{Command, DispatchMode};
 use tern_ui::Sends;
 
 use super::*;
+use crate::state::AnswerAsk;
 
 /// What a composer sent: the text, how it goes and how many files.
 #[derive(Clone, Default)]
@@ -67,6 +68,23 @@ impl ThreadView {
     /// One with no window around it, over which nothing opens.
     pub(crate) fn alone(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new(Sends::unheard(), window, cx)
+    }
+
+    /// Sends the queued message that starts `run` now.
+    pub(crate) fn send_queued_now(&self, run: &RunId, cx: &mut Context<Self>) {
+        self.ask(TalkAsk::SendQueued(run.clone()), cx);
+    }
+
+    /// Picks `value` for the question shown, as a click on its option does.
+    pub(crate) fn option_clicked(
+        &self,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.question_focus.focus(window, cx);
+        let question = self.question().unwrap().active.key();
+        self.ask(TalkAsk::Answer(AnswerAsk::Pick { question, value }), cx);
     }
 
     /// Asks this of the window, as a click in it does.
