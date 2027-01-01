@@ -451,7 +451,8 @@ pub enum Reply {
     /// What to show in place of the edits that [`SaveChange::Reload`] let go. There is none
     /// where there was nothing to choose.
     Reloaded(Newer),
-    /// Whose panel the file of [`FileChange::Came`] is for.
+    /// Whose panel the file of [`FileChange::Came`] is for. There is none where nobody waits
+    /// for it any more.
     ReadFor(Owner),
     /// The panel whose Search tab the lines of [`FileChange::Found`] are for, and its own
     /// number for the search.
@@ -1179,6 +1180,9 @@ impl State {
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();
                 self.stop_search_if(|_| true, &mut out);
+                if let Some(server) = self.servers.active_mut() {
+                    server.reads_mut().give_up();
+                }
                 self.end_side_chat(SideChatEnd::Left, &mut out);
                 self.show_beside(Beside::Nothing, &mut out);
                 self.leave_page_behind();

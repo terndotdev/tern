@@ -365,7 +365,9 @@ impl State {
     /// became, `owner`.
     fn note_taken(&mut self, came: Came, owner: Owner, out: &mut Out) {
         if let (Came::Started(project), Owner::Thread(thread)) = (came, owner) {
-            self.on_screen.files_mut().start(&project, &thread);
+            if let Some(server) = self.servers.active_mut() {
+                server.reads_mut().start(&project, &thread);
+            }
             out.effects.push(Effect::PanelTaken { project, thread });
         }
     }

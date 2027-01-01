@@ -50,11 +50,11 @@ fn source_asked(
         line: None,
     };
     workspace.update(cx, |this, cx| {
-        // What nobody asked for opens where the user is, which is on no thread.
-        this.select(None, cx);
-        for owner in [Owner::Thread(id("a")), Owner::Nothing] {
-            let came = Input::Files(FileChange::Came(file.clone()));
-            assert_eq!(this.apply(came, cx).reply, Some(Reply::ReadFor(owner)));
+        let server = this.servers().active().unwrap().id();
+        for owner in [Some(Owner::Thread(id("a"))), None] {
+            let file = file.clone();
+            let came = Input::Files(FileChange::Came { server, file });
+            assert_eq!(this.apply(came, cx).reply, owner.map(Reply::ReadFor));
         }
     });
 }
@@ -246,7 +246,7 @@ fn over_and_back(this: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 
 #[test]
-fn a_file_that_was_asked_for_before_a_look_at_another_server_opens_where_the_user_is() {
+fn a_file_asked_for_before_a_look_at_another_server_opens_only_if_asked_for_again() {
     run("back_in_scratch");
 }
 
@@ -284,23 +284,23 @@ fn back_in_scratch(cx: &mut TestAppContext) {
         ask(this, cx);
         over_and_back(this, cx);
         answer(Some("text"), this, cx);
-        assert_eq!(shown(this, cx).as_deref(), Some("text"));
-        this.change_tabs_here(TabChange::Close(tab.clone()), cx);
+        assert!(this.panel().tabs().is_empty());
 
-        // One that could not be read is said there.
+        // Nor is it said there that it could not be read.
         ask(this, cx);
         over_and_back(this, cx);
         answer(None, this, cx);
-        assert!(this.state.file_notice().is_some());
-        this.take(Input::Files(FileChange::NoticeGone), cx);
+        assert!(this.state.file_notice().is_none());
 
-        // Asked for again, it opens with the answer to the first one.
+        // Asked for again, it opens with its own answer.
         ask(this, cx);
         over_and_back(this, cx);
         ask(this, cx);
-        answer(Some("first"), this, cx);
-        assert_eq!(shown(this, cx).as_deref(), Some("first"));
-        answer(Some("second"), this, cx);
-        assert_eq!(shown(this, cx).as_deref(), Some("second"));
+        answer(None, this, cx);
+        assert!(this.panel().tabs().is_empty());
+        assert!(this.state.file_notice().is_none());
+        answer(Some("text"), this, cx);
+        assert!(this.panel().tabs().is_active(&tab));
+        assert_eq!(shown(this, cx).as_deref(), Some("text"));
     });
 }

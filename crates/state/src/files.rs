@@ -9,7 +9,7 @@ use tern_core::{Instant, Unique};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::SearchContentsInput;
 
-use super::{Out, Reply, Request, Server, Slot, State};
+use super::{Out, Reply, Request, Server, ServerId, Slot, State};
 
 /// How long the notice that a file could not open stays before it goes on its own.
 pub(super) const NOTICE_FOR: Duration = Duration::from_secs(8);
@@ -37,10 +37,48 @@ pub struct FileAsked {
     pub line: Option<u32>,
 }
 
-/// What the server on screen was asked of its files and has not answered.
+/// The files that a server was asked to read and has not answered, in the order it was asked.
+/// Each has one answer, also where the window left the server meanwhile, so these are the
+/// server's: what is asked for after the window came back does not take an older answer.
+pub(super) struct Reads(Vec<Read>);
+
+struct Read {
+    file: FileAsked,
+    /// Whose panel it is for, wherever the user is by then. Nobody's once the window left the
+    /// server.
+    owner: Option<Owner>,
+}
+
+impl Reads {
+    pub(super) fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    /// The server answered for `file`. Gives who still waits for that.
+    fn answered(&mut self, file: &FileAsked) -> Option<Owner> {
+        let at = self.0.iter().position(|read| read.file == *file)?;
+        self.0.remove(at).owner
+    }
+
+    /// The new thread of `project` became `thread`, which gets what that asked for.
+    pub(super) fn start(&mut self, project: &ProjectId, thread: &ThreadId) {
+        for owner in self.0.iter_mut().filter_map(|read| read.owner.as_mut()) {
+            if matches!(owner, Owner::Draft(draft) if draft == project) {
+                *owner = Owner::Thread(thread.clone());
+            }
+        }
+    }
+
+    /// The window leaves the server, with the panels that waited.
+    pub(super) fn give_up(&mut self) {
+        for read in &mut self.0 {
+            read.owner = None;
+        }
+    }
+}
+
+/// What the server on screen was asked of its files besides.
 pub(super) struct FilesAsked {
-    /// Each with whose panel it is for, wherever the user is by then.
-    reads: Vec<(Owner, FileAsked)>,
     /// The text search that runs, of which a server has one at a time.
     search: Option<Search>,
 }
@@ -54,19 +92,7 @@ struct Search {
 
 impl FilesAsked {
     pub(super) fn none() -> Self {
-        Self {
-            reads: Vec::new(),
-            search: None,
-        }
-    }
-
-    /// The new thread of `project` became `thread`, which gets what that asked for.
-    pub(super) fn start(&mut self, project: &ProjectId, thread: &ThreadId) {
-        for (owner, _) in &mut self.reads {
-            if matches!(owner, Owner::Draft(draft) if draft == project) {
-                *owner = Owner::Thread(thread.clone());
-            }
-        }
+        Self { search: None }
     }
 }
 
@@ -74,8 +100,9 @@ impl FilesAsked {
 pub enum FileChange {
     /// This one is to open in `owner`'s panel, whichever shows as it comes.
     Ask { owner: Owner, file: FileAsked },
-    /// The server on screen read this one, or could not. [`Reply::ReadFor`] says for whom.
-    Came(FileAsked),
+    /// This server read this one, or could not. [`Reply::ReadFor`] says for whom, if anybody
+    /// still waits for it.
+    Came { server: ServerId, file: FileAsked },
     /// This one could not open.
     Refused { path: String, reason: String },
     /// The user put the notice of that away, or it is of no use any more.
@@ -112,22 +139,22 @@ impl State {
         let asked = self.on_screen.files_mut();
         match change {
             FileChange::Ask { owner, file } => {
-                if let Some(server) = server {
+                if let Some(server) = self.servers.active_mut() {
                     let FileAsked { cwd, path, line } = &file;
                     out.requests.push(Request::ReadFile {
-                        server,
+                        server: server.id(),
                         cwd: cwd.clone(),
                         path: path.clone(),
                         line: *line,
                     });
-                    asked.reads.push((owner, file));
+                    let owner = Some(owner);
+                    server.reads_mut().0.push(Read { file, owner });
                 }
             }
-            FileChange::Came(file) => {
-                let at = asked.reads.iter().position(|(_, read)| *read == file);
-                let owner = at.map(|at| asked.reads.remove(at).0);
-                let owner = owner.unwrap_or_else(|| self.panel_owner().clone());
-                out.reply = Some(Reply::ReadFor(owner));
+            FileChange::Came { server, file } => {
+                let server = self.server_mut(server);
+                let owner = server.and_then(|server| server.reads_mut().answered(&file));
+                out.reply = owner.map(Reply::ReadFor);
             }
             FileChange::Refused { path, reason } => {
                 let until = now + NOTICE_FOR;

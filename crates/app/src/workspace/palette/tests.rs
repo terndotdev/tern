@@ -250,9 +250,9 @@ fn new_in_scratch(cx: &mut TestAppContext) {
         let typed = field.read_with(desk.cx, |field, _| field.value().to_string());
         assert_eq!(typed, "A plan");
         assert_eq!(desk.act(place) == before, nth == 2);
+        desk.read(&here());
+        assert_eq!(desk.opened(), [Owner::Draft(project())]);
     }
-    desk.read(&here());
-    assert_eq!(desk.opened(), [Owner::Draft(project())]);
 }
 
 #[test]
@@ -401,6 +401,7 @@ fn kept_in_scratch(cx: &mut TestAppContext) {
     desk.act(|this, cx| {
         this.switch_to(&away(), cx);
         this.select(Some(ThreadId("b".into())), cx);
+        this.read_for_panel(FOLDER.into(), format!("{FOLDER}/{FILE}"), None, cx);
     });
     desk.read(&away());
     let edited = SaveTarget::of_read(AWAY, FOLDER, FILE, false, false).unwrap();

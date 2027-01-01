@@ -103,6 +103,8 @@ impl Workspace {
                 }
             }
             Left::File { file, result } => {
+                // Without one the window left the server since, and whoever asked with it. Then
+                // that it could not be read is of no use to the user either.
                 if let Some(Reply::ReadFor(owner)) = reply {
                     self.file_came(&from, owner, file, result, cx);
                 }
