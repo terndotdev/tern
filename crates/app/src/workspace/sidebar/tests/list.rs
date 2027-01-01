@@ -305,10 +305,10 @@ fn woken_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let second = |now: Timestamp| now.as_second().rem_euclid(60);
     // The list looks at it as the minute passes too, which is not to happen in here.
-    while second(Timestamp::now()) > 50 {
+    while second(Timestamp::now()) > 45 {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let until = Timestamp::now() + Duration::from_millis(300);
+    let until = Timestamp::now() + Duration::from_secs(2);
     let snoozed = with("a", |thread| thread.snoozed_until = Some(until.to_string()));
     let shown = after(&workspace, cx, |this, cx| {
         this.receive(&here(), row(1, snoozed), cx);
