@@ -97,9 +97,11 @@ impl Composers {
         self.drafts.attachments().chain(returned)
     }
 
-    /// The file `id` of a draft, to finish it.
+    /// The file `id` of a draft or of what came back, to finish it.
     pub(super) fn file_mut(&mut self, id: &str) -> Option<&mut File> {
-        self.drafts.attachments_mut().find(|file| file.id == id)
+        let returned = self.returned.values_mut().flat_map(Returned::files_mut);
+        let mut files = self.drafts.attachments_mut().chain(returned);
+        files.find(|file| file.id == id)
     }
 
     /// The edits of messages of `thread` that went by a connection which `is_lost`.

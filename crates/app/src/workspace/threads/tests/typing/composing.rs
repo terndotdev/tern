@@ -6,6 +6,7 @@ use gpui_kit::{Context, Window};
 
 use super::*;
 use crate::prefs;
+use crate::state::TalkChange;
 
 /// Does what an input method asks of the field of `view`.
 fn field<R>(
@@ -446,14 +447,28 @@ fn edits_in_scratch(cx: &mut TestAppContext) {
     // with its files.
     desk.type_in(&view, "Mine");
     desk.attach(&view, "notes.md");
+    let long = desk.begin_file(&view, "long.md");
     begin_edit(&mut desk, &view, "second");
     desk.type_in(&view, "Two, 더 ");
     compose(&mut desk, &view, "글");
     desk.hears("a", [run_updated(2, "second", 2, "running")]);
     assert_eq!(caret(&mut desk, &view), composed("Two, 더 글"));
+    // One of them is read to its end only now.
+    let read = TalkChange::FileRead {
+        file: long,
+        result: attachments::attach("long.md", b"# Long".to_vec()),
+        preview: None,
+    };
+    desk.update(|this, cx| this.take(Input::Talk(read), cx));
     ends(&mut desk);
     let changed = "Two, 더 글";
     let all = format!("{changed}\n\nMine");
-    assert_eq!(caret(&mut desk, &view), (all, changed.len(), None));
-    assert_eq!(desk.shows(&view).1, files(&["notes.md"]));
+    assert_eq!(caret(&mut desk, &view), (all.clone(), changed.len(), None));
+    assert_eq!(desk.shows(&view).1, files(&["notes.md", "long.md"]));
+    desk.press(&view, false);
+    let said = desk.said_once();
+    assert_eq!(
+        (said.text, said.files),
+        (all, vec!["notes.md".into(), "long.md".into()])
+    );
 }

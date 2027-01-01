@@ -631,3 +631,42 @@ fn a_file_is_read_to_its_end_where_its_draft_waits() {
     let draft = composed(window.ask_edit(EditAsk::Cancel));
     assert_eq!(draft.attachments[0].size_bytes(), Some(7));
 }
+
+#[test]
+fn a_file_is_read_to_its_end_where_its_draft_waits_to_come_back() {
+    let (mut window, _) = window_of_two();
+    let pane = Pane::Main;
+    let stream = window.stream(pane);
+    let edited = "One, at length";
+    for is_asked in [false, true] {
+        window.tells(stream, queue(&[("one", "One")]));
+        let read = file("notes.md", false);
+        let id = read.id.clone();
+        let held = Draft {
+            text: "Look".into(),
+            attachments: vec![read],
+        };
+        window.begin("one", held);
+        // The run of the message starts, and what was there waits for the composer, which an
+        // input method or a question has.
+        window.tells(stream, came());
+        let overtaken = TalkChange::EditOvertaken {
+            pane,
+            text: edited.into(),
+        };
+        window.take(Input::Talk(overtaken));
+        if is_asked {
+            window.tells(stream, questions("request", &["first"]));
+        }
+        let result = tern_composer::attachments::attach("notes.md", b"# Notes".to_vec());
+        window.take(Input::Talk(TalkChange::FileRead {
+            file: id,
+            result,
+            preview: None,
+        }));
+        window.tells(stream, came());
+        let back = window.brings_back(pane, text(edited));
+        assert_eq!(back.text, "One, at length\n\nLook");
+        assert_eq!(back.attachments[0].size_bytes(), Some(7), "{is_asked}");
+    }
+}

@@ -75,6 +75,13 @@ impl<P> Returned<P> {
             .flat_map(|(_, draft)| &draft.attachments)
     }
 
+    /// The same, to finish one that is still read.
+    pub fn files_mut(&mut self) -> impl Iterator<Item = &mut Staged<P>> {
+        self.waiting
+            .iter_mut()
+            .flat_map(|(_, draft)| &mut draft.attachments)
+    }
+
     /// Hands on what waits, for a composer that holds `text` and the files of these ids. Each
     /// goes in after the ones before it did.
     pub fn join(&mut self, text: &str, files: Vec<String>) -> Vec<Insertion<P>> {
