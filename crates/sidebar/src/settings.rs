@@ -260,7 +260,7 @@ mod tests {
         let kept: Vec<&String> = settings.grouping_overrides.keys().collect();
         assert_eq!(kept, ["/new", "/older"]);
         let order = |origin: &str, group: &str| {
-            let order = settings.order(origin, group)?;
+            let order = settings.orders()?.get(origin, group)?;
             Some(order.iter().map(|id| id.0.clone()).collect::<Vec<_>>())
         };
         let ids = |ids: &[&str]| Some(ids.iter().map(ToString::to_string).collect::<Vec<_>>());

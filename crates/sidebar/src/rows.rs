@@ -367,10 +367,7 @@ mod tests {
         );
         assert!(lists(&open, &"one", &a));
         assert!(!lists(&open, &"two", &a));
-        key.collapsed = [groups::group_projects(&shell.projects, &key.settings)[0]
-            .key
-            .clone()]
-        .into();
+        key.collapsed = [groups::group_key(&shell.projects[0], &key.settings)].into();
         let rows = key.rows(
             &[listed(&"one", &shell, true)],
             NOW.parse().unwrap(),
