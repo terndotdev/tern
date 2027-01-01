@@ -215,3 +215,5 @@ fn buttons_tooltip_in_scratch(cx: &mut TestAppContext) {
     assert!(!calls_out(cx));
     assert!(shows_tooltip_at(button, cx));
 }
+
+mod picks_and_search;
