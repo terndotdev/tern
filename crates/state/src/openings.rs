@@ -2,7 +2,6 @@ use tern_core::{Answer, Asked, Shell, Ticket};
 use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
 use tern_sidebar::no_project::Refusal;
 
-use super::Effect;
 use super::place::Where;
 
 /// The answer to a question for the No project.
@@ -98,17 +97,15 @@ impl Openings {
         self.thread.take_if(|thread| lists(shell, thread))
     }
 
-    /// Opens the new thread that waits for the No project, once the server made that
-    /// and `shell` lists it, whichever comes last. `at` is where the window is then.
-    pub(super) fn draft_due(&mut self, shell: &Shell, at: &Where) -> Option<Effect> {
+    /// The project of the new thread that waits for the No project, once the server made that
+    /// and `shell` lists it, whichever comes last, and whether that thread carries on what the
+    /// new thread on screen holds. `at` is where the window is then.
+    pub(super) fn draft_due(&mut self, shell: &Shell, at: &Where) -> Option<(ProjectId, bool)> {
         self.no_project.take_if(|waiting| &waiting.from != at);
         let due = self.no_project.take_if(|waiting| {
             let mut projects = shell.projects.iter();
             projects.any(|project| Some(&project.id) == waiting.made.as_ref())
         })?;
-        Some(Effect::OpenDraft {
-            project: due.made?,
-            carries: due.carries,
-        })
+        Some((due.made?, due.carries))
     }
 }

@@ -6,8 +6,7 @@ use std::collections::HashSet;
 use tern_core::Unique;
 use tern_notifications::About;
 use tern_notifications::mutes::Mutes;
-use tern_notifications::workflows::{Need, News};
-use tern_protocol::command::Command as ThreadCommand;
+use tern_notifications::workflows::Need;
 use tern_protocol::coordination::{CoordinationItem, CoordinationThread};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{PendingRuntimeRequestSummary, ThreadShell};
@@ -145,13 +144,12 @@ fn heard(out: Out) -> Vec<(Unique, FormAnswer)> {
 }
 
 fn told(out: Out) -> Vec<(String, About)> {
-    let news = out.news.into_iter();
-    news.flat_map(|(server, News { alerts, .. })| {
-        alerts
-            .into_iter()
-            .map(move |alert| (server.0.clone(), alert.about))
-    })
-    .collect()
+    let tells = tells(out).into_iter();
+    let alerts = tells.flat_map(|Tell { server, news, .. }| {
+        let alerts = news.alerts.into_iter();
+        alerts.map(move |alert| (server.0.clone(), alert.about))
+    });
+    alerts.collect()
 }
 
 #[test]
@@ -216,6 +214,37 @@ fn what_the_agent_of_a_step_asks_is_told_with_its_row_unless_its_run_is_muted() 
         // What was asked meanwhile is not told of once it is no longer muted.
         assert_eq!(told(window.take(Input::Muted(Mutes::default()))), []);
     }
+}
+
+// Only its thread shows what it asks, not the page.
+#[test]
+fn the_user_does_not_see_what_the_agent_of_a_step_asks_on_the_page_of_its_run() {
+    let (mut window, home, _) = window();
+    window.shell(home, rows("running"));
+    window.shell(home, json!({ "kind": "synchronized" }));
+    window.runs_came(home, runs(workflow_runs(window.time())));
+    window.take(Input::Activated(true));
+    window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
+    window.workflows(WorkflowsChange::User(Doing::OpenRun(Some(run("run-2")))));
+    assert_eq!(window.open_run(), Some("run-2"));
+    let time = window.time();
+    let mut row = |sequence, request| {
+        let item = updated(sequence, step_that_asks(&window, request));
+        let server = home;
+        tells(window.take(Input::Shell { server, item, time }))
+    };
+    assert_eq!(row(2, None), []);
+    let told = row(3, Some("one"));
+    let [
+        Tell {
+            news, on_screen, ..
+        },
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!(news.alerts[0].about, About::Thread(ThreadId("step".into())));
+    assert_eq!(*on_screen, []);
 }
 
 #[test]

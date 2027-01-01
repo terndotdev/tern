@@ -4,23 +4,15 @@
 //! (`docs/notifications.md`).
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
+use tern_notifications::About;
 use tern_notifications::present::Focus;
 use tern_notifications::workflows::News;
-use tern_notifications::{About, Alert};
-use tern_scheduled::coordination::Graph;
 
 use super::*;
+use crate::state::{Tell, alert_key};
 
 #[cfg(test)]
 mod tests;
-
-/// Names what an alert of `server` is about among every server's.
-fn key(server: &ServerKey, about: &About) -> String {
-    match about {
-        About::Thread(thread) => ServerThread::new(server.clone(), thread.clone()).key(),
-        About::Run(run, need) => ServerRun::new(server.clone(), run.clone()).need_key(&need.key()),
-    }
-}
 
 /// Retire the same destinations from desktop delivery, the badge and toasts.
 pub(super) fn dismiss(routes: &[DismissToasts], cx: &mut App) {
@@ -34,39 +26,6 @@ pub(super) fn dismiss(routes: &[DismissToasts], cx: &mut App) {
 }
 
 impl Workspace {
-    pub(super) fn shows_conversation(&self) -> bool {
-        !self.covers_thread() && !self.state.is_open(Layer::Usage) && self.state.draft().is_none()
-    }
-
-    /// What a visit reveals. A run shows all its needs and a coordinator
-    /// shows its workers, even the ones the thread list leaves out.
-    pub(super) fn shown_alerts(&self) -> Vec<DismissToasts> {
-        if self.state.is_open(Layer::Settings) || self.state.is_open(Layer::Usage) {
-            return Vec::new();
-        }
-        if let Some(run) = self.shown_workflow_run() {
-            return vec![DismissToasts::Run(run.key())];
-        }
-        if let Some(graph) = self.shown_graph()
-            && let Some(server) = self.servers().active_key()
-        {
-            return graph
-                .threads()
-                .map(|row| {
-                    DismissToasts::Alert(
-                        ServerThread::new(server.clone(), row.thread_id.clone()).key(),
-                    )
-                })
-                .collect();
-        }
-        if self.shows_conversation()
-            && let Some(thread) = self.thread_key()
-        {
-            return vec![DismissToasts::Alert(thread.key())];
-        }
-        Vec::new()
-    }
-
     /// An explicit notification click counts even when the compositor
     /// can't raise the window. A rejected or cancelled open never gets here.
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
@@ -79,26 +38,37 @@ impl Workspace {
                     workspace.update(cx, |this, cx| {
                         if this.thread_key() == selected {
                             this.close_usage(window, cx);
-                            dismiss(&this.shown_alerts(), cx);
+                            dismiss(&this.state.alerts_on_screen(), cx);
                         }
                     })
                 });
             });
         } else {
-            dismiss(&self.shown_alerts(), cx);
+            dismiss(&self.state.alerts_on_screen(), cx);
         }
         cx.notify();
     }
 
-    /// Shows `alerts` of the server at `from`, as the settings and where the
-    /// user is say.
-    fn tell(&self, from: &ServerKey, alerts: &[Alert], cx: &mut App) {
+    /// Shows what a server has to tell, as the settings say, and puts away the alerts of what
+    /// no longer needs the user.
+    pub(super) fn tell(&self, tell: &Tell, cx: &mut App) {
+        let Tell {
+            server,
+            news: News { settled, alerts },
+            on_screen,
+        } = tell;
+        let key = |about: &About| alert_key(server, about);
+        let settled = settled.iter();
+        let settled: Vec<_> = settled
+            .map(|about| DismissToasts::Alert(key(about)))
+            .collect();
+        dismiss(&settled, cx);
         if alerts.is_empty() {
             return;
         }
-        let key = |about: &About| key(from, about);
-        let focus = self.focus_on(from, cx);
-        notify::show(alerts, key, &focus, cx);
+        let (app_in_front, active) = (notify::app_in_front(cx), self.state.window_active());
+        let focus = |about: &About| Focus::of(app_in_front, active, on_screen.contains(about));
+        notify::show(alerts, key, focus, cx);
         // The start screen that tern is held to has nowhere for one to lead.
         if self.state.lock_reason().is_none() {
             let pages = self.all_views().flat_map(|views| &views.previews);
@@ -108,49 +78,6 @@ impl Workspace {
             let over_page = self.state.is_open(Layer::Usage);
             toast::show(alerts, key, focus, over_page, &passing, cx);
         }
-    }
-
-    /// Shows what is new on the server at `from`, and puts away the alerts of what
-    /// no longer needs the user.
-    pub(super) fn tell_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
-        let settled: Vec<_> = news
-            .settled
-            .iter()
-            .map(|about| DismissToasts::Alert(key(from, about)))
-            .collect();
-        dismiss(&settled, cx);
-        self.tell(from, &news.alerts, cx);
-    }
-
-    /// Suppress new alerts for exactly the destinations a visit clears.
-    fn focus_on<'a>(&self, from: &'a ServerKey, cx: &App) -> impl Fn(&About) -> Focus + use<'a> {
-        let app_in_front = notify::app_in_front(cx);
-        let window_active = self.state.window_active();
-        let routes = self.shown_alerts();
-        move |about| {
-            let key = key(from, about);
-            Focus::of(
-                app_in_front,
-                window_active,
-                routes.iter().any(|route| route.matches(&key)),
-            )
-        }
-    }
-
-    /// The run that is open on the Workflows page, while that shows.
-    pub(super) fn shown_workflow_run(&self) -> Option<ServerRun> {
-        self.open_workflows_page()?;
-        let open = self.state.workflows()?.open_run()?;
-        Some(ServerRun::new(
-            self.servers().active_key()?.clone(),
-            open.id().clone(),
-        ))
-    }
-
-    /// The coordinator that is open on the Workflows page, while that shows.
-    fn shown_graph(&self) -> Option<Graph<'_>> {
-        self.open_workflows_page()?;
-        self.state.coordination()?.open_graph()
     }
 
     /// Opens `run` on its server, if that still has it, and says whether it

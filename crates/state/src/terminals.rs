@@ -28,12 +28,6 @@ pub enum TerminalChange {
         server: ServerId,
         event: MetadataEvent,
     },
-    /// This one shows in the drawer of the thread on screen, so it has a view from now
-    /// on. For now the window says so.
-    Shows(String),
-    /// The window draws the thread on screen, whose drawer opens again as the last
-    /// quit left it ([`State::restores_drawer`]). For now, as above.
-    DrawerRestored,
 }
 
 pub enum TerminalAct {
@@ -236,16 +230,6 @@ impl State {
                 };
                 out.requests.extend(gone.into_iter().map(close));
             }
-            TerminalChange::Shows(terminal) => self.show_terminal(terminal),
-            TerminalChange::DrawerRestored => {
-                if self.restores_drawer()
-                    && let Some(thread) = self.selected().cloned()
-                    && let Some(server) = self.servers.active_mut()
-                {
-                    server.terminals_mut().sessions.restore_drawer(&thread);
-                    self.window.drawer_opened();
-                }
-            }
         }
         out
     }
@@ -346,6 +330,10 @@ impl State {
         } else if was_open && on_screen {
             out.effects.push(Effect::DrawerClosed);
         }
+        if on_screen {
+            // At once, so that the keys can go to it.
+            self.show_drawer_terminal();
+        }
     }
 
     /// Has the panel on screen have a tab for each terminal that the thread there has in
@@ -380,19 +368,63 @@ impl State {
         let Some(PanelTab::Terminal(terminal)) = self.panel().tabs().active() else {
             return None;
         };
-        let (row, server) = self.selected_thread().zip(self.servers.active())?;
-        thread_folder(row, &server.shell().projects)?;
-        server.terminals().tab(&row.id, terminal)?;
-        let key = (row.id.clone(), terminal.clone());
-        server.shown_terminal(&key).is_none().then_some(terminal)
+        self.is_unseen(terminal).then_some(terminal)
     }
 
-    pub fn panel_terminal_lags(&self) -> bool {
+    /// The same for the one in front in the drawer, while that is open.
+    fn unseen_drawer_terminal(&self) -> Option<String> {
+        let (thread, server) = self.selected().zip(self.servers.active())?;
+        let terminals = server.terminals();
+        let active = terminals
+            .active(thread)
+            .filter(|_| terminals.is_open(thread))?;
+        self.is_unseen(active).then(|| active.to_owned())
+    }
+
+    /// Whether `terminal` of the thread on screen has no view yet though it can have one.
+    fn is_unseen(&self, terminal: &str) -> bool {
+        let shown = self.selected_thread().zip(self.servers.active());
+        shown.is_some_and(|(row, server)| {
+            let key = (row.id.clone(), terminal.to_owned());
+            thread_folder(row, &server.shell().projects).is_some()
+                && server.terminals().tab(&row.id, terminal).is_some()
+                && server.shown_terminal(&key).is_none()
+        })
+    }
+
+    pub(super) fn panel_terminal_lags(&self) -> bool {
         self.unseen_panel_terminal().is_some()
     }
 
     pub(super) fn show_panel_terminal(&mut self) {
         if let Some(terminal) = self.unseen_panel_terminal().cloned() {
+            self.show_terminal(terminal);
+        }
+    }
+
+    /// Whether the drawer of the thread that shows has something to draw that it has not yet.
+    pub(super) fn drawer_lags(&self) -> bool {
+        !self.covers_thread() && (self.restores_drawer() || self.unseen_drawer_terminal().is_some())
+    }
+
+    /// Opens the drawer of the thread that shows as the last quit left it, once there is a
+    /// terminal for it, and has its terminal in front get a view.
+    pub(super) fn show_drawer(&mut self) {
+        if self.covers_thread() {
+            return;
+        }
+        if self.restores_drawer()
+            && let Some(thread) = self.selected().cloned()
+            && let Some(server) = self.servers.active_mut()
+        {
+            server.terminals_mut().sessions.restore_drawer(&thread);
+            self.window.drawer_opened();
+        }
+        self.show_drawer_terminal();
+    }
+
+    fn show_drawer_terminal(&mut self) {
+        if let Some(terminal) = self.unseen_drawer_terminal() {
             self.show_terminal(terminal);
         }
     }
@@ -418,7 +450,7 @@ impl State {
     /// Whether the drawer of the thread on screen is to open again, as the last quit
     /// left one open. It waits for a terminal of the thread that can show in it, and
     /// opens once in the window. One the user opens stands in for it.
-    pub fn restores_drawer(&self) -> bool {
+    pub(super) fn restores_drawer(&self) -> bool {
         if !self.window.restores_drawer() {
             return false;
         }

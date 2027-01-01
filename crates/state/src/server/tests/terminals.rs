@@ -67,8 +67,10 @@ impl Window {
         self.terminals(TerminalChange::Act { thread, act })
     }
 
+    /// Has this terminal in front in the drawer of the thread on screen.
     fn shows(&mut self, terminal: &str) {
-        self.terminals(TerminalChange::Shows(terminal.into()));
+        let thread = self.state.selected().unwrap().0.clone();
+        self.use_terminals(&thread, TerminalAct::Select(terminal.into()));
     }
 
     fn hear(&mut self, server: ServerId, event: MetadataEvent) -> Out {
@@ -147,12 +149,10 @@ fn closes_drawer(out: &Out) -> bool {
 fn a_terminal_has_a_view_once_it_showed_and_until_it_ends() {
     let (mut window, server) = window(false);
     window.hear(server, listed(&[("a", "term-1"), ("a", "term-2")]));
+    assert_eq!(window.views(), 0);
     window.use_terminals("a", TerminalAct::Toggle);
-    assert_eq!(window.views(), 0);
-    // One the thread does not have gets none.
+    // Only the one in front showed. One the thread does not have gets none.
     window.shows("term-9");
-    assert_eq!(window.views(), 0);
-    window.shows("term-1");
     let shown = window.view(HOME, "a", "term-1").unwrap();
     assert_eq!(window.views(), 1);
 
@@ -179,7 +179,8 @@ fn a_terminal_has_a_view_once_it_showed_and_until_it_ends() {
     let out = window.close(server, "a", "term-1");
     assert_eq!(closes(&out), [(server, "a", "term-1")]);
     assert_eq!(window.view(HOME, "a", "term-1"), None);
-    assert_eq!(window.views(), 0);
+    // The other one was in front in the drawer while this was in the panel.
+    assert!(window.view(HOME, "a", "term-2").is_some());
 }
 
 #[test]
@@ -321,18 +322,23 @@ fn the_next_launch_leaves_the_drawer_closed_once_the_user_closed_it() {
 #[test]
 fn the_drawer_opens_once_on_launch() {
     let (mut window, server) = window(true);
-    assert!(!window.state.restores_drawer());
     window.hear(server, listed(&[("b", "term-1")]));
-    assert!(!window.state.restores_drawer());
-    // Only the window can tell when it draws the thread, so until then it waits.
+    window.take(Input::UpdateEnded);
+    assert!(!window.drawer_is_open());
+    // Not before the thread shows: a page covers it, and the window can go on to another one
+    // in the same update.
+    window.take(another_page());
     window.hear(server, listed(&[("a", "term-1")]));
-    assert!(window.state.restores_drawer() && !window.drawer_is_open());
-    window.terminals(TerminalChange::DrawerRestored);
-    assert!(!window.state.restores_drawer() && window.drawer_is_open());
+    window.take(Input::UpdateEnded);
+    assert!(!window.state.drawer_lags() && !window.drawer_is_open());
+    window.take(Input::Pages(PageChange::Leave));
+    assert!(window.state.drawer_lags() && !window.drawer_is_open());
+    window.take(Input::UpdateEnded);
+    assert!(!window.state.drawer_lags() && window.drawer_is_open());
+    assert!(window.view(HOME, "a", "term-1").is_some());
 
     window.take(Input::Select(Some(id("b"))));
-    assert!(!window.state.restores_drawer());
-    window.terminals(TerminalChange::DrawerRestored);
+    window.take(Input::UpdateEnded);
     assert!(!window.drawer_is_open());
 }
 
@@ -370,9 +376,8 @@ impl Window {
             .find_map(|effect| match effect {
                 Effect::Refocus(keys) => Some(keys),
                 Effect::DrawerClosed => None,
-                other @ (Effect::Open(_)
-                | Effect::OpenDraft { .. }
-                | Effect::LeaveGone
+                other @ (Effect::Tell(_)
+                | Effect::DraftOpened { .. }
                 | Effect::NoProjectRefused(_)
                 | Effect::Moved
                 | Effect::PanelCame(_)
@@ -381,7 +386,6 @@ impl Window {
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
                 | Effect::SubagentNotStarted { .. }
-                | Effect::VisitDue
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)

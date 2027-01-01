@@ -50,24 +50,28 @@ fn window() -> (Window, ServerId) {
     (window, server)
 }
 
-/// What the window is to do, in words.
-fn opens(out: Out) -> Vec<String> {
-    let effects = out.effects.into_iter().map(|effect| match effect {
-        Effect::Open(thread) => format!("open {}", thread.0),
-        Effect::OpenDraft { project, carries } => format!("draft {} {carries}", project.0),
-        Effect::LeaveGone => "leave".into(),
-        Effect::NoProjectRefused(Refusal::TooOld) => "too old".into(),
-        Effect::NoProjectRefused(Refusal::Failed(reason)) => reason,
-        other @ (Effect::Moved
-        | Effect::PanelCame(_)
-        | Effect::PanelTaken { .. }
+/// Where the window went by `out` to be as `state` has it, and what it is to say, in words.
+fn went(out: Out, state: &State) -> Vec<String> {
+    let went = out.effects.into_iter().filter_map(|effect| match effect {
+        Effect::Moved => Some(match state.selected() {
+            Some(thread) => format!("open {}", thread.0),
+            None => "leave".into(),
+        }),
+        Effect::DraftOpened { carries } => {
+            let project = state.draft().unwrap();
+            Some(format!("draft {} {carries}", project.0))
+        }
+        // They go along: the panel, and the alert of a thread that is gone.
+        Effect::PanelCame(_) | Effect::Tell(_) => None,
+        Effect::NoProjectRefused(Refusal::TooOld) => Some("too old".into()),
+        Effect::NoProjectRefused(Refusal::Failed(reason)) => Some(reason),
+        other @ (Effect::PanelTaken { .. }
         | Effect::TreesMoved
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::SubagentNotStarted { .. }
         | Effect::TitleKept
         | Effect::TitleFailed(_)
-        | Effect::VisitDue
         | Effect::OpenAfter(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
@@ -78,7 +82,7 @@ fn opens(out: Out) -> Vec<String> {
         | Effect::Git(_)
         | Effect::Save(_)) => panic!("{other:?}"),
     });
-    effects.collect()
+    went.collect()
 }
 
 /// The threads that `out` has the server settle.
@@ -117,10 +121,15 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
 }
 
 impl Window {
+    fn goes_by(&mut self, input: Input) -> Vec<String> {
+        let out = self.take(input);
+        went(out, &self.state)
+    }
+
     fn list(&mut self, server: ServerId, rows: Value) -> Vec<String> {
         let item = serde_json::from_value(rows).unwrap();
         let time = Timestamp::UNIX_EPOCH;
-        opens(self.take(Input::Shell { server, item, time }))
+        self.goes_by(Input::Shell { server, item, time })
     }
 
     /// Asks for a new thread without a project, and gives where the answer goes.
@@ -161,14 +170,14 @@ impl Window {
     }
 
     fn made(&mut self, ticket: tern_core::Ticket<Made>, made: Made) -> Vec<String> {
-        opens(self.take(Input::NoProjectMade(ticket.answer(Ok(made)))))
+        self.goes_by(Input::NoProjectMade(ticket.answer(Ok(made))))
     }
 }
 
 #[test]
 fn a_thread_that_was_started_opens_once_it_is_listed() {
     let (mut window, server) = window();
-    assert!(opens(window.take(Input::Launched(id("c")))).is_empty());
+    assert!(window.goes_by(Input::Launched(id("c"))).is_empty());
     // Also when the user went elsewhere meanwhile.
     window.take(Input::Select(Some(id("b"))));
     assert!(window.list(server, listing(&["a", "b"], false)).is_empty());
@@ -178,10 +187,10 @@ fn a_thread_that_was_started_opens_once_it_is_listed() {
 
     // One that is listed by then opens at once, the one on screen too: a page may
     // cover it.
-    for thread in ["a", "b"] {
-        let started = opens(window.take(Input::Starting(id(thread))));
-        assert_eq!(started, [format!("open {thread}")]);
-    }
+    assert_eq!(window.goes_by(Input::Starting(id("b"))), ["open b"]);
+    window.take(another_page());
+    assert!(window.goes_by(Input::Starting(id("b"))).is_empty());
+    assert!(!window.state.covers_thread());
 }
 
 #[test]
@@ -213,9 +222,9 @@ fn a_new_thread_without_a_project_waits_for_the_answer_and_the_list() {
         assert_eq!(listed, [format!("draft project {carries}")]);
 
         // One that is listed needs no question.
-        let out = window.take(Input::StartWithoutProject { carries });
-        assert!(out.requests.is_empty());
-        assert_eq!(opens(out), [format!("draft project {carries}")]);
+        let went = window.goes_by(Input::StartWithoutProject { carries });
+        assert_eq!(went, [format!("draft project {carries}")]);
+        assert!(!window.state.awaits_no_project());
     }
 }
 

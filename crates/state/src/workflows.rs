@@ -513,11 +513,6 @@ impl State {
         self.servers.active().map(Server::workflows)
     }
 
-    /// The threads that the agents of the server on screen started.
-    pub fn coordination(&self) -> Option<&Coordination> {
-        self.servers.active().map(Server::coordination)
-    }
-
     /// Works out what is large of [`Self::shown_workflows`], where it can be another one.
     pub(super) fn follow_shown_workflows(&mut self) {
         let mutes = self.window.muted();

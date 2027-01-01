@@ -68,8 +68,6 @@ pub(super) enum Left {
     },
     /// Which Search tab they are for, the state says.
     Found(Result<SearchContentsResult, RpcError>),
-    /// Which terminals the server runs is in the state.
-    Terminals,
     /// The state has the devices.
     Devices,
     /// What a device streams, for its panel.
@@ -319,7 +317,7 @@ fn terminal(server: ServerId, event: TerminalEvent) -> (Option<Input>, Left) {
         }
         TerminalEvent::Metadata(event) => {
             let listed = TerminalChange::Listed { server, event };
-            (Some(Input::Terminals(listed)), Left::Terminals)
+            (Some(Input::Terminals(listed)), Left::Nothing)
         }
     }
 }

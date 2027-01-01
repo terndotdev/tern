@@ -168,7 +168,6 @@ fn stopped_in_scratch(cx: &mut TestAppContext) {
             |shell| shell.threads.retain(|row| row.id.as_str() == "a"),
             cx,
         );
-        this.drop_gone_panels(cx);
     });
     assert_eq!(window.asked(), [CancelSearch]);
 
