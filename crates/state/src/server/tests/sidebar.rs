@@ -17,6 +17,7 @@ use super::super::super::{
 };
 use super::*;
 
+mod cards;
 mod list;
 mod menus;
 

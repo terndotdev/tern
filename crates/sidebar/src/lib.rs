@@ -34,6 +34,7 @@ pub mod rows;
 pub mod search;
 pub mod selection;
 pub mod settings;
+pub mod shown;
 pub mod snooze;
 pub mod spot;
 pub mod status;

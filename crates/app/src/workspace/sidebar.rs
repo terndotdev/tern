@@ -8,6 +8,7 @@ use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
 use tern_sidebar::menus::ProjectMenu;
+use tern_sidebar::shown::ShownThread;
 use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
@@ -379,19 +380,8 @@ impl list::Host for Workspace {
         notify::unseen(&ServerThread::new(server.clone(), thread.clone()).key(), cx)
     }
 
-    fn is_selected(&self, thread: &ThreadId) -> bool {
-        if self.state.lock_reason().is_some() {
-            // The start screen shows in its place.
-            false
-        } else if self.state.picked().is_empty() {
-            self.state.selected() == Some(thread)
-        } else {
-            self.state.picked().contains(thread)
-        }
-    }
-
-    fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
-        self.thread_pressure(thread)
+    fn card_of(&self, server: &ServerKey, thread: &ThreadId, grouped: bool) -> Option<ShownThread> {
+        self.state.sidebar_card(server, thread, grouped)
     }
 
     fn checkout_of(&self, server: &ServerKey, thread: &ThreadShell) -> Checkout<'_> {

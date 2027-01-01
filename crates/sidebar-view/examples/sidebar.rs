@@ -26,6 +26,7 @@ use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::menus::{ProjectMenu, ThreadAction, ThreadMenu, bulk, offers};
 use tern_sidebar::order::Arrangement;
 use tern_sidebar::rows::{List, ServerList};
+use tern_sidebar::shown::{AroundThread, ShownThread};
 use tern_sidebar::spot::{Around, Spots};
 use tern_sidebar::undo::Action;
 use tern_sidebar::{Shelf, SidebarSettings};
@@ -65,6 +66,8 @@ struct Example {
     muted: Vec<ThreadId>,
     shown: Shown,
     tab: Tab,
+    /// The settings that the list was worked out by.
+    settings: SidebarSettings,
     /// What the footer can undo.
     undo: Option<(Action, usize)>,
     /// What the last click would do in the app, until it is dismissed.
@@ -113,6 +116,7 @@ impl Example {
             muted: Vec::new(),
             shown: Shown::Thread,
             tab: Tab::default(),
+            settings: SidebarSettings::default(),
             undo: None,
             said: Some("Click something.".into()),
             error: Some("Could not reach studio.".into()),
@@ -157,6 +161,7 @@ impl Example {
             found: Shared::default(),
         };
         self.list.show(list);
+        self.settings = settings.clone();
     }
 }
 
@@ -308,16 +313,27 @@ impl list::Host for Example {
         false
     }
 
-    fn is_selected(&self, thread: &ThreadId) -> bool {
-        if self.picked.is_empty() {
-            self.open.as_ref() == Some(thread)
-        } else {
-            self.picked.contains(thread)
-        }
-    }
-
-    fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
-        (thread.0 == "working").then(|| "Codex (2.1 GB, 180%)".into())
+    fn card_of(&self, server: &Server, thread: &ThreadId, grouped: bool) -> Option<ShownThread> {
+        let FakeServer { name, shell, .. } = &self.servers[*server];
+        let thread = shell.threads.iter().find(|row| row.id == *thread)?;
+        let mut projects = shell.projects.iter();
+        let selected = match self.picked.as_slice() {
+            [] => self.open.as_ref() == Some(&thread.id),
+            picked => picked.contains(&thread.id),
+        };
+        let around = AroundThread {
+            thread,
+            project: projects.find(|project| project.id == thread.project_id),
+            no_project: false,
+            settings: &self.settings,
+            grouped,
+            machine: (*name).into(),
+            checkout: Checkout::RecordedOnly,
+            driver: None,
+            pressure: (thread.id.0 == "working").then(|| "Codex (2.1 GB, 180%)".into()),
+            selected: *server == self.active && selected,
+        };
+        Some(around.shown())
     }
 
     fn checkout_of(&self, _: &Server, _: &ThreadShell) -> Checkout<'_> {

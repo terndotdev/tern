@@ -21,18 +21,18 @@ use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::badge::Badge;
-use tern_sidebar::hover_card::{Branch, Checkout};
+use tern_sidebar::hover_card::Checkout;
 use tern_sidebar::menus::ProjectMenu;
 use tern_sidebar::rows::{self, List, Row};
+use tern_sidebar::shown::ShownThread;
 use tern_sidebar::{Entry, Group, Heading, Shelf};
 use tern_ui::Sends;
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
 
 use crate::card::{self, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
-use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
+use crate::hover_card::{AgentModel, ThreadHover, thread_hover_card};
 use crate::menus;
-use crate::prefs;
 use crate::text::t;
 
 /// The rows the list shows and how far it is scrolled. `S` names a server.
@@ -129,12 +129,13 @@ pub trait Host: Sized + 'static {
     /// An unseen desktop notification, including on an inactive server.
     fn has_alert(&self, server: &Self::Server, thread: &ThreadId, cx: &App) -> bool;
 
-    /// Whether a thread of the active server is on screen, or picked while
-    /// several are.
-    fn is_selected(&self, thread: &ThreadId) -> bool;
-    /// What a thread of the active server costs the machine, while that is a
-    /// lot.
-    fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString>;
+    /// What the card of a thread shows, `grouped` under the name of its project or not.
+    fn card_of(
+        &self,
+        server: &Self::Server,
+        thread: &ThreadId,
+        grouped: bool,
+    ) -> Option<ShownThread>;
     /// What the server last read in the thread's working folder.
     fn checkout_of(&self, server: &Self::Server, thread: &ThreadShell) -> Checkout<'_>;
     /// The mark of the agent that runs the thread.
@@ -565,7 +566,8 @@ fn thread_row<H: Host>(
     let Some(shell) = host.shell_of(server) else {
         return div().into_any_element();
     };
-    let Some(thread) = shell.threads.iter().find(|thread| &thread.id == id) else {
+    let thread = shell.threads.iter().find(|thread| &thread.id == id);
+    let Some((thread, shown)) = thread.zip(host.card_of(server, id, place.grouped)) else {
         return div().h(card_height(place.lines)).into_any_element();
     };
     let active = host.is_active(server);
@@ -577,23 +579,16 @@ fn thread_row<H: Host>(
     let machine = host.name_of(server);
     let checkout = host.checkout_of(server, thread);
     let card_id = SharedString::from(format!("card-{}-{}", H::origin(server), thread.id));
-    let card = card::card_with_pressure(
+    let card = card::card(
         Card {
             id: card_id.clone(),
-            thread,
-            branch: Branch::of(thread, checkout).map(|branch| branch_label(branch, cx)),
-            project,
-            no_project,
-            machine: machine.clone().unwrap_or_default(),
-            agent: &|cx| host.agent_mark(server, thread, cx),
-            settings: &prefs::get(cx).sidebar,
+            shown: &shown,
+            agent: host.agent_mark(server, thread, cx),
             grouped: place.grouped,
             working: place.working,
             lines: place.lines,
-            selected: active && host.is_selected(id),
+            unseen: host.has_alert(server, id, cx),
         },
-        active.then(|| host.pressure_of(id)).flatten(),
-        host.has_alert(server, id, cx),
         cx,
     );
     // The pointer resting on a row reads the branch of the folder it

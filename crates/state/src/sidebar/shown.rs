@@ -1,4 +1,5 @@
-//! What the menus of the sidebar are about, which is asked for as one opens.
+//! What a row of the sidebar shows, and what its menu is about, which is asked for as the
+//! row is drawn and the menu opens.
 
 use jiff::Timestamp;
 use tern_connections::folders::{self, Picker};
@@ -6,11 +7,54 @@ use tern_connections::servers::ServerKey;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ProjectShell;
 use tern_protocol::thread_links::ThreadLink;
+use tern_sidebar::hover_card;
 use tern_sidebar::menus::{self, ProjectMenu, ThreadMenu};
+use tern_sidebar::shown::{AroundThread, ShownThread};
+use tern_thread_panel::performance::weighing_on;
 
 use super::super::{Server, State};
 
 impl State {
+    /// What the card of `thread` shows, `grouped` under the name of its project or not.
+    pub fn sidebar_card(
+        &self,
+        server: &ServerKey,
+        thread: &ThreadId,
+        grouped: bool,
+    ) -> Option<ShownThread> {
+        let on_screen = self.servers.is_active(server);
+        let followed = self.servers.get(server)?;
+        let thread = followed.thread(thread)?;
+        let project = followed.project(&thread.project_id);
+        let config = followed.config();
+        let pressure = self.pressure().filter(|_| on_screen);
+        let around = AroundThread {
+            thread,
+            project,
+            no_project: project.is_some_and(|project| followed.is_no_project(project)),
+            settings: &self.sidebar_prefs().settings,
+            grouped,
+            machine: self.server_name(server).unwrap_or_default(),
+            checkout: self.checkout_on(server, thread),
+            driver: config.and_then(|config| hover_card::driver(thread, &config.providers)),
+            pressure: pressure.and_then(|pressure| weighing_on(pressure, &thread.id)),
+            selected: on_screen && self.is_shown_selected(&thread.id),
+        };
+        Some(around.shown())
+    }
+
+    /// Whether the sidebar shows `thread` of the server on screen as selected: what is open,
+    /// or all that are picked. While the window is locked its start screen shows instead.
+    fn is_shown_selected(&self, thread: &ThreadId) -> bool {
+        if self.lock_reason().is_some() {
+            false
+        } else if self.picked().is_empty() {
+            self.selected() == Some(thread)
+        } else {
+            self.picked().contains(thread)
+        }
+    }
+
     /// What the menu of a thread is about, at `time`. The conversation that is open knows
     /// how its provider calls it, which is not in here.
     pub fn thread_menu(
@@ -20,8 +64,7 @@ impl State {
         time: Timestamp,
     ) -> Option<ThreadMenu> {
         let followed = self.servers.get(server)?;
-        let mut threads = followed.shell().threads.iter();
-        let row = threads.find(|row| row.id == *thread)?;
+        let row = followed.thread(thread)?;
         let asked = self.servers.is_active(server) && self.asks_title(thread);
         let environment = followed.config().and_then(|config| {
             let environment = config.environment.as_ref()?;
