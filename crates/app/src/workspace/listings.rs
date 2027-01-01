@@ -94,14 +94,16 @@ impl Workspace {
         )
     }
 
-    /// Opens a page, or goes back from it to the view it replaced.
+    /// Opens a page, or goes back from it to the view it replaced. One that the usage covers
+    /// comes to show instead.
     pub(super) fn toggle_listing(
         &mut self,
         kind: ListingKind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.listing_shows(kind) {
+        let layer = Layer::Listing(kind);
+        if self.state.is_open(layer) && !self.state.usage_makes_way(layer) {
             self.close_listing(window, cx);
         } else {
             self.open_listing(kind, window, cx);
@@ -113,11 +115,6 @@ impl Workspace {
         if let Some(kind) = self.state.listing() {
             self.close_layer(Layer::Listing(kind), window, cx);
         }
-    }
-
-    /// Whether `kind`'s page shows.
-    pub(super) fn listing_shows(&self, kind: ListingKind) -> bool {
-        self.state.listing() == Some(kind)
     }
 
     pub(super) fn notify_listing_branches(&self, cx: &mut App) {

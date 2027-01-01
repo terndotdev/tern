@@ -177,9 +177,11 @@ impl State {
     }
 
     fn open_page(&mut self, layer: Layer, out: &mut Out) {
-        if layer == Layer::Workflows {
-            // What covers the window makes way for them.
+        // Before the look whether it is open: one that is shows then.
+        if self.usage_makes_way(layer) {
             self.window.pages_mut().usage = None;
+        }
+        if layer == Layer::Workflows {
             self.window.pages_mut().settings = None;
         }
         if self.is_open(layer) {
@@ -211,6 +213,18 @@ impl State {
                 *self.on_screen.page_mut() = Some(OfServer::Listing(listing));
             }
         }
+    }
+
+    /// Whether the usage is open and closes as the user opens `layer`, open or not, as that
+    /// shows then. Under the settings it would not, so the usage stays: only the workflows
+    /// have those close too.
+    pub fn usage_makes_way(&self, layer: Layer) -> bool {
+        let shows = match layer {
+            Layer::Archive | Layer::Listing(_) => !self.is_open(Layer::Settings),
+            Layer::Workflows | Layer::Settings => true,
+            Layer::Usage => false,
+        };
+        shows && self.is_open(Layer::Usage)
     }
 
     /// Has the user go on with another page in the conversation's place.

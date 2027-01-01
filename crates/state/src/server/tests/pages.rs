@@ -98,9 +98,10 @@ fn a_page_takes_the_place_of_another_and_the_settings_and_the_usage_lie_over_it(
             window.take(open(first));
             let before = window.id_of(first);
             window.take(open(second));
-            // What covers the window makes way for the workflows.
-            let takes_place =
-                second == Layer::Workflows || (is_in_place(first) && is_in_place(second));
+            // What covers the window makes way for the workflows, and the usage for any page.
+            let takes_place = second == Layer::Workflows
+                || first == Layer::Usage
+                || (is_in_place(first) && is_in_place(second));
             let expected = if first == second || takes_place {
                 vec![second]
             } else {
@@ -118,6 +119,46 @@ fn a_page_takes_the_place_of_another_and_the_settings_and_the_usage_lie_over_it(
                 assert_ne!(window.id_of(second), before);
             }
         }
+    }
+}
+
+// The user opened a page with the usage on screen, and nothing seemed to happen: it was under
+// that.
+#[test]
+fn the_usage_makes_way_for_a_page_that_is_open_under_it() {
+    for page in EACH.into_iter().filter(|page| *page != Layer::Usage) {
+        let (mut window, _) = window();
+        window.take(open(page));
+        let before = window.id_of(page);
+        assert!(!window.state.usage_makes_way(page), "it is not open");
+        window.take(open(Layer::Usage));
+        assert!(window.state.usage_makes_way(page));
+        window.take(open(page));
+        assert_eq!(window.layers(), [page]);
+        assert_eq!(window.id_of(page), before, "it stays as it is");
+    }
+}
+
+#[test]
+fn the_usage_stays_where_the_settings_would_hide_the_page_that_opens() {
+    let covering = [Layer::Settings, Layer::Usage];
+    for page in [Layer::Archive, PULLS, ISSUES] {
+        let (mut window, _) = window();
+        for layer in covering {
+            window.take(open(layer));
+        }
+        // The first opens it, the second finds it open.
+        for _ in 0..2 {
+            assert!(!window.state.usage_makes_way(page));
+            window.take(open(page));
+            assert_eq!(window.layers(), [page, covering[0], covering[1]]);
+        }
+        // The settings show then, with the page still under them.
+        window.take(open(Layer::Settings));
+        assert_eq!(window.layers(), [page, Layer::Settings]);
+        window.take(open(Layer::Usage));
+        window.take(open(Layer::Workflows));
+        assert_eq!(window.layers(), [Layer::Workflows]);
     }
 }
 
