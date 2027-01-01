@@ -37,8 +37,11 @@ impl Workspace {
     pub(super) fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
         let lock = front::node_lock(self.servers().keys().map(ServerKey::origin), cx);
         let locked = lock.is_some();
-        let changed = locked != self.node_lock.is_some();
-        self.node_lock = lock;
+        let changed = locked != self.state.lock_reason().is_some();
+        if self.state.lock_reason() != lock.as_ref() {
+            // The pages make way for the start screen.
+            self.take(Input::Locked(lock), cx);
+        }
         if changed {
             self.app_menu = None;
             if locked {
@@ -46,7 +49,7 @@ impl Workspace {
             }
             // What had the focus before the settings opened is not drawn any
             // more, whether tern locks or lets go.
-            self.focus_before_settings = None;
+            self.stage.pages.forget_before();
             cx.set_global(NodeLock(locked));
             crate::set_menus(cx);
             self.settle_focus(cx);
@@ -55,7 +58,7 @@ impl Workspace {
         locked
     }
 
-    /// Closes the pages, the panels and what shows over the window, for the
+    /// Closes the panels and what shows over the window, for the
     /// start screen to take their place. The settings stay on a section that
     /// opens without Node.
     ///
@@ -64,15 +67,11 @@ impl Workspace {
     /// once tern is let go. Nothing is sent to the server, so what runs there
     /// goes on.
     fn return_to_start(&mut self, cx: &mut Context<Self>) {
-        self.leave_page();
-        self.usage = None;
-        self.usage_reset = None;
-        self.focus_before_usage = None;
-        if let Some((page, _)) = &self.settings
+        if let Some(page) = self.stage.pages.settings()
             && !page.read(cx).stays_without_node()
         {
             page.update(cx, |page, cx| page.leave(cx));
-            self.settings = None;
+            self.change_pages(PageChange::Close(Layer::Settings), cx);
         }
         self.dragged_sidebar_width = None;
         if let Some(picker) = self.state.open_picker() {
@@ -110,13 +109,13 @@ impl Workspace {
                 let Some(workspace) = workspace.upgrade() else {
                     return;
                 };
-                if workspace.read(cx).node_lock.is_some() {
+                if workspace.read(cx).state.lock_reason().is_some() {
                     window.close_all_dialogs(cx);
                     window.close_sheet(cx);
                     tern_ui::hover_card::dismiss_window(window, cx);
                 }
                 let this = workspace.read(cx);
-                match this.settings.as_ref().map(|(page, _)| page.clone()) {
+                match this.stage.pages.settings().cloned() {
                     Some(page) => page.update(cx, |page, cx| page.keep_focus(window, cx)),
                     None => this.stage.chrome.focus_handle.clone().focus(window, cx),
                 }
@@ -136,8 +135,8 @@ impl Workspace {
         self.follow_performance(cx);
         self.sync_previews(false, window, cx);
         let title_bar = self.render_title_bar(None, window, cx);
-        let shown = match &self.settings {
-            Some((page, _)) => page.clone().into_any_element(),
+        let shown = match self.stage.pages.settings() {
+            Some(page) => page.clone().into_any_element(),
             None => {
                 let sidebar = (!self.sidebar_hidden).then(|| self.render_sidebar(window, cx));
                 h_flex()

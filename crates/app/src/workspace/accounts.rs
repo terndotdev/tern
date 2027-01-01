@@ -309,7 +309,7 @@ impl Workspace {
     /// Shows the Claude accounts in the settings.
     pub fn open_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(window, cx);
-        if let Some((page, _)) = &self.settings {
+        if let Some(page) = self.stage.pages.settings() {
             page.update(cx, |page, cx| page.show_claude_accounts(window, cx));
         }
     }

@@ -4,26 +4,12 @@
 # branch does not list, so the list only shrinks.
 
 Workspace.picked
-Workspace.archive
-Workspace.focus_before_archive
-Workspace.listing
-Workspace.listing_panel_open
-Workspace.listing_link_menu
-Workspace.focus_before_listing
-Workspace.workflows
-Workspace.focus_before_workflows
-Workspace.usage
-Workspace.focus_before_usage
-Workspace.usage_reset
 Workspace.sidebar_focus
 Workspace.rename_press
 Workspace.search
 Workspace._search_changes
 Workspace.sidebar_hidden
-Workspace.settings
-Workspace.focus_before_settings
 Workspace.shelves
-Workspace.sidebar_tabs
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
@@ -34,7 +20,6 @@ Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
 Workspace.visit_query
-Workspace.node_lock
 Workspace._unseen_changes
 
 Server.scheduled

@@ -181,12 +181,12 @@ impl Workspace {
             focus: self.sidebar_focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
-            instead: self.sidebar_workflows(cx),
+            instead: self.sidebar_workflows(),
             banner: self.sidebar_notices(cx),
             footer: footer::footer(self.sidebar_footer(unsaved, cx), cx).into_any_element(),
         };
         let sidebar = list::sidebar(self, frame, cx);
-        if self.node_lock.is_some() {
+        if self.state.lock_reason().is_some() {
             return sidebar;
         }
         sidebar
@@ -209,29 +209,10 @@ impl Workspace {
     /// Moves focus to what the sidebar is beside. The Workflows page has keys of
     /// its own.
     pub(super) fn focus_shown(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.workflows.as_ref().map(|page| page.focus_handle(cx));
+        let page = self.open_workflows_page();
+        let page = page.map(|page| page.focus_handle(cx));
         let to = page.unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
         to.focus(window, cx);
-    }
-
-    /// Moves focus back to where it was `before` a page that closes. That can have
-    /// been in the sidebar, hidden since: only the next frame shows whether it is
-    /// still there (`take_given_back`).
-    pub(super) fn give_focus_back(
-        &mut self,
-        before: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let to = before.unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
-        to.focus(window, cx);
-        self.sidebar_tabs.given_back = self.sidebar_hidden;
-    }
-
-    /// Whether the focus that a frame lost was given back while the sidebar was
-    /// hidden.
-    pub(super) fn take_given_back(&mut self) -> bool {
-        std::mem::take(&mut self.sidebar_tabs.given_back)
     }
 
     /// The sidebar's right edge.
@@ -251,18 +232,16 @@ impl Workspace {
 
     /// What shows in place of the conversation.
     pub(super) fn shown(&self) -> Shown {
-        if self.settings.is_some() {
-            Shown::Settings
-        } else if self.archive.is_some() {
-            Shown::Archive
-        } else if self.listing_shows(listings::ListingKind::Pulls) {
-            Shown::PullRequests
-        } else if self.listing_shows(listings::ListingKind::Issues) {
-            Shown::Issues
-        } else if self.workflows.is_some() {
-            Shown::Workflows
-        } else {
-            Shown::Thread
+        let layers = self.state.layers().map(|(layer, _)| layer);
+        // The usage lies over the window and has nothing's place.
+        let in_place = layers.filter(|layer| *layer != Layer::Usage).last();
+        match in_place {
+            Some(Layer::Archive) => Shown::Archive,
+            Some(Layer::Listing(ListingKind::Pulls)) => Shown::PullRequests,
+            Some(Layer::Listing(ListingKind::Issues)) => Shown::Issues,
+            Some(Layer::Workflows) => Shown::Workflows,
+            Some(Layer::Settings) => Shown::Settings,
+            None | Some(Layer::Usage) => Shown::Thread,
         }
     }
 
@@ -291,7 +270,7 @@ impl Workspace {
             .active()
             .map(|server| status_color(server, cx));
         // The server that cannot start is not connecting either.
-        let connection = match self.node_lock {
+        let connection = match self.state.lock_reason() {
             Some(_) => (t(cx).not_connected.into(), Some(cx.theme().danger)),
             None => (self.status_text(cx), color),
         };
@@ -302,11 +281,11 @@ impl Workspace {
         Footer {
             shown: match self.shown() {
                 // The buttons over the sidebar lead back from it.
-                Shown::Workflows if self.lists_workflows(cx) => Shown::Thread,
+                Shown::Workflows if self.state.lists_workflows() => Shown::Thread,
                 shown => shown,
             },
             connected: self.backend().is_some(),
-            locked: self.node_lock.is_some(),
+            locked: self.state.lock_reason().is_some(),
             servers: footer::Servers {
                 connection: lone.then_some(connection),
                 any: !self.servers().is_empty(),
@@ -348,17 +327,17 @@ impl footer::Host for Workspace {
     fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         match page {
             Page::Settings => self.open_settings(window, cx),
-            Page::PullRequests => self.toggle_listing(listings::ListingKind::Pulls, window, cx),
-            Page::Issues => self.toggle_listing(listings::ListingKind::Issues, window, cx),
+            Page::PullRequests => self.toggle_listing(ListingKind::Pulls, window, cx),
+            Page::Issues => self.toggle_listing(ListingKind::Issues, window, cx),
             Page::Usage => self.toggle_usage(window, cx),
             Page::Archive => self.toggle_archive(window, cx),
         }
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archive.is_some() {
+        if self.state.is_open(Layer::Archive) {
             self.close_archive(window, cx);
-        } else if self.workflows.is_some() {
+        } else if self.state.is_open(Layer::Workflows) {
             self.close_workflows(window, cx);
         } else {
             self.close_listing(window, cx);
@@ -397,7 +376,7 @@ impl list::Host for Workspace {
     }
 
     fn is_locked(&self) -> bool {
-        self.node_lock.is_some()
+        self.state.lock_reason().is_some()
     }
 
     fn sidebar_list(&self) -> &SidebarList<ServerKey> {
@@ -450,7 +429,7 @@ impl list::Host for Workspace {
     }
 
     fn is_selected(&self, thread: &ThreadId) -> bool {
-        if self.node_lock.is_some() {
+        if self.state.lock_reason().is_some() {
             // The start screen shows in its place.
             false
         } else if self.picked.is_empty() {

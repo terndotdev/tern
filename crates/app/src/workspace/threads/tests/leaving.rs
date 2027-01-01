@@ -14,6 +14,7 @@ use tern_sidebar_view::footer::{Host as _, Page};
 use tern_sidebar_view::menus::PickedAction;
 
 use super::*;
+use crate::state::Layer;
 use crate::workspace::test_support::thread;
 
 const REFUSED: &str = "still running background agents";
@@ -278,7 +279,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     let settles = desk.settle(&["a"]);
     desk.update(|this, window, cx| this.open_page(Page::Archive, window, cx));
     desk.take(&settles[0]);
-    assert!(desk.update(|this, _, _| this.archive.is_some()));
+    assert!(desk.update(|this, _, _| this.state.is_open(Layer::Archive)));
     assert_eq!(desk.open().as_deref(), Some("a"));
 }
 

@@ -28,12 +28,11 @@ impl Workspace {
     /// Whether the tool panel has a place on screen: beside the conversation,
     /// or beside a page of pull requests or issues that opened it.
     pub(super) fn tool_panel_has_room(&self) -> bool {
-        self.settings.is_none()
-            && (!self.page_shows() || (self.listing.is_some() && self.listing_panel_shown()))
+        !self.state.is_open(Layer::Settings) && (!self.page_shows() || self.listing_panel_shown())
     }
 
     pub(super) fn focus_after_collapse(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(listing) = &self.listing {
+        if let Some(listing) = self.stage.pages.listing() {
             listing.focus(window, cx);
         } else if self.dock_hides_conversation(cx) {
             window.focus(&self.stage.chrome.focus_handle, cx);
@@ -62,9 +61,9 @@ impl Workspace {
         let shown = Shown {
             tools,
             terminal,
-            page: match (&self.listing, &self.workflows) {
-                (Some(_), _) => Some(docks::LISTING_WIDTH),
-                (None, workflows) => workflows.as_ref().map(|_| docks::MAIN_WIDTH),
+            page: match self.state.listing() {
+                Some(_) => Some(docks::LISTING_WIDTH),
+                None => (self.state.is_open(Layer::Workflows)).then_some(docks::MAIN_WIDTH),
             },
             sized_by,
         };
@@ -129,13 +128,11 @@ impl Workspace {
 
     /// What the panel's size goes by now.
     fn sized_by(&self) -> SizedBy {
-        let beside = match (&self.listing, &self.workflows) {
-            (Some(listing), _) => Beside::Page(match listing.kind() {
-                listings::ListingKind::Pulls => Page::PullRequests,
-                listings::ListingKind::Issues => Page::Issues,
-            }),
-            (None, Some(_)) => Beside::Page(Page::Workflows),
-            (None, None) => self.beside_thread(),
+        let beside = match self.state.listing() {
+            Some(ListingKind::Pulls) => Beside::Page(Page::PullRequests),
+            Some(ListingKind::Issues) => Beside::Page(Page::Issues),
+            None if self.state.is_open(Layer::Workflows) => Beside::Page(Page::Workflows),
+            None => self.beside_thread(),
         };
         SizedBy::new(beside, self.panel().tabs().active().map(TabKind::of))
     }

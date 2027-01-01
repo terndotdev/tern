@@ -242,7 +242,7 @@ fn a_computer_without_git_is_asked_again_only_as_the_window_looks() {
     assert!(window.answer_list(ticket, None).nothing());
     assert_eq!(window.listed(), None);
     assert!(!window.state.reads_stashes());
-    assert!(window.ask_git(Input::WentElsewhere).nothing());
+    assert!(window.ask_git(another_page()).nothing());
     assert!(window.rows_come(HOME).list.is_some());
 }
 

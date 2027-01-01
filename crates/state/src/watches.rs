@@ -26,24 +26,6 @@ pub enum Said {
     Pressure(Option<Pressure>),
 }
 
-/// What decides whether the thread panel shows besides whether it is open. The window tells
-/// it, until the pages and the preferences are in the state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PanelAround {
-    /// Whether a page or the settings show in place of the thread.
-    pub covered: bool,
-    /// Whether the user has the panel show how much the thread uses.
-    pub shows_resources: bool,
-}
-
-impl PanelAround {
-    /// Nothing shows until the window says so.
-    pub(super) const UNTOLD: Self = Self {
-        covered: true,
-        shows_resources: false,
-    };
-}
-
 /// What the server on screen streams.
 pub(super) struct Watches {
     resources: Option<(ThreadId, Stream<Sample>)>,
@@ -128,13 +110,10 @@ impl Watches {
 impl State {
     /// The thread whose use the thread panel shows.
     fn shows_resources_of(&self) -> Option<&ThreadId> {
-        let PanelAround {
-            covered,
-            shows_resources,
-        } = self.window.panel_around();
         // One that is gone is about to be left, and the panel shows nothing of it.
         let is_there = self.selected_thread().is_some() || self.unlisted_title().is_some();
-        let shows = self.window.thread_panel_open() && !covered && shows_resources && is_there;
+        let panel_shows = self.window.thread_panel_open() && !self.covers_thread();
+        let shows = panel_shows && self.window.shows_resources() && is_there;
         self.selected().filter(|_| shows)
     }
 

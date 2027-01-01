@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use tern_updater_view::updater::testing::{downloaded, downloading, found, tried_to_download};
 
+use crate::state::Layer;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, open_window, thread};
 
@@ -128,7 +129,7 @@ fn callout_in_scratch(cx: &mut TestAppContext) {
         click(page, cx);
         assert!(!calls_out(cx), "{page}");
         cx.update(|window, cx| {
-            workspace.update(cx, |this, cx| match this.settings.is_some() {
+            workspace.update(cx, |this, cx| match this.state.is_open(Layer::Settings) {
                 true => this.close_settings(window, cx),
                 false => this.close_archive(window, cx),
             })

@@ -20,11 +20,6 @@ impl Workspace {
 
     /// Opens `thread`, or closes the one on screen.
     pub(super) fn select(&mut self, thread: Option<ThreadId>, cx: &mut Context<Self>) {
-        if thread.is_some() {
-            // A thread picked in the sidebar takes the page's place, also the one
-            // that is under it.
-            self.leave_page();
-        }
         self.take(Input::Select(thread), cx);
     }
 
@@ -37,7 +32,6 @@ impl Workspace {
         parent: Option<ThreadId>,
         cx: &mut Context<Self>,
     ) {
-        self.leave_page();
         let title = title.into();
         let select = Input::SelectUnlisted {
             thread,

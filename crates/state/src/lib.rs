@@ -35,6 +35,7 @@ mod on_link;
 mod on_screen;
 mod open_files;
 mod openings;
+mod pages;
 mod panels;
 mod place;
 mod server;
@@ -76,6 +77,7 @@ pub use notice::Notice;
 use on_screen::OnScreen;
 pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
 pub use openings::Made;
+pub use pages::{Layer, LayerId, ListingKind, PageChange};
 pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place, Where};
@@ -90,6 +92,7 @@ pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalI
 use tern_composer::command::Setting;
 use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
+use tern_connections::node::NoNode;
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
 use tern_conversation::file_saves::{Newer, Refreshed};
 use tern_conversation::side_chat::Fork;
@@ -120,7 +123,7 @@ use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
-pub use watches::{PanelAround, Said, Watch, WatchId};
+pub use watches::{Said, Watch, WatchId};
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -177,8 +180,11 @@ pub enum Input {
     ThreadPanel {
         open: bool,
     },
-    /// Something else shows around the thread panel now.
-    PanelAround(PanelAround),
+    /// Whether the user has the thread panel show how much the thread uses now.
+    ShowsResources(bool),
+    Pages(PageChange),
+    /// Tern is held to its start screen for this, or no longer is.
+    Locked(Option<NoNode>),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -200,8 +206,7 @@ pub enum Input {
     /// The server answered [`Request::MakeNoProject`], or can no longer.
     NoProjectMade(Answer<Made>),
     /// The user sees the thread on screen as it is now: no page covers it and they
-    /// work in the window. For now the window says so, until the pages are in the
-    /// state.
+    /// work in the window. For now the window says so.
     Seen {
         /// What found the thread in the palette, if they opened it there just now.
         query: Option<String>,
@@ -228,8 +233,6 @@ pub enum Input {
         command: CommandId,
         taken: Option<u64>,
     },
-    /// The user opened a page over the thread on screen.
-    WentElsewhere,
     /// The window follows the server at `key`, in place of what it followed there.
     ServerFollowed {
         key: ServerKey,
@@ -477,6 +480,12 @@ pub struct Open {
     pub devices: Vec<DeviceKey>,
     /// What draws the containers of this computer.
     pub docker: Option<DockerId>,
+    /// The pages over the conversation, the lowest first. The window has their views and
+    /// where the keys go back to as each closes.
+    pub layers: Vec<(Layer, LayerId)>,
+    /// The page of the workflows, which keeps its view also while a thread that it led to has
+    /// its place.
+    pub workflows: Option<LayerId>,
 }
 
 /// What a panel shows of files, and its browser tabs.
@@ -653,6 +662,9 @@ pub enum Effect {
     DrawerClosed,
     Accounts(AccountEffect),
     HeldBack(HeldBack),
+    /// The page of the workflows closed, so nothing of what was open on it is followed. For
+    /// now the window lets go of that, as the workflows are not in the state.
+    WorkflowsLeft,
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -838,6 +850,7 @@ impl State {
             }
             Input::Draft { project, chosen } => {
                 let mut out = Out::nothing();
+                self.leave_page(&mut out);
                 self.go(Place::Draft(Draft::new(project, chosen)), now, &mut out);
                 return out;
             }
@@ -918,7 +931,12 @@ impl State {
                 }
                 return out;
             }
-            Input::WentElsewhere => self.on_screen.actions_mut().stay(),
+            Input::Pages(change) => return self.change_pages(change),
+            Input::Locked(lock) => {
+                let mut out = Out::nothing();
+                self.lock(lock, &mut out);
+                return out;
+            }
             Input::ServerFollowed { key, id, token } => {
                 self.rebind_saves(&key, id);
                 self.servers.insert(key, Server::new(id, token));
@@ -929,6 +947,7 @@ impl State {
                     self.finish_writes(server, now, &mut out);
                 }
                 self.servers.remove(&key);
+                self.close_without_servers();
                 self.drop_install(&key);
                 self.give_back(key, Unsent::Disconnected, &mut out);
                 return out;
@@ -945,6 +964,7 @@ impl State {
                 self.stop_search_if(|_| true, &mut out);
                 self.end_side_chat(SideChatEnd::Left, &mut out);
                 self.show_beside(Beside::Nothing, &mut out);
+                self.leave_page_behind();
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
@@ -1137,7 +1157,7 @@ impl State {
                 }
             }
             Input::Counts(counts) => self.window.count(counts),
-            Input::PanelAround(around) => self.window.surround_panel(around),
+            Input::ShowsResources(show) => self.window.show_resources(show),
             Input::Watched { id, said } => {
                 if let Some(link) = self.on_screen.on_link_mut() {
                     link.watches_mut().take(id, said);
@@ -1177,9 +1197,13 @@ impl State {
         Out::nothing()
     }
 
-    /// Goes to `thread`, unless the window is there.
+    /// Goes to `thread`, unless the window is there. A thread also takes the place of a page
+    /// that is over it.
     fn select(&mut self, thread: Option<ThreadId>, now: Instant) -> Out {
         let mut out = Out::nothing();
+        if thread.is_some() {
+            self.leave_page(&mut out);
+        }
         if !self.on_screen.place().is_at(thread.as_ref()) {
             let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
             self.go(on.unwrap_or(Place::Nothing), now, &mut out);
@@ -1415,9 +1439,10 @@ impl State {
         self.window.thread_panel_open()
     }
 
-    /// What the window last told of what surrounds the thread panel.
-    pub fn panel_around(&self) -> PanelAround {
-        self.window.panel_around()
+    /// Whether the user has the thread panel show how much the thread uses, as the window told
+    /// it last.
+    pub fn shows_resources(&self) -> bool {
+        self.window.shows_resources()
     }
 
     /// How the press of the shortcut that closes the panel's tab stands.
@@ -1467,6 +1492,8 @@ impl State {
                 .collect(),
             devices: self.on_screen.devices().to_vec(),
             docker: self.on_screen.docker(),
+            layers: self.layers().collect(),
+            workflows: self.workflows_page(),
         }
     }
 
@@ -1742,7 +1769,6 @@ mod tests {
             let (mut state, now) = state();
             state.apply(failure("one"), now);
             state.apply(failure("two"), now);
-            state.apply(Input::WentElsewhere, now);
             state.apply(Input::Activated(false), now);
             assert_eq!(state.failure(), Some(&"two".into()));
             state.apply(ends, now);

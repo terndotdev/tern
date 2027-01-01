@@ -21,6 +21,7 @@ use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
+use crate::state::Layer;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
 use crate::workspace::workflows::WorkspaceHost;
@@ -219,7 +220,7 @@ fn asks_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     workspace.read_with(cx, |this, _| {
         assert!(this.servers().is_active(&ServerKey(OTHER.into())));
-        assert!(this.settings.is_none());
+        assert!(!this.state.is_open(Layer::Settings));
         assert_eq!(this.state.selected(), Some(&ThreadId("part".into())));
         assert_eq!(titled(this), (Some("part"), Some("a")));
     });

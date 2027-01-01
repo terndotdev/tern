@@ -93,7 +93,7 @@ fn what_was_held_back_is_told_as_its_time_comes_though_nothing_changes() {
     assert_eq!(window.wakes_in(), HELD);
     window.now += HELD - SECOND;
     // Another input is no sign that the time has come.
-    assert_eq!(window.done(Input::WentElsewhere), []);
+    assert_eq!(window.done(another_page()), []);
     let time = window.time();
     assert_eq!(window.done(Input::Woke(time)), []);
     window.now += SECOND;

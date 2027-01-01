@@ -2,8 +2,8 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable as _, TestAppContext, VisualTestContext, Window,
-    point, px,
+    Context, Entity, FocusHandle, Focusable as _, TestAppContext, VisualTestContext, Window, point,
+    px,
 };
 use serde_json::json;
 use tern_backend::{Backend, Event};
@@ -15,11 +15,11 @@ use tern_protocol::thread_links::ThreadLink;
 use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page};
 
+use crate::keymap;
+use crate::state::{Layer, ListingKind};
 use crate::workspace::dialogs::delete_dialog;
-use crate::workspace::listings::{Listing, ListingKind};
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::workspace::{Links, Workspace, install_listings, install_usage};
-use crate::{keymap, settings_page};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -68,40 +68,15 @@ impl Over {
         }
     }
 
-    /// Whether it is open, though another may lie over it.
-    fn is_open(self, this: &Workspace) -> bool {
+    fn layer(self) -> Layer {
         match self {
-            Archive => this.archive.is_some(),
-            Pulls => this.listing_shows(ListingKind::Pulls),
-            Issues => this.listing_shows(ListingKind::Issues),
-            Workflows => this.workflows.is_some(),
-            Settings => this.settings.is_some(),
-            Usage => this.usage.is_some(),
+            Archive => Layer::Archive,
+            Pulls => Layer::Listing(ListingKind::Pulls),
+            Issues => Layer::Listing(ListingKind::Issues),
+            Workflows => Layer::Workflows,
+            Settings => Layer::Settings,
+            Usage => Layer::Usage,
         }
-    }
-
-    fn has_keys(self, this: &Workspace, window: &Window, cx: &App) -> bool {
-        let focus = match self {
-            Archive => this.archive.as_ref().map(|page| page.focus_handle(cx)),
-            Pulls => match &this.listing {
-                Some(Listing::Pulls(page)) => Some(page.read(cx).focus_handle().clone()),
-                Some(Listing::Issues(_)) | None => None,
-            },
-            Issues => match &this.listing {
-                Some(Listing::Issues(page)) => Some(page.focus_handle(cx)),
-                Some(Listing::Pulls(_)) | None => None,
-            },
-            Workflows => this.workflows.as_ref().map(|page| page.focus_handle(cx)),
-            Settings => {
-                let mut contexts = window.context_stack().into_iter();
-                return contexts.any(|context| context.contains(settings_page::CONTEXT));
-            }
-            Usage => this
-                .usage
-                .as_ref()
-                .map(|page| page.read(cx).focus_handle().clone()),
-        };
-        focus.is_some_and(|focus| focus.contains_focused(window, cx))
     }
 }
 
@@ -206,10 +181,16 @@ impl<'a> Desk<'a> {
         let (workspace, composer) = (self.workspace.clone(), self.composer.clone());
         self.cx.update(|window, cx| {
             let this = workspace.read(cx);
-            let open = EACH.into_iter().filter(|page| page.is_open(this)).collect();
-            let on_page = EACH
-                .into_iter()
-                .find(|page| page.has_keys(this, window, cx));
+            let layers: Vec<_> = this.state.layers().collect();
+            let page_of = |layer| EACH.into_iter().find(|page| page.layer() == layer).unwrap();
+            let open = layers.iter().map(|(layer, _)| page_of(*layer)).collect();
+            let on = this
+                .stage
+                .pages
+                .focused(window, cx)
+                .and_then(|keys| keys.on);
+            let on_page = layers.iter().find(|(_, id)| Some(*id) == on);
+            let on_page = on_page.map(|(layer, _)| page_of(*layer));
             let keys = if let Some(page) = on_page {
                 Keys::On(page)
             } else if composer.is_focused(window) {
@@ -371,6 +352,18 @@ fn ways_in_scratch(cx: &mut TestAppContext) {
             let (opened, keys) = desk.shows();
             assert_eq!(opened, open, "{name}, {pages:?}");
             assert_ne!(keys, Keys::Lost, "{name}, {pages:?}");
+            if name == "a link" && !open.is_empty() {
+                // It takes the keys from what stays over the thread that it opens.
+                assert_eq!(keys, Keys::Window, "{name}, {pages:?}");
+                continue;
+            }
+            for closed in 1..=open.len() {
+                desk.escape();
+                let (left, keys) = desk.shows();
+                let case = format!("{name}, {pages:?}, {closed}");
+                assert_eq!(left, open[..open.len() - closed], "{case}");
+                assert_ne!(keys, Keys::Lost, "{case}");
+            }
         }
     }
 }
@@ -405,12 +398,24 @@ fn same_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(desk.shows(), (open, Keys::On(over)), "{case}");
             desk.escape();
             if is_in_place {
-                // What closes gives them back to the page that went from under it.
-                assert_eq!(desk.shows(), (vec![], Keys::Lost), "{case}");
+                // Not to the page that went from under it.
+                assert_eq!(desk.shows(), (vec![], Keys::Composer), "{case}");
             } else {
                 assert_eq!(desk.shows(), (vec![page], Keys::On(page)), "{case}");
             }
         }
+    }
+    // One that nothing is over gives them back as it goes, if it had them.
+    for page in EACH.into_iter().filter(|page| page.is_in_place()) {
+        desk.begin(&[page]);
+        desk.act(|this, _, cx| this.select(Some(id("a")), cx));
+        assert_eq!(desk.shows(), (vec![], Keys::Composer), "{page:?}");
+        desk.begin(&[page]);
+        desk.act(|this, window, cx| {
+            this.search.focus_handle(cx).focus(window, cx);
+            this.select(Some(id("a")), cx);
+        });
+        assert_eq!(desk.shows(), (vec![], Keys::Search), "{page:?}");
     }
 }
 
@@ -579,7 +584,7 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
             let link = "https://github.com/owner/name".to_owned();
             this.open_link_menu(&link, point(px(9.), px(9.)), window, cx);
         });
-        let menu = |desk: &mut Desk| desk.act(|this, _, _| this.listing_link_menu.is_some());
+        let menu = |desk: &mut Desk| desk.act(|this, _, _| this.stage.pages.link_menu.is_some());
         assert!(menu(&mut desk));
         desk.escape();
         assert!(!menu(&mut desk));

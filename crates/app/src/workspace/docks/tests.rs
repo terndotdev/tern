@@ -20,8 +20,8 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use tern_scheduled::testing::workflow_run;
 
 use crate::prefs;
-use crate::state::{Input, TabChange};
-use crate::workspace::listings::ListingKind;
+use crate::state::ListingKind;
+use crate::state::{Input, PageChange, TabChange};
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
 };
@@ -243,7 +243,7 @@ fn widths_in_scratch(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.open_listing(kind, window, cx);
-                this.listing_panel_open = true;
+                this.change_pages(PageChange::ListingPanel(true), cx);
             });
         });
         draw(cx);

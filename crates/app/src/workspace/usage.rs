@@ -23,32 +23,26 @@ use super::*;
 impl Workspace {
     /// Shows the Usage page over the window, or closes it when it shows.
     pub(super) fn toggle_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.usage.is_some() {
-            self.close_usage(window, cx);
+        if self.close_layer(Layer::Usage, window, cx) {
             return;
         }
-        self.focus_before_usage = window.focused(cx);
+        let Some(id) = self.open_layer(Layer::Usage, window, cx) else {
+            return;
+        };
         let page = cx.new(|cx| UsagePage::new(window, cx));
         page.read(cx).focus_handle().clone().focus(window, cx);
-        self.usage = Some(page);
-        cx.notify();
+        self.stage.pages.insert(id, PageView::Usage(page));
     }
 
     /// Closes the Usage page, back to the view under it and its focus.
     pub(super) fn close_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.usage.take().is_none() {
-            return;
-        }
-        self.usage_reset = None;
-        let before = self.focus_before_usage.take();
-        self.give_focus_back(before, window, cx);
-        cx.notify();
+        self.close_layer(Layer::Usage, window, cx);
     }
 
     /// Reads the server at `key` again on the page, as when it connects
     /// or its settings change, or takes in a server added or removed.
     pub(super) fn refresh_usage(&self, key: &ServerKey, cx: &mut App) {
-        if let Some(page) = &self.usage {
+        if let Some(page) = self.stage.pages.usage() {
             page.update(cx, |page, cx| page.server_changed(key.origin(), cx));
         }
     }
@@ -270,7 +264,7 @@ pub fn install_usage(cx: &mut App) {
                 });
             }
         },
-        reset_status: |cx| workspace(cx)?.read(cx).usage_reset.clone(),
+        reset_status: |cx| workspace(cx)?.read(cx).state.usage_reset().cloned(),
         window_row: |window, label, pace, cx| {
             use tern_providers_view::usage::{self, PaceMark};
             // Each line that marks its pace opens an account card on hover,

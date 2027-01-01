@@ -182,7 +182,7 @@ fn what_is_to_be_read_again_is_asked_for_once() {
     ] {
         let read = read_once(&window.take(again), SCRATCH);
         assert_eq!(window.branch(), Some("main"));
-        assert_eq!(reads(&window.take(Input::WentElsewhere)), []);
+        assert_eq!(reads(&window.take(another_page())), []);
         assert_eq!(reads(&window.read(&read, on("main"))), []);
         assert_eq!(reads(&window.take(then)), []);
     }

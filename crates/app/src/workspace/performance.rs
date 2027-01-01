@@ -8,7 +8,7 @@ use super::*;
 impl Workspace {
     /// Has the Performance section of the settings follow the server on screen.
     pub(super) fn follow_performance(&self, cx: &mut Context<Self>) {
-        let Some((page, _)) = &self.settings else {
+        let Some(page) = self.stage.pages.settings() else {
             return;
         };
         let session = self.backend().and_then(Backend::session);
@@ -25,7 +25,7 @@ impl Workspace {
         let warning = tern_sidebar_view::pressure::warning(self.state.pressure()?, cx)?;
         Some(warning.on_click(cx.listener(|this, _, window, cx| {
             this.open_settings(window, cx);
-            if let Some((page, _)) = &this.settings {
+            if let Some(page) = this.stage.pages.settings() {
                 page.update(cx, |page, cx| page.show_performance(window, cx));
             }
         })))

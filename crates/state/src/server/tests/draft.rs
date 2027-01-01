@@ -205,7 +205,7 @@ fn the_line_is_another_one_for_another_new_thread() {
     window.list_refs(ticket);
     let listed = window.state.shown().toolbar;
     assert_ne!(reading, listed);
-    window.take(Input::WentElsewhere);
+    window.take(another_page());
     assert_eq!(window.state.shown().toolbar, listed);
     let ticket = read_once(window.draft(), FOLDER);
     window.list_refs(ticket);

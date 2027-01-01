@@ -26,8 +26,8 @@ use tern_protocol::ids::ThreadId;
 
 use super::TextPane;
 use crate::prefs;
-use crate::state::TabChange;
-use crate::workspace::listings::ListingKind;
+use crate::state::ListingKind;
+use crate::state::{PageChange, TabChange};
 use crate::workspace::test_support::{self, FOLDER, SERVER, answer, open_window};
 use crate::workspace::{Links, Workspace, install_listings};
 
@@ -571,7 +571,7 @@ fn a_page_beside_the_panel_in_scratch(cx: &mut TestAppContext) {
         prefs::set_listings_open_on(OpenOn::AllProjects, cx);
         workspace.update(cx, |this, cx| {
             this.open_listing(ListingKind::Issues, window, cx);
-            this.listing_panel_open = true;
+            this.change_pages(PageChange::ListingPanel(true), cx);
         });
     });
     draw(cx);

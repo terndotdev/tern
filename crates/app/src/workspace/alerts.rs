@@ -39,16 +39,13 @@ pub(super) fn dismiss(routes: &[DismissToasts], cx: &mut App) {
 
 impl Workspace {
     pub(super) fn shows_conversation(&self) -> bool {
-        self.settings.is_none()
-            && self.usage.is_none()
-            && !self.page_shows()
-            && self.state.draft().is_none()
+        !self.covers_thread() && !self.state.is_open(Layer::Usage) && self.state.draft().is_none()
     }
 
     /// What a visit reveals. A run shows all its needs and a coordinator
     /// shows its workers, even the ones the thread list leaves out.
     pub(super) fn shown_alerts(&self) -> Vec<DismissToasts> {
-        if self.settings.is_some() || self.usage.is_some() {
+        if self.state.is_open(Layer::Settings) || self.state.is_open(Layer::Usage) {
             return Vec::new();
         }
         if let Some(run) = self.shown_workflow_run() {
@@ -77,7 +74,7 @@ impl Workspace {
     /// An explicit notification click counts even when the compositor
     /// can't raise the window. A rejected or cancelled open never gets here.
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
-        if self.usage.is_some() {
+        if self.state.is_open(Layer::Usage) {
             // A desktop action can arrive while Usage covers the window.
             let (window, workspace, selected) =
                 (self.door.window(), cx.weak_entity(), self.thread_key());
@@ -107,12 +104,13 @@ impl Workspace {
         let focus = self.focus_on(from, cx);
         notify::show(alerts, key, &focus, cx);
         // The start screen that tern is held to has nowhere for one to lead.
-        if self.node_lock.is_none() {
+        if self.state.lock_reason().is_none() {
             let pages = self.all_views().flat_map(|views| &views.previews);
             let passing: Vec<_> = pages
                 .flat_map(|(_, page, _)| page.read(cx).popup_windows())
                 .collect();
-            toast::show(alerts, key, focus, self.usage.is_some(), &passing, cx);
+            let over_page = self.state.is_open(Layer::Usage);
+            toast::show(alerts, key, focus, over_page, &passing, cx);
         }
     }
 
@@ -196,7 +194,7 @@ impl Workspace {
 
     /// The run that is open on the Workflows page, while that shows.
     pub(super) fn shown_workflow_run(&self) -> Option<ServerRun> {
-        self.workflows.as_ref()?;
+        self.open_workflows_page()?;
         let open = self.active_run()?.old.workflows.open_run()?;
         Some(ServerRun::new(
             self.servers().active_key()?.clone(),
@@ -206,7 +204,7 @@ impl Workspace {
 
     /// The coordinator that is open on the Workflows page, while that shows.
     fn shown_graph(&self) -> Option<Graph<'_>> {
-        self.workflows.as_ref()?;
+        self.open_workflows_page()?;
         self.active_run()?.old.coordination.open_graph()
     }
 

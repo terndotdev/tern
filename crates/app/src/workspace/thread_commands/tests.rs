@@ -21,8 +21,8 @@ use tern_terminal_view::{
 };
 
 use crate::keymap::{self, primary_key};
+use crate::state::ListingKind;
 use crate::workspace::app_menu;
-use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{self, SERVER, open_window, turn_workflows};
 use crate::workspace::{Links, Workspace, install_listings};
 // Not a glob: gpui's own `test` would stand in for the standard one.
@@ -486,7 +486,7 @@ fn step_in_scratch(cx: &mut TestAppContext) {
         cx,
     );
     // The thread has the page's place, beside the list of the workflows.
-    assert!(workspace.read_with(cx, |this, cx| this.lists_workflows(cx)));
+    assert!(workspace.read_with(cx, |this, _| this.state.lists_workflows()));
     sent();
     cx.simulate_keystrokes(primary_key!("shift-p"));
     let pins = |command: &Command| match command {

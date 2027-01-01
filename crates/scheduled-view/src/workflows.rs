@@ -454,6 +454,13 @@ impl WorkflowsPage {
         Some(panel.into_any_element())
     }
 
+    /// Whether the keys are on the page, in its list in the sidebar or in what the app's
+    /// right panel has of it.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        let mut parts = [&self.focus, &self.beside, &self.aside].into_iter();
+        parts.any(|part| part.contains_focused(window, cx))
+    }
+
     /// Whether there is anything for the app's right panel, as of the last
     /// [`Self::render_inspector`].
     pub fn has_inspector(&self) -> bool {

@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
+use tern_thread_panel::sections::Section;
 use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Open, Out, Reply, Request, Shown,
+    Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Layer, LayerId, Open, Out,
+    Reply, Request, Shown,
 };
 
 #[cfg(test)]
@@ -131,9 +133,12 @@ impl Workspace {
             panels,
             devices,
             docker,
+            layers,
+            workflows,
         } = self.state.open();
         self.runs.keep(&connected, &finishing, &watches, awake);
         self.stage.panels.keep(&panels);
+        self.stage.pages.keep(&layers, workflows);
         self.keep_devices(devices, cx);
         self.keep_docker(docker, cx);
         self.keep_terminal_views(terminals, cx);
@@ -176,6 +181,25 @@ impl Workspace {
             move |asked| (place, run, asked),
             |this, (place, run, asked), window, cx| {
                 if place == this.state.place() {
+                    run(this, asked, window, cx);
+                }
+            },
+            cx,
+        )
+    }
+
+    /// The same for a click on the page `id`, which does nothing once that closed.
+    pub(super) fn of_layer<T: 'static>(
+        &self,
+        layer: Layer,
+        id: LayerId,
+        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Sends<T> {
+        self.sending(
+            move |asked| (layer, id, run, asked),
+            |this, (layer, id, run, asked), window, cx| {
+                if this.state.layer_id(layer) == Some(id) {
                     run(this, asked, window, cx);
                 }
             },
@@ -401,6 +425,7 @@ impl Workspace {
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
+            Effect::WorkflowsLeft => self.leave_workflows(),
             Effect::Save(effect) => self.follow_save(effect),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
@@ -435,13 +460,19 @@ impl Workspace {
             self.askers_match(),
             "whoever asked for a side chat hears once"
         );
+        debug_assert!(
+            (self.stage.pages).match_layers(&self.state.layers().collect::<Vec<_>>()),
+            "each open page has its view"
+        );
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);
         }
-        let around = self.panel_around(cx);
-        if around != self.state.panel_around() {
-            self.take_quietly(Input::PanelAround(around), cx);
+        let shows = prefs::get(cx)
+            .thread_sections
+            .is_visible(Section::Resources);
+        if shows != self.state.shows_resources() {
+            self.take_quietly(Input::ShowsResources(shows), cx);
         }
         let state = &self.state;
         if state.watches_lag() || state.panel_terminal_lags() || state.browsers_lag() {

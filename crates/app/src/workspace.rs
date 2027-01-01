@@ -24,10 +24,9 @@ use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
-use tern_core::{Endpoint, Shell, Unique, command};
+use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
 use tern_git_view::branch_toolbar::BranchToolbar;
-use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::present::DismissToasts;
 use tern_notifications_view::{notify, toast};
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
@@ -58,8 +57,9 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Launch, Link, OpeningFile, PanelChange, Picker, PlaceId,
-    ProjectMoved, SaveChange, ServerId, State, SubagentChange, Target,
+    self, Ask, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile, PageChange,
+    PanelChange, Picker, PlaceId, ProjectMoved, SaveChange, ServerId, State, SubagentChange,
+    Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -175,7 +175,7 @@ use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
 use run::{Run, Runs};
-use stage::{Chrome, Conversations, Modals, Pickers, Stage};
+use stage::{Chrome, Conversations, Modals, PageView, Pickers, Stage};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, TextPanes, without_text};
 
@@ -242,29 +242,6 @@ pub struct Workspace {
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// The archive page while it shows in place of the conversation.
-    archive: Option<Entity<tern_sidebar_view::archive::ArchivePage>>,
-    /// Where focus was before the archive opened, to go back to.
-    focus_before_archive: Option<FocusHandle>,
-    /// The Pull Requests or Issues page while it shows in place of the
-    /// conversation.
-    listing: Option<listings::Listing>,
-    listing_panel_open: bool,
-    /// The menu of a link on that page, by a number of its own.
-    listing_link_menu: Option<(Unique, LinkMenu)>,
-    /// Where focus was before the page opened, to go back to.
-    focus_before_listing: Option<FocusHandle>,
-    /// The Workflows page while it shows in place of the conversation.
-    workflows: Option<Entity<tern_scheduled_view::workflows::WorkflowsPage>>,
-    /// Where focus was before the page opened, to go back to.
-    focus_before_workflows: Option<FocusHandle>,
-    /// The Usage page while it shows over the window.
-    usage: Option<Entity<tern_usage_view::page::UsagePage>>,
-    /// Where focus was before the Usage page opened, to go back to.
-    focus_before_usage: Option<FocusHandle>,
-    /// The reset credit redeemed from the Usage page last, and what the
-    /// server answered, while the page shows.
-    usage_reset: Option<tern_usage::limits::ResetStatus>,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -276,14 +253,8 @@ pub struct Workspace {
     _search_changes: Subscription,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    /// The settings, while they show in place of the sidebar and the thread.
-    settings: Option<(Entity<SettingsPage>, Subscription)>,
-    /// Where focus was before the settings opened, to go back to.
-    focus_before_settings: Option<FocusHandle>,
     /// Which shelves below the projects the user opened.
     shelves: Shelves,
-    /// Whether the sidebar lists the threads or the workflow runs.
-    sidebar_tabs: sidebar::runs::Tabs,
     /// The sidebar's list and the rows it shows.
     sidebar: SidebarList<ServerKey>,
     /// Counts the servers' news that can change the sidebar's rows.
@@ -305,8 +276,6 @@ pub struct Workspace {
     /// The palette query that picked the thread being opened, for the visit
     /// that tells the server it opened.
     visit_query: Option<String>,
-    /// Why tern is held to its start screen, while it is.
-    node_lock: Option<NoNode>,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
 }
@@ -466,23 +435,13 @@ impl Workspace {
                 // return. The state has the status read again by itself.
                 if prefs::get(cx).sidebar.shows_branches() {
                     this.read_sidebar_branches(Reread::Always, cx);
-                } else if this.listing.is_some() {
+                } else if this.state.listing().is_some() {
                     this.refresh_worktree_branches(Reread::Always, cx);
                 }
                 cx.notify();
             }
         });
-        // Focus in a panel that went with its thread would leave the
-        // shortcuts nowhere to go.
-        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
-            let panel_changed = std::mem::take(&mut this.stage.panels.changed);
-            // So would focus that went back to a hidden sidebar.
-            if this.take_given_back() {
-                this.focus_shown(window, cx);
-            } else if panel_changed {
-                window.focus(&this.stage.chrome.focus_handle, cx);
-            }
-        });
+        let focus_lost = cx.on_focus_lost(window, Self::focus_was_lost);
         let launch = Launch {
             locale,
             active: window.is_window_active(),
@@ -522,6 +481,7 @@ impl Workspace {
                     _beside_events: side_view_events,
                     _main_changes: thread_view_changes,
                 },
+                pages: stage::Pages::new(),
                 pickers: Pickers {
                     branches,
                     model,
@@ -544,7 +504,6 @@ impl Workspace {
                 modals: Modals::new(),
             },
             door,
-            node_lock: None,
             runs: Runs::new([
                 limits::watch_claude_sign_in(cx),
                 limits::watch_google_sign_in(cx),
@@ -554,22 +513,8 @@ impl Workspace {
             rename_press: Default::default(),
             search,
             _search_changes: search_changes,
-            archive: None,
-            focus_before_archive: None,
-            listing: None,
-            listing_panel_open: false,
-            listing_link_menu: None,
-            focus_before_listing: None,
-            workflows: None,
-            focus_before_workflows: None,
-            usage: None,
-            focus_before_usage: None,
-            usage_reset: None,
             sidebar_hidden: false,
-            settings: None,
-            focus_before_settings: None,
             shelves: Shelves::default(),
-            sidebar_tabs: Default::default(),
             sidebar: SidebarList::default(),
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
@@ -991,14 +936,9 @@ impl Workspace {
         self.select(None, cx);
         self.picked.clear();
         self.take(Input::ServerLeft, cx);
-        self.archive = None;
-        // The page lists the server it was opened on.
-        self.listing = None;
-        self.focus_before_listing = None;
         // The Workflows page goes on to the next server's runs, and tern does
         // not remember which was open on each.
         self.leave_workflows();
-        self.take_workflows_list();
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
@@ -1015,11 +955,6 @@ impl Workspace {
         self.show_scheduled(cx);
         self.sync_project_search(cx);
         self.search_messages(cx);
-        if self.servers().is_empty() {
-            // The form that adds a server shows there.
-            self.workflows = None;
-            self.focus_before_workflows = None;
-        }
         self.show_workflows_anew(cx);
         cx.notify();
     }
@@ -1068,7 +1003,7 @@ impl Workspace {
     /// Moves focus to the sidebar's thread search.
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_hidden = false;
-        self.leave_page();
+        self.leave_page(cx);
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -1084,7 +1019,7 @@ impl Workspace {
     /// its server, if that still has it. Old macOS notifications named only
     /// the thread.
     pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
-        if self.node_lock.is_some() {
+        if self.state.lock_reason().is_some() {
             // The start screen, which says why it cannot open, is what there
             // is to see.
             return true;
@@ -1114,7 +1049,7 @@ impl Workspace {
             thread.server,
             move |this, cx| {
                 if this.shell().threads.iter().any(|row| row.id == thread.id) {
-                    this.settings = None;
+                    this.change_pages(PageChange::Close(Layer::Settings), cx);
                     // The step of a run has its place in their list alone.
                     let open =
                         |this: &mut Self, cx: &mut Context<Self>| this.select(Some(thread.id), cx);
@@ -1131,7 +1066,6 @@ impl Workspace {
     pub fn open_toast(&mut self, identifier: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_notified(identifier, cx) {
             self.close_usage(window, cx);
-            self.focus_before_settings = None;
             self.stage.chrome.focus_handle.focus(window, cx);
             if !window.is_window_active() {
                 window.activate_window();
@@ -1154,17 +1088,17 @@ impl Workspace {
     /// Shows the settings in place of the sidebar and the thread, unless
     /// they are already shown.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
+        let Some(id) = self.open_layer(Layer::Settings, window, cx) else {
             return;
-        }
+        };
         let page = cx.new(|cx| SettingsPage::new(window, cx));
         let closes = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             SettingsEvent::Close => this.close_settings(window, cx),
         });
-        self.focus_before_settings = window.focused(cx);
         page.update(cx, |page, cx| page.focus(window, cx));
-        self.settings = Some((page, closes));
-        cx.notify();
+        self.stage
+            .pages
+            .insert(id, PageView::Settings(page, closes));
     }
 
     fn open_project_thread_defaults(
@@ -1177,7 +1111,7 @@ impl Workspace {
             return;
         }
         self.open_settings(window, cx);
-        if let Some((page, _)) = &self.settings {
+        if let Some(page) = self.stage.pages.settings() {
             page.update(cx, |page, cx| {
                 page.show_project_thread_defaults(project, window, cx)
             });
@@ -1186,10 +1120,7 @@ impl Workspace {
 
     /// Goes back from the settings to where the user was.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
-        let before = self.focus_before_settings.take();
-        self.give_focus_back(before, window, cx);
-        cx.notify();
+        self.close_layer(Layer::Settings, window, cx);
     }
 
     /// Keeps the server's settings where the menu bar reads them.
@@ -1329,8 +1260,7 @@ impl Workspace {
             return;
         };
         // The settings and the archive make way for it.
-        self.settings = None;
-        self.focus_before_settings = None;
+        self.change_pages(PageChange::Close(Layer::Settings), cx);
         self.stage.chrome.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
     }
@@ -1413,7 +1343,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(no_node) = self.node_lock.clone() {
+        self.forget_left_page(window, cx);
+        if let Some(no_node) = self.state.lock_reason().cloned() {
             return self.render_locked(&no_node, window, cx);
         }
         let place = self.state.place();
@@ -1448,10 +1379,11 @@ impl Render for Workspace {
         let conversation_visible = layout.fill.is_none();
         self.rest_devices(tools.is_some(), show_workspace && conversation_visible, cx);
         let title_bar = self.render_title_bar(title_tabs, window, cx);
-        let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
+        let in_settings = self.state.is_open(Layer::Settings);
+        let sidebar = (!in_settings && !self.sidebar_hidden)
             .then(|| without_text(self.render_sidebar(window, cx)));
-        let sidebar_edge = (self.settings.is_none() && !self.sidebar_hidden)
-            .then(|| self.render_sidebar_edge(window, cx));
+        let sidebar_edge =
+            (!in_settings && !self.sidebar_hidden).then(|| self.render_sidebar_edge(window, cx));
         // What the panel opened in the image viewer shows over it, also where
         // the panel has the conversation's place and so nothing draws it.
         let viewer = (tools.is_some() && !(show_workspace && conversation_visible)).then(|| {
@@ -1503,12 +1435,12 @@ impl Render for Workspace {
                 .children(card);
             conversation.into_any_element()
         });
-        let main = (self.settings.is_none() && self.archive.is_none()).then(|| {
+        let main = (!in_settings && !self.state.is_open(Layer::Archive)).then(|| {
             let tools =
                 tools.map(|content| self.panel_with_header(content, title_tabs.is_some(), cx));
             let tools = tools.or(inspector);
             let page = self.render_workflows_page(cx);
-            let listing = self.listing.as_ref().map(Self::render_listing);
+            let listing = self.stage.pages.listing().map(Self::render_listing);
             let center = page.or(listing).or(conversation);
             let center = center.map(|center| self.text_panes.draw(TextPane::Main, center));
             let tools = tools.map(|tools| self.text_panes.draw(TextPane::Tools, tools));
@@ -1608,10 +1540,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .map(|this| self.hear_thread_commands(this, cx))
             .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
-                this.toggle_listing(listings::ListingKind::Pulls, window, cx)
+                this.toggle_listing(ListingKind::Pulls, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenIssues, window, cx| {
-                this.toggle_listing(listings::ListingKind::Issues, window, cx)
+                this.toggle_listing(ListingKind::Issues, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &OpenWorkflows, window, cx| {
@@ -1654,8 +1586,8 @@ impl Render for Workspace {
             .size_full()
             .bg(cx.theme().background)
             .child(title_bar)
-            .map(|this| match &self.settings {
-                Some((page, _)) => this.child(div().flex_1().min_h_0().child(page.clone())),
+            .map(|this| match self.stage.pages.settings() {
+                Some(page) => this.child(div().flex_1().min_h_0().child(page.clone())),
                 None => this.child(
                     h_flex()
                         .relative()
@@ -1679,7 +1611,7 @@ impl Render for Workspace {
                             |this, _: &SidebarResize, window, cx| this.end_sidebar_drag(window, cx),
                         )))
                         .children(sidebar)
-                        .map(|this| match &self.archive {
+                        .map(|this| match self.stage.pages.archive() {
                             Some(archive) => this.child(archive.clone()),
                             None => this.children(main.map(|shown| {
                                 div().flex_1().min_w_0().min_h_0().h_full().child(shown)
@@ -1716,8 +1648,9 @@ impl Render for Workspace {
             })
             // Over everything else, as upstream's `AppRouteModal`.
             .children(
-                self.usage
-                    .as_ref()
+                self.stage
+                    .pages
+                    .usage()
                     .map(|page| tern_usage_view::page::overlay(page, window, cx)),
             )
             .children(crate::perf::frame_probe(perf::frame_drawn))

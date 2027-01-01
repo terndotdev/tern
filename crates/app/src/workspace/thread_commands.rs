@@ -141,7 +141,7 @@ pub(super) fn is_for_thread(action: &dyn Action) -> bool {
 impl Workspace {
     /// Whether a page or the settings have the place of the thread on screen.
     pub(super) fn covers_thread(&self) -> bool {
-        self.settings.is_some() || self.page_shows()
+        self.state.covers_thread()
     }
 
     /// Whether `action` does nothing now, as the thread it is for is covered.

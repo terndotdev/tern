@@ -385,6 +385,7 @@ impl Window {
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)
                 | Effect::HeldBack(_)
+                | Effect::WorkflowsLeft
                 | Effect::Git(_)
                 | Effect::Save(_)) => panic!("{other:?}"),
             })
