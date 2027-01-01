@@ -395,3 +395,37 @@ fn another_mac_app_is_mirrored_while_something_shows_it() {
     window.change_devices(DevicesChange::CloseCard);
     assert!(!mirrors(&window) && window.card().is_none());
 }
+
+/// The ways in which the user closes the mirrored Mac app, which each close it for every
+/// thread.
+fn closes_mac_app(window: &mut Window, way: usize) {
+    let slot = window.state.panel().slot();
+    let open = TabChange::Open(PanelTab::MacApp);
+    window.take(Input::Panel(PanelChange::In(slot, open)));
+    if way == 1 {
+        window.change_devices(DevicesChange::Float(Source::MacApp));
+    }
+    window.change_devices(DevicesChange::ToggleWindow(Source::MacApp));
+    assert!(window.state.in_window(&Source::MacApp));
+    match way {
+        0 => window.take(Input::Panel(PanelChange::CloseEverywhere(PanelTab::MacApp))),
+        1 => window.change_devices(DevicesChange::CloseCard),
+        _ => {
+            // On another thread than it was opened on.
+            window.take(select("b"));
+            window.take(Input::Panel(PanelChange::CloseEverywhere(PanelTab::MacApp)))
+        }
+    };
+}
+
+#[test]
+fn the_window_of_the_mac_app_stays_until_the_user_goes_to_another_thread() {
+    for way in 0..3 {
+        let (mut window, _) = window();
+        closes_mac_app(&mut window, way);
+        assert!(!window.state.open().mac_app);
+        assert!(window.state.in_window(&Source::MacApp));
+        window.take(select("c"));
+        assert_eq!(window.state.open().screen_window, None);
+    }
+}
