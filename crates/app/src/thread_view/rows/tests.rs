@@ -14,7 +14,7 @@ use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
-use super::super::sending::testing::show_sent;
+use super::super::testing::show_sent;
 use super::super::{ThreadView, ThreadViewEvent, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
@@ -182,7 +182,7 @@ fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppC
             cx.run_until_parked();
             let (composer, rows) = view.read_with(cx, |view, cx| {
                 let rows = view.scroller().read(cx).row_width();
-                (view.composer_cell().get(), rows.min(px(736.)))
+                (view.composer.read(cx).bounds().get(), rows.min(px(736.)))
             });
             assert_eq!(composer.left(), px(room), "{width} wide");
             assert_eq!(composer.right(), px(width - room));

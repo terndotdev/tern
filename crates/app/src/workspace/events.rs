@@ -247,14 +247,12 @@ impl Workspace {
                         .open_thread()
                         .is_some()
                     {
-                        self.stage.conversations.beside.update(cx, |view, cx| {
-                            view.receive_files(query.clone(), result.clone(), cx)
-                        });
+                        let (query, result) = (query.clone(), result.clone());
+                        self.composer(Pane::Beside, cx)
+                            .update(cx, |composer, cx| composer.take_files(query, result, cx));
                     }
-                    self.stage
-                        .conversations
-                        .main
-                        .update(cx, |view, cx| view.receive_files(query, result, cx));
+                    self.composer(Pane::Main, cx)
+                        .update(cx, |composer, cx| composer.take_files(query, result, cx));
                 }
                 return;
             }

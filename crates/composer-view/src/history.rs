@@ -78,7 +78,7 @@ impl History {
         down: bool,
         field: &Entity<TextareaState>,
         attachments: &ComposerAttachments<Preview>,
-        sent: impl FnOnce() -> Vec<SharedString>,
+        sent: impl FnOnce(&App) -> Vec<SharedString>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -96,7 +96,7 @@ impl History {
         }
 
         if self.0.is_none() {
-            let sent = sent();
+            let sent = sent(cx);
             if sent.is_empty() {
                 return false;
             }

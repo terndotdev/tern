@@ -188,9 +188,10 @@ fn a_thread_that_was_not_settled_stays_and_says_why() {
 fn refused_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     desk.update(|this, window, cx| {
-        this.stage.conversations.main.update(cx, |view, cx| {
-            view.fill_draft("Half a thought".into(), window, cx)
-        });
+        this.stage
+            .conversations
+            .main
+            .update(cx, |view, cx| view.fill_draft("Half a thought", window, cx));
     });
     let settles = desk.settle(&["a"]);
     desk.refuse(&settles[0]);

@@ -2,11 +2,11 @@
 //! approval's row is `tern_conversation_view::approvals` and the question
 //! banner `tern_conversation_view::question_banner`; which question shows and
 //! what was given for each the state knows. The composer holds the answer to
-//! the one that shows, and hands it over as the user goes on from it.
+//! the one that shows.
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use super::*;
-use crate::state::{AnswerAsk, AnswerStep, QuestionKey, ShownQuestion};
+use crate::state::{AnswerAsk, QuestionKey, ShownQuestion};
 
 impl ThreadView {
     pub(super) fn respond(
@@ -26,59 +26,11 @@ impl ThreadView {
         self.talk.question()
     }
 
-    /// Takes what is typed in the composer as the answer to the question
-    /// shown, when it takes typed answers.
-    pub(super) fn type_answer(&self, text: &str, cx: &mut Context<Self>) {
-        if let Some(shown) = self.question() {
-            let typed = AnswerAsk::Type {
-                question: shown.active.key(),
-                text: text.to_owned(),
-            };
-            self.ask(TalkAsk::Answer(typed), cx);
-        }
-    }
-
     /// Picks `value` for the question shown, as a click or a digit key does.
     fn pick_option(&self, value: String, cx: &mut Context<Self>) {
         if let Some(shown) = self.question() {
             let question = shown.active.key();
             self.ask(TalkAsk::Answer(AnswerAsk::Pick { question, value }), cx);
-        }
-    }
-
-    /// Moves on from the question shown: to the next one, or, after the
-    /// last, sends the answers.
-    pub(crate) fn advance_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_question(AnswerStep::Next, window, cx);
-    }
-
-    /// Goes back to the question before the one shown.
-    pub(super) fn previous_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_question(AnswerStep::Previous, window, cx);
-    }
-
-    /// Hands the answer to the question shown over, and has the composer hold that of the one
-    /// at `step` from it.
-    fn leave_question(&mut self, step: AnswerStep, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(shown), Some(stream)) = (self.question(), self.talk.stream()) else {
-            return;
-        };
-        let question = shown.active.key();
-        let composed = self.text_composed(window, cx);
-        cx.emit(ThreadViewEvent::LeaveQuestion {
-            stream,
-            question,
-            step,
-            composed,
-            files: self.held.attachments.items().to_vec(),
-        });
-    }
-
-    /// Asks for the answer that was refused, for as much of it as the composer has room for.
-    pub(crate) fn answer_refused(&mut self, cx: &mut Context<Self>) {
-        if self.held.attachments.is_empty() {
-            let text = self.held.text(cx).is_empty();
-            self.ask(TalkAsk::Answer(AnswerAsk::BringBack { text }), cx);
         }
     }
 
@@ -90,9 +42,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers.modified()
-            || self.held.field.read(cx).focus_handle(cx).is_focused(window)
-        {
+        if event.keystroke.modifiers.modified() || self.composer.read(cx).is_focused(window, cx) {
             return;
         }
         let Some(shown) = self.question().filter(|shown| !shown.folded) else {

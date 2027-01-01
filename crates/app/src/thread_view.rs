@@ -2,24 +2,20 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::Staged;
-use tern_composer::drafts::{self, Draft};
-use tern_composer_view::held::Held;
-use tern_composer_view::{intake, menu, text as composer_text};
+use tern_composer::drafts::Draft;
+use tern_composer_view::composer::Composer;
+use tern_composer_view::text as composer_text;
 use tern_conversation::facts::{Facts, Silence};
 use tern_conversation::outbox::Outbox;
 use tern_conversation::width::ChatWidth;
 use tern_core::command::{self, Attempt};
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
-use tern_protocol::attachments::Attachment;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{
     MessageId, RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId,
@@ -31,10 +27,7 @@ use tern_protocol::thread::{
 };
 
 use crate::prefs::{self, Prefs, TextSize};
-use crate::state::{
-    self, AnswerStep, DraftPlace, OpenTalk, QuestionKey, Sought, Starts, StreamId, TalkAsk,
-    TalkChange,
-};
+use crate::state::{self, OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
 use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -58,8 +51,6 @@ pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
 mod attach;
 mod composer;
-mod composer_history;
-mod composer_menu;
 pub mod controls;
 mod find;
 mod image_host;
@@ -73,6 +64,8 @@ mod rewind;
 mod rows;
 mod sending;
 mod talk;
+#[cfg(test)]
+mod testing;
 
 pub struct ThreadView {
     /// What the state gives it to draw, and which stream it follows.
@@ -82,19 +75,11 @@ pub struct ThreadView {
     /// Whether the view shows a side chat in the panel, which cannot start
     /// side chats of its own.
     side_pane: bool,
-    /// Where the composer and what shows above it were last drawn, in
-    /// window coordinates, for the floating player to keep clear of.
-    composer_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
-    /// Whether the composer last drew the pointer as a hand, over a web
-    /// link with ⌘ held, so a move on or off one redraws it.
-    composer_link_hover: Rc<std::cell::Cell<bool>>,
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
     conversation: Conversation,
-    /// The composer's text and files, and where they belong.
-    held: Held<DraftPlace>,
-    /// Why the last attachment was turned away, until the next comes in.
-    attach_error: Option<SharedString>,
+    /// What the user types and attaches.
+    composer: Entity<Composer>,
     /// The images sent messages carry, as fetched.
     sent_images: attach::SentImages,
     /// The pages agents show in the conversation.
@@ -106,7 +91,6 @@ pub struct ThreadView {
     /// The question banner's focus, which a click on it takes from the
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
-    _composer_events: [Subscription; 2],
     /// Loads older rows when the user scrolls near the top.
     _scrolling: Subscription,
     /// The chat width and text size the rows were measured at.
@@ -124,8 +108,6 @@ pub struct ThreadView {
     /// the hidden notices do.
     _prefs: Subscription,
     controls: controls::Given,
-    /// The `@`, `/` and `$` menu over the composer.
-    mention_menu: menu::Menu,
     /// Redraws the MCP notices when a sign-in moves on.
     _mcp_sign_ins: Subscription,
     /// The image viewer open over the window, with the focus to give back
@@ -154,15 +136,6 @@ pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
 pub enum ThreadViewEvent {
     /// What the user asks of the conversation, by the stream it was drawn for.
     Ask(StreamId, TalkAsk),
-    /// The user goes on from the question shown. The state gets its answer with the files
-    /// that are attached to it.
-    LeaveQuestion {
-        stream: StreamId,
-        question: QuestionKey,
-        step: AnswerStep,
-        composed: Option<String>,
-        files: Vec<Staged<attach::Preview>>,
-    },
     /// The user edits the queued message that starts `run` in the composer, which `held` this.
     BeginEdit {
         stream: StreamId,
@@ -171,24 +144,6 @@ pub enum ThreadViewEvent {
     },
     /// They end the edit without saving it.
     CancelEdit(StreamId),
-    /// A file that is no longer in the composer was read, or why not.
-    FileRead {
-        file: String,
-        result: Result<Arc<Attachment>, AttachError>,
-        preview: Option<attach::Preview>,
-    },
-    /// The user sends what the composer holds, the other way from the setting during a run
-    /// when `alternate`. The composer is read as this is heard, so that what went is not sent
-    /// again. It goes from `place`, as the answer to `question` where one showed, or saves
-    /// the message of the run `editing`.
-    Send {
-        place: DraftPlace,
-        question: Option<QuestionKey>,
-        editing: Option<RunId>,
-        alternate: bool,
-    },
-    /// The composer can take what came back to it.
-    TakeDraft,
     /// The server's copies of these messages show now.
     Echoed(Vec<MessageId>),
     /// The project of the thread on screen, to point at the folder it was
@@ -215,9 +170,6 @@ pub enum ThreadViewEvent {
     /// The changes of a turn, by its turn count, to show beside the
     /// conversation.
     ShowChanges(u64),
-    /// The files of the folder on screen that match a query, for the `@`
-    /// menu.
-    SearchFiles(String),
     /// An agent's MCP server to sign in to, from the notice that asked,
     /// with when the notice was raised.
     McpSignIn(McpSignInStartInput, Option<String>),
@@ -243,52 +195,12 @@ impl ThreadView {
 
     /// Puts the caret in the composer.
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
-        self.held.field.focus_handle(cx).focus(window, cx);
+        let field = self.composer.read(cx).field().clone();
+        field.focus_handle(cx).focus(window, cx);
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
-        let composer = tern_composer_view::field::new(window, cx);
-        let mention_menu = menu::Menu::new(composer.clone());
-        let composer_events =
-            cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary,
-                } => {
-                    // The input component also submits on the platform's
-                    // secondary Enter (Cmd+Enter on macOS, Ctrl+Enter on
-                    // Linux). Once Alternate Send moves off that chord,
-                    // ignore the input fallback. Other commands get the
-                    // key first.
-                    if !secondary
-                        || crate::keymap::keys_for("composer.sendAlternate", cx)
-                            == tern_shortcuts_view::keybindings::Keys::parse(
-                                crate::keymap::primary_key!("enter"),
-                            )
-                    {
-                        this.send(cx);
-                    }
-                }
-                // An attachment follows its chip, and the send button
-                // whether there is anything to send.
-                InputEvent::Change => {
-                    this.held.history.text_changed();
-                    let text = this.held.field.read(cx).value();
-                    this.held.attachments.reconcile(&text);
-                    // While a question waits, what is typed is its answer.
-                    this.type_answer(&text, cx);
-                    cx.notify();
-                }
-                _ => {}
-            });
-        // An input method that takes back what it composed changes no text, and
-        // only this tells of it.
-        let composing = cx.observe_in(&composer, window, |this, _, window, cx| {
-            if this.held.draft_waits && this.text_composed(window, cx).is_none() {
-                cx.emit(ThreadViewEvent::TakeDraft);
-            }
-        });
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
         let pages = Pages::new(conversation.scroller().clone());
         // The scroller tells its observers of every scroll and of rows that
@@ -334,17 +246,13 @@ impl ThreadView {
             talk: talk::Given::nothing(),
             open: None,
             side_pane: false,
-            composer_bounds: Rc::default(),
-            composer_link_hover: Rc::default(),
             rewind_supported: true,
             offers_no_project: false,
             conversation,
-            held: Held::new(composer),
-            attach_error: None,
+            composer: composer::new(window, cx),
             sent_images: attach::SentImages::default(),
             pages,
             question_focus: cx.focus_handle(),
-            _composer_events: [composer_events, composing],
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
             show_message_rail: prefs::get(cx).show_message_rail,
@@ -352,7 +260,6 @@ impl ThreadView {
             above: px(0.),
             _prefs: prefs_changes,
             controls: controls::Given::default(),
-            mention_menu,
             _mcp_sign_ins: mcp_sign_ins,
             viewer: None,
             menu: None,
@@ -397,10 +304,6 @@ impl ThreadView {
     /// Shows tern's text in `locale`, rebuilding what was built in another.
     pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.locale = locale;
-        let strings = composer_text::text(locale);
-        self.held.field.update(cx, |composer, cx| {
-            composer.set_placeholder(strings.composer_placeholder, window, cx)
-        });
         self.conversation.relocalize_find(locale, window, cx);
         self.set_rows(cx);
         cx.notify();
@@ -410,11 +313,6 @@ impl ThreadView {
     #[cfg(test)]
     pub fn scroller(&self) -> &Entity<tern_ui::scroller::ScrollerState> {
         self.conversation.scroller()
-    }
-
-    /// The cell the composer's place is kept in, read as it is laid out.
-    pub fn composer_cell(&self) -> Rc<std::cell::Cell<Bounds<Pixels>>> {
-        self.composer_bounds.clone()
     }
 
     /// What the open thread's turns changed, latest first.
@@ -598,12 +496,6 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.held.history.is_open() && self.question().is_some() {
-            self.held.end_browsing();
-        }
-        self.held.show_waiting(window, cx);
-        menu::sync(self, window, cx);
-        self.sync_placeholder(window, cx);
         let width = column_width(cx);
         // A message just sent shows at once, before the thread has loaded
         // or, for a new thread, before it exists.
@@ -657,7 +549,8 @@ impl Render for ThreadView {
             // Files dropped anywhere on the conversation are attached, as
             // upstream takes them.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                intake::drop_files(this, paths, window, cx)
+                let composer = this.composer.clone();
+                composer.update(cx, |composer, cx| composer.drop_files(paths, window, cx))
             }))
             .child(
                 div()

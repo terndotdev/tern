@@ -13,6 +13,7 @@ use tern_composer::markdown;
 use tern_l10n::Locale;
 use tern_ui::look;
 
+use crate::composer::Composer;
 use crate::intake::{self, Preview};
 use crate::text::t;
 use crate::{chips, links};
@@ -20,7 +21,7 @@ use crate::{chips, links};
 /// An empty text field for a composer: two lines tall until the text needs
 /// more, up to ten. Enter sends and Shift+Enter adds a line, as in other
 /// chat clients.
-pub fn new(window: &mut Window, cx: &mut App) -> Entity<TextareaState> {
+pub(crate) fn new(window: &mut Window, cx: &mut App) -> Entity<TextareaState> {
     let placeholder = t(cx).composer_placeholder;
     cx.new(|cx| {
         TextareaState::new(window, cx)
@@ -32,12 +33,12 @@ pub fn new(window: &mut Window, cx: &mut App) -> Entity<TextareaState> {
 
 /// `field` as the composer's card shows it: with the chips of `attachments`,
 /// its web links in the color the conversation gives a link, and what is
-/// pasted attached to the view when it is a file or an image.
-pub(crate) fn render<V: intake::Host>(
+/// pasted attached when it is a file or an image.
+pub(crate) fn render(
     field: &Entity<TextareaState>,
     attachments: &ComposerAttachments<Preview>,
     locale: Locale,
-    cx: &mut Context<V>,
+    cx: &mut Context<Composer>,
 ) -> (Textarea, Option<AnyElement>) {
     let draft = field.read(cx).value();
     let blocks: Vec<_> = markdown::blocks(&draft).collect();

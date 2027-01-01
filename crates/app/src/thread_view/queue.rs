@@ -1,6 +1,6 @@
 //! Messages waiting for the run under way, as upstream's
 //! `QueuedRunsControl`: sending one now, editing it in the composer and
-//! removing it, and the composer's Resume thread for a queue a stop held.
+//! removing it.
 //! `tern_conversation_view::queue` draws them, and the state keeps the edit
 //! under way.
 
@@ -15,15 +15,6 @@ use tern_conversation_view::queue;
 mod tests;
 
 impl ThreadView {
-    /// Lets a queue a stop held go on: the composer's Resume thread.
-    pub(super) fn resume_queue(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = self.open.clone() else {
-            return;
-        };
-        self.dispatch(command::resume_queue(thread), cx);
-        cx.notify();
-    }
-
     /// Why queued messages cannot be edited now, if they cannot: an open
     /// question holds the composer.
     fn edit_blocked(&self, cx: &App) -> Option<&'static str> {
@@ -43,23 +34,11 @@ impl ThreadView {
         if self.edit_blocked(cx).is_some() {
             return;
         }
-        self.held.field.focus_handle(cx).focus(window, cx);
-        self.held.end_browsing();
+        let composer = self.composer.clone();
+        let held = composer.update(cx, |composer, cx| composer.begin_edit(window, cx));
         if let Some(stream) = self.talk.stream() {
-            cx.emit(ThreadViewEvent::BeginEdit {
-                stream,
-                run,
-                held: self.held.draft(cx),
-            });
+            cx.emit(ThreadViewEvent::BeginEdit { stream, run, held });
         }
-    }
-
-    /// Puts the cursor after the text, as an edit begins.
-    pub fn go_to_end(&self, cx: &mut Context<Self>) {
-        self.held.field.update(cx, |composer, cx| {
-            let end = composer.value().len();
-            composer.set_selected_range(end..end, cx);
-        });
     }
 
     /// Ends the edit and gives the composer back what it held before.

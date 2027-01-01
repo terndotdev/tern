@@ -17,8 +17,8 @@ use crate::intake::Preview;
 #[cfg(test)]
 mod tests;
 
-/// What the composer holds. `P` names a place, such as a thread.
-pub struct Held<P> {
+/// What the composer holds.
+pub(crate) struct Held {
     /// The text field, as [`crate::field::new`] makes it.
     pub field: Entity<TextareaState>,
     /// The images and files to send with the next message.
@@ -31,12 +31,10 @@ pub struct Held<P> {
     /// Text the field takes at the next render, which has the window setting
     /// it needs.
     waiting: Option<String>,
-    /// Where the text and files belong.
-    place: Option<P>,
 }
 
-impl<P: PartialEq> Held<P> {
-    /// Nothing yet, in `field`, on no place.
+impl Held {
+    /// Nothing yet, in `field`.
     pub fn new(field: Entity<TextareaState>) -> Self {
         Self {
             field,
@@ -44,13 +42,7 @@ impl<P: PartialEq> Held<P> {
             history: History::default(),
             draft_waits: false,
             waiting: None,
-            place: None,
         }
-    }
-
-    /// Where what it holds belongs.
-    pub fn place(&self) -> Option<&P> {
-        self.place.as_ref()
     }
 
     /// The text it holds: what waits for a render is it already.
@@ -107,16 +99,6 @@ impl<P: PartialEq> Held<P> {
         within
     }
 
-    /// Takes what it holds, for what is to take its place.
-    fn take(&mut self, cx: &App) -> Draft<Staged<Preview>> {
-        let text = self.text(cx);
-        self.waiting = None;
-        Draft {
-            text,
-            attachments: self.attachments.take(),
-        }
-    }
-
     /// Puts the text that waits in the field, as the view renders.
     pub fn show_waiting(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(text) = self.waiting.take() {
@@ -134,21 +116,17 @@ impl<P: PartialEq> Held<P> {
         }
     }
 
-    /// Goes to `place`, and gives where it was with what it held there. It is to
-    /// [`hold`](Self::hold) what is kept for `place` next. `None` where it is
-    /// there already.
-    pub fn leave(
-        &mut self,
-        place: Option<P>,
-        cx: &App,
-    ) -> Option<(Option<P>, Draft<Staged<Preview>>)> {
-        if place == self.place {
-            return None;
-        }
+    /// Gives what it holds, as the composer goes elsewhere. It is to [`hold`](Self::hold) what
+    /// is kept there next.
+    pub fn leave(&mut self, cx: &App) -> Draft<Staged<Preview>> {
         self.end_browsing();
         // That stays where it came back to.
         self.draft_waits = false;
-        let held = self.take(cx);
-        Some((std::mem::replace(&mut self.place, place), held))
+        let text = self.text(cx);
+        self.waiting = None;
+        Draft {
+            text,
+            attachments: self.attachments.take(),
+        }
     }
 }

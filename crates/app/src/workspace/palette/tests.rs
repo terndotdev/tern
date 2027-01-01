@@ -4,7 +4,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Context, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext};
 use tern_backend::{Backend, Event};
-use tern_composer_view::intake::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::PanelTab;
@@ -225,7 +224,7 @@ fn new_in_scratch(cx: &mut TestAppContext) {
     let view = desk
         .workspace
         .read_with(desk.cx, |this, _| this.stage.conversations.main.clone());
-    let field = view.read_with(desk.cx, |view, _| view.field().clone());
+    let field = view.read_with(desk.cx, |view, cx| view.field(cx));
     desk.cx.update(|window, cx| {
         field.update(cx, |field, cx| {
             field.replace_text_in_range(None, "A plan", window, cx);

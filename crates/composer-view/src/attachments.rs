@@ -1,7 +1,8 @@
 //! What is attached, at the top of the composer card, as upstream's
 //! `ComposerAttachmentStrip.tsx`: the images' thumbnails and the files'
 //! rows, each with its ×, and the card lit while files are dragged over the
-//! view. The thread view opens an image in the viewer, through [`Host`].
+//! view. The view that the composer is in opens an image in the viewer
+//! ([`Gallery`]).
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,7 +15,8 @@ use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::pictures::cover;
 
-use crate::intake::{self, Preview};
+use crate::composer::Composer;
+use crate::intake::Preview;
 use crate::text::t;
 
 /// A thumbnail's side in the composer, upstream's `size-16`.
@@ -22,48 +24,40 @@ const TILE: f32 = 64.;
 /// The group the whole view is, which a file dragged over lights the card for.
 const DROP_GROUP: &str = "thread-drop";
 
-/// The view the strip shows in: it opens the images that have a thumbnail in
-/// the viewer.
-pub trait Host: intake::Host {
-    /// What the viewer steps through: the images that have a thumbnail.
-    type Gallery;
+/// What makes the viewer that the thumbnails open step through these pictures, by their names.
+pub type Gallery = Box<dyn FnOnce(Vec<(SharedString, Preview)>) -> Opens>;
 
-    /// The viewer's items for `shown`, the images with a thumbnail in the
-    /// order they were added.
-    fn gallery(shown: &[&Staged<Preview>]) -> Self::Gallery;
-
-    /// `tile`, opening `gallery` at `index` in the viewer when clicked.
-    fn viewable(
-        tile: Stateful<Div>,
-        gallery: &Self::Gallery,
-        index: usize,
-        view: &WeakEntity<Self>,
-    ) -> Stateful<Div>;
-}
+/// A thumbnail that opens it at the picture of this place when it is clicked.
+pub type Opens = Box<dyn Fn(Stateful<Div>, usize) -> Stateful<Div>>;
 
 /// What is attached, as upstream's `ComposerAttachmentMediaRow` and
 /// `ComposerAttachmentFileList`: the images' thumbnails in the order they
 /// were added, then the files. Nothing while `items` is empty.
-pub fn strip<V: Host>(
+pub(crate) fn strip(
     items: &[Staged<Preview>],
+    gallery: Gallery,
     locale: Locale,
-    cx: &mut Context<V>,
+    cx: &mut Context<Composer>,
 ) -> Option<AnyElement> {
     if items.is_empty() {
         return None;
     }
     // A click on a thumbnail steps through the images that have one.
-    let shown: Vec<&Staged<Preview>> = items
+    let shown: Vec<(&Staged<Preview>, &Preview)> = items
         .iter()
-        .filter(|staged| staged.kind == Kind::Image && staged.preview.is_some())
+        .filter(|staged| staged.kind == Kind::Image)
+        .filter_map(|staged| Some((staged, staged.preview.as_ref()?)))
         .collect();
-    let gallery = V::gallery(&shown);
+    let pictures = shown.iter();
+    let pictures =
+        pictures.map(|(staged, preview)| (staged.name.clone().into(), (*preview).clone()));
+    let opens = gallery(pictures.collect());
     let tiles = items
         .iter()
         .filter(|staged| staged.kind == Kind::Image)
         .map(|staged| {
-            let at = shown.iter().position(|shown| shown.id == staged.id);
-            tile(staged, &gallery, at, cx).into_any_element()
+            let at = shown.iter().position(|(shown, _)| shown.id == staged.id);
+            tile(staged, &opens, at, cx).into_any_element()
         })
         .collect::<Vec<_>>();
     let files = items
@@ -88,11 +82,11 @@ pub fn strip<V: Host>(
 /// An image's thumbnail, upstream's `size-16 rounded-lg` tile: a
 /// "Preparing" band while it is read, a `danger` mark with why when it
 /// was turned away, and its ×.
-fn tile<V: Host>(
+fn tile(
     staged: &Staged<Preview>,
-    gallery: &V::Gallery,
+    opens: &Opens,
     at: Option<usize>,
-    cx: &mut Context<V>,
+    cx: &mut Context<Composer>,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let t = t(cx);
@@ -116,7 +110,6 @@ fn tile<V: Host>(
             .child(Icon::new(Lucide::Image).size_4())
             .into_any_element(),
     };
-    let view = cx.weak_entity();
     let tile = div()
         .id(SharedString::from(format!("tile-{}", staged.id)))
         .relative()
@@ -133,7 +126,7 @@ fn tile<V: Host>(
         .bg(theme.background)
         .child(content);
     let tile = match at {
-        Some(index) => V::viewable(tile, gallery, index, &view),
+        Some(index) => opens(tile, index),
         None => tile,
     };
     tile.when(staged.state == State::Preparing, |this| {
@@ -182,7 +175,7 @@ fn tile<V: Host>(
 /// Upstream draws it black at 65% with a white icon in both themes;
 /// tern has no theme color for that, so it is the text color's fill
 /// with the page's color for the icon.
-fn remove_button<V: Host>(staged: &Staged<Preview>, cx: &mut Context<V>) -> impl IntoElement {
+fn remove_button(staged: &Staged<Preview>, cx: &mut Context<Composer>) -> impl IntoElement {
     let theme = cx.theme();
     let id = staged.id.clone();
     let label = SharedString::from((t(cx).remove_named)(&staged.name));
@@ -202,19 +195,15 @@ fn remove_button<V: Host>(staged: &Staged<Preview>, cx: &mut Context<V>) -> impl
         .cursor_pointer()
         .child(Icon::new(Lucide::X).size_3())
         .live_tooltip(label)
-        .on_click(cx.listener(move |view: &mut V, _, window, cx| {
+        .on_click(cx.listener(move |composer, _, window, cx| {
             cx.stop_propagation();
-            intake::remove(view, &id, window, cx);
+            composer.remove_file(&id, window, cx);
         }))
 }
 
 /// A file that is not an image, as a row of upstream's file list: its
 /// icon, name and size, and a ×.
-fn file<V: Host>(
-    staged: &Staged<Preview>,
-    locale: Locale,
-    cx: &mut Context<V>,
-) -> impl IntoElement {
+fn file(staged: &Staged<Preview>, locale: Locale, cx: &mut Context<Composer>) -> impl IntoElement {
     let theme = cx.theme();
     let t = t(cx);
     let id = staged.id.clone();
@@ -268,9 +257,9 @@ fn file<V: Host>(
                 Lucide::X,
                 (t.remove_named)(&staged.name),
             )
-            .on_click(cx.listener(move |view: &mut V, _, window, cx| {
+            .on_click(cx.listener(move |composer, _, window, cx| {
                 cx.stop_propagation();
-                intake::remove(view, &id, window, cx)
+                composer.remove_file(&id, window, cx)
             })),
         )
 }

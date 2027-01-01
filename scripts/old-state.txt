@@ -5,24 +5,18 @@
 
 ThreadView.open
 ThreadView.side_pane
-ThreadView.composer_bounds
-ThreadView.composer_link_hover
 ThreadView.conversation
-ThreadView.held
-ThreadView.attach_error
 ThreadView.sent_images
 ThreadView.pages
 ThreadView.rewind_supported
 ThreadView.offers_no_project
 ThreadView.question_focus
-ThreadView._composer_events
 ThreadView._scrolling
 ThreadView.column
 ThreadView.show_message_rail
 ThreadView.card_room
 ThreadView.above
 ThreadView._prefs
-ThreadView.mention_menu
 ThreadView._mcp_sign_ins
 ThreadView.viewer
 ThreadView.menu

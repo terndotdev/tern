@@ -5,13 +5,13 @@
 //! Ported in behavior from `ComposerCommandMenu` and `onSelectComposerItem`
 //! in `upstream/apps/web/src/components/chat/ChatComposer.tsx`.
 //!
-//! The composer's view holds the [`Menu`], keeps it in step with the text
-//! ([`sync`]), draws it over the card ([`render`]) and lets it have the keys
-//! first ([`keys`]).
+//! The composer holds the [`Menu`], keeps it in step with the text ([`sync`]),
+//! draws it over the card ([`render`]) and lets it have the keys first
+//! ([`keys`]).
 
 use std::time::Duration;
 
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,6 +24,7 @@ use tern_ui::look::{self, Lucide};
 
 use crate::catalog::CommandCatalog;
 use crate::chips;
+use crate::composer::{Ask, Composer};
 use crate::text::t;
 
 #[cfg(test)]
@@ -38,51 +39,9 @@ enum Row {
     Command(CommandItem),
 }
 
-/// What the composer is like where the menu opens, which narrows what it
-/// lists.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Scope {
-    /// Whether anything is attached.
-    pub attached: bool,
-    /// Whether skills join the commands of `/`, as the setting says.
-    pub skills_in_commands: bool,
-    /// Whether the thread on screen can start a side chat.
-    pub side_chat: bool,
-}
-
-/// The view of the composer the menu opens over.
-pub trait Host: Sized + 'static {
-    /// The menu it holds.
-    fn menu(&self) -> &Menu;
-
-    /// The menu it holds, to change.
-    fn menu_mut(&mut self) -> &mut Menu;
-
-    /// Whether the text may open the menu: there is a thread or a new thread
-    /// to write to, and the text is not a sent message recalled as it was.
-    /// One that ends in a trigger, such as `/review`, opens no menu until it
-    /// is edited, so the arrows keep browsing history.
-    fn opens_menu(&self) -> bool;
-
-    /// What the composer is like now.
-    fn menu_scope(&self, cx: &App) -> Scope;
-
-    /// Asks the server for the files that match `query`, whose answer goes
-    /// to [`Menu::take_files`].
-    fn search_files(&mut self, query: String, cx: &mut Context<Self>);
-
-    /// Opens the model menu, as `/model` does.
-    fn open_model_menu(window: &mut Window, cx: &mut Context<Self>);
-
-    /// Takes Up, or Down when `down`, while no menu is open: it browses the
-    /// sent messages or moves the caret.
-    fn arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>);
-}
-
-/// The menu of a composer, open or not, which the composer's view holds.
-pub struct Menu {
-    /// The composer's text.
-    field: Entity<TextareaState>,
+/// The menu of a composer, open or not, which the composer holds.
+#[derive(Default)]
+pub(crate) struct Menu {
     /// The provider's commands and skills.
     catalog: CommandCatalog,
     state: State,
@@ -109,15 +68,6 @@ struct State {
 }
 
 impl Menu {
-    /// The menu of the composer whose text is `field`.
-    pub fn new(field: Entity<TextareaState>) -> Self {
-        Self {
-            field,
-            catalog: CommandCatalog::default(),
-            state: State::default(),
-        }
-    }
-
     /// Offers the provider's commands and skills in `catalog` from now on.
     pub fn offer(&mut self, catalog: CommandCatalog) {
         self.catalog = catalog;
@@ -163,12 +113,14 @@ impl Menu {
 
 /// The trigger before the caret, while the composer has focus and the user
 /// did not put it away.
-fn active_trigger<V: Host>(view: &V, window: &Window, cx: &App) -> Option<Trigger> {
-    if !view.opens_menu() {
+fn active_trigger(composer: &Composer, window: &Window, cx: &App) -> Option<Trigger> {
+    // A sent message that was recalled as it was opens none, also where it ends in a trigger, such
+    // as `/review`, so that the arrows go on browsing.
+    if !composer.is_somewhere() || composer.held.history.shows_sent() {
         return None;
     }
-    let menu = view.menu();
-    let field = menu.field.read(cx);
+    let menu = &composer.menu;
+    let field = composer.field().read(cx);
     if !field.focus_handle(cx).is_focused(window) || !field.selected_range().is_empty() {
         return None;
     }
@@ -179,22 +131,22 @@ fn active_trigger<V: Host>(view: &V, window: &Window, cx: &App) -> Option<Trigge
 
 /// Keeps the menu in step with the trigger: forgets a put-away trigger once
 /// it is gone, starts the highlight over for a new query, and asks the
-/// server for the files a new `@` query names. The view calls it as it
-/// draws.
-pub fn sync<V: Host>(view: &mut V, window: &Window, cx: &mut Context<V>) {
+/// server for the files a new `@` query names. The composer calls it as
+/// it is drawn.
+pub(crate) fn sync(composer: &mut Composer, window: &Window, cx: &mut Context<Composer>) {
     let trigger = {
-        let field = view.menu().field.read(cx);
+        let field = composer.field().read(cx);
         composer_menu::detect(&field.value(), field.cursor())
     };
-    if let Some((kind, start)) = view.menu().state.dismissed
+    if let Some((kind, start)) = composer.menu.state.dismissed
         && trigger
             .as_ref()
             .is_none_or(|trigger| (trigger.kind, trigger.range.start) != (kind, start))
     {
-        view.menu_mut().state.dismissed = None;
+        composer.menu.state.dismissed = None;
     }
-    let trigger = active_trigger(view, window, cx);
-    let state = &mut view.menu_mut().state;
+    let trigger = active_trigger(composer, window, cx);
+    let state = &mut composer.menu.state;
     let Some(trigger) = trigger else {
         state.shown = None;
         return;
@@ -219,23 +171,39 @@ pub fn sync<V: Host>(view: &mut V, window: &Window, cx: &mut Context<V>) {
         file_picker::DEBOUNCE_MS
     };
     state.waiting = Some(query.clone());
-    state._wait = Some(cx.spawn(async move |view, cx| {
+    state._wait = Some(cx.spawn(async move |composer, cx| {
         cx.background_executor()
             .timer(Duration::from_millis(delay))
             .await;
-        // The view outlives the wait, unless its window closed.
-        let _ = view.update(cx, |view, cx| {
-            let state = &mut view.menu_mut().state;
+        // The composer outlives the wait, unless its window closed.
+        let _ = composer.update(cx, |composer, cx| {
+            let state = &mut composer.menu.state;
             state.waiting = None;
             state.asked = Some(query.clone());
-            view.search_files(query, cx);
+            composer.ask(Ask::Search(query), cx);
         });
     }));
 }
 
+#[cfg(any(test, feature = "testing"))]
+impl Composer {
+    /// The files and the commands that the open menu lists, by their paths and names.
+    pub fn menu_rows(&self, window: &Window, cx: &App) -> Vec<String> {
+        let Some(trigger) = active_trigger(self, window, cx) else {
+            return Vec::new();
+        };
+        let rows = rows(self, &trigger, cx).into_iter();
+        rows.map(|row| match row {
+            Row::File(file) => file.path,
+            Row::Command(item) => item.label,
+        })
+        .collect()
+    }
+}
+
 /// The rows the menu lists for `trigger`.
-fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &App) -> Vec<Row> {
-    let menu = view.menu();
+fn rows(composer: &Composer, trigger: &Trigger, cx: &App) -> Vec<Row> {
+    let menu = &composer.menu;
     match trigger.kind {
         TriggerKind::Path => {
             let Some((query, Ok(entries))) = &menu.state.answer else {
@@ -249,13 +217,13 @@ fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &App) -> Vec<Row> {
                 .collect()
         }
         TriggerKind::Command => {
-            let text = menu.field.read(cx).value();
-            let scope = view.menu_scope(cx);
+            let text = composer.field().read(cx).value();
+            let is_alone = composer.attachments().is_empty();
             let place = Place {
                 message_start: text[..trigger.range.start].trim().is_empty(),
-                whole_message: text[trigger.range.end..].trim().is_empty() && !scope.attached,
-                skills: scope.skills_in_commands,
-                side_chat: scope.side_chat.then(|| {
+                whole_message: text[trigger.range.end..].trim().is_empty() && is_alone,
+                skills: (composer.uses.settings)(cx).skills_in_commands,
+                side_chat: composer.shown.side_chats.then(|| {
                     let t = t(cx);
                     [t.side_command, t.btw_command]
                 }),
@@ -291,17 +259,17 @@ fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &App) -> Vec<Row> {
 }
 
 /// The open menu gets Up and Down before message history or caret movement.
-fn arrow<V: Host>(view: &mut V, down: bool, window: &mut Window, cx: &mut Context<V>) {
-    let Some(trigger) = active_trigger(view, window, cx) else {
-        view.arrow(down, window, cx);
+fn arrow(composer: &mut Composer, down: bool, window: &mut Window, cx: &mut Context<Composer>) {
+    let Some(trigger) = active_trigger(composer, window, cx) else {
+        composer.recall(down, window, cx);
         return;
     };
     cx.stop_propagation();
-    let count = rows(view, &trigger, cx).len();
+    let count = rows(composer, &trigger, cx).len();
     if count == 0 {
         return;
     }
-    let state = &mut view.menu_mut().state;
+    let state = &mut composer.menu.state;
     let current = state.highlighted.min(count - 1);
     state.highlighted = if down {
         (current + 1) % count
@@ -314,40 +282,40 @@ fn arrow<V: Host>(view: &mut V, down: bool, window: &mut Window, cx: &mut Contex
 
 /// Takes the highlighted row with Enter or Tab while the menu lists one.
 /// Enter sends the message otherwise.
-fn take<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
-    let Some(trigger) = active_trigger(view, window, cx) else {
+fn take(composer: &mut Composer, window: &mut Window, cx: &mut Context<Composer>) {
+    let Some(trigger) = active_trigger(composer, window, cx) else {
         return;
     };
-    let mut rows = rows(view, &trigger, cx);
+    let mut rows = rows(composer, &trigger, cx);
     if rows.is_empty() {
         return;
     }
-    let index = view.menu().state.highlighted.min(rows.len() - 1);
+    let index = composer.menu.state.highlighted.min(rows.len() - 1);
     let row = rows.swap_remove(index);
     cx.stop_propagation();
-    choose(view, trigger, row, window, cx);
+    choose(composer, trigger, row, window, cx);
 }
 
 /// Puts the menu away with Escape until another trigger.
-fn dismiss<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
-    let Some(trigger) = active_trigger(view, window, cx) else {
+fn dismiss(composer: &mut Composer, window: &mut Window, cx: &mut Context<Composer>) {
+    let Some(trigger) = active_trigger(composer, window, cx) else {
         return;
     };
-    view.menu_mut().state.dismissed = Some((trigger.kind, trigger.range.start));
+    composer.menu.state.dismissed = Some((trigger.kind, trigger.range.start));
     cx.stop_propagation();
     cx.notify();
 }
 
 /// What choosing `row` does: a file becomes a mention, shown as a chip and
 /// sent as a link; a command leaves its text, or acts at once.
-fn choose<V: Host>(
-    view: &mut V,
+fn choose(
+    composer: &mut Composer,
     trigger: Trigger,
     row: Row,
     window: &mut Window,
-    cx: &mut Context<V>,
+    cx: &mut Context<Composer>,
 ) {
-    let field = view.menu().field.clone();
+    let field = composer.field().clone();
     match row {
         Row::File(file) => {
             let token = chips::file_token(&file.path);
@@ -364,47 +332,59 @@ fn choose<V: Host>(
                 field.replace(replacement, window, cx);
             });
             if item.action == CommandAction::Model {
-                V::open_model_menu(window, cx);
+                (composer.uses.open_models)(window, cx);
             }
         }
     }
-    view.menu_mut().state.shown = None;
+    composer.menu.state.shown = None;
     cx.notify();
 }
 
 /// The key handlers the menu puts before the composer's own, so Up, Down,
 /// Enter, Tab and Escape work the menu while it is open, and the composer as
 /// always while it is not.
-pub fn keys<V: Host>(element: Div, cx: &mut Context<V>) -> Div {
+pub(crate) fn keys(element: Div, cx: &mut Context<Composer>) -> Div {
     element
-        .capture_action(cx.listener(|view, _: &MoveUp, window, cx| arrow(view, false, window, cx)))
-        .capture_action(cx.listener(|view, _: &MoveDown, window, cx| arrow(view, true, window, cx)))
-        .capture_action(cx.listener(|view, action: &Enter, window, cx| {
+        .capture_action(
+            cx.listener(|composer, _: &MoveUp, window, cx| arrow(composer, false, window, cx)),
+        )
+        .capture_action(
+            cx.listener(|composer, _: &MoveDown, window, cx| arrow(composer, true, window, cx)),
+        )
+        .capture_action(cx.listener(|composer, action: &Enter, window, cx| {
             if !action.shift && !action.secondary {
-                take(view, window, cx)
+                take(composer, window, cx)
             }
         }))
-        .capture_action(cx.listener(|view, _: &IndentInline, window, cx| take(view, window, cx)))
-        .capture_action(cx.listener(|view, _: &Escape, window, cx| dismiss(view, window, cx)))
+        .capture_action(
+            cx.listener(|composer, _: &IndentInline, window, cx| take(composer, window, cx)),
+        )
+        .capture_action(
+            cx.listener(|composer, _: &Escape, window, cx| dismiss(composer, window, cx)),
+        )
 }
 
 /// The menu above the composer card, while a trigger is open: its rows with
 /// the highlighted one lit, or why there are none.
-pub fn render<V: Host>(view: &V, window: &Window, cx: &mut Context<V>) -> Option<AnyElement> {
-    let trigger = active_trigger(view, window, cx)?;
-    let rows = rows(view, &trigger, cx);
-    let highlighted = (view.menu().state.highlighted).min(rows.len().saturating_sub(1));
-    Some(list(view, &trigger, rows, highlighted, cx))
+pub(crate) fn render(
+    composer: &Composer,
+    window: &Window,
+    cx: &mut Context<Composer>,
+) -> Option<AnyElement> {
+    let trigger = active_trigger(composer, window, cx)?;
+    let rows = rows(composer, &trigger, cx);
+    let highlighted = (composer.menu.state.highlighted).min(rows.len().saturating_sub(1));
+    Some(list(composer, &trigger, rows, highlighted, cx))
 }
 
 /// The menu for `trigger`: `rows` with the one at `highlighted` lit, or why
 /// there are none.
-fn list<V: Host>(
-    view: &V,
+fn list(
+    composer: &Composer,
     trigger: &Trigger,
     rows: Vec<Row>,
     highlighted: usize,
-    cx: &mut Context<V>,
+    cx: &mut Context<Composer>,
 ) -> AnyElement {
     let t = t(cx);
     let theme = cx.theme();
@@ -412,7 +392,7 @@ fn list<V: Host>(
         let text: SharedString = match trigger.kind {
             TriggerKind::Command => t.no_matching_commands.into(),
             TriggerKind::Skill => t.no_matching_skills.into(),
-            TriggerKind::Path => view.menu().files_empty_text(trigger, cx),
+            TriggerKind::Path => composer.menu.files_empty_text(trigger, cx),
         };
         div()
             .px_2()
@@ -480,9 +460,9 @@ fn list<V: Host>(
         let trigger = trigger.clone();
         let row = std::cell::Cell::new(Some(row));
         line.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(move |this: &mut V, _, window, cx| {
+            .on_click(cx.listener(move |composer, _, window, cx| {
                 if let Some(row) = row.take() {
-                    choose(this, trigger.clone(), row, window, cx);
+                    choose(composer, trigger.clone(), row, window, cx);
                 }
             }))
     });
@@ -499,7 +479,7 @@ fn list<V: Host>(
                 .occlude()
                 .max_h(px(300.))
                 .overflow_y_scroll()
-                .track_scroll(&view.menu().state.scroll)
+                .track_scroll(&composer.menu.state.scroll)
                 .p_1()
                 .gap_0p5()
                 .rounded(px(look::RADIUS_LG))

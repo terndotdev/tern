@@ -102,8 +102,9 @@ APP_FIELDS = {
         "asks",
         "door",
     },
-    # What the state gives it to draw, until it is drawn from a value alone.
-    "ThreadView": {"talk", "controls"},
+    # What the state gives it to draw, until it is drawn from a value alone, and the entity of
+    # its composer.
+    "ThreadView": {"talk", "controls", "composer"},
     "SettingsPage": {
         "focus_handle",
         "search",

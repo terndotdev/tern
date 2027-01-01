@@ -8,7 +8,6 @@ use std::time::Duration;
 use gpui_kit::{Context, Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use tern_backend::{Backend, Event};
-use tern_composer_view::card::Host as _;
 use tern_conversation::side_chat::Fork;
 use tern_core::Shell;
 use tern_core::command::{Attempt, Refused};
@@ -155,10 +154,8 @@ impl Desk<'_> {
     fn ask_aside(&mut self, question: &str) -> ThreadId {
         let main = self.update(|this, _| this.stage.conversations.main.clone());
         self.fill(&format!("/side {question}"));
-        self.cx.update(|window, cx| {
-            main.update(cx, |view, cx| {
-                view.send_clicked(Modifiers::default(), window, cx)
-            });
+        main.update(self.cx, |view, cx| {
+            view.send_clicked(Modifiers::default(), cx)
         });
         self.cx.run_until_parked();
         let [(_, side)] = self.forked().try_into().expect("the thread is forked");
@@ -181,7 +178,7 @@ impl Desk<'_> {
     fn fill(&mut self, text: &str) {
         let main = self.update(|this, _| this.stage.conversations.main.clone());
         self.cx.update(|window, cx| {
-            main.update(cx, |view, cx| view.fill_draft(text.into(), window, cx));
+            main.update(cx, |view, cx| view.fill_draft(text, window, cx));
             window.draw(cx).clear(cx);
         });
         self.cx.run_until_parked();

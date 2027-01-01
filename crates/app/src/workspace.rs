@@ -96,6 +96,7 @@ mod app_menu;
 mod archive_page;
 mod claude_install;
 mod claude_sdk;
+mod composers;
 mod composition;
 mod connect;
 mod crash_reports;
@@ -359,7 +360,7 @@ impl Workspace {
             auto_float: prefs::get(cx).auto_float,
         };
         let door = Door::new(window, cx);
-        let player = mini_player::Player::new(thread_view.read(cx).composer_cell());
+        let player = mini_player::Player::new(thread_view.read(cx).composer().read(cx).bounds());
         let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
@@ -392,6 +393,7 @@ impl Workspace {
                     main: thread_view,
                     beside: side_view,
                     askers: Default::default(),
+                    at: [None, None],
                     pictures: stage::Pictures::none(),
                     area: Default::default(),
                     _main_events: thread_view_events,
@@ -516,91 +518,28 @@ impl Workspace {
     ) {
         let this = self;
         let side_pane = view == &this.stage.conversations.beside;
+        let composer = view.read(cx).composer().clone();
+        let mut settle = |cx: &mut Context<Self>| {
+            composer.update(cx, |composer, cx| composer.settle(window, cx));
+        };
         match event {
             ThreadViewEvent::Ask(stream, ask) => {
                 let (stream, ask) = (*stream, ask.clone());
                 this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
-                view.update(cx, |view, cx| view.settle(window, cx));
-            }
-            ThreadViewEvent::LeaveQuestion {
-                stream,
-                question,
-                step,
-                composed,
-                files,
-            } => {
-                let files = this.stage.conversations.pictures.give(files.clone());
-                let leave = AnswerAsk::Step {
-                    question: question.clone(),
-                    step: *step,
-                    composed: composed.clone(),
-                    files,
-                };
-                let (stream, ask) = (*stream, TalkAsk::Answer(leave));
-                this.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
-                view.update(cx, |view, cx| view.settle(window, cx));
+                settle(cx);
             }
             ThreadViewEvent::BeginEdit { stream, run, held } => {
                 let held = this.stage.conversations.pictures.give_draft(held.clone());
                 let (stream, run) = (*stream, run.clone());
                 let ask = EditAsk::Begin { run, held };
                 this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
-                view.update(cx, |view, cx| {
-                    view.settle(window, cx);
-                    view.go_to_end(cx);
-                });
+                settle(cx);
+                composer.update(cx, |composer, cx| composer.go_to_end(cx));
             }
             ThreadViewEvent::CancelEdit(stream) => {
                 let (stream, ask) = (*stream, EditAsk::Cancel);
                 this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
-                view.update(cx, |view, cx| view.settle(window, cx));
-            }
-            ThreadViewEvent::FileRead {
-                file,
-                result,
-                preview,
-            } => {
-                let pictures = &mut this.stage.conversations.pictures;
-                let read = TalkChange::FileRead {
-                    file: file.clone(),
-                    result: result.clone(),
-                    preview: preview.clone().map(|preview| pictures.hold(preview)),
-                };
-                this.take(Input::Talk(read), cx);
-            }
-            ThreadViewEvent::Send {
-                place,
-                question,
-                editing,
-                alternate,
-            } => {
-                let held = view.read(cx).held(cx);
-                let composed = view.update(cx, |view, cx| view.text_composed(window, cx));
-                let ask = Box::new(SendAsk {
-                    place: place.clone(),
-                    question: question.clone(),
-                    editing: editing.clone(),
-                    held: this.stage.conversations.pictures.give_draft(held),
-                    composed,
-                    follow_up: prefs::get(cx).follow_up,
-                    alternate: *alternate,
-                    time: Timestamp::now(),
-                });
-                let pane = if side_pane { Pane::Beside } else { Pane::Main };
-                this.take(Input::Talk(TalkChange::Send { pane, ask }), cx);
-                view.update(cx, |view, cx| view.settle(window, cx));
-            }
-            ThreadViewEvent::TakeDraft => {
-                let held = view.update(cx, |view, cx| view.takes_draft(window, cx));
-                let Some((text, files)) = held else {
-                    return;
-                };
-                let pane = if side_pane { Pane::Beside } else { Pane::Main };
-                let back = Input::Talk(TalkChange::BringBack { pane, text, files });
-                if let Some(Reply::Returned(back)) = this.take_for_reply(back, cx) {
-                    let back = this.stage.conversations.pictures.bring_back(back);
-                    view.update(cx, |view, cx| view.take_back(back, window, cx));
-                }
+                settle(cx);
             }
             ThreadViewEvent::Echoed(messages) => {
                 this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
@@ -646,20 +585,6 @@ impl Workspace {
             ThreadViewEvent::ShowChanges(_) if side_pane => {}
             ThreadViewEvent::ShowChanges(turn_count) => {
                 this.open_changes(Some(Scope::Turn(*turn_count)), cx)
-            }
-            ThreadViewEvent::SearchFiles(query) => {
-                match (this.backend(), this.composer_folder()) {
-                    (Some(backend), Some(cwd)) => backend.search_entries(cwd, query.clone()),
-                    // A new thread without a project has no folder yet.
-                    (Some(_), None) => view.update(cx, |view, cx| {
-                        let none = SearchEntriesResult {
-                            entries: Vec::new(),
-                            truncated: false,
-                        };
-                        view.receive_files(query.clone(), Ok(none), cx)
-                    }),
-                    (None, _) => {}
-                }
             }
             ThreadViewEvent::McpSignIn(target, notice_at) => {
                 this.open_mcp_sign_in(target.clone(), notice_at.clone(), window, cx)

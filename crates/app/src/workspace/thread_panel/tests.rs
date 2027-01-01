@@ -76,7 +76,10 @@ fn pin(workspace: &Entity<Workspace>, pinned: bool, cx: &mut VisualTestContext) 
 fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
     let strip = cx.debug_bounds("scrollbar-strip").unwrap();
     let (pane, composer) = workspace.read_with(cx, |this, cx| {
-        let composer = this.stage.conversations.main.read(cx).composer_cell();
+        let composer = this
+            .composer(crate::state::Pane::Main, cx)
+            .read(cx)
+            .bounds();
         (this.stage.conversations.area.get(), composer.get())
     });
     [strip, pane, composer]

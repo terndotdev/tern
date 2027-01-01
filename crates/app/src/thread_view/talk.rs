@@ -3,7 +3,6 @@
 
 use tern_protocol::command::Command;
 
-use tern_composer::returned::Insertion;
 use tern_composer::shown::Shown;
 use tern_conversation::Thread;
 use tern_conversation::context::ContextUsage;
@@ -126,111 +125,14 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         let edits = self.talk.editing() != shown.composer.editing.as_ref();
+        let composer = shown.composer.clone();
+        self.composer.update(cx, |this, cx| this.show(composer, cx));
         let before = std::mem::replace(&mut self.talk.shown, shown);
         self.follow_sent(&before.sending, previews, cx);
         if edits {
             self.conversation.remeasure_queue(cx);
         }
         cx.notify();
-    }
-
-    /// Has the composer go to `place`, and gives where it was with what it held there. What it
-    /// holds there comes next, by [`Self::hold`].
-    pub fn leave_place(
-        &mut self,
-        place: Option<DraftPlace>,
-        cx: &mut Context<Self>,
-    ) -> Option<(Option<DraftPlace>, Draft<Staged<attach::Preview>>)> {
-        let left = self.held.leave(place, cx)?;
-        self.attach_error = None;
-        // The files that it found are of the folder there.
-        self.mention_menu.reset();
-        Some(left)
-    }
-
-    pub fn hold(&mut self, draft: Draft<Staged<attach::Preview>>, cx: &mut Context<Self>) {
-        self.held.hold(draft);
-        cx.notify();
-    }
-
-    /// Something came back to the composer, which asks for it once it can take it.
-    pub fn draft_came(&mut self, cx: &mut Context<Self>) {
-        self.held.draft_waits = true;
-        cx.emit(ThreadViewEvent::TakeDraft);
-    }
-
-    /// The text and the ids of the files that the composer holds, where it is to take what
-    /// came back now. While an input method composes in the field, which goes by what was
-    /// there as it began, that waits.
-    pub fn takes_draft(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<(String, Vec<String>)> {
-        if !self.held.draft_waits || self.text_composed(window, cx).is_some() {
-            return None;
-        }
-        self.held.draft_waits = false;
-        self.held.end_browsing();
-        self.held.show_waiting(window, cx);
-        let files = self.held.attachments.items().iter();
-        Some((
-            self.held.text(cx),
-            files.map(|file| file.id.clone()).collect(),
-        ))
-    }
-
-    /// Has the composer hold this too. What it holds stays.
-    pub fn take_back(
-        &mut self,
-        back: Vec<Insertion<attach::Preview>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        for insertion in back {
-            // They all stay, for the user to take some out.
-            if let Err(over) = self.held.take_back(insertion, window, cx) {
-                let text = tern_composer_view::text::t(cx);
-                self.attach_error = Some((text.attach_error)(&over).into());
-            }
-        }
-        cx.notify();
-    }
-
-    /// The text that the composer holds.
-    pub fn typed(&self, cx: &App) -> String {
-        self.held.text(cx)
-    }
-
-    /// Has the composer hold what the state says, at once: what is typed next goes after it.
-    pub fn compose(
-        &mut self,
-        text: Option<String>,
-        files: Option<Vec<Staged<attach::Preview>>>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(files) = files {
-            self.held.attachments = attach::Attachments::from_items(files);
-            self.attach_error = None;
-        }
-        if let Some(text) = text {
-            self.held.history.clear();
-            self.held.put_text(text);
-        }
-        cx.notify();
-    }
-
-    /// Has the composer hold `text` over what it holds.
-    pub fn compose_over(&mut self, text: String, cx: &mut Context<Self>) {
-        self.held.end_browsing();
-        let held = self.held.draft(cx);
-        self.held.put_text(drafts::under(text, held).text);
-        cx.notify();
-    }
-
-    /// Puts the text that waits for a window in the field, where one is at hand.
-    pub fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.held.show_waiting(window, cx);
     }
 
     /// Starts over where the state says that the thread is sent anew. It goes to another
@@ -252,12 +154,6 @@ impl ThreadView {
     /// Sends a command that was made from the items of the thread.
     pub(super) fn dispatch(&self, command: Command, cx: &mut Context<Self>) {
         self.ask(TalkAsk::Send(Box::new(command)), cx);
-    }
-
-    /// Why the last file was turned away.
-    #[cfg(test)]
-    pub(crate) fn attach_error(&self) -> Option<&str> {
-        self.attach_error.as_deref()
     }
 
     /// What the composer says failed.

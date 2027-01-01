@@ -173,10 +173,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.stage
-            .conversations
-            .main
-            .update(cx, |view, cx| view.fill_draft(prompt, window, cx));
+        self.composer(Pane::Main, cx)
+            .update(cx, |composer, cx| composer.fill(&prompt, window, cx));
         cx.notify();
     }
 

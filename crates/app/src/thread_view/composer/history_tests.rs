@@ -4,9 +4,8 @@ use gpui_kit::{
 use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
-use super::super::sending::testing::show_sent;
+use super::super::testing::{record, show_sent};
 use super::ThreadView;
-use crate::state::DraftPlace;
 
 fn thread<'a>(
     messages: &[&str],
@@ -18,7 +17,6 @@ fn thread<'a>(
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());
         view.open = Some(thread.clone());
-        view.leave_place(Some(DraftPlace::Thread(thread.clone())), cx);
         let sent = messages.iter().enumerate().map(|(index, message)| {
             Sent::new(
                 thread.clone(),
@@ -31,6 +29,7 @@ fn thread<'a>(
         });
         show_sent(view, sent.collect(), cx);
     });
+    record(&view, cx);
     input(&view, cx, "", 0);
     (view, cx)
 }
@@ -38,7 +37,7 @@ fn thread<'a>(
 fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, caret: usize) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.held.field.update(cx, |composer, cx| {
+            view.field(cx).update(cx, |composer, cx| {
                 composer.set_value(
                     tern_composer_view::chips::with_mention_chips(text.to_owned()),
                     window,
@@ -46,7 +45,7 @@ fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, care
                 );
                 composer.set_selected_range(caret..caret, cx);
             });
-            view.held.field.focus_handle(cx).focus(window, cx);
+            view.field(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
         })
     });
@@ -54,11 +53,11 @@ fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, care
 }
 
 fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
-    view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
+    view.read_with(cx, |view, cx| view.field(cx).read(cx).value().to_string())
 }
 
 fn caret(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
-    view.read_with(cx, |view, cx| view.held.field.read(cx).cursor())
+    view.read_with(cx, |view, cx| view.field(cx).read(cx).cursor())
 }
 
 #[gpui_kit::test]
@@ -131,7 +130,7 @@ fn history_waits_for_the_first_wrapped_line(cx: &mut TestAppContext) {
     let draft = "A long draft with words that wrap in the editor. ".repeat(8);
     input(&view, cx, &draft, draft.len());
     assert!(view.read_with(cx, |view, cx| {
-        view.held.field.read(cx).display_map().wrap_row_count() > 1
+        view.field(cx).read(cx).display_map().wrap_row_count() > 1
     }));
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), draft);
@@ -145,9 +144,10 @@ fn composer_menus_take_arrows_before_history(cx: &mut TestAppContext) {
     let (view, cx) = thread(&["Prior prompt"], cx);
     for trigger in ["/", "@", "$"] {
         input(&view, cx, trigger, trigger.len());
-        cx.simulate_keystrokes("up down");
-        assert_eq!(value(&view, cx), trigger);
-        assert!(view.read_with(cx, |view, _| !view.held.history.is_open()));
+        for key in ["up", "down"] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(value(&view, cx), trigger);
+        }
     }
 }
 
@@ -156,14 +156,13 @@ fn history_leaves_ime_preedit_in_the_composer(cx: &mut TestAppContext) {
     let (view, cx) = thread(&["Prior prompt"], cx);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.held.field.update(cx, |composer, cx| {
+            view.field(cx).update(cx, |composer, cx| {
                 composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
             });
         })
     });
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "한");
-    assert!(view.read_with(cx, |view, _| !view.held.history.is_open()));
 }
 
 #[gpui_kit::test]
@@ -172,15 +171,20 @@ fn history_keeps_draft_attachments_and_recalls_only_old_text(cx: &mut TestAppCon
         &["Look at ![old.png](tern-context://v1/image/image_old)"],
         cx,
     );
-    let chip = view.update(cx, |view, _| {
-        view.held.attachments.begin("draft.txt", true).chip()
+    let chip = view.update(cx, |view, cx| {
+        view.with_files(cx, |files| files.begin("draft.txt", true).chip())
     });
     let draft = format!("My {chip} draft");
     input(&view, cx, &draft, 0);
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), format!("Look at old.png {chip}"));
     assert_eq!(
-        view.read_with(cx, |view, _| view.held.attachments.items().len()),
+        view.read_with(cx, |view, cx| view
+            .composer
+            .read(cx)
+            .attachments()
+            .items()
+            .len()),
         1
     );
     cx.simulate_keystrokes("down");
@@ -193,9 +197,7 @@ fn switching_threads_keeps_the_draft_while_only_browsing(cx: &mut TestAppContext
     input(&view, cx, "My draft", 0);
     cx.simulate_keystrokes("up");
     assert_eq!(value(&view, cx), "Prior prompt");
-    let other = DraftPlace::Thread(ThreadId("other".into()));
-    let left = view.update(cx, |view, cx| view.leave_place(Some(other), cx));
-    let (from, draft) = left.unwrap();
-    let history = DraftPlace::Thread(ThreadId("history".into()));
-    assert_eq!((from, draft.text.as_str()), (Some(history), "My draft"));
+    let composer = view.read_with(cx, |view, _| view.composer.clone());
+    let left = composer.update(cx, |composer, cx| composer.leave(cx));
+    assert_eq!(left.text, "My draft");
 }

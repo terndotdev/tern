@@ -14,7 +14,7 @@ fn field<R>(
     ask: impl FnOnce(&mut TextareaState, &mut Window, &mut Context<TextareaState>) -> R,
 ) -> R {
     let asked = desk.cx.update(|window, cx| {
-        let field = view.read(cx).field().clone();
+        let field = view.read(cx).field(cx);
         field.update(cx, |field, cx| ask(field, window, cx))
     });
     desk.cx.run_until_parked();
@@ -25,7 +25,7 @@ fn field<R>(
 pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
-        let field = view.read(cx).field().clone();
+        let field = view.read(cx).field(cx);
         field.focus_handle(cx).focus(window, cx);
         field.update(cx, |field, cx| {
             let end = field.value().len();
@@ -261,7 +261,9 @@ fn at_once_in_scratch(cx: &mut TestAppContext) {
         });
         assert_eq!(desk.shows(&view), before, "composed: {composed}");
         assert!(!composes(&mut desk, &view));
-        view.update(desk.cx, |view, _| view.attachments().take());
+        view.update(desk.cx, |view, cx| {
+            view.with_files(cx, |files| files.take())
+        });
     }
 }
 

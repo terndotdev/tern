@@ -1,6 +1,7 @@
 use gpui_kit::component::input::{Textarea, TextareaState, Undo};
 use gpui_kit::{
-    Context, Entity, IntoElement, Render, SharedString, TestAppContext, VisualTestContext, Window,
+    App, Context, Entity, IntoElement, Render, SharedString, TestAppContext, VisualTestContext,
+    Window,
 };
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
 use tern_composer::drafts::{Draft, Drafts};
@@ -9,14 +10,16 @@ use tern_composer::returned::Returned;
 use super::{Held, Preview};
 
 struct View {
-    held: Held<&'static str>,
-    /// As whoever keeps the drafts does.
+    held: Held,
+    /// Where it is, and the drafts that it left, as whoever keeps them does.
+    place: Option<&'static str>,
     drafts: Drafts<&'static str, Staged<Preview>>,
 }
 
 impl View {
     fn go(&mut self, place: &'static str, cx: &mut Context<Self>) {
-        let (from, held) = self.held.leave(Some(place), cx).unwrap();
+        let held = self.held.leave(cx);
+        let from = self.place.replace(place);
         let draft = self.drafts.switch(from, held, Some(&place));
         self.held.hold(draft);
         cx.notify();
@@ -35,6 +38,7 @@ fn view<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<View>, &'a mut Vi
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|window, cx| View {
         held: Held::new(crate::field::new(window, cx)),
+        place: None,
         drafts: Drafts::default(),
     });
     go(&view, "a", cx);
@@ -73,7 +77,6 @@ fn each_place_shows_its_own_draft(cx: &mut TestAppContext) {
         view.go("b", cx);
         assert_eq!(view.held.text(cx), "For b");
         view.go("a", cx);
-        assert!(view.held.leave(Some("a"), cx).is_none(), "it is there");
     });
     cx.run_until_parked();
     assert_eq!(shown(&view, cx), "For a");
@@ -93,7 +96,7 @@ fn a_user_who_only_browsed_leaves_with_their_draft(cx: &mut TestAppContext) {
                 ..
             } = &mut view.held;
             field.update(cx, |field, cx| field.focus(window, cx));
-            let sent = || vec!["Sent before".into()];
+            let sent = |_: &App| vec!["Sent before".into()];
             assert!(history.browse(false, field, attachments, sent, window, cx));
         })
     });

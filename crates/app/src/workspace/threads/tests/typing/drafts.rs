@@ -1,9 +1,10 @@
 //! What is typed for a place waits for that place alone.
 
+use std::time::Duration;
+
 use tern_composer::composer_attachments::State;
 
 use super::*;
-use crate::thread_view::ThreadViewEvent;
 
 /// Begins a new thread in `project` of the server `key`.
 fn begin(desk: &mut Desk<'_>, key: &str, project: &str) {
@@ -115,7 +116,7 @@ fn file_in_scratch(cx: &mut TestAppContext) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let paths = gpui_kit::ExternalPaths(vec![path].into());
-            intake::drop_files(view, &paths, window, cx);
+            view.drop_files(&paths, window, cx);
             view.begin_queued_edit(RunId("first".into()), window, cx);
         });
     });
@@ -191,28 +192,34 @@ fn menu_in_scratch(cx: &mut TestAppContext) {
             cx,
         );
     });
-    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let asks = asked.clone();
-    desk.cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
-            if let ThreadViewEvent::SearchFiles(query) = event {
-                asks.borrow_mut().push(query.clone());
-            }
-        })
-        .detach();
-    });
+    let offers = |desk: &mut Desk<'_>| {
+        desk.draw();
+        let composer = view.read_with(desk.cx, |view, _| view.composer().clone());
+        desk.cx
+            .update(|window, cx| composer.read(cx).menu_rows(window, cx))
+    };
     for project in ["project", "other"] {
         begin(&mut desk, SERVER, project);
         desk.cx.update(|window, cx| {
-            let field = view.read(cx).field().clone();
+            let field = view.read(cx).field(cx);
             field.focus_handle(cx).focus(window, cx);
         });
         desk.type_in(&view, "@notes");
-        desk.cx
-            .executor()
-            .advance_clock(std::time::Duration::from_secs(1));
-        desk.draw();
-        assert_eq!(asked.take(), ["notes"], "{project}");
+        assert_eq!(offers(&mut desk), Vec::<String>::new(), "{project}");
+        desk.cx.executor().advance_clock(Duration::from_secs(1));
+        // Only what was asked for is taken.
+        desk.update(|this, cx| {
+            let found = json!({
+                "entries": [{ "path": "notes.md", "kind": "file" }], "truncated": false,
+            });
+            let found = Event::Entries {
+                cwd: this.composer_folder().unwrap(),
+                query: "notes".into(),
+                result: Ok(serde_json::from_value(found).unwrap()),
+            };
+            receive(this, found, cx);
+        });
+        assert_eq!(offers(&mut desk), ["notes.md"], "{project}");
     }
 }
 
@@ -242,7 +249,7 @@ fn leaving_in_scratch(cx: &mut TestAppContext) {
         desk.cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 let paths = gpui_kit::ExternalPaths(paths.into());
-                intake::drop_files(view, &paths, window, cx);
+                view.drop_files(&paths, window, cx);
             });
             workspace.update(cx, |this, cx| match to_server {
                 true => this.switch_to(&server(OTHER), cx),
@@ -264,7 +271,9 @@ fn leaving_in_scratch(cx: &mut TestAppContext) {
         ];
         assert_eq!(holds, both, "to another server: {to_server}");
         // Each keeps its chip in the text, and the one that failed says so.
-        let files = view.update(desk.cx, |view, _| view.attachments().take());
+        let files = view.update(desk.cx, |view, cx| {
+            view.with_files(cx, |files| files.take())
+        });
         assert!(files.iter().all(|file| text.contains(&file.chip())));
         assert!(matches!(files[0].state, State::Ready(_)));
         assert!(matches!(files[1].state, State::Failed(_)));
