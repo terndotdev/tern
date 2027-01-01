@@ -302,18 +302,7 @@ impl Workspace {
             let muted = mutes::all(cx);
             this.take(Input::Muted(muted), cx);
         });
-        let update_ends = cx.observe_self(|this, cx| {
-            this.show(cx);
-            // The conversation is drawn from its cache unless it changed, so a
-            // device's frames, a terminal's output or any other view drawing
-            // again does not lay its rows out again. It also shows some things
-            // that only the window hears of, such as the title of another
-            // thread, so it draws again whenever the workspace does.
-            this.stage
-                .conversations
-                .main
-                .update(cx, |_, cx| cx.notify());
-        });
+        let update_ends = cx.observe_self(Self::show);
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             let was_active = this.state.window_active();
             this.take(Input::Activated(window.is_window_active()), cx);
@@ -998,9 +987,9 @@ impl Workspace {
     }
 
     /// The thread's conversation, with what it has open over the window. It is
-    /// drawn again only when it or the workspace changed, or its place did. A
-    /// device's frames notify only the device's panel, and drawing every row's
-    /// Markdown again for each made the whole window slow while a device showed.
+    /// drawn from its cache unless something that it shows changed, or its place
+    /// did, so nothing that moves beside it has its rows laid out again. What of
+    /// it only the window hears of, [`Self::show`] tells it.
     fn render_thread_view(&self) -> impl IntoElement + use<> {
         let view = self.stage.conversations.main.clone();
         div()

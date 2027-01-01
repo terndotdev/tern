@@ -30,8 +30,9 @@ pub(in crate::workspace) struct Conversations {
     /// Where that and the pinned card beside it were last laid out, in window coordinates,
     /// to tell whether the card fits.
     pub(in crate::workspace) area: Rc<Cell<Bounds<Pixels>>>,
-    /// Keeps the tabs of the changes and the files on what its turns did, until the panel
-    /// is in the state.
+    /// Has the tabs of the changes and the files follow what its turns did. They read again
+    /// also where a thread that came anew says the same as before, so this hears of each time
+    /// and no value is compared.
     pub(in crate::workspace) _main_changes: Subscription,
 }
 
