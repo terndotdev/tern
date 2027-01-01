@@ -5,8 +5,6 @@ use gpui_kit::{Entity, FocusHandle};
 use tern_git_view::branch_toolbar::BranchToolbar;
 use tern_providers_view::model_picker::ModelPicker;
 
-use crate::workspace::workflows::agent_picker::PickedStep;
-
 pub(in crate::workspace) struct Pickers {
     /// Where a new thread works and on which branch.
     pub(in crate::workspace) branches: Entity<BranchToolbar>,
@@ -16,8 +14,6 @@ pub(in crate::workspace) struct Pickers {
     pub(in crate::workspace) beside_model: Entity<ModelPicker>,
     /// The model picker of the step picked on the Workflows page.
     pub(in crate::workspace) step_agent: Entity<ModelPicker>,
-    /// The step that one was last given its asks for.
-    pub(in crate::workspace) step: Option<PickedStep>,
     /// The main composer's mode control, which a shortcut opens.
     pub(in crate::workspace) mode_focus: FocusHandle,
     /// Where the focus was before a shortcut opened a picker, to go back to as it closes.

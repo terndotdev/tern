@@ -9,18 +9,19 @@ use tern_protocol::command::Command as ThreadCommand;
 use tern_protocol::coordination::{CoordinationItem, CoordinationThread};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{PendingRuntimeRequestSummary, ThreadShell};
-use tern_protocol::workflow::{WorkflowRunRef, WorkflowRunsSnapshot};
+use tern_protocol::workflow::{WorkflowRunRef, WorkflowRunsSnapshot, WorkflowStartInput};
 use tern_scheduled::coordination::CoordinationEvent;
 use tern_scheduled::testing::{
-    asking_graph, step_thread, workflow_definitions, workflow_run, workflow_runs,
+    asking_graph, step_thread, workflow_definition, workflow_definitions, workflow_run,
+    workflow_run_detail, workflow_runs,
 };
 use tern_scheduled::workflows::launch::Unready;
 use tern_scheduled::workflows::server::{Answer, Answered, Question, Request as Ask};
 use tern_scheduled::workflows::state::CommandId;
-use tern_scheduled::workflows::state::library::Browsing;
+use tern_scheduled::workflows::state::library::{Browsing, Reading, Said};
 use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::super::super::{FormAnswer, FormAsks, RunAct};
+use super::super::super::{FormAnswer, FormAsks, PickedStep, RunAct, StepAgentPick};
 use super::*;
 
 fn run(id: &str) -> WorkflowRunId {
@@ -82,6 +83,24 @@ impl Window {
     ) -> Out {
         let answer = Answered::Sent(Answer { command, result });
         self.workflows(WorkflowsChange::Answered { server, answer })
+    }
+
+    /// Opens a definition in the library of `server` that no one approved yet, and gives the
+    /// hash of its draft once that was read.
+    fn open_draft(&mut self, server: ServerId) -> String {
+        let definitions = Box::new(workflow_definitions(self.time()));
+        self.runs_came(server, WorkflowEvent::Definitions(definitions));
+        let open = Browsing::Open("custom/fix-and-review".into());
+        let out = self.workflows(WorkflowsChange::Browse(open));
+        let [(_, Ask::Ask(Question::Read { id, .. }))] = asked(out)[..] else {
+            panic!("it is not read");
+        };
+        let detail = workflow_definition("fix-and-review", self.time()).unwrap();
+        let hash = detail.definition.hash.clone().unwrap();
+        let result = Ok(Said::Definition(Box::new(detail)));
+        let answer = Answered::Read(Reading { id, result });
+        self.workflows(WorkflowsChange::Answered { server, answer });
+        hash
     }
 
     fn open_run(&self) -> Option<&str> {
@@ -277,13 +296,33 @@ fn a_click_is_sent_once_however_often_it_comes() {
         let out = window.answered(home, command, Err(Failure::Unanswered));
         assert_eq!(asked(out), []);
     }
-    let (mut window, _, _) = window();
+    let (mut window, home, _) = window();
+    let hash = window.open_draft(home);
     let answer = || RunAct::Answer {
         question: question(),
         choice: "first".into(),
     };
     sent(window.have(answer()));
     assert_eq!(asked(window.have(answer())), []);
+    sent(window.have(RunAct::Approve(hash.clone())));
+    assert_eq!(asked(window.have(RunAct::Approve(hash))), []);
+    // The form that starts a run names it, and sends that name again as it is pressed again.
+    let start = || {
+        let start = WorkflowStartInput {
+            workflow: "second-opinion".into(),
+            version: 1,
+            input: serde_json::Map::new(),
+            idempotency_key: "key".into(),
+            title: None,
+        };
+        let (form, asks) = (
+            Unique::fresh(),
+            FormAsks::Do(Box::new(Command::Start(start))),
+        );
+        WorkflowsChange::Form { form, asks }
+    };
+    sent(window.workflows(start()));
+    assert_eq!(asked(window.workflows(start())), []);
 }
 
 #[test]
@@ -510,4 +549,41 @@ fn what_the_page_shows_is_another_one_only_as_something_of_its_server_changes() 
     let detail = WorkflowEvent::Run(Box::new(workflow_run(window.time())));
     window.runs_came(home, detail);
     assert_ne!(shows(&window), before);
+}
+
+/// Opens the page on `run-11`, some steps of which have not started, with one of them picked.
+fn pick_step(window: &mut Window, server: ServerId, step: &str) {
+    window.take(Input::Pages(PageChange::Open(Layer::Workflows)));
+    let id = run("run-11");
+    if window.open_run().is_none() {
+        window.workflows(WorkflowsChange::OpenRun(Some(id.clone())));
+        let detail = workflow_run_detail(&id, window.time()).unwrap();
+        window.runs_came(server, WorkflowEvent::Run(Box::new(detail)));
+    }
+    window.workflows(WorkflowsChange::PickStep(Some(step.into())));
+}
+
+#[test]
+fn an_agent_is_picked_only_for_the_step_that_the_picker_was_shown_for() {
+    let (mut window, home, _) = window();
+    assert!(
+        window.state.shown().step_agent.is_none(),
+        "there is no page"
+    );
+    pick_step(&mut window, home, "fix-2");
+    let shown = |window: &Window| window.state.shown().step_agent.unwrap();
+    let model = shown(&window).picker.models[0].clone();
+    let first = shown(&window).step;
+    let pick = |window: &mut Window, step: &PickedStep| {
+        let (step, pick) = (step.clone(), StepAgentPick::Model(model.clone()));
+        window.workflows(WorkflowsChange::PickAgent { step, pick });
+        let open = window.state.workflows().unwrap().open_run().unwrap();
+        open.agent_edit().and_then(|edit| edit.pick()).is_some()
+    };
+    pick_step(&mut window, home, "fix-3");
+    assert!(!pick(&mut window, &first), "another one is picked by now");
+    let second = shown(&window).step;
+    assert!(pick(&mut window, &second));
+    window.take(Input::Pages(PageChange::Close(Layer::Workflows)));
+    assert!(window.state.shown().step_agent.is_none());
 }

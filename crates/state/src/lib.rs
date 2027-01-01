@@ -43,6 +43,7 @@ mod server;
 mod settings;
 mod setup_terminals;
 mod side_chats;
+mod step_agents;
 mod subagents;
 mod terminals;
 mod watches;
@@ -89,6 +90,7 @@ pub use server::{
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
+pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::{CannotStart, SubagentChange};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
@@ -717,6 +719,8 @@ pub struct Shown {
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
     pub workflows: Option<WorkflowsAsOf>,
+    /// The model picker on that page.
+    pub step_agent: Option<StepAgent>,
     /// As of when the scheduled tasks of the server on screen are.
     pub scheduled: Option<(ServerId, Unique)>,
 }
@@ -1546,6 +1550,7 @@ impl State {
             docker: self.shown_docker(),
             archive: self.shown_archive(),
             workflows: self.workflows_as_of(),
+            step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),
         }
     }

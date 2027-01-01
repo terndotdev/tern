@@ -533,6 +533,7 @@ impl Workspace {
                 docker,
                 archive,
                 workflows,
+                step_agent,
                 scheduled,
             } = &shown;
             if *half_minutes != self.shown.half_minutes || *workflows != self.shown.workflows {
@@ -580,9 +581,11 @@ impl Workspace {
             if *scheduled != self.shown.scheduled {
                 self.show_scheduled(cx);
             }
+            if *step_agent != self.shown.step_agent {
+                self.show_step_agent(cx);
+            }
             self.shown = shown;
         }
-        self.show_step_agent(cx);
         self.wake_at(self.state.wakes().earliest(), cx);
     }
 
