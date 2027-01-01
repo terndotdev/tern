@@ -389,7 +389,6 @@ impl Window {
                 | Effect::SideChatEnded { .. }
                 | Effect::AskForSdk { .. }
                 | Effect::LookFor(..)
-                | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)

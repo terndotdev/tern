@@ -510,7 +510,11 @@ fn projects_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = turned_on(cx);
     cx.update(|_, cx| {
         let this = workspace.read(cx);
-        let listed = this.listing().entries.into_iter();
+        let listed = this
+            .state
+            .sidebar_listing(Timestamp::now())
+            .entries
+            .into_iter();
         let listed = listed.filter_map(|entry| match entry {
             tern_sidebar::Entry::Group(group) => Some((group.key, group.title, group.project)),
             _ => None,

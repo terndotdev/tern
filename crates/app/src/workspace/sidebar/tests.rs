@@ -9,6 +9,7 @@ use gpui_kit::{
     Background, Context, Focusable as _, MouseButton, Pixels, Point, TestAppContext,
     VisualTestContext, point, px,
 };
+use jiff::Timestamp;
 use tern_updater_view::updater::testing::{downloaded, downloading, found, tried_to_download};
 
 use crate::state::Layer;
@@ -57,7 +58,7 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(row.top(), if cancel { c.top() } else { b.top() });
         workspace.read_with(cx, |this, _| {
             assert!(this.state.selected().is_none());
-            let listing = this.listing();
+            let listing = this.state.sidebar_listing(Timestamp::now());
             let order: Vec<_> = listing.threads().map(|id| id.0.as_str()).collect();
             assert_eq!(
                 order,

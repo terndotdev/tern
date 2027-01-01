@@ -288,7 +288,7 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
     press(RENAME_KEY, cx);
     assert!(!asks(cx));
     press("enter", cx);
-    assert!(workspace.read_with(cx, |this, _| this.picked.threads().len() == 2));
+    assert!(workspace.read_with(cx, |this, _| this.state.picked().len() == 2));
     // One of them is left, which is not the one on screen.
     click("sidebar-thread-a", toggle, cx);
     let opened = |cx: &mut VisualTestContext| {
@@ -308,7 +308,7 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(opened(cx), "a");
         press("enter", cx);
         assert_eq!(opened(cx), "b");
-        assert!(workspace.read_with(cx, |this, _| this.picked.is_empty()));
+        assert!(workspace.read_with(cx, |this, _| this.state.picked().is_empty()));
         assert!(sidebar_has_focus(&workspace, cx));
         assert!(!asks(cx));
     }

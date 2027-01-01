@@ -177,11 +177,11 @@ impl Window {
     /// Takes in that the server on screen has this command, or not.
     fn answers_command(&mut self, command: &Command, taken: bool) -> Out {
         let server = self.state.servers().active().unwrap().id();
-        self.take(Input::CommandAnswered {
+        self.take(command_answered(
             server,
-            command: command.id().clone(),
-            taken: taken.then_some(9),
-        })
+            command.id().clone(),
+            taken.then_some(9),
+        ))
     }
 
     /// Has the server at [`HOME`] be paired again, and lists `threads` there.
@@ -818,11 +818,11 @@ fn a_message_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() 
         assert!(looked.effects.is_empty(), "nothing is lost");
         assert_eq!(window.state.pictures().len(), 1);
         if taken {
-            window.take(Input::CommandAnswered {
-                server: home,
-                command: command_of(&out).id().clone(),
-                taken: Some(9),
-            });
+            window.take(command_answered(
+                home,
+                command_of(&out).id().clone(),
+                Some(9),
+            ));
             assert!(window.state.pictures().is_empty());
         } else {
             let back = window.refuses(&message_of(&out), MAIN);
@@ -848,11 +848,11 @@ fn an_edit_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
         };
         let looked = goes_to_the_same_by_another_address(&mut window);
         assert!(looked.effects.is_empty(), "nothing is lost");
-        let out = window.take(Input::CommandAnswered {
-            server: home,
-            command: command.id().clone(),
-            taken: taken.then_some(9),
-        });
+        let out = window.take(command_answered(
+            home,
+            command.id().clone(),
+            taken.then_some(9),
+        ));
         let back = matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]);
         assert_eq!(back, !taken);
     }
@@ -872,11 +872,7 @@ fn an_answer_from_a_server_that_is_not_on_screen_ends_what_waits_for_it_alone() 
         thread: id("elsewhere"),
     });
     assert!(out.requests.is_empty() && out.effects.is_empty());
-    window.take(Input::CommandAnswered {
-        server: home,
-        command: command.id().clone(),
-        taken: Some(3),
-    });
+    window.take(command_answered(home, command.id().clone(), Some(3)));
     assert!(window.state.pictures().is_empty());
     // It opens nothing here, also as this server lists one of that name.
     window.shell(away, listing(&[("elsewhere", "/a")]));

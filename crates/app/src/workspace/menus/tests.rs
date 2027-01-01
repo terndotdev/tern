@@ -5,6 +5,7 @@ use gpui_kit::{
     ElementId, Entity, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
     VisualTestContext, point, px,
 };
+use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::Backend;
 use tern_connections::servers::ServerKey;
@@ -16,7 +17,7 @@ use tern_protocol::shell::{ProjectShell, SettledOverride, ThreadShell};
 use tern_sidebar::Shelf;
 use tern_sidebar_view::text::text;
 
-use crate::state::SidebarChange;
+use crate::state::{Click, SidebarChange};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
 
@@ -287,7 +288,12 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     show(&workspace, vec![thread("a"), snoozed("later")], cx);
     workspace.update(cx, |this, cx| {
         for id in ["a", "later"] {
-            this.picked.toggle(&ThreadId(id.into()), None);
+            let pick = SidebarChange::Clicked {
+                thread: ThreadId(id.into()),
+                click: Click::Pick,
+                time: Timestamp::now(),
+            };
+            this.change_sidebar(pick, cx);
         }
         cx.notify();
     });

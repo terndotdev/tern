@@ -5,6 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     Entity, EntityInputHandler as _, Modifiers, TestAppContext, VisualTestContext, Window,
 };
+use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
@@ -30,7 +31,7 @@ fn id(id: &str) -> ThreadId {
 }
 
 fn picked(this: &Workspace) -> Vec<&str> {
-    let picked = this.picked.threads().iter();
+    let picked = this.state.picked().threads().iter();
     picked.map(|thread| thread.0.as_str()).collect()
 }
 
@@ -331,7 +332,7 @@ fn what_follows_a_settled_thread_goes_by_the_order_that_moved_with_its_project()
 fn moved_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     desk.update(|this, _, cx| {
-        let listing = this.listing();
+        let listing = this.state.sidebar_listing(Timestamp::now());
         tern_sidebar_view::prefs::update_sidebar(cx, |sidebar| {
             let moved = sidebar.move_thread(
                 SERVER,
@@ -393,7 +394,7 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!((desk.open().as_deref(), desk.picked()), (Some("z"), vec![]));
     let listed: Vec<String> = desk.update(|this, _, _| {
-        let listing = this.listing();
+        let listing = this.state.sidebar_listing(Timestamp::now());
         listing.threads().map(|thread| thread.0.clone()).collect()
     });
     assert_eq!(listed, ["c", "y", "z"]);

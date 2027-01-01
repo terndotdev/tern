@@ -415,7 +415,6 @@ impl Workspace {
             {
                 page.update(cx, SettingsPage::project_thread_defaults_changed);
             }
-            self.prune_picked();
             for effect in rest {
                 self.carry_out(effect, cx);
             }

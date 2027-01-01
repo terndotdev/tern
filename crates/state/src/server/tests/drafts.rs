@@ -550,11 +550,7 @@ fn an_edit_that_was_refused_comes_back_over_what_is_there() {
         let Some(Request::Dispatch { command, .. }) = out.requests.pop() else {
             panic!("the edit goes");
         };
-        move |taken| Input::CommandAnswered {
-            server: home,
-            command: command.id().clone(),
-            taken,
-        }
+        move |taken| command_answered(home, command.id().clone(), taken)
     };
     let answer = save(&mut window, text(""));
     let out = window.take(answer(None));

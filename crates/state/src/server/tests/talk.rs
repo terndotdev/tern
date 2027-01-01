@@ -77,11 +77,11 @@ impl Window {
     }
 
     pub(super) fn refuse_talk(&mut self, command: &Command) -> Out {
-        self.take(Input::CommandAnswered {
-            server: self.state.servers().active().unwrap().id(),
-            command: command.id().clone(),
-            taken: None,
-        })
+        self.take(command_answered(
+            self.state.servers().active().unwrap().id(),
+            command.id().clone(),
+            None,
+        ))
     }
 
     pub(super) fn fail(&mut self, pane: Pane, failure: TalkFailure) {

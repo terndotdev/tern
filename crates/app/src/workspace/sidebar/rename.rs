@@ -25,7 +25,7 @@ impl Workspace {
         if self.sidebar_tab() != Tab::Threads {
             return None;
         }
-        let thread = match self.picked.threads() {
+        let thread = match self.state.picked().threads() {
             [] => self.state.selected()?,
             [picked] => picked,
             _ => return None,

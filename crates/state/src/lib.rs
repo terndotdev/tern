@@ -102,7 +102,7 @@ pub use server::{
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
-pub use sidebar::{FoundMessage, SidebarChange, SidebarPrefs};
+pub use sidebar::{Click, FoundMessage, SidebarChange, SidebarPrefs};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::SubagentChange;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
@@ -264,6 +264,9 @@ pub enum Input {
         server: ServerId,
         command: CommandId,
         taken: Option<u64>,
+        /// The computer's time as it came, by which the thread after a settled one is snoozed
+        /// or not.
+        time: Timestamp,
     },
     /// The window follows the server at `key`, in place of what it followed there.
     ServerFollowed {
@@ -427,6 +430,8 @@ pub struct Out {
 /// Only the input that is about them has one, for whoever sent it.
 #[derive(Debug, PartialEq)]
 pub enum Reply {
+    /// Where find opens in the thread of [`SidebarChange::Clicked`].
+    FindAt(FoundMessage),
     /// The user opened the attachment of [`Input::AttachmentCame`]. An image has none.
     Opening(OpeningFile),
     /// Whether the text of [`SaveChange::Refreshed`] shows.
@@ -708,9 +713,6 @@ pub enum Effect {
     TitleKept,
     /// The server made no title, with the reason if it said one.
     TitleFailed(Option<String>),
-    /// The server settled the thread on screen, which gives way to the next one.
-    /// For now the window says which that is, as it goes by what the sidebar shows.
-    OpenAfter(Box<Leaving>),
     /// The user, or an agent, closed the terminal drawer on screen, or its last
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
@@ -1054,6 +1056,7 @@ impl State {
                 server,
                 command,
                 taken,
+                time,
             } => {
                 let mut out = Out::nothing();
                 self.edit_answered(&command, taken.is_some(), &mut out);
@@ -1071,8 +1074,11 @@ impl State {
                 let actions = self.on_screen.actions_mut();
                 match (taken, self.servers.active()) {
                     (Some(sequence), Some(server)) => {
-                        let opens = actions.taken(&command, sequence, server.shell());
-                        out.effects.extend(opens);
+                        let (titles, leaving) = actions.taken(&command, sequence, server.shell());
+                        out.effects.extend(titles);
+                        if let Some(leaving) = leaving {
+                            self.open_after(&leaving, time, now, &mut out);
+                        }
                     }
                     (None, Some(_)) => out.refused = actions.refused(&command, now),
                     // Nothing waits where there is no server.
@@ -1177,6 +1183,7 @@ impl State {
                         self.on_screen.talks_mut().folder_changed(&moved.old);
                     }
                     self.follow_rows(now, &mut out);
+                    self.prune_picked();
                     if out.changed {
                         self.drop_gone_panels(&mut out);
                     }

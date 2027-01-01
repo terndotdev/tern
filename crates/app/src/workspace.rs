@@ -47,7 +47,6 @@ use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command as sidebar_command;
-use tern_sidebar::selection::Selection;
 use tern_sidebar::{ShellSidebar as _, pin_order};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
@@ -216,9 +215,6 @@ pub struct Workspace {
     door: Door,
     /// What runs for each server it follows.
     runs: Runs,
-    /// The active server's threads picked with Command-click and
-    /// Shift-click, for one action on all of them.
-    picked: Selection,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
     /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
@@ -474,7 +470,6 @@ impl Workspace {
                 limits::watch_claude_sign_in(cx),
                 limits::watch_google_sign_in(cx),
             ]),
-            picked: Selection::default(),
             sidebar_focus: cx.focus_handle(),
             search,
             _search_changes: [search_changes, search_composing],
@@ -907,7 +902,6 @@ impl Workspace {
     /// nothing to another.
     fn leave_server(&mut self, cx: &mut Context<Self>) {
         self.select(None, cx);
-        self.picked.clear();
         self.take(Input::ServerLeft, cx);
         self.close_panels(cx);
     }

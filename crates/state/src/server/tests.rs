@@ -6,7 +6,7 @@ use tern_connections::servers::{ServerKey, ServerProject};
 use tern_core::Instant;
 use tern_l10n::Locale;
 use tern_protocol::command::Command as ThreadCommand;
-use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::{CommandId, ProjectId};
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
 use tern_scheduled::workflows::WorkflowEvent;
@@ -141,6 +141,16 @@ impl Window {
 
     fn server(&self, origin: &str) -> &Server {
         self.state.servers().get(&key(origin)).unwrap()
+    }
+}
+
+/// The server took this command, as the change of its rows with this number, or refused it.
+fn command_answered(server: ServerId, command: CommandId, taken: Option<u64>) -> Input {
+    Input::CommandAnswered {
+        server,
+        command,
+        taken,
+        time: BEGAN.parse().unwrap(),
     }
 }
 

@@ -9,7 +9,7 @@ use tern_providers_view::effort;
 use tern_sidebar::card::Shows;
 use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
 use tern_sidebar::rows::{self, Listed};
-use tern_sidebar::{Shelf, View, width};
+use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
@@ -18,7 +18,7 @@ use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
 
 use super::*;
-use crate::state::{FoundMessage, LeftUnsavedChange};
+use crate::state::LeftUnsavedChange;
 
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
@@ -73,36 +73,6 @@ impl Workspace {
         if prefs != *self.state.sidebar_prefs() {
             self.change_sidebar(SidebarChange::Prefs(prefs), cx);
         }
-    }
-
-    /// Opens find in `thread`, just opened from the sidebar, at the message
-    /// the search listed it for, as upstream's sidebar opens a message match.
-    pub(super) fn find_message_match(
-        &mut self,
-        thread: &ThreadId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(FoundMessage { query, message }) = self.state.message_found_in(thread) else {
-            return;
-        };
-        let view = self.stage.conversations.main.clone();
-        view.update(cx, |view, cx| view.open_find_at(query, message, window, cx));
-    }
-
-    /// The active server's list as the sidebar shows it now, for the
-    /// shortcuts that step through it.
-    pub(super) fn listing(&self) -> tern_sidebar::Listing {
-        let prefs = self.state.sidebar_prefs();
-        let query = self.state.sidebar_query();
-        self.shell().sidebar(&View {
-            origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.settings,
-            query,
-            shelves: rows::shelves_shown(self.state.shelves(), query),
-            collapsed: &prefs.collapsed,
-            now: Timestamp::now(),
-        })
     }
 
     /// Works the rows out again when what they depend on changed.
@@ -407,10 +377,10 @@ impl list::Host for Workspace {
         if self.state.lock_reason().is_some() {
             // The start screen shows in its place.
             false
-        } else if self.picked.is_empty() {
+        } else if self.state.picked().is_empty() {
             self.state.selected() == Some(thread)
         } else {
-            self.picked.contains(thread)
+            self.state.picked().contains(thread)
         }
     }
 

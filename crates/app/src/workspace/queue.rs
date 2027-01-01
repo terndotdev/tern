@@ -510,7 +510,6 @@ impl Workspace {
                 self.take(Input::Talk(TalkChange::LookedFor(looked)), cx);
             }
             Effect::TreesMoved => self.show_trees(cx),
-            Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),

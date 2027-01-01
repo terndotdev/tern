@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use tern_connections::servers::{self, ServerKey};
 use tern_conversation::find::query_for_snippet;
 use tern_core::Instant;
@@ -13,11 +14,15 @@ use tern_git::status_reads::Head;
 use tern_protocol::ids::{MessageId, ThreadId};
 use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::shell::ThreadShell;
+use tern_sidebar::awaited::{Leaving, Origin};
 use tern_sidebar::hover_card::Checkout;
+use tern_sidebar::menus::{self, Bulk, PickedAction};
+use tern_sidebar::rows::shelves_shown;
 use tern_sidebar::search::{self, server_query};
-use tern_sidebar::{Shelf, SidebarSettings};
+use tern_sidebar::selection::Selection;
+use tern_sidebar::{Listing, Shelf, ShellSidebar as _, SidebarSettings, View, command};
 
-use super::{Out, Request, Server, ServerId, State};
+use super::{Out, Reply, Request, Server, ServerId, State};
 
 /// What the preferences keep of the sidebar's list.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -27,7 +32,8 @@ pub struct SidebarPrefs {
     pub collapsed: BTreeSet<String>,
 }
 
-/// What changes the sidebar.
+/// What changes the sidebar, and what the user does there with the threads of the server on
+/// screen.
 #[derive(Debug)]
 pub enum SidebarChange {
     /// The preferences have this by now.
@@ -47,8 +53,33 @@ pub enum SidebarChange {
         query: String,
         matches: Vec<ThreadSearchMatch>,
     },
+    /// The user clicks the row of `thread`.
+    Clicked {
+        thread: ThreadId,
+        click: Click,
+        /// The computer's time, by which a thread is snoozed or not. So it is below.
+        time: Timestamp,
+    },
+    /// The user drops what they picked.
+    ClearPicked,
+    /// The user does this to those of the picked threads that it changes, which drops them.
+    ActOnPicked(PickedAction),
+    /// The user goes this many threads down the list, or up.
+    Step { by: isize, time: Timestamp },
+    /// The user goes to the thread that has this place in the list.
+    Jump { to: usize, time: Timestamp },
     /// How the press of the shortcut that renames the selected thread goes on.
     RenamePress(Press),
+}
+
+/// What a click on a thread's row is for, which the keys held with it say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    Open,
+    /// Picks it beside the others, or no longer.
+    Pick,
+    /// Picks it and all from the last one picked up to it.
+    PickTo,
 }
 
 /// The message by which the search found a thread: where find opens in it.
@@ -86,6 +117,7 @@ impl OfSidebar {
 /// What the sidebar has of the server on screen.
 #[derive(Default)]
 pub(super) struct PickedAndFound {
+    picked: Selection,
     messages: MessageSearch,
 }
 
@@ -107,7 +139,7 @@ struct MessageSearch {
 
 impl State {
     pub(super) fn change_sidebar(&mut self, change: SidebarChange, now: Instant) -> Out {
-        let out = Out::nothing();
+        let mut out = Out::nothing();
         match change {
             SidebarChange::Prefs(prefs) => self.window.sidebar_mut().prefs = prefs,
             SidebarChange::Hidden(hidden) => self.window.sidebar_mut().hidden = hidden,
@@ -132,9 +164,89 @@ impl State {
                     self.on_screen.sidebar_mut().messages.answered = Some((query, matches));
                 }
             }
+            SidebarChange::Clicked {
+                thread,
+                click,
+                time,
+            } => self.click(thread, click, time, now, &mut out),
+            SidebarChange::ClearPicked => self.on_screen.sidebar_mut().picked.clear(),
+            SidebarChange::ActOnPicked(action) => return self.act_on_picked(action, now),
+            SidebarChange::Step { by, time } => {
+                let thread = self.sidebar_listing(time).step(self.selected(), by);
+                if thread.is_some() {
+                    self.select(thread, now, &mut out);
+                }
+            }
+            SidebarChange::Jump { to, time } => {
+                let thread = self.sidebar_listing(time).threads().nth(to).cloned();
+                if thread.is_some() {
+                    self.select(thread, now, &mut out);
+                }
+            }
             SidebarChange::RenamePress(press) => self.window.sidebar_mut().rename_press = press,
         }
         out
+    }
+
+    fn click(
+        &mut self,
+        thread: ThreadId,
+        click: Click,
+        time: Timestamp,
+        now: Instant,
+        out: &mut Out,
+    ) {
+        if click == Click::Open {
+            self.on_screen.sidebar_mut().picked.clear();
+            let found = self.message_found_in(&thread);
+            self.select(Some(thread), now, out);
+            out.reply = found.map(Reply::FindAt);
+            return;
+        }
+        let order: Vec<ThreadId> = self.sidebar_listing(time).threads().cloned().collect();
+        // The open thread counts only while the sidebar lists it.
+        let open = self.selected().filter(|open| order.contains(open)).cloned();
+        let picked = &mut self.on_screen.sidebar_mut().picked;
+        match click {
+            Click::PickTo => picked.extend_to(&thread, &order, open.as_ref()),
+            Click::Pick | Click::Open => picked.toggle(&thread, open.as_ref()),
+        }
+    }
+
+    fn act_on_picked(&mut self, action: PickedAction, now: Instant) -> Out {
+        let Bulk {
+            mark_read,
+            mark_unread,
+            settle,
+            archive,
+        } = self.picked_bulk();
+        let read: Vec<_> = mark_read
+            .iter()
+            .filter_map(|thread| self.row(thread))
+            .map(menus::mark_read)
+            .collect();
+        self.on_screen.sidebar_mut().picked.clear();
+        self.on_screen.fail(None);
+        let commands: Vec<_> = match action {
+            PickedAction::MarkRead => read,
+            PickedAction::MarkUnread => mark_unread.into_iter().map(command::mark_unread).collect(),
+            PickedAction::Settle => return self.settle(settle, Origin::Sidebar, now),
+            PickedAction::Archive => archive.into_iter().map(command::archive_thread).collect(),
+        };
+        let mut out = Out::nothing();
+        for command in commands {
+            self.send(command, Origin::Sidebar, now, &mut out);
+        }
+        out
+    }
+
+    /// Drops the picked threads that the server on screen no longer lists.
+    pub(super) fn prune_picked(&mut self) {
+        if let Some(server) = self.servers.active() {
+            let threads = &server.shell().threads;
+            let listed = |id: &ThreadId| threads.iter().any(|row| &row.id == id);
+            self.on_screen.sidebar_mut().picked.retain(listed);
+        }
     }
 
     /// Has the messages of the server on screen searched for what the sidebar searches for,
@@ -174,7 +286,7 @@ impl State {
     }
 
     /// The message for which the sidebar lists `thread`, if it is for one.
-    pub fn message_found_in(&self, thread: &ThreadId) -> Option<FoundMessage> {
+    fn message_found_in(&self, thread: &ThreadId) -> Option<FoundMessage> {
         let mut listed = self.found_in_messages().into_iter();
         listed.find(|listed| &listed.id == thread)?;
         let (_, matches) = self.on_screen.sidebar().messages.answered.as_ref()?;
@@ -183,6 +295,53 @@ impl State {
             query: query_for_snippet(&found.snippet, self.sidebar_query()),
             message: found.message_id.clone(),
         })
+    }
+
+    /// Goes to the thread after the one on screen, which the server settled, or to a new one
+    /// in its project when no other is open.
+    pub(super) fn open_after(
+        &mut self,
+        settled: &Leaving,
+        time: Timestamp,
+        now: Instant,
+        out: &mut Out,
+    ) {
+        let Some(server) = self.servers.active() else {
+            return;
+        };
+        match settled.next(server.shell(), &self.sidebar_view(time)) {
+            Some(next) => self.select(Some(next), now, out),
+            None => self.open_draft(settled.project().clone(), false, now, out),
+        }
+    }
+
+    /// What the list of the server on screen goes by besides its rows.
+    fn sidebar_view(&self, time: Timestamp) -> View<'_> {
+        let OfSidebar {
+            prefs: SidebarPrefs {
+                settings,
+                collapsed,
+            },
+            hidden: _,
+            shelves,
+            query,
+            rename_press: _,
+        } = self.window.sidebar();
+        View {
+            origin: self.servers.active_key().map_or("", ServerKey::origin),
+            settings,
+            query,
+            shelves: shelves_shown(*shelves, query),
+            collapsed,
+            now: time,
+        }
+    }
+
+    /// The list of the server on screen at `time`, by which the shortcuts go through it.
+    pub fn sidebar_listing(&self, time: Timestamp) -> Listing {
+        let server = self.servers.active();
+        let listing = server.map(|server| server.shell().sidebar(&self.sidebar_view(time)));
+        listing.unwrap_or_default()
     }
 
     pub fn sidebar_prefs(&self) -> &SidebarPrefs {
@@ -207,6 +366,17 @@ impl State {
     /// How the press of the shortcut that renames the selected thread stands.
     pub fn rename_press(&self) -> Press {
         self.window.sidebar().rename_press
+    }
+
+    /// The threads of the server on screen that the user picked, for one action on all.
+    pub fn picked(&self) -> &Selection {
+        &self.on_screen.sidebar().picked
+    }
+
+    /// Which of the picked threads each action changes.
+    pub fn picked_bulk(&self) -> Bulk {
+        let picked = self.picked().threads().iter();
+        menus::bulk(picked.filter_map(|thread| self.row(thread)))
     }
 
     /// What the sidebar calls each server, in their order.

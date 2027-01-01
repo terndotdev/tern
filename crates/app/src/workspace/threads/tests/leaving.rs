@@ -14,7 +14,7 @@ use tern_sidebar::undo::{Action, NOTICE_FOR};
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use super::*;
-use crate::state::Layer;
+use crate::state::{Click, Layer, SidebarChange};
 use crate::workspace::test_support::thread;
 
 const REFUSED: &str = "still running background agents";
@@ -40,7 +40,7 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
             let threads = ["a", "b", "c"].map(thread).into();
             this.change_shell(|shell| shell.threads = threads, cx);
             this.select(Some(id("a")), cx);
-            let listing = this.listing();
+            let listing = this.state.sidebar_listing(Timestamp::now());
             assert_eq!(
                 listing.threads().cloned().collect::<Vec<_>>(),
                 ["a", "b", "c"].map(id)
@@ -496,7 +496,12 @@ fn other_actions_in_scratch(cx: &mut TestAppContext) {
         let threads = ["a", "b"].map(thread).into();
         this.change_shell(|shell| shell.threads = threads, cx);
         this.select(Some(id("a")), cx);
-        this.picked.toggle(&id("b"), Some(&id("a")));
+        let picks = SidebarChange::Clicked {
+            thread: id("b"),
+            click: Click::Pick,
+            time: Timestamp::now(),
+        };
+        this.change_sidebar(picks, cx);
         this.act_on_picked(PickedAction::Archive, cx);
     });
     let archives = desk.sent();

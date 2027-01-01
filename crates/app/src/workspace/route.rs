@@ -107,6 +107,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             server,
             command,
             taken,
+            time: Timestamp::now(),
         })
     };
     match event {
