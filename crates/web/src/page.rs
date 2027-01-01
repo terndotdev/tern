@@ -1,0 +1,79 @@
+//! The calls a page makes, by wasm-bindgen. Everything crosses as JSON text, which a
+//! browser reads and writes natively.
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use wasm_bindgen::prelude::*;
+
+use crate::Clock;
+
+#[wasm_bindgen(start)]
+fn start() {
+    // A panic ends in a trap that says nothing of itself.
+    std::panic::set_hook(Box::new(|panic| error(&panic.to_string())));
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console)]
+    fn error(message: &str);
+}
+
+/// What a page holds of `tern_web::Desk`. `now` is `performance.now()` and `time` is
+/// `Date.now()`, both of the moment of the call.
+#[wasm_bindgen]
+pub struct Desk(crate::Desk);
+
+#[wasm_bindgen]
+impl Desk {
+    #[wasm_bindgen(constructor)]
+    pub fn new(opening: &str, now: f64, time: f64) -> Result<Desk, JsError> {
+        let desk = crate::Desk::new(read(opening)?, clock(now, time)?);
+        Ok(Self(desk))
+    }
+
+    /// Takes an `Ask` and gives a `Turn`.
+    pub fn apply(&mut self, ask: &str, now: f64, time: f64) -> Result<String, JsError> {
+        write(&self.0.apply(read(ask)?, clock(now, time)?))
+    }
+
+    /// Takes an item of `orchestration.subscribeShell` and gives a `Turn`.
+    pub fn shell(&mut self, item: &str, now: f64, time: f64) -> Result<String, JsError> {
+        write(&self.0.shell(read(item)?, clock(now, time)?))
+    }
+
+    /// Takes an event of `subscribeServerConfig` and gives a `Turn`.
+    pub fn config(&mut self, event: &str, now: f64, time: f64) -> Result<String, JsError> {
+        write(&self.0.config(read(event)?, clock(now, time)?))
+    }
+
+    /// Takes what the server said to the `wire::Call` with this number, as JSON, or nothing
+    /// where it did not take it. Gives a `Turn`.
+    pub fn answer(
+        &mut self,
+        number: u32,
+        said: Option<String>,
+        now: f64,
+        time: f64,
+    ) -> Result<String, JsError> {
+        write(&self.0.answer(number, said.as_deref(), clock(now, time)?))
+    }
+}
+
+fn clock(now: f64, time: f64) -> Result<Clock, JsError> {
+    Ok(Clock {
+        now: Duration::try_from_secs_f64(now / 1000.)?,
+        time: Timestamp::from_millisecond(time as i64)?,
+    })
+}
+
+fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsError> {
+    Ok(serde_json::from_str(text)?)
+}
+
+fn write<T: Serialize>(value: &T) -> Result<String, JsError> {
+    Ok(serde_json::to_string(value)?)
+}

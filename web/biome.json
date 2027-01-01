@@ -3,9 +3,12 @@
 		"includes": [
 			"**",
 			"!!src/protocol/generated.ts",
+			"!!src/state/generated.ts",
+			"!!src/state/pkg",
 			"!!dist",
 			"!!dist-gallery",
 			"!!e2e-results",
+			"!!dist-state",
 			"!!package-lock.json"
 		]
 	},

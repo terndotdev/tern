@@ -19,7 +19,7 @@
 <text x="38" y="900" font-size="15" font-weight="600" fill="#7a7a7a">Server feature</text>
 <rect x="24" y="1728" width="3560" height="78" rx="10" fill="#f1f1f1" stroke="#7a7a7a" stroke-opacity="0.5" stroke-dasharray="5 4"/>
 <text x="38" y="1754" font-size="15" font-weight="600" fill="#7a7a7a">Server core</text>
-<text x="1078.5" y="67.0" font-size="12" fill="#1f2328">uses tern-state and every crate below but the server</text>
+<text x="791.0" y="67.0" font-size="12" fill="#1f2328">uses tern-state and every crate below but the server</text>
 <text x="1941.0" y="783.0" font-size="12" fill="#1f2328">uses every server crate below</text>
 <path d="M709.0,494 C709.0,464 1859.0,464 1859.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-backend → tern-core</title></path>
 <path d="M2009.0,214 L2009.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-backup-view → tern-backup</title></path>
@@ -193,20 +193,20 @@
 <path d="M2909.0,180 C2909.0,150 2909.0,150 2909.0,180" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#arrow)"><title>tern-shortcuts-view → tern-shortcuts-view</title></path>
 <path d="M1859.0,360 C1859.0,332.0 359.0,332.0 359.0,304" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-sidebar → tern-providers-interface</title></path>
 <path d="M1805.0,214 C1775.0,254 1775.0,320 1805.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-sidebar-view → tern-sidebar</title></path>
-<path d="M2721.5,80 C2721.5,220.0 509.0,220.0 509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-composer</title></path>
-<path d="M2721.5,80 C2721.5,220.0 2159.0,220.0 2159.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-connections</title></path>
-<path d="M2721.5,80 C2721.5,220.0 659.0,220.0 659.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-conversation</title></path>
-<path d="M2721.5,80 C2721.5,287.0 1859.0,287.0 1859.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-core</title></path>
-<path d="M2721.5,80 C2721.5,220.0 1259.0,220.0 1259.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-devices</title></path>
-<path d="M2721.5,80 C2721.5,220.0 809.0,220.0 809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-git</title></path>
-<path d="M2721.5,80 C2721.5,220.0 1559.0,220.0 1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-notifications</title></path>
-<path d="M2721.5,80 C2721.5,220.0 1409.0,220.0 1409.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-preview</title></path>
-<path d="M2721.5,80 C2721.5,220.0 359.0,220.0 359.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-providers</title></path>
-<path d="M2721.5,80 C2721.5,220.0 209.0,220.0 209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-scheduled</title></path>
-<path d="M2721.5,80 C2721.5,220.0 1859.0,220.0 1859.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-sidebar</title></path>
-<path d="M2721.5,80 C2721.5,220.0 1109.0,220.0 1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-terminal</title></path>
-<path d="M2721.5,80 C2721.5,220.0 3209.0,220.0 3209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-thread-panel</title></path>
-<path d="M2721.5,80 C2721.5,220.0 3509.0,220.0 3509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-usage</title></path>
+<path d="M1859.0,80 C1859.0,220.0 509.0,220.0 509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-composer</title></path>
+<path d="M1859.0,80 C1859.0,220.0 2159.0,220.0 2159.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-connections</title></path>
+<path d="M1859.0,80 C1859.0,220.0 659.0,220.0 659.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-conversation</title></path>
+<path d="M1805.0,80 C1775.0,120 1775.0,454 1805.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-core</title></path>
+<path d="M1859.0,80 C1859.0,220.0 1259.0,220.0 1259.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-devices</title></path>
+<path d="M1859.0,80 C1859.0,220.0 809.0,220.0 809.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-git</title></path>
+<path d="M1859.0,80 C1859.0,220.0 1559.0,220.0 1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-notifications</title></path>
+<path d="M1859.0,80 C1859.0,220.0 1409.0,220.0 1409.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-preview</title></path>
+<path d="M1859.0,80 C1859.0,220.0 359.0,220.0 359.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-providers</title></path>
+<path d="M1859.0,80 C1859.0,220.0 209.0,220.0 209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-scheduled</title></path>
+<path d="M1805.0,80 C1775.0,120 1775.0,320 1805.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-sidebar</title></path>
+<path d="M1859.0,80 C1859.0,220.0 1109.0,220.0 1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-terminal</title></path>
+<path d="M1859.0,80 C1859.0,220.0 3209.0,220.0 3209.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-thread-panel</title></path>
+<path d="M1859.0,80 C1859.0,220.0 3509.0,220.0 3509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-state → tern-usage</title></path>
 <path d="M1109.0,394 C1109.0,444.0 709.0,444.0 709.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal → tern-backend</title></path>
 <path d="M1109.0,214 C1109.0,354.0 709.0,354.0 709.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-backend</title></path>
 <path d="M1109.0,214 L1109.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-terminal-view → tern-terminal</title></path>
@@ -218,8 +218,14 @@
 <path d="M3359.0,214 L3359.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-updater-view → tern-updater</title></path>
 <path d="M3509.0,214 C3509.0,354.0 709.0,354.0 709.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-backend</title></path>
 <path d="M3509.0,214 L3509.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-usage-view → tern-usage</title></path>
-<rect x="930.5" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="996.5" y="67.0">tern</tspan></text>
+<path d="M3009.0,80 C3009.0,220.0 2159.0,220.0 2159.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-connections</title></path>
+<path d="M3009.0,80 C3009.0,287.0 1859.0,287.0 1859.0,494" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-core</title></path>
+<path d="M3009.0,80 C3009.0,220.0 1559.0,220.0 1559.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-notifications</title></path>
+<path d="M3009.0,80 C3009.0,220.0 359.0,220.0 359.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-providers</title></path>
+<path d="M3009.0,80 C3009.0,220.0 1859.0,220.0 1859.0,360" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-sidebar</title></path>
+<path d="M3009.0,46 C3009.0,16 1859.0,16 1859.0,46" fill="none" stroke="#56606b" stroke-opacity="0.75" stroke-width="1.3" marker-end="url(#arrow)"><title>tern-web → tern-state</title></path>
+<rect x="643.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="709.0" y="67.0">tern</tspan></text>
 <rect x="643.0" y="494" width="132" height="34" rx="6" fill="#ffffff" stroke="#3f8f5a" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="709.0" y="515.0">tern-backend</tspan></text>
 <rect x="1943.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -382,8 +388,8 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1859.0" y="284.5">tern-sidebar-</tspan><tspan x="1859.0" y="297.5">interface</tspan></text>
 <rect x="1793.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1859.0" y="201.0">tern-sidebar-view</tspan></text>
-<rect x="2655.5" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
-<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="2721.5" y="67.0">tern-state</tspan></text>
+<rect x="1793.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1859.0" y="67.0">tern-state</tspan></text>
 <rect x="1043.0" y="360" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="1109.0" y="381.0">tern-terminal</tspan></text>
 <rect x="1043.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
@@ -404,5 +410,7 @@
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3509.0" y="381.0">tern-usage</tspan></text>
 <rect x="3443.0" y="180" width="132" height="34" rx="6" fill="#ffffff" stroke="#3d7bbf" stroke-width="1.4"/>
 <text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3509.0" y="201.0">tern-usage-view</tspan></text>
+<rect x="2943.0" y="46" width="132" height="34" rx="6" fill="#ffffff" stroke="#7c5cc4" stroke-width="1.4"/>
+<text font-size="11.5" text-anchor="middle" fill="#1f2328"><tspan x="3009.0" y="67.0">tern-web</tspan></text>
 <text x="24" y="1848" font-size="12" fill="#1f2328">Arrows point from a crate to what it uses; a dashed arrow is a dev-dependency. Left out: every crate's edges to tern-protocol and tern-l10n, a feature crate's to tern-core, a view crate's to tern-ui, a server crate's to tern-server-wire, and the app's and tern-server's.</text>
 </svg>
