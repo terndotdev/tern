@@ -24,7 +24,7 @@ use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
-use tern_core::{Endpoint, Shell, command};
+use tern_core::{Endpoint, Shell, Unique, command};
 use tern_git::changes::Scope;
 use tern_git_view::branch_toolbar::BranchToolbar;
 use tern_listings_view::link_menu::LinkMenu;
@@ -133,6 +133,7 @@ mod node_lock;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
+mod pages;
 mod palette;
 mod panel_agents;
 mod perf;
@@ -249,7 +250,8 @@ pub struct Workspace {
     /// conversation.
     listing: Option<listings::Listing>,
     listing_panel_open: bool,
-    listing_link_menu: Option<LinkMenu>,
+    /// The menu of a link on that page, by a number of its own.
+    listing_link_menu: Option<(Unique, LinkMenu)>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
     /// The Workflows page while it shows in place of the conversation.
@@ -1707,7 +1709,7 @@ impl Render for Workspace {
                 ),
             })
             .children(self.render_file_notice(cx))
-            .children(self.listing_link_menu.as_ref().map(LinkMenu::render))
+            .children(self.render_link_menu())
             .map(|this| match viewer {
                 Some((viewer, menu)) => this.children(viewer).children(menu),
                 None => this,
