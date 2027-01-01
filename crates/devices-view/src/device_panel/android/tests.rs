@@ -157,3 +157,44 @@ fn only_the_focused_live_screen_receives_keys_and_a_disconnected_drag_stays_ende
     assert_eq!(next(&mut now)["action"], "up");
     assert!(rx.try_recv().is_err());
 }
+
+#[gpui_kit::test]
+fn a_tap_or_swipe_refreshes_the_overlay_only_when_the_finger_lifts(cx: &mut TestAppContext) {
+    let (panel, cx) = panel(cx);
+    let (input, _messages) = mpsc::channel(32);
+    let at = show(&panel, &input, 32, 64, cx).center();
+    let (backend, live) = tern_backend::Backend::record_live();
+    live.connect();
+    let (_send, updates) = mpsc::channel(1);
+    let (refresh, mut requested) = mpsc::channel(1);
+    let feed = tern_devices::server::AxFeed { updates, refresh };
+    panel.update(cx, |panel, cx| {
+        panel.set_drawn(true, cx);
+        panel.set_ax_overlay(true, cx);
+        panel
+            .ax_overlay
+            .as_mut()
+            .unwrap()
+            .listen(backend.session().unwrap(), feed, cx);
+    });
+
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!(requested.try_recv(), Ok(()));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    for dy in [10., 20., 30.] {
+        cx.simulate_mouse_move(
+            at + point(px(0.), px(dy)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+    }
+    assert!(requested.try_recv().is_err());
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert_eq!(requested.try_recv(), Ok(()));
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert!(requested.try_recv().is_err());
+    cx.simulate_click(at, Modifiers::default());
+    cx.simulate_click(at, Modifiers::default());
+    assert_eq!(requested.try_recv(), Ok(()));
+    assert!(requested.try_recv().is_err());
+}

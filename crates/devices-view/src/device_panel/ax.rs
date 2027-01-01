@@ -4,15 +4,21 @@
 use gpui_kit::{Context, Task};
 use tern_backend::Session;
 use tern_devices::hub::AxElement;
-use tern_devices::server::{AxUpdate, follow_ax};
+use tern_devices::server::{AxFeed, AxUpdate, follow_ax};
 use tokio::sync::mpsc;
 
 use super::DevicePanel;
 
 #[derive(Default)]
 pub(super) struct Overlay {
-    feed: Option<(Session, Task<()>)>,
+    feed: Option<Feed>,
     frames: Frames,
+}
+
+struct Feed {
+    session: Session,
+    refresh: mpsc::Sender<()>,
+    _task: Task<()>,
 }
 
 #[derive(Default)]
@@ -25,6 +31,14 @@ enum Frames {
 }
 
 impl Overlay {
+    pub(super) fn refresh(&self) {
+        if let Some(feed) = &self.feed {
+            // A full channel already has a refresh pending. A closed feed
+            // belongs to a connection that can no longer draw the screen.
+            let _ = feed.refresh.try_send(());
+        }
+    }
+
     pub(super) fn elements(&self) -> &[AxElement] {
         match &self.frames {
             Frames::Current(elements) | Frames::MissedOnce(elements) => elements,
@@ -74,7 +88,7 @@ impl DevicePanel {
         if overlay
             .feed
             .as_ref()
-            .is_some_and(|(old, _)| old.same_connection(&session))
+            .is_some_and(|feed| feed.session.same_connection(&session))
         {
             return;
         }
@@ -93,15 +107,15 @@ impl DevicePanel {
 }
 
 impl Overlay {
-    fn listen(
+    pub(super) fn listen(
         &mut self,
         session: Session,
-        mut feed: mpsc::Receiver<AxUpdate>,
+        mut feed: AxFeed,
         cx: &mut Context<DevicePanel>,
     ) {
         let connection = session.clone();
         let task = cx.spawn(async move |this, cx| {
-            while let Some(update) = feed.recv().await {
+            while let Some(update) = feed.updates.recv().await {
                 if !connection.is_connected() {
                     break;
                 }
@@ -125,7 +139,11 @@ impl Overlay {
             });
         });
         self.frames = Frames::Waiting;
-        self.feed = Some((session, task));
+        self.feed = Some(Feed {
+            session,
+            refresh: feed.refresh,
+            _task: task,
+        });
         cx.notify();
     }
 }
@@ -205,7 +223,9 @@ mod tests {
             SwitchOff,
         }
         for stop in [Stop::Hide, Stop::Restart, Stop::SwitchOff] {
-            let (send, feed) = mpsc::channel(1);
+            let (send, updates) = mpsc::channel(1);
+            let (refresh, mut requested) = mpsc::channel(1);
+            let feed = AxFeed { updates, refresh };
             panel.update(cx, |panel, cx| {
                 panel.set_waiting(false, cx);
                 panel.set_drawn(true, cx);
@@ -229,6 +249,8 @@ mod tests {
             });
             cx.run_until_parked();
             assert!(send.is_closed());
+            assert!(requested.is_closed());
+            assert!(requested.try_recv().is_err());
             panel.read_with(cx, |panel, _| {
                 assert_eq!(panel.ax_overlay.is_none(), matches!(stop, Stop::SwitchOff));
                 if let Some(overlay) = &panel.ax_overlay {

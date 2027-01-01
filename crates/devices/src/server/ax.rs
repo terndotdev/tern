@@ -15,6 +15,12 @@ pub enum AxUpdate {
     Failed,
 }
 
+pub struct AxFeed {
+    pub updates: mpsc::Receiver<AxUpdate>,
+    /// Ask for a new snapshot after a gesture. One pending request suffices.
+    pub refresh: mpsc::Sender<()>,
+}
+
 /// Reads the frames for as long as the panel wants them on this connection.
 /// A failed read is followed by another, just like an empty tree.
 pub fn follow_ax(
@@ -23,8 +29,9 @@ pub fn follow_ax(
     device: &str,
     host: &str,
     platform: DevicePlatform,
-) -> mpsc::Receiver<AxUpdate> {
-    let (feed, read) = mpsc::channel(1);
+) -> AxFeed {
+    let (feed, updates) = mpsc::channel(1);
+    let (refresh, requested) = mpsc::channel(1);
     let path = hub::ax_path(device, host, platform);
     backend.with(move |watched: &mut Watched, endpoint| {
         // The request may have waited for a different connection.
@@ -41,9 +48,10 @@ pub fn follow_ax(
             platform,
             session,
             feed,
+            requested,
         ));
     });
-    read
+    AxFeed { updates, refresh }
 }
 
 async fn poll_ax(
@@ -52,6 +60,7 @@ async fn poll_ax(
     platform: DevicePlatform,
     session: Session,
     feed: mpsc::Sender<AxUpdate>,
+    mut refresh: mpsc::Receiver<()>,
 ) {
     let poll = async {
         loop {
@@ -67,7 +76,13 @@ async fn poll_ax(
             if feed.send(update).await.is_err() {
                 return;
             }
-            tokio::time::sleep(Duration::from_secs(hub::AX_POLL_SECONDS)).await;
+            // A slow read can span several gestures. Consume the one queued
+            // refresh before the timer, even when both are ready together.
+            tokio::select! {
+                biased;
+                request = refresh.recv() => if request.is_none() { return; },
+                () = tokio::time::sleep(Duration::from_secs(hub::AX_POLL_SECONDS)) => {}
+            }
         }
     };
     tokio::select! {
@@ -138,12 +153,14 @@ mod tests {
         let (backend, live) = Backend::record_live();
         live.connect();
         let (send, mut feed) = mpsc::channel(1);
+        let (_refresh, requested) = mpsc::channel(1);
         let poll = tokio::spawn(poll_ax(
             url,
             "fixture-only".into(),
             platform,
             backend.session().unwrap(),
             send,
+            requested,
         ));
         answer(&hub, path, "200 OK", tree).await;
         let Some(AxUpdate::Frames(frames)) = feed.recv().await else {
@@ -178,6 +195,60 @@ mod tests {
         timeout(crate::PATIENCE, async { tokio::join!(android, ios) })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn gestures_wake_an_idle_poll_and_share_one_follow_up_during_a_read() {
+        // A swipe used to wait another two seconds even after a slow read.
+        // Drive the poll directly so the test never has to race the timer.
+        timeout(crate::PATIENCE, async {
+            let hub = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let url = format!("http://{}/tree", hub.local_addr().unwrap());
+            let (backend, live) = Backend::record_live();
+            live.connect();
+            let (send, mut feed) = mpsc::channel(1);
+            let (refresh, requested) = mpsc::channel(1);
+            let poll = poll_ax(
+                url,
+                "fixture-only".into(),
+                DevicePlatform::Android,
+                backend.session().unwrap(),
+                send,
+                requested,
+            );
+            tokio::pin!(poll);
+            assert!(futures_util::poll!(&mut poll).is_pending());
+            refresh.try_send(()).unwrap();
+            assert!(futures_util::poll!(&mut poll).is_pending());
+            assert!(matches!(
+                refresh.try_send(()),
+                Err(mpsc::error::TrySendError::Full(()))
+            ));
+
+            // Finishing the first read must take the pending refresh in
+            // the same poll, without waiting for the next timer tick.
+            answer(&hub, "/tree", "503 Unavailable", "").await;
+            tokio::select! {
+                () = &mut poll => panic!("poll stopped"),
+                update = feed.recv() => assert!(matches!(update, Some(AxUpdate::Failed))),
+            }
+            assert_eq!(refresh.capacity(), 1);
+            answer(&hub, "/tree", "200 OK", r#"{"nodes":[]}"#).await;
+            tokio::select! {
+                () = &mut poll => panic!("poll stopped"),
+                update = feed.recv() => assert!(matches!(update, Some(AxUpdate::Frames(_)))),
+            }
+
+            // The next gesture reaches the idle reader immediately.
+            refresh.try_send(()).unwrap();
+            assert!(futures_util::poll!(&mut poll).is_pending());
+            assert_eq!(refresh.capacity(), 1);
+            answer(&hub, "/tree", "200 OK", r#"{"nodes":[]}"#).await;
+            drop(feed);
+            poll.await;
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -234,10 +305,10 @@ mod tests {
             let path =
                 "/api/device-hub/vendor/serve-emu/api/accessibility?device=phone&hostId=local";
             answer(&hub, path, "200 OK", r#"{"ok":false,"nodes":[]}"#).await;
-            assert!(matches!(feed.recv().await, Some(AxUpdate::Failed)));
+            assert!(matches!(feed.updates.recv().await, Some(AxUpdate::Failed)));
             answer(&hub, path, "200 OK", r#"{"nodes":[]}"#).await;
             assert!(
-                matches!(feed.recv().await, Some(AxUpdate::Frames(elements)) if elements.is_empty())
+                matches!(feed.updates.recv().await, Some(AxUpdate::Frames(elements)) if elements.is_empty())
             );
         })
         .await
@@ -252,12 +323,14 @@ mod tests {
             let (backend, live) = Backend::record_live();
             live.connect();
             let (send, mut feed) = mpsc::channel(1);
+            let (_refresh, requested) = mpsc::channel(1);
             let poll = tokio::spawn(poll_ax(
                 url,
                 "fixture-only".into(),
                 DevicePlatform::Android,
                 backend.session().unwrap(),
                 send,
+                requested,
             ));
             let (stream, _) = hub.accept().await.unwrap();
             live.connect();

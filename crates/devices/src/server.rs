@@ -306,7 +306,7 @@ pub fn follow_event_log(
 }
 
 mod ax;
-pub use ax::{AxUpdate, follow_ax};
+pub use ax::{AxFeed, AxUpdate, follow_ax};
 
 /// Follows the hub's server-sent events at `path`, each message read by
 /// `read`. Only iOS simulators have these streams. Android reports the

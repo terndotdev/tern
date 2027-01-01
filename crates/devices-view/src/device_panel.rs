@@ -540,10 +540,15 @@ impl DevicePanel {
         let (x, y) = self.shown.screen_point(x, y);
         if self.platform == DevicePlatform::Android {
             self.android_send(android_touch_message(phase, x, y), cx);
-            return;
+        } else {
+            let (_, degrees) = self.sent();
+            cx.emit(DeviceInput(touch_message(degrees, phase, x, y)));
         }
-        let (_, degrees) = self.sent();
-        cx.emit(DeviceInput(touch_message(degrees, phase, x, y)));
+        if phase == TouchPhase::End
+            && let Some(overlay) = &self.ax_overlay
+        {
+            overlay.refresh();
+        }
     }
 
     /// Turns the device a quarter from the way it was last asked to face.
