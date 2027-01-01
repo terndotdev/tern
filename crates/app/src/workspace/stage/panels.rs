@@ -1,7 +1,7 @@
 //! What the tabs of the panels show, and what the panel itself needs GPUI for. Which
-//! panels there are and which tabs each has, [`Workspace::panels`] says.
+//! panels there are and which tabs each has, [`State::panels`] says.
 //!
-//! [`Workspace::panels`]: crate::workspace::Workspace
+//! [`State::panels`]: crate::state::State::panels
 
 use std::collections::HashMap;
 

@@ -58,8 +58,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Launch, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId,
-    State,
+    self, Ask, Failure, Input, Launch, Link, OpeningFile, PanelChange, Picker, PlaceId,
+    ProjectMoved, ServerId, State,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -276,9 +276,6 @@ pub struct Workspace {
     /// A press of the shortcut that renames the selected thread, waiting for
     /// the key event that says whether the key repeats.
     rename_press: tern_core::panel::close_key::Press,
-    /// A press of the shortcut that closes the panel's tab, waiting for
-    /// the key event that says whether the key repeats.
-    close_tab_press: tern_core::panel::close_key::Press,
     /// Filters the thread list by title.
     search: Entity<InputState>,
     _search_changes: Subscription,
@@ -308,12 +305,6 @@ pub struct Workspace {
     sidebar_epoch: u64,
     /// The sidebar's width while its edge is dragged, until the drag ends.
     dragged_sidebar_width: Option<f32>,
-    /// The panels beside the conversation of the active server's threads, the one on
-    /// screen among them.
-    panels: tern_core::panel::owners::Panels<own_panel::Panel>,
-    /// How the panel was at the last quit, if it was open, until the first
-    /// thread shows.
-    panel_on_launch: Option<PanelMode>,
     /// The files asked of the server for a panel.
     panel_reads: Vec<own_panel::PanelRead>,
     app_menu: Option<app_menu::Open>,
@@ -412,12 +403,6 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
-        let mut panels = tern_core::panel::owners::Panels::<own_panel::Panel>::new();
-        let panel_on_launch =
-            Some(saved_panels.tools.mode).filter(|mode| *mode != PanelMode::Collapsed);
-        if panel_on_launch.is_some() {
-            panels.shown_mut().tabs.toggle_collapsed();
-        }
         let panel_launcher =
             cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, launcher::label, cx));
         let add_menu =
@@ -436,6 +421,8 @@ impl Workspace {
             this.take(Input::ModelOptions(options), cx);
             let set = state::AccountChange::Set(accounts::prefs_now(cx));
             this.take(accounts::input(set), cx);
+            let panels = own_panel::prefs_of(&prefs::get(cx));
+            this.change_panels(PanelChange::Prefs(panels), cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
             // Such as the thread panel pinned or unpinned.
@@ -550,6 +537,7 @@ impl Workspace {
             active: window.is_window_active(),
             drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            panel: own_panel::prefs_of(&prefs::get(cx)),
             model_options: prefs::get(cx).model_options,
             claude_homes: accounts::homes_here(),
             accounts: accounts::prefs_now(cx),
@@ -613,7 +601,6 @@ impl Workspace {
             starting_subagents: Vec::new(),
             sidebar_focus: cx.focus_handle(),
             rename_press: Default::default(),
-            close_tab_press: Default::default(),
             search,
             _search_changes: search_changes,
             archive: None,
@@ -636,8 +623,6 @@ impl Workspace {
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
             message_search: None,
-            panels,
-            panel_on_launch,
             panel_reads: Vec::new(),
             app_menu: None,
             file_saves: Default::default(),
@@ -664,7 +649,6 @@ impl Workspace {
             side_chat_asked: None,
             _unseen_changes: unseen_changes,
         };
-        this.keep_panel_views();
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
         }
@@ -784,7 +768,11 @@ impl Workspace {
             (event, this.state.draft())
         {
             // What the new thread's panel holds goes with the thread.
-            this.panels.start(project.clone(), thread.clone());
+            let starts = PanelChange::Starts {
+                project: project.clone(),
+                thread: thread.clone(),
+            };
+            this.change_panels(starts, cx);
         }
         match event {
             ThreadViewEvent::Dispatch(command) => {
@@ -821,7 +809,7 @@ impl Workspace {
             ThreadViewEvent::OpenAttachment(id, name) => {
                 let opening = OpeningFile {
                     name: name.clone(),
-                    panel: this.panels.on_screen().clone(),
+                    panel: this.state.panel_owner().clone(),
                 };
                 let attachment = id.clone();
                 let open = Input::OpenAttachment {
@@ -1080,7 +1068,6 @@ impl Workspace {
         self.sync_docker(cx);
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
-        self.sync_stashes(cx);
         self.search_messages(cx);
         if self.servers().is_empty() {
             // The form that adds a server shows there.

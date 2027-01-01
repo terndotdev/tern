@@ -26,15 +26,15 @@ impl Workspace {
     pub(super) fn toggle_project_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Search);
         if let Some(panel) = self.search_panel()
-            && self.panel().tabs.is_active(&tab)
-            && !self.panel().tabs.is_collapsed()
+            && self.panel().tabs().is_active(&tab)
+            && !self.panel().tabs().is_collapsed()
             && panel.read(cx).is_focused(window, cx)
         {
             self.close_panel_tab(&tab, cx);
             window.focus(&self.stage.chrome.focus_handle, cx);
             return;
         }
-        if !self.place_project_search(self.panel().slot, window, cx) {
+        if !self.place_project_search(self.panel().slot(), window, cx) {
             return;
         }
         self.sync_project_search(cx);

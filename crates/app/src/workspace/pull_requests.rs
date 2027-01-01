@@ -38,7 +38,7 @@ impl Workspace {
     /// Shows the Pull Request tab, or hides it when it shows.
     pub(super) fn toggle_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::PullRequest);
-        if self.panel().tabs.is_active(&tab) {
+        if self.panel().tabs().is_active(&tab) {
             self.close_panel_tab(&tab, cx);
         } else {
             self.open_pull_request(window, cx);
@@ -47,7 +47,7 @@ impl Workspace {
 
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.place_pull_request(self.panel().slot, window, cx);
+        self.place_pull_request(self.panel().slot(), window, cx);
         self.sync_pull_request(cx);
         cx.notify();
     }

@@ -110,13 +110,13 @@ fn click(workspace: &Entity<Workspace>, target: Target, cx: &mut VisualTestConte
 }
 
 fn is_front(workspace: &Entity<Workspace>, tab: &FakeTab, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |this, _| this.panel().tabs.is_active(&tab.tab))
+    workspace.read_with(cx, |this, _| this.panel().tabs().is_active(&tab.tab))
 }
 
 fn count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
     workspace.read_with(cx, |this, _| {
         assert_eq!(
-            this.panel().tabs.tabs().len(),
+            this.panel().tabs().tabs().len(),
             this.views().unwrap().previews.len()
         );
         this.views().unwrap().previews.len()
@@ -127,7 +127,7 @@ fn count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
 fn found(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -> Option<PanelTab> {
     let target = web(url);
     workspace.read_with(cx, |this, cx| {
-        let open = this.preview_with(this.panel().slot, |panel| panel.reopens(&target), cx);
+        let open = this.preview_with(this.panel().slot(), |panel| panel.reopens(&target), cx);
         open.map(|(tab, _)| tab)
     })
 }
@@ -240,12 +240,13 @@ fn served_in_scratch(cx: &mut TestAppContext) {
     let signed = |time: u32| format!("http://server.invalid/api/assets/{time}/report.html");
     let served = |workspace: &Entity<Workspace>, path: &str, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, cx| {
-            let open = this.preview_with(this.panel().slot, |panel| panel.reopens_served(path), cx);
+            let open =
+                this.preview_with(this.panel().slot(), |panel| panel.reopens_served(path), cx);
             open.map(|(tab, _)| tab)
         })
     };
     workspace.update(cx, |this, cx| {
-        let panel = this.preview(this.panel().slot, &first.tab).unwrap();
+        let panel = this.preview(this.panel().slot(), &first.tab).unwrap();
         panel.update(cx, |panel, _| panel.set_served(path, &signed(1), None));
     });
     first.arrive(&signed(1), cx);
@@ -316,7 +317,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     use tern_preview::profiles::Profile;
     let selected = cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            let opener = this.preview(this.panel().slot, &second.tab).unwrap();
+            let opener = this.preview(this.panel().slot(), &second.tab).unwrap();
             this.open_beside(&opener, None, false, Some(Profile::Incognito), window, cx);
             this.next_preview
         })

@@ -62,7 +62,7 @@ impl Workspace {
                 file_panel::open_in_browser(std::path::Path::new(&file.path), window, cx)
             }
             OpenHtmlWith::Browser => {
-                let owner = self.panels.on_screen().clone();
+                let owner = self.state.panel_owner().clone();
                 self.open_as(Opening::BrowserFromServer, file, folder, owner, window, cx)
             }
         }
@@ -80,7 +80,7 @@ impl Workspace {
         let here = self.is_here(&file.path);
         let browser_tab = tern_preview_view::host::SUPPORTED;
         let opening = file_open::opening(&file, folder.as_deref(), here, browser_tab);
-        let owner = self.panels.on_screen().clone();
+        let owner = self.state.panel_owner().clone();
         self.open_as(opening, file, folder, owner, window, cx);
     }
 
@@ -96,7 +96,7 @@ impl Workspace {
     ) {
         let here = self.is_here(&file.path);
         let opening = file_open::files_tab_opening(&file.path, folder.as_deref(), here);
-        let owner = self.panels.on_screen().clone();
+        let owner = self.state.panel_owner().clone();
         self.open_as(opening, file, folder, owner, window, cx);
     }
 

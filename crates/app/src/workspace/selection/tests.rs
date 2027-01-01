@@ -193,8 +193,8 @@ fn pieces_in_scratch(cx: &mut TestAppContext) {
 
 /// The files that the panel of the thread `of` has open.
 fn files(this: &Workspace, of: &str) -> Vec<String> {
-    let panel = this.panels.of(&Owner::Thread(id(of)));
-    let tabs = panel.map(|panel| panel.tabs.tabs().to_vec());
+    let panel = this.state.panel_of(&Owner::Thread(id(of)));
+    let tabs = panel.map(|panel| panel.tabs().tabs().to_vec());
     let tabs = tabs.unwrap_or_default().into_iter();
     tabs.filter_map(|tab| match tab {
         PanelTab::File(path) => Some(path),

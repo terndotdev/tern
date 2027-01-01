@@ -74,6 +74,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::LeaveGone
         | Effect::NoProjectRefused(_)
         | Effect::Moved
+        | Effect::PanelCame(_)
+        | Effect::PanelTaken { .. }
         | Effect::VisitDue
         | Effect::DrawerClosed
         | Effect::Accounts(_)

@@ -18,7 +18,8 @@ mod tests;
 impl Workspace {
     pub(super) fn dock_hides_conversation(&self, cx: &App) -> bool {
         let panels = prefs::get(cx).panels;
-        let tools_fill = self.panel().tabs.is_shown() && panels.tools.mode == PanelMode::Maximized;
+        let tools_fill =
+            self.panel().tabs().is_shown() && panels.tools.mode == PanelMode::Maximized;
         let drawer_fill = self.drawer_is_open() && panels.terminal.mode == PanelMode::Maximized;
         tools_fill || drawer_fill
     }
@@ -78,12 +79,12 @@ impl Workspace {
             return Beside::Nothing;
         };
         let server = server.origin().to_owned();
-        match self.panels.on_screen() {
+        match self.state.panel_owner() {
             Owner::Nothing => Beside::Nothing,
             Owner::Thread(thread) => Beside::Thread {
                 server,
                 thread: thread.clone(),
-                opened_from: self.panel().opened_from.clone(),
+                opened_from: self.panel().opened_from().cloned(),
             },
             Owner::Draft(project) => Beside::NewThread {
                 server,
@@ -144,7 +145,7 @@ impl Host for Workspace {
             (None, Some(_)) => Beside::Page(Page::Workflows),
             (None, None) => self.beside_thread(),
         };
-        SizedBy::new(beside, self.panel().tabs.active().map(TabKind::of))
+        SizedBy::new(beside, self.panel().tabs().active().map(TabKind::of))
     }
 
     fn panel_layouts(&self, cx: &App) -> PanelLayouts {

@@ -41,12 +41,31 @@ pub fn in_tabs(tabs: &Tabs) -> impl Iterator<Item = DeviceKey> + '_ {
 
 /// A device the panel remembers, which it knows again after a restart.
 #[derive(Debug, Clone)]
-struct Known {
+pub struct Known {
     device: DeviceKey,
     identity: Identity,
 }
 
 impl Known {
+    /// `device` of `thread`, of which `state`, what the server says of its devices, tells
+    /// more.
+    pub fn of(device: &DeviceKey, thread: &ThreadId, state: &DeviceServiceState) -> Self {
+        let mut known = Self {
+            device: device.clone(),
+            identity: Identity::default(),
+        };
+        known.follow(thread, state);
+        known
+    }
+
+    /// The device that restarts on its `card`.
+    pub fn restarting(device: &DeviceKey, card: &Player) -> Self {
+        Self {
+            device: device.clone(),
+            identity: card.identity().clone(),
+        }
+    }
+
     fn follow(&mut self, thread: &ThreadId, state: &DeviceServiceState) {
         if let Some(device) = self.identity.open_on(&self.device, thread, state) {
             self.device = device;
@@ -110,40 +129,15 @@ impl DeviceTabs {
         self.kept = Some(device);
     }
 
-    /// Lets the tab of the device that floats go, and says which it is.
-    pub fn stop_keeping(&mut self) -> Option<DeviceKey> {
-        self.kept.take()
+    /// Lets the tab of the device that floats go.
+    pub fn stop_keeping(&mut self) {
+        self.kept = None;
     }
 
-    /// Notes that the user asked to see `device` of `thread` in the panel, by
-    /// the list (`for_list`) or by a button on it. `state` is what the server
-    /// says of its devices.
-    pub fn ask_for(
-        &mut self,
-        device: &DeviceKey,
-        for_list: bool,
-        thread: &ThreadId,
-        state: &DeviceServiceState,
-    ) {
-        let mut known = Known {
-            device: device.clone(),
-            identity: Identity::default(),
-        };
-        known.follow(thread, state);
-        self.want(known, for_list);
-    }
-
-    /// Notes that the user brought `device` to the panel off its `card` while
-    /// it restarts. The list stands in for it until it is back.
-    pub fn wait_for(&mut self, device: &DeviceKey, card: &Player) {
-        let known = Known {
-            device: device.clone(),
-            identity: card.identity().clone(),
-        };
-        self.want(known, true);
-    }
-
-    fn want(&mut self, known: Known, for_list: bool) {
+    /// Notes that the user asked to see a device in the panel, by a button on it or by
+    /// the list, whose place it takes then (`for_list`). The list also stands in for one
+    /// that restarts, until it is back.
+    pub fn want(&mut self, known: Known, for_list: bool) {
         self.forget(&known.device);
         self.wanted.push(known.clone());
         self.coming = Some(Coming {
@@ -178,6 +172,12 @@ impl DeviceTabs {
         }
         tabs.close(&device.tab());
         self.forget(device);
+    }
+
+    /// Whether [`Self::note_shown`] has something new to note.
+    pub fn lags(&self, tabs: &Tabs) -> bool {
+        let shown = tabs.active().and_then(DeviceKey::of_tab);
+        shown.is_some() && self.shown != shown
     }
 
     /// Notes which tab is in front, as the panel is drawn.

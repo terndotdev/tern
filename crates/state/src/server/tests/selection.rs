@@ -34,11 +34,12 @@ fn window() -> (Window, ServerId) {
 }
 
 impl Window {
-    /// Whether the window went elsewhere by `input`.
+    /// Whether the window went elsewhere by `input`. The panel there comes before the rest
+    /// follows.
     fn moves(&mut self, input: Input) -> bool {
         match self.take(input).effects[..] {
             [] => false,
-            [Effect::Moved] => true,
+            [Effect::PanelCame(_), Effect::Moved] => true,
             ref others => panic!("{others:?}"),
         }
     }
@@ -103,6 +104,7 @@ fn a_thread_that_the_server_does_not_list_can_be_on_screen() {
     let open = |title: &str| Input::SelectUnlisted {
         thread: id("child"),
         title: title.into(),
+        parent: None,
     };
     assert!(window.moves(open("One")));
     assert!(window.state.selected_thread().is_none());
@@ -176,6 +178,8 @@ impl Window {
                     | Effect::TitleKept
                     | Effect::TitleFailed(_)
                     | Effect::Moved
+                    | Effect::PanelCame(_)
+                    | Effect::PanelTaken { .. }
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed

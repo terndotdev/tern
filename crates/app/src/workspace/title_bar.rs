@@ -108,7 +108,7 @@ impl Workspace {
         } else {
             (
                 prefs::get(cx).panels.tools.dock,
-                self.panel().tabs.is_shown(),
+                self.panel().tabs().is_shown(),
             )
         };
         Panel {
@@ -117,7 +117,7 @@ impl Workspace {
             open,
             disabled: match page {
                 Some(page) => !page.has_inspector(),
-                None => listing && self.panel().tabs.is_empty(),
+                None => listing && self.panel().tabs().is_empty(),
             },
         }
     }

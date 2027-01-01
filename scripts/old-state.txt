@@ -17,7 +17,6 @@ Workspace.focus_before_usage
 Workspace.usage_reset
 Workspace.sidebar_focus
 Workspace.rename_press
-Workspace.close_tab_press
 Workspace.search
 Workspace._search_changes
 Workspace.file_notice
@@ -32,8 +31,6 @@ Workspace.sidebar_tabs
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
-Workspace.panels
-Workspace.panel_on_launch
 Workspace.panel_reads
 Workspace.app_menu
 Workspace.file_saves

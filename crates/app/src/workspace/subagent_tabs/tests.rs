@@ -7,6 +7,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
 use crate::prefs::{self, Language};
+use crate::state::TabChange;
 use crate::workspace::test_support::{self, SERVER, open_window};
 use crate::workspace::{Pane, ServerKey, Target, Workspace};
 
@@ -42,30 +43,36 @@ fn subagent_tab_in_scratch(cx: &mut TestAppContext) {
             this.open_subagent_tab(id("two"), cx);
             // The main view keeps the thread.
             assert_eq!(this.state.selected(), Some(&id("a")));
-            assert_eq!(this.panel().tabs.tabs(), [subagent("one"), subagent("two")]);
+            assert_eq!(
+                this.panel().tabs().tabs(),
+                [subagent("one"), subagent("two")]
+            );
             assert_eq!(beside(this, cx), Some(id("two")));
 
             // Selecting one again shows the tab it has.
             this.open_subagent_tab(id("one"), cx);
-            assert_eq!(this.panel().tabs.tabs().len(), 2);
-            assert!(this.panel().tabs.is_active(&subagent("one")));
+            assert_eq!(this.panel().tabs().tabs().len(), 2);
+            assert!(this.panel().tabs().is_active(&subagent("one")));
             assert_eq!(beside(this, cx), Some(id("one")));
 
             // Another thread shows none of them.
             this.select(Some(id("b")), cx);
-            assert!(this.panel().tabs.is_empty());
+            assert!(this.panel().tabs().is_empty());
             assert_eq!(beside(this, cx), None);
 
             // They come back with their thread, as it left them.
             this.select(Some(id("a")), cx);
-            assert_eq!(this.panel().tabs.tabs(), [subagent("one"), subagent("two")]);
-            assert!(this.panel().tabs.is_active(&subagent("one")));
+            assert_eq!(
+                this.panel().tabs().tabs(),
+                [subagent("one"), subagent("two")]
+            );
+            assert!(this.panel().tabs().is_active(&subagent("one")));
             assert_eq!(beside(this, cx), Some(id("one")));
 
             // Closing the one that shows moves the conversation to the next.
-            this.let_go(this.panel().slot, &subagent("one"), cx);
+            this.let_go(&subagent("one"), cx);
             assert_eq!(beside(this, cx), Some(id("two")));
-            this.let_go(this.panel().slot, &subagent("two"), cx);
+            this.let_go(&subagent("two"), cx);
             assert_eq!(beside(this, cx), None);
         });
     });
@@ -126,10 +133,8 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(thread_id, id("one"));
 
             // A side chat keeps what it forked with.
-            this.let_go(this.panel().slot, &subagent("one"), cx);
-            this.panel_mut()
-                .tabs
-                .open(PanelTab::SideChat(id("one")), &Default::default());
+            this.let_go(&subagent("one"), cx);
+            this.change_tabs_here(TabChange::Open(PanelTab::SideChat(id("one"))), cx);
             this.sync_beside_view(cx);
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
@@ -154,7 +159,7 @@ fn language_in_scratch(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
                 this.select(Some(id("a")), cx);
-                this.panel_mut().tabs.open(tab.clone(), &Default::default());
+                this.change_tabs_here(TabChange::Open(tab.clone()), cx);
                 this.sync_beside_view(cx);
             })
         });

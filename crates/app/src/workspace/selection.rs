@@ -39,18 +39,18 @@ impl Workspace {
     ) {
         self.leave_page();
         let title = title.into();
-        self.take(Input::SelectUnlisted { thread, title }, cx);
-        if self.selected_thread().is_none() {
-            self.panel_mut().opened_from = parent;
-        }
+        let select = Input::SelectUnlisted {
+            thread,
+            title,
+            parent,
+        };
+        self.take(select, cx);
     }
 
     /// Has the rest of the window follow to where the state went
     /// ([`Effect::Moved`](crate::state::Effect)). Each part has a line of its own,
-    /// which goes once the part follows from the state by itself. They are in
-    /// order: the panel is the new thread's before what its tabs show is looked at.
+    /// which goes once the part follows from the state by itself.
     pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
-        self.show_own_panel(cx);
         self.open_conversation(cx);
         self.track_visit(cx);
         self.sync_side_chats(cx);
@@ -60,8 +60,6 @@ impl Workspace {
         self.sync_docker(cx);
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
-        self.sync_stashes(cx);
-        self.sync_panel_terminals();
     }
 
     /// Has the main view show the selected thread, whose items the state has the server

@@ -1,6 +1,7 @@
 //! The placement, visibility and last split size of the workspace surfaces.
 
 use serde_json::{Map, Value, json};
+pub use tern_core::panel::PanelMode;
 
 pub mod sizes;
 
@@ -31,33 +32,6 @@ impl Dock {
         match self {
             Self::Right => Self::Bottom,
             Self::Bottom => Self::Right,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PanelMode {
-    #[default]
-    Collapsed,
-    Expanded,
-    Maximized,
-}
-
-impl PanelMode {
-    fn from_key(key: &str) -> Option<Self> {
-        match key {
-            "collapsed" => Some(Self::Collapsed),
-            "expanded" => Some(Self::Expanded),
-            "maximized" => Some(Self::Maximized),
-            _ => None,
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Collapsed => "collapsed",
-            Self::Expanded => "expanded",
-            Self::Maximized => "maximized",
         }
     }
 }

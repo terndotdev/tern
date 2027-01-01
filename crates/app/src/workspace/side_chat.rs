@@ -10,6 +10,7 @@ use tern_core::panel::PanelTab;
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::state::TabChange;
 
 /// How long a side chat may take to reach the shell after its fork before
 /// tern gives up on it.
@@ -152,10 +153,7 @@ impl Workspace {
             }
             // The side chat shows at once, as upstream's tab does.
             if self.state.selected() == Some(&started.parent) {
-                self.panel_mut().tabs.open(
-                    PanelTab::SideChat(started.side),
-                    &prefs::get(cx).panel_tools,
-                );
+                self.open_tab(self.panel().slot(), PanelTab::SideChat(started.side), cx);
             }
         }
         let shell = active_shell(&self.state);
@@ -172,15 +170,7 @@ impl Workspace {
             }
         }
         let shown = self.side_chats.shown(self.state.selected()).cloned();
-        self.panel_mut().tabs.close_where(
-            |tab| matches!(tab, PanelTab::SideChat(side) if Some(side) != shown.as_ref()),
-        );
-        if let Some(side) = shown {
-            let tab = PanelTab::SideChat(side);
-            if !self.panel().tabs.contains(&tab) {
-                self.panel_mut().tabs.open(tab, &prefs::get(cx).panel_tools);
-            }
-        }
+        self.change_tabs(self.panel().slot(), TabChange::SideChat(shown), cx);
         self.sync_beside_view(cx);
     }
 
@@ -224,9 +214,8 @@ impl side_chat_view::Host for Workspace {
         if let (Closed::DeleteIfUnused(side), Some(backend)) = (closed, self.backend()) {
             backend.dispatch(command::delete_thread_if_unused(side));
         }
-        self.panel_mut()
-            .tabs
-            .close(&PanelTab::SideChat(side.clone()));
+        let closed = TabChange::Close(PanelTab::SideChat(side.clone()));
+        self.change_tabs(self.panel().slot(), closed, cx);
         self.sync_side_chats(cx);
         cx.notify();
     }

@@ -152,7 +152,7 @@ impl Workspace {
     }
 
     pub(super) fn listing_panel_shown(&self) -> bool {
-        self.listing_panel_open && self.panel().tabs.is_shown() && !self.panel().tabs.is_empty()
+        self.listing_panel_open && self.panel().tabs().is_shown() && !self.panel().tabs().is_empty()
     }
 
     fn open_listing_link(

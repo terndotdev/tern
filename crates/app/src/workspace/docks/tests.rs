@@ -21,7 +21,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use tern_scheduled::testing::workflow_run;
 
 use crate::prefs;
-use crate::state::Input;
+use crate::state::{Input, TabChange};
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
@@ -73,7 +73,7 @@ fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pa
             let kept = (id, panel, Subscription::new(|| {}));
             this.views_mut().previews.push(kept);
             let tab = PanelTab::Preview(id);
-            this.panel_mut().tabs.open(tab.clone(), &Default::default());
+            this.change_tabs_here(TabChange::Open(tab.clone()), cx);
             cx.notify();
             tab
         })
@@ -111,7 +111,7 @@ fn open_file(
                 }),
             };
             this.receive(&ServerKey(SERVER.into()), read, cx);
-            this.panel().tabs.active().unwrap().clone()
+            this.panel().tabs().active().unwrap().clone()
         })
     });
     draw(cx);
@@ -121,7 +121,8 @@ fn open_file(
 /// Goes to `tab`, which is open in the panel.
 fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
-        assert!(this.panel_mut().tabs.activate(tab));
+        assert!(this.panel().tabs().contains(tab));
+        this.change_tabs_here(TabChange::Activate(tab.clone()), cx);
         cx.notify();
     });
     draw(cx);
@@ -354,8 +355,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     widen(&workspace, px(240.), cx);
     for id in ["c", "d"] {
         workspace.update(cx, |this, cx| {
-            this.panels
-                .start(ProjectId("project".into()), ThreadId(id.into()));
+            this.starts_as(id, cx);
             this.change_shell(|shell| shell.threads.push(thread(id)), cx);
         });
     }
@@ -367,8 +367,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     // One that an agent opened a file in before the user came to it.
     widen(&workspace, px(80.), cx);
     workspace.update(cx, |this, cx| {
-        this.panels
-            .start(ProjectId("project".into()), ThreadId("e".into()));
+        this.starts_as("e", cx);
         this.change_shell(|shell| shell.threads.push(thread("e")), cx);
         this.select(Some(ThreadId("a".into())), cx);
         let started = tern_core::panel::owners::Owner::Thread(ThreadId("e".into()));
@@ -532,8 +531,10 @@ fn kinds_in_scratch(cx: &mut TestAppContext) {
 
     // With nothing open to pick from the tools, it is as wide as the thread's.
     workspace.update(cx, |this, cx| {
-        this.panel_mut().tabs.close_where(|_| true);
-        this.panel_mut().tabs.toggle_collapsed();
+        for tab in this.panel().tabs().tabs().to_vec() {
+            this.change_tabs_here(TabChange::Close(tab), cx);
+        }
+        this.change_tabs_here(TabChange::Toggle, cx);
         cx.notify();
     });
     draw(cx);
@@ -640,7 +641,7 @@ fn tree_in_scratch(cx: &mut TestAppContext) {
     go_to(&workspace, &browser, cx);
     let first = cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.panel_mut().tabs.activate(&files);
+            this.change_tabs_here(TabChange::Activate(files.clone()), cx);
             cx.notify();
         });
         // What this frame finds out draws the next one, past this update.
@@ -685,7 +686,7 @@ fn pinned_card_in_scratch(cx: &mut TestAppContext) {
     for (tab, room) in [(&browser, px(0.)), (&file, with_card)] {
         let first = cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                this.panel_mut().tabs.activate(tab);
+                this.change_tabs_here(TabChange::Activate(tab.clone()), cx);
                 cx.notify();
             });
             // What this frame finds out draws the next one, past this update.

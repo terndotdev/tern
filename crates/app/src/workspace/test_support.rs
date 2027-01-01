@@ -14,7 +14,7 @@ use tern_devices::server::DeviceEvent;
 use tern_protocol::device::{
     DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary, HostStatus,
 };
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::server::{ServerConfig, ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::{ShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_scheduled::testing::workflow_runs;
@@ -24,7 +24,7 @@ use super::Workspace;
 use super::events::Incoming;
 use super::run::Run;
 use crate::prefs;
-use crate::state::{Input, Link, ServerId};
+use crate::state::{Input, Link, PanelChange, ServerId, TabChange};
 
 mod scratch;
 
@@ -62,6 +62,21 @@ impl Workspace {
     pub(super) fn activate(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
         self.take(Input::ServerShown(key.clone()), cx);
         assert!(self.servers().is_active(key));
+    }
+
+    /// Changes the tabs of the panel on screen.
+    pub(super) fn change_tabs_here(&mut self, change: TabChange, cx: &mut Context<Self>) {
+        self.change_tabs(self.panel().slot(), change, cx);
+    }
+
+    /// Has the new thread of the project start as `thread`, which it becomes once that
+    /// shows.
+    pub(super) fn starts_as(&mut self, thread: &str, cx: &mut Context<Self>) {
+        let starts = PanelChange::Starts {
+            project: ProjectId("project".into()),
+            thread: ThreadId(thread.into()),
+        };
+        self.change_panels(starts, cx);
     }
 
     pub(super) fn id_of(&self, key: &ServerKey) -> ServerId {

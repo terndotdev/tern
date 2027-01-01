@@ -490,7 +490,7 @@ impl Workspace {
     pub(super) fn mark_files(&mut self, target: &SaveTarget) {
         let save = self.file_saves.standing(target);
         // Not `all_open_files_mut`: the edits are borrowed too.
-        let views = self.stage.panels.all_mut(self.panels.shown().slot);
+        let views = self.stage.panels.all_mut(self.state.panel().slot());
         let open = views
             .flat_map(PanelViews::open_files_mut)
             .filter(|file| file.save_target() == Some(target));

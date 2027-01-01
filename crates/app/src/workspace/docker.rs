@@ -13,14 +13,14 @@ impl Workspace {
     /// machine has its own containers, which the local CLI cannot see.
     pub(super) fn toggle_docker(&mut self, cx: &mut Context<Self>) {
         let tab = PanelTab::Tool(ToolTab::Docker);
-        if self.panel().tabs.is_active(&tab) {
+        if self.panel().tabs().is_active(&tab) {
             self.close_panel_tab(&tab, cx);
             return;
         }
         if !self.on_this_mac() {
             return;
         }
-        self.place_docker(self.panel().slot, cx);
+        self.place_docker(self.panel().slot(), cx);
         self.sync_docker(cx);
         cx.notify();
     }
