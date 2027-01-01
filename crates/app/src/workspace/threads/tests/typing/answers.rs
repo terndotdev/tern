@@ -120,6 +120,73 @@ fn questions_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_message_that_comes_back_is_no_part_of_an_answer() {
+    run("answers::back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn back_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let none = || (String::new(), files(&[]));
+    let back = || ("Look at this".to_owned(), files(&["shot.png"]));
+    let over = Told {
+        runs: vec![("run", "running", "Go")],
+        ..Told::default()
+    };
+    for typed in [true, false] {
+        for withdrawn in [false, true] {
+            let case = format!("typed: {typed}, withdrawn: {withdrawn}");
+            desk.hears("a", [snapshot("a", &over)]);
+            desk.type_in(&view, "Look at this");
+            desk.attach(&view, "shot.png");
+            desk.press(&view, false);
+            let said = desk.said_once();
+            desk.hears("a", [snapshot("a", &asks(&["first"]))]);
+            if typed {
+                desk.type_in(&view, "Because");
+            }
+            desk.refuse(&said);
+            let answer = if typed { "Because" } else { "" };
+            assert_eq!(desk.shows(&view), (answer.into(), files(&[])), "{case}");
+            assert_eq!(desk.failure(&view).as_deref(), Some(REFUSED), "{case}");
+            if !withdrawn {
+                if !typed {
+                    pick(&mut desk, &view, "yes");
+                }
+                desk.press(&view, false);
+                let given = sent_answers(&mut desk);
+                let [(command, attached)] = &given[..] else {
+                    panic!("one answer goes: {case}");
+                };
+                let answer = if typed { "Because" } else { "yes" };
+                let of = serde_json::to_value(command).unwrap()["answers"].clone();
+                assert_eq!(of, json!({ "first": answer }), "{case}");
+                assert_eq!(*attached, [], "{case}");
+                assert_eq!(desk.shows(&view), none(), "{case}");
+                // The answer is back first, and its question waits again.
+                refuse(&mut desk, command);
+                let holds = if typed { "Because" } else { "" };
+                assert_eq!(desk.shows(&view).0, holds, "{case}");
+                desk.press(&view, false);
+                assert_eq!(answers(&mut desk).len(), 1, "{case}");
+                assert_eq!(desk.shows(&view), none(), "{case}");
+            }
+            desk.hears("a", [snapshot("a", &over)]);
+            let all = if typed && withdrawn {
+                (format!("Because\n\n{}", back().0), back().1)
+            } else {
+                back()
+            };
+            assert_eq!(desk.shows(&view), all, "{case}");
+            view.update(desk.cx, |view, _| drop(view.attachments().take()));
+            desk.type_in(&view, "");
+        }
+    }
+}
+
+#[test]
 fn a_single_choice_moves_on_after_a_moment_from_its_own_question_alone() {
     run("answers::choice_in_scratch");
 }

@@ -248,6 +248,11 @@ impl Desk<'_> {
         })
     }
 
+    /// What the composer says about its files above its card.
+    fn attach_error(&mut self, view: &Entity<ThreadView>) -> Option<String> {
+        view.read_with(self.cx, |view, _| view.attach_error().map(str::to_owned))
+    }
+
     /// The messages that went to the server since the last call.
     fn said(&mut self) -> Vec<Said> {
         self.cx.run_until_parked();

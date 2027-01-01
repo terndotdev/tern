@@ -168,6 +168,11 @@ impl Answers {
         Some((active.key(), was))
     }
 
+    /// Whether the thread is still to say what waits of this.
+    pub(super) fn has_carried(&self) -> bool {
+        !self.carried.is_empty()
+    }
+
     pub(super) fn responding(&self) -> HashSet<RuntimeRequestId> {
         self.responses.keys().cloned().collect()
     }

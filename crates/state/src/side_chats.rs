@@ -32,6 +32,8 @@ pub(super) struct SideChatsBeside {
 /// A `/side` question, with what the composer held and where, to give back should its side
 /// chat not start.
 pub(super) struct Question {
+    /// The number that it was sent as, among the messages.
+    pub(super) order: u64,
     pub(super) place: DraftPlace,
     pub(super) typed: Draft<File>,
     /// What followed `/side`, as typed.
@@ -153,8 +155,14 @@ impl State {
             out.effects
                 .push(Effect::SideChatEnded { fork, end, by_user });
         }
-        if let Some(Question { place, typed, .. }) = question {
-            self.give_draft_back(Pane::Main, place, typed, out);
+        if let Some(question) = question {
+            let Question {
+                order,
+                place,
+                typed,
+                ..
+            } = question;
+            self.give_draft_back(Pane::Main, place, (order, typed));
         }
     }
 

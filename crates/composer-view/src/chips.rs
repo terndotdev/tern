@@ -214,6 +214,46 @@ pub(crate) fn insert(
     });
 }
 
+/// Puts `text`, which comes back from a message that did not go, in the place of `at`. The
+/// caret, the selection and what the user can undo stay, unless it takes the place of all.
+pub(crate) fn bring_back(
+    field: &Entity<TextareaState>,
+    at: Range<usize>,
+    text: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    field.update(cx, |field, cx| {
+        let back = with_mention_chips(text);
+        if at == (0..field.value().len()) {
+            field.set_value(back, window, cx);
+            return;
+        }
+        let start = at.start;
+        let (selected, reversed) = (field.selected_range(), field.is_selection_reversed());
+        field.set_selected_range(at, cx);
+        field.insert(back.text().clone(), window, cx);
+        let chips = back.tokens().iter();
+        let content = chips.fold(field.content(), |content, chip| {
+            let range = start + chip.range().start..start + chip.range().end;
+            let with_chip = content.clone().with_token(range, chip.token().clone());
+            with_chip.unwrap_or(content)
+        });
+        // Nothing is composed and the caret is after them all, so the field takes them. One
+        // that it did not take would show as the link that it is.
+        let _ = field.set_tokens(content, cx);
+        let moved = |offset| {
+            if offset > start {
+                offset + back.text().len()
+            } else {
+                offset
+            }
+        };
+        let selected = moved(selected.start)..moved(selected.end);
+        field.set_selected_range_with_direction(selected, reversed, cx);
+    });
+}
+
 /// Takes the chips of the attachment `context_id` out of `field`, with a
 /// space beside each.
 pub(crate) fn remove(

@@ -5,10 +5,12 @@
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::{App, Entity, Window};
+use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
 use tern_composer::drafts::Draft;
+use tern_composer::returned::Insertion;
 
-use crate::chips::with_mention_chips;
+use crate::chips::{self, with_mention_chips};
 use crate::history::History;
 use crate::intake::Preview;
 
@@ -23,6 +25,9 @@ pub struct Held<P> {
     pub attachments: ComposerAttachments<Preview>,
     /// The sent prompts the user browses.
     pub history: History,
+    /// Something came back to its place, which it takes once nothing is being
+    /// composed in the field.
+    pub draft_waits: bool,
     /// Text the field takes at the next render, which has the window setting
     /// it needs.
     waiting: Option<String>,
@@ -37,6 +42,7 @@ impl<P: PartialEq> Held<P> {
             field,
             attachments: ComposerAttachments::default(),
             history: History::default(),
+            draft_waits: false,
             waiting: None,
             place: None,
         }
@@ -78,11 +84,27 @@ impl<P: PartialEq> Held<P> {
         }
     }
 
-    /// Whether it holds nothing, so that a draft can come back to it.
-    pub fn is_empty(&self, cx: &App) -> bool {
-        self.waiting.is_none()
-            && self.field.read(cx).value().trim().is_empty()
-            && self.attachments.is_empty()
+    /// Takes what comes back from a message that did not go, where
+    /// `insertion` says. An error says which limit of a message all the files
+    /// are over now.
+    pub fn take_back(
+        &mut self,
+        insertion: Insertion<Preview>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), AttachError> {
+        self.show_waiting(window, cx);
+        let Insertion {
+            at,
+            text,
+            files_at,
+            files,
+        } = insertion;
+        let within = self.attachments.bring_back(files_at, files);
+        if !text.is_empty() {
+            chips::bring_back(&self.field, at, text, window, cx);
+        }
+        within
     }
 
     /// Takes what it holds, for what is to take its place.
@@ -124,6 +146,8 @@ impl<P: PartialEq> Held<P> {
             return None;
         }
         self.end_browsing();
+        // That stays where it came back to.
+        self.draft_waits = false;
         let held = self.take(cx);
         Some((std::mem::replace(&mut self.place, place), held))
     }

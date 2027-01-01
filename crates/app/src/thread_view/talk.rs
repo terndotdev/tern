@@ -4,6 +4,7 @@
 use tern_protocol::command::Command;
 use tern_protocol::thread::PromptSuggestion;
 
+use tern_composer::returned::Insertion;
 use tern_conversation::Thread;
 use tern_conversation::outbox::{Handoff, Outbox};
 
@@ -135,9 +136,48 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Whether the composer has room for a draft that comes back.
-    pub fn has_room(&self, cx: &App) -> bool {
-        self.held.is_empty(cx)
+    /// Something came back to the composer, which asks for it once it can take it.
+    pub fn draft_came(&mut self, cx: &mut Context<Self>) {
+        self.held.draft_waits = true;
+        cx.emit(ThreadViewEvent::TakeDraft);
+    }
+
+    /// The text and the ids of the files that the composer holds, where it is to take what
+    /// came back now. While an input method composes in the field, which goes by what was
+    /// there as it began, that waits.
+    pub fn takes_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Vec<String>)> {
+        if !self.held.draft_waits || self.text_composed(window, cx).is_some() {
+            return None;
+        }
+        self.held.draft_waits = false;
+        self.held.end_browsing();
+        self.held.show_waiting(window, cx);
+        let files = self.held.attachments.items().iter();
+        Some((
+            self.held.text(cx),
+            files.map(|file| file.id.clone()).collect(),
+        ))
+    }
+
+    /// Has the composer hold this too. What it holds stays.
+    pub fn take_back(
+        &mut self,
+        back: Vec<Insertion<attach::Preview>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for insertion in back {
+            // They all stay, for the user to take some out.
+            if let Err(over) = self.held.take_back(insertion, window, cx) {
+                let text = tern_composer_view::text::t(cx);
+                self.attach_error = Some((text.attach_error)(&over).into());
+            }
+        }
+        cx.notify();
     }
 
     /// The text that the composer holds.
@@ -195,6 +235,12 @@ impl ThreadView {
     /// Sends a command that was made from the items of the thread.
     pub(super) fn dispatch(&self, command: Command, cx: &mut Context<Self>) {
         self.ask(TalkAsk::Send(Box::new(command)), cx);
+    }
+
+    /// Why the last file was turned away.
+    #[cfg(test)]
+    pub(crate) fn attach_error(&self) -> Option<&str> {
+        self.attach_error.as_deref()
     }
 
     /// What the composer says failed.

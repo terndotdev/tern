@@ -58,8 +58,8 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
-    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, SaveChange, SendAsk, ServerId,
-    State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
+    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange, SendAsk,
+    ServerId, State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
@@ -683,6 +683,18 @@ impl Workspace {
                 let pane = if side_pane { Pane::Beside } else { Pane::Main };
                 this.take(Input::Talk(TalkChange::Send { pane, ask }), cx);
                 view.update(cx, |view, cx| view.settle(window, cx));
+            }
+            ThreadViewEvent::TakeDraft => {
+                let held = view.update(cx, |view, cx| view.takes_draft(window, cx));
+                let Some((text, files)) = held else {
+                    return;
+                };
+                let pane = if side_pane { Pane::Beside } else { Pane::Main };
+                let back = Input::Talk(TalkChange::BringBack { pane, text, files });
+                if let Some(Reply::Returned(back)) = this.take_for_reply(back, cx) {
+                    let back = this.stage.conversations.pictures.bring_back(back);
+                    view.update(cx, |view, cx| view.take_back(back, window, cx));
+                }
             }
             ThreadViewEvent::Echoed(messages) => {
                 this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);

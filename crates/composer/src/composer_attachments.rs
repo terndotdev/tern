@@ -339,6 +339,20 @@ impl<P> ComposerAttachments<P> {
         Finished::Ready
     }
 
+    /// Puts `files`, which went with a message that did not go, back in front
+    /// of the one at `at`. All of them stay. An error says which limit of a
+    /// message they are over together.
+    pub fn bring_back(&mut self, at: usize, files: Vec<Staged<P>>) -> Result<(), AttachError> {
+        let at = at.min(self.items.len());
+        self.items.splice(at..at, files);
+        let mut ready = self.items.iter().filter_map(|item| match &item.state {
+            State::Ready(attachment) => Some(&**attachment),
+            _ => None,
+        });
+        let last = ready.next_back();
+        last.map_or(Ok(()), |last| attachments::check_more(ready, last))
+    }
+
     /// Removes `id`, as its × does, keeping it in case undo brings its chip
     /// back.
     pub fn remove(&mut self, id: &str) -> Option<&Staged<P>> {
@@ -585,6 +599,25 @@ mod tests {
             list.items().last().map(|item| &item.state),
             Some(&State::Failed(AttachError::TooMuch))
         );
+    }
+
+    #[test]
+    fn what_comes_back_stays_over_a_messages_limits_which_are_told() {
+        let of = |names: std::ops::Range<usize>| {
+            let mut list = List::default();
+            for name in names {
+                add(&mut list, &format!("{name}.md"), b"x", false);
+            }
+            list
+        };
+        let mut list = of(0..attachments::MAX_ATTACHMENTS - 1);
+        let one = of(100..101).into_items();
+        assert_eq!(list.bring_back(0, one), Ok(()));
+        assert_eq!(names(&list)[..2], ["100.md", "0.md"]);
+        let more = of(200..202).into_items();
+        assert_eq!(list.bring_back(1, more), Err(AttachError::TooMany));
+        assert_eq!(list.items().len(), attachments::MAX_ATTACHMENTS + 2);
+        assert_eq!(names(&list)[..4], ["100.md", "200.md", "201.md", "0.md"]);
     }
 
     #[test]

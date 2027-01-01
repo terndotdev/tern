@@ -148,10 +148,21 @@ impl Window {
         }
     }
 
-    /// Has the server refuse `message`, and gives what comes back to the composer in `pane`,
-    /// which has `room` for it.
+    /// Has the server refuse `message`, and gives what the composer in `pane`, which was empty,
+    /// holds then.
     #[track_caller]
-    fn refuses(&mut self, message: &MessageId, pane: Pane, room: bool) -> Option<Draft<File>> {
+    fn refuses(&mut self, message: &MessageId, pane: Pane) -> Option<Draft<File>> {
+        self.refuses_over(message, pane, text(""))
+    }
+
+    /// The same where it `held` something.
+    #[track_caller]
+    fn refuses_over(
+        &mut self,
+        message: &MessageId,
+        pane: Pane,
+        held: Draft<File>,
+    ) -> Option<Draft<File>> {
         let out = self.take(Input::MessageRefused(message.clone()));
         assert!(
             matches!(out.reply, Some(Reply::TakenBack(_))),
@@ -160,15 +171,7 @@ impl Window {
         let back = out.effects.iter();
         let mut back = back.filter(|effect| matches!(effect, Effect::DraftBack(of) if *of == pane));
         back.next()?;
-        let out = self.take(Input::Talk(TalkChange::BringBack { pane, room }));
-        let mut effects = out.effects.into_iter();
-        let Effect::Compose(Compose { text, files, .. }) = effects.next()? else {
-            panic!("the composer gets it");
-        };
-        Some(Draft {
-            text: text.unwrap(),
-            attachments: files.unwrap(),
-        })
+        Some(self.brings_back(pane, held))
     }
 
     /// Takes in that the server on screen has this command, or not.
@@ -305,7 +308,7 @@ fn a_side_chat_is_asked_even_while_a_question_waits() {
     let message = message_of(&out);
     let place = window.state.talk(BESIDE).place;
     assert_eq!(place, Some(DraftPlace::Thread(side)));
-    let back = window.refuses(&message, BESIDE, true).unwrap();
+    let back = window.refuses(&message, BESIDE).unwrap();
     assert_eq!(
         (back.text.as_str(), back.attachments),
         ("Is it so?", held.attachments)
@@ -453,12 +456,16 @@ fn a_message_goes_once_and_shows_until_the_server_s_copy_does() {
 #[test]
 fn a_message_that_did_not_go_is_back_where_it_was_typed_wherever_the_user_is() {
     let held = with_file("Look", "shot.png");
-    // At its composer, which has room or not.
-    for room in [true, false] {
+    // At its composer, where something was typed since or not.
+    for (since, all) in [("", "Look"), ("Since", "Since\n\nLook")] {
         let (mut window, _) = window();
         let out = window.sends_held(MAIN, held.clone());
-        let back = window.refuses(&message_of(&out), MAIN, room);
-        assert_eq!(back, room.then(|| held.clone()));
+        let back = window.refuses_over(&message_of(&out), MAIN, text(since));
+        let all = Draft {
+            text: all.into(),
+            ..held.clone()
+        };
+        assert_eq!(back, Some(all));
         assert_eq!(window.on_its_way(MAIN), []);
         assert!(window.state.pictures().is_empty());
     }
@@ -500,7 +507,7 @@ fn a_subagent_starts_from_text_alone() {
         window.on_its_way(BESIDE),
         [(message.clone(), "Look".into())]
     );
-    assert_eq!(window.refuses(&message, BESIDE, true), Some(text("Look")));
+    assert_eq!(window.refuses(&message, BESIDE), Some(text("Look")));
     assert_eq!(window.state.on_screen.talks().of(BESIDE).launching, None);
 }
 
@@ -533,7 +540,7 @@ fn a_new_thread_shows_its_message_until_it_opens_or_gives_it_back() {
     );
     let (thread, message) = launched(&out);
     assert_eq!(window.on_its_way(MAIN), [(message.clone(), "Look".into())]);
-    assert_eq!(window.refuses(&message, MAIN, true), Some(held.clone()));
+    assert_eq!(window.refuses(&message, MAIN), Some(held.clone()));
     assert_eq!(window.on_its_way(MAIN), []);
     assert_eq!(window.state.on_screen.talks().of(MAIN).launching, None);
     assert_ne!(thread, launched(&window.sends_held(MAIN, held.clone())).0);
@@ -542,10 +549,7 @@ fn a_new_thread_shows_its_message_until_it_opens_or_gives_it_back() {
     let out = window.sends_held(MAIN, held.clone());
     window.take(new_thread("project"));
     assert_eq!(window.on_its_way(MAIN), []);
-    assert_eq!(
-        window.refuses(&launched(&out).1, MAIN, true),
-        Some(held.clone())
-    );
+    assert_eq!(window.refuses(&launched(&out).1, MAIN), Some(held.clone()));
 
     // Its message goes along as the thread opens.
     let out = window.sends_held(MAIN, held);
@@ -605,7 +609,7 @@ fn a_message_that_waits_for_the_sdk_shows_and_goes_or_comes_back_once() {
         panic!("it is told of");
     };
     assert_eq!(messages[..], [(message.clone(), id("a"))]);
-    assert_eq!(window.refuses(&message, MAIN, true), Some(held.clone()));
+    assert_eq!(window.refuses(&message, MAIN), Some(held.clone()));
     let installed = json!({ "phase": "succeeded", "installedVersion": "0.3.321" });
     assert!(went(&sdk(&mut window, home, installed.clone())).is_empty());
 
@@ -621,7 +625,7 @@ fn a_message_that_waits_for_the_sdk_shows_and_goes_or_comes_back_once() {
     assert_eq!(said, [message_to_a("Look"), message_to_a("And this")]);
     let shown = window.on_its_way(MAIN);
     assert_eq!(shown.len(), 2);
-    assert_eq!(window.refuses(&shown[0].0, MAIN, true), Some(held));
+    assert_eq!(window.refuses(&shown[0].0, MAIN), Some(held));
     assert!(
         window
             .take(Input::MessageRefused(shown[0].0.clone()))
@@ -674,7 +678,7 @@ fn what_went_by_a_connection_that_is_no_more_is_looked_for_in_its_thread() {
         } else {
             // It takes the way back that all others take.
             assert!(matches!(out.effects[..], [Effect::HeldBack(_)]));
-            assert_eq!(window.refuses(&sent, MAIN, true), Some(held.clone()));
+            assert_eq!(window.refuses(&sent, MAIN), Some(held.clone()));
         }
         // The thread is asked once.
         assert!(window.tells(stream, came()).effects.is_empty());
@@ -700,7 +704,7 @@ fn a_message_waits_while_its_server_is_not_there() {
         Sought::Message(sent.clone()),
         false,
     )])));
-    assert_eq!(window.refuses(&sent, MAIN, true), Some(held));
+    assert_eq!(window.refuses(&sent, MAIN), Some(held));
 }
 
 #[test]
@@ -797,7 +801,7 @@ fn a_message_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() 
             });
             assert!(window.state.pictures().is_empty());
         } else {
-            let back = window.refuses(&message_of(&out), MAIN, true);
+            let back = window.refuses(&message_of(&out), MAIN);
             assert_eq!(back, Some(held.clone()));
         }
     }
@@ -867,6 +871,6 @@ fn a_picture_is_one_of_the_state_only_while_that_has_its_file() {
     };
     let out = window.sends_held(MAIN, with_file("Look", "shot.png"));
     assert_eq!(ids(&window).len(), 1);
-    window.refuses(&message_of(&out), MAIN, false);
+    window.refuses(&message_of(&out), MAIN);
     assert_eq!(ids(&window), []);
 }

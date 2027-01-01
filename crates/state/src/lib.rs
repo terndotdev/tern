@@ -448,6 +448,8 @@ pub enum Reply {
     DeviceClosed(ClosedDevice),
     /// What the composer of [`TalkChange::Turned`] holds now.
     Draft(tern_composer::drafts::Draft<File>),
+    /// What goes into the composer of [`TalkChange::BringBack`], one after the other.
+    Returned(Vec<tern_composer::returned::Insertion<PictureId>>),
     /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
     /// say so in, where that composer is still there.
     TakenBack(Option<Pane>),
@@ -725,8 +727,8 @@ pub enum Effect {
     Compose(Compose),
     /// A composer holds this over what it holds.
     ComposeOver(Pane, String),
-    /// A draft came back to this composer, which can take it
-    /// ([`TalkChange::BringBack`]).
+    /// Something came back to this composer, which takes it once nothing is being composed
+    /// there ([`TalkChange::BringBack`]).
     DraftBack(Pane),
     /// This composer holds the edit of a message that left the queue, and is to give its
     /// text ([`TalkChange::EditOvertaken`]).
@@ -910,6 +912,7 @@ impl State {
         self.follow_shown_workflows();
         // By the tabs that all the others leave.
         self.follow_beside(out);
+        self.offer_returned(out);
         let thread = self.selected().cloned();
         let beside = self.on_screen.beside().thread().cloned();
         if let Some(server) = self.servers.active_mut() {
@@ -1010,7 +1013,7 @@ impl State {
                 self.on_screen.talks_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
                 let mut out = Out::nothing();
-                let taken = self.take_back(&message, &mut out);
+                let taken = self.take_back(&message);
                 out.reply = taken.map(Reply::TakenBack);
                 return out;
             }

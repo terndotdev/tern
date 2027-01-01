@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui_kit::Image;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::Draft;
+use tern_composer::returned::Insertion;
 use tern_composer_view::intake::Preview;
 
 use crate::state::{File, PictureId};
@@ -48,6 +49,20 @@ impl Pictures {
         files
             .map(|file| file.with_preview(|id| self.0.get(&id).cloned()))
             .collect()
+    }
+
+    /// The same of what came back to one.
+    pub(in crate::workspace) fn bring_back(
+        &self,
+        back: Vec<Insertion<PictureId>>,
+    ) -> Vec<Insertion<Preview>> {
+        let back = back.into_iter().map(|insertion| Insertion {
+            at: insertion.at,
+            text: insertion.text,
+            files_at: insertion.files_at,
+            files: self.take_back(insertion.files),
+        });
+        back.collect()
     }
 
     /// The pictures that go by these names in a conversation.

@@ -113,9 +113,14 @@ pub enum TalkChange {
         from: Option<DraftPlace>,
         held: Draft<File>,
     },
-    /// What came back to the composer of `pane` ([`Effect::DraftBack`]), which has `room` for
-    /// it while nothing was typed there since.
-    BringBack { pane: Pane, room: bool },
+    /// The composer of `pane`, which holds `text` and the files of these ids, takes what came
+    /// back to it ([`Effect::DraftBack`]). [`Reply::Returned`](super::Reply::Returned) says
+    /// where that goes.
+    BringBack {
+        pane: Pane,
+        text: String,
+        files: Vec<String>,
+    },
     /// The composer of `pane` holds this text of an edit whose message left the queue
     /// ([`Effect::EditOvertaken`]).
     EditOvertaken { pane: Pane, text: String },
@@ -247,6 +252,18 @@ impl Talk {
     pub(super) fn question(&self) -> Option<QuestionKey> {
         let shown = self.on_stream.answers().shown(self.facts())?;
         Some(shown.active.key())
+    }
+
+    /// Whether one shows that can still be answered, also while its answer is on its way.
+    pub(super) fn takes_answer(&self) -> bool {
+        let shown = self.on_stream.answers().shown(self.facts());
+        shown.is_some_and(|shown| shown.active.can_respond)
+    }
+
+    /// Whether something showed or was answered as the stream before ended, and the thread is
+    /// not there again to say what waits.
+    pub(super) fn has_carried(&self) -> bool {
+        self.on_stream.answers().has_carried()
     }
 
     /// The thread whose messages it shows.
@@ -480,7 +497,9 @@ impl State {
             TalkChange::Echoed(messages) => self.window.sending_mut().settle(&messages),
             TalkChange::LookedFor(looked) => return self.looked_for(looked),
             TalkChange::Turned { pane, from, held } => return self.turn_composer(pane, from, held),
-            TalkChange::BringBack { pane, room } => return self.bring_draft_back(pane, room),
+            TalkChange::BringBack { pane, text, files } => {
+                return self.bring_draft_back(pane, &text, files);
+            }
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
             TalkChange::FileRead {
                 file,

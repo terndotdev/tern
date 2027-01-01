@@ -14,7 +14,7 @@ use super::super::super::{
     Compose, DraftPlace, EditAsk, File, Pane, QueueNotice, Reply, TabChange, TalkChange,
 };
 use super::answers::{file, questions};
-use super::beside::{id, select};
+use super::beside::{id, listing, select};
 use super::talk::{came, window_of_two};
 use super::*;
 
@@ -89,10 +89,33 @@ impl Window {
         shown.editing.map(|run| run.0)
     }
 
-    fn give_back(&mut self, pane: Pane, place: DraftPlace, draft: Draft<File>) -> Out {
+    /// Gives `draft` back to `place`, which was sent as number `order`.
+    fn give_back(&mut self, pane: Pane, place: DraftPlace, order: u64, draft: Draft<File>) -> Out {
         let mut out = Out::nothing();
-        self.state.give_draft_back(pane, place, draft, &mut out);
+        self.state.give_draft_back(pane, place, (order, draft));
+        self.state.offer_returned(&mut out);
         out
+    }
+
+    /// Has the composer of `pane`, which `held` this, take what came back to it, and gives
+    /// what it holds then.
+    pub(super) fn brings_back(&mut self, pane: Pane, mut held: Draft<File>) -> Draft<File> {
+        let files = held.attachments.iter().map(|file| file.id.clone());
+        let out = self.take(Input::Talk(TalkChange::BringBack {
+            pane,
+            text: held.text.clone(),
+            files: files.collect(),
+        }));
+        assert!(out.effects.is_empty() && out.requests.is_empty());
+        let Some(Reply::Returned(back)) = out.reply else {
+            panic!("it hears what goes where");
+        };
+        for insertion in back {
+            held.text.replace_range(insertion.at, &insertion.text);
+            let at = insertion.files_at;
+            held.attachments.splice(at..at, insertion.files);
+        }
+        held
     }
 }
 
@@ -196,28 +219,221 @@ fn what_was_typed_goes_along_unless_something_waits_there() {
     assert_eq!(go(&mut window, new_thread("three"), text("Here")), text(""));
 }
 
+/// Two drafts that came back, and what a composer holds that had `Since` with a file of its
+/// own before.
+fn one_and_two() -> ([Draft<File>; 2], Draft<File>, Draft<File>) {
+    let sent = [with_file("One", "a.png"), with_file("Two", "b.png")];
+    let since = with_file("Since", "mine.md");
+    let drafts = [&since, &sent[0], &sent[1]];
+    let all = Draft {
+        text: "Since\n\nOne\n\nTwo".into(),
+        attachments: drafts.map(|draft| draft.attachments[0].clone()).into(),
+    };
+    (sent, since, all)
+}
+
 #[test]
-fn what_did_not_go_comes_back_unless_something_was_typed_since() {
-    let (mut window, _) = window_of_two();
+fn what_did_not_go_comes_back_below_what_was_typed_since() {
+    let pane = Pane::Main;
     let place = |thread: &str| DraftPlace::Thread(id(thread));
-    for room in [true, false] {
-        let out = window.give_back(Pane::Main, place("a"), text("Failed"));
-        assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
-        let pane = Pane::Main;
-        let out = window.take(Input::Talk(TalkChange::BringBack { pane, room }));
-        if room {
-            assert_eq!(composed(out), text("Failed"));
-        } else {
+    for orders in [[1, 2], [2, 1]] {
+        let ([one, two], since, all) = one_and_two();
+        let sent = orders.map(|order| (order, if order == 1 { &one } else { &two }));
+        let (mut window, _) = window_of_two();
+
+        // The composer takes them one by one.
+        let mut held = since.clone();
+        for (order, draft) in sent {
+            let out = window.give_back(pane, place("a"), order, draft.clone());
+            assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+            held = window.brings_back(pane, held);
+        }
+        assert_eq!(held, all, "{orders:?}");
+        // Nothing of them stays.
+        assert_eq!(window.brings_back(pane, held.clone()), held);
+        assert!(window.state.pictures().is_empty());
+
+        // The user leaves before it could.
+        for (order, draft) in sent {
+            window.give_back(pane, place("a"), order, draft.clone());
+        }
+        assert_eq!(window.state.pictures().len(), 2);
+        assert_eq!(window.goes_with("b", since.clone()), text(""));
+        // And one that comes back to where they are not.
+        for (order, draft) in sent {
+            let out = window.give_back(pane, place("c"), order, draft.clone());
             assert!(out.effects.is_empty());
         }
+        assert_eq!(window.goes_with("a", text("")), all, "{orders:?}");
+        let both = window.goes_with("c", text(""));
+        assert_eq!(both.text, "One\n\nTwo", "{orders:?}");
+        assert!(window.state.pictures().is_empty());
     }
-    // Nothing of it stays, and one from elsewhere waits there.
-    let out = window.give_back(Pane::Main, place("b"), text("From b"));
-    assert!(out.effects.is_empty());
-    assert_eq!(window.goes_with("b", text("")), text("From b"));
-    assert_eq!(window.goes_with("a", text("Since")), text(""));
-    window.give_back(Pane::Main, place("b"), text("Late"));
-    assert_eq!(window.goes_with("b", text("")), text("Since"));
+
+    // Where the user went on with the first that came back.
+    let ([one, two], ..) = one_and_two();
+    let (mut window, _) = window_of_two();
+    window.give_back(pane, place("a"), 1, one);
+    let mut held = window.brings_back(pane, text(""));
+    held.text.push_str(", at length");
+    window.give_back(pane, place("a"), 2, two);
+    let held = window.brings_back(pane, held);
+    assert_eq!(held.text, "One, at length\n\nTwo");
+    assert_eq!(held.attachments.len(), 2);
+}
+
+#[test]
+fn what_did_not_go_waits_until_the_edit_of_a_queued_message_is_over() {
+    let pane = Pane::Main;
+    let place = || DraftPlace::Thread(id("a"));
+    type End = fn(&mut Window) -> Draft<File>;
+    let ends: [(&str, End); 4] = [
+        ("cancelled", |window| {
+            composed(window.ask_edit(EditAsk::Cancel))
+        }),
+        ("saved", |window| {
+            composed(window.ask_edit(EditAsk::Save("One, at length".into())))
+        }),
+        ("overtaken", |window| {
+            let stream = window.stream(Pane::Main);
+            window.tells(stream, queue(&[]));
+            let (pane, text) = (Pane::Main, "Queued".to_owned());
+            composed(window.take(Input::Talk(TalkChange::EditOvertaken { pane, text })))
+        }),
+        ("left", |window| {
+            window.goes_with("b", text("Queued, at length"));
+            window.goes_with("a", text(""))
+        }),
+    ];
+    for (how, end) in ends {
+        let ([one, two], since, all) = one_and_two();
+        let (mut window, _) = window_of_two();
+        let stream = window.stream(pane);
+        window.tells(stream, queue(&[("queued", "Queued")]));
+        window.begin("queued", since);
+        for (order, draft) in [(2, two), (1, one)] {
+            let out = window.give_back(pane, place(), order, draft);
+            assert!(out.effects.is_empty(), "the edit has the composer");
+        }
+        // Nor does one that was about to.
+        let edit = text("Queued, at len");
+        assert_eq!(window.brings_back(pane, edit.clone()), edit);
+        assert_eq!(window.state.pictures().len(), 3);
+        assert_eq!(end(&mut window), all, "{how}");
+        assert!(window.state.pictures().is_empty(), "{how}");
+    }
+}
+
+#[test]
+fn what_did_not_go_waits_until_no_question_has_the_composer() {
+    let pane = Pane::Main;
+    let place = || DraftPlace::Thread(id("a"));
+    let asked = || questions("request", &["first"]);
+    let dead = || {
+        let mut asked = asked();
+        let mut waiting = asked.questions.to_vec();
+        waiting[0].can_respond = false;
+        asked.questions = waiting.into();
+        asked
+    };
+    let connects = |window: &mut Window, server| {
+        let link = Link::Connecting;
+        window.take(Input::Linked { server, link })
+    };
+    type End<'a> = &'a dyn Fn(&mut Window, ServerId) -> Out;
+    let ends: [(&str, End<'_>); 4] = [
+        // As it was answered, was withdrawn or its run stopped.
+        ("it is over", &|window, _| {
+            window.tells(window.stream(pane), came())
+        }),
+        ("nobody takes an answer any more", &|window, _| {
+            window.tells(window.stream(pane), dead())
+        }),
+        ("the next one is over too", &|window, _| {
+            let next = questions("next", &["first"]);
+            assert!(window.tells(window.stream(pane), next).effects.is_empty());
+            window.tells(window.stream(pane), came())
+        }),
+        ("the thread came again without it", &|window, server| {
+            assert!(connects(window, server).effects.is_empty());
+            window.tells(window.stream(pane), came())
+        }),
+    ];
+    for (how, end) in ends {
+        let (mut window, server) = window_of_two();
+        window.tells(window.stream(pane), asked());
+        let came = window.give_back(pane, place(), 1, with_file("One", "a.png"));
+        assert!(came.effects.is_empty(), "{how}");
+        let answer = text("Because");
+        assert_eq!(window.brings_back(pane, answer.clone()), answer, "{how}");
+        assert_eq!(window.state.pictures().len(), 1);
+        let out = end(&mut window, server);
+        let back = |effect: &&Effect| matches!(effect, Effect::DraftBack(Pane::Main));
+        assert_eq!(out.effects.iter().filter(back).count(), 1, "{how}");
+        let held = window.brings_back(pane, answer);
+        assert_eq!(held.text, "Because\n\nOne", "{how}");
+        assert_eq!(held.attachments.len(), 1, "{how}");
+    }
+
+    // The same one is there again with its thread, so it goes on waiting.
+    let (mut window, server) = window_of_two();
+    window.tells(window.stream(pane), asked());
+    window.give_back(pane, place(), 1, text("One"));
+    connects(&mut window, server);
+    let out = window.tells(window.stream(pane), asked());
+    assert!(matches!(out.effects[..], [Effect::AnswerCarried(..)]));
+    assert_eq!(window.brings_back(pane, text("")), text(""));
+    // A thread that is gone is left, and has it with its draft should it be there again.
+    window.shell(server, listing(&[("b", "/a")]));
+    let draft = window.turned(pane, Some(place()), text("Because"));
+    assert_eq!(draft, text(""));
+    window.shell(server, listing(&[("a", "/a"), ("b", "/a")]));
+    let draft = window.goes_with("a", text(""));
+    assert_eq!(draft, text("Because\n\nOne"));
+}
+
+#[test]
+fn what_did_not_go_waits_for_a_question_also_as_the_user_goes_away_and_back() {
+    let pane = Pane::Main;
+    let place = || DraftPlace::Thread(id("a"));
+    let asked = || questions("request", &["first"]);
+    let (mut window, server) = window_of_two();
+    window.tells(window.stream(pane), asked());
+    window.give_back(pane, place(), 1, text("One"));
+    let mut rows = listing(&[("a", "/a"), ("b", "/a")]);
+    rows["snapshot"]["threads"][0]["pendingRuntimeRequest"] = json!({
+        "id": "request", "kind": "user_input", "createdAt": "2026-12-01T12:00:00Z",
+    });
+    window.shell_out(server, rows);
+    assert_eq!(window.goes_with("b", text("Because")), text(""));
+    // The server says of the thread that something waits before the thread is there.
+    assert_eq!(window.goes_with("a", text("")), text("Because"));
+    assert!(
+        window
+            .tells(window.stream(pane), asked())
+            .effects
+            .is_empty()
+    );
+    assert_eq!(window.goes_with("b", text("Because")), text(""));
+    assert_eq!(window.goes_with("a", text("")), text("Because"));
+    let out = window.tells(window.stream(pane), came());
+    assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+    let held = window.brings_back(pane, text("Because"));
+    assert_eq!(held, text("Because\n\nOne"));
+
+    // Nor does the end of an edit put it in what is the answer by then.
+    window.tells(window.stream(pane), queue(&[("queued", "Queued")]));
+    window.begin("queued", text("Mine"));
+    window.give_back(pane, place(), 2, text("Two"));
+    let both = Facts {
+        queued: queue(&[("queued", "Queued")]).queued,
+        ..asked()
+    };
+    window.tells(window.stream(pane), both);
+    assert_eq!(composed(window.ask_edit(EditAsk::Cancel)), text("Mine"));
+    window.tells(window.stream(pane), came());
+    let held = window.brings_back(pane, text("Mine"));
+    assert_eq!(held, text("Mine\n\nTwo"));
 }
 
 #[test]
