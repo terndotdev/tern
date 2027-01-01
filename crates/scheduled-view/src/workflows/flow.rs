@@ -364,7 +364,7 @@ impl WorkflowsPage {
             let name = names(&workflow, cx).step(&step).into_owned();
             let open: Press = {
                 let (app, thread) = (app.clone(), thread.clone());
-                Rc::new(move |_, window, cx| app.open_thread(thread.clone(), window, cx))
+                Rc::new(move |_, _, cx| app.open_thread(thread.clone(), cx))
             };
             let page = page.clone();
             let show: Press = Rc::new(move |_, _, cx| {

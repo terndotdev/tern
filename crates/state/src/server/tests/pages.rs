@@ -7,6 +7,7 @@ use tern_connections::node::NoNode;
 use tern_core::Ticket;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::ArchivedShellSnapshot;
+use tern_scheduled::workflows::doing::Doing;
 use tern_scheduled::workflows::server::Request as Ask;
 use tern_sidebar::archive::ShownArchive;
 
@@ -68,9 +69,9 @@ impl Window {
 
 /// Has a run open on the page of the workflows.
 fn open_run() -> Input {
-    Input::Workflows(WorkflowsChange::OpenRun(Some(WorkflowRunId(
+    Input::Workflows(WorkflowsChange::User(Doing::OpenRun(Some(WorkflowRunId(
         "run-1".into(),
-    ))))
+    )))))
 }
 
 /// How often `out` has the server no longer follow the run that was open on the page of the

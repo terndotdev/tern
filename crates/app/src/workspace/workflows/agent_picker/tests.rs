@@ -10,14 +10,15 @@ use tern_protocol::workflow::{WorkflowStep, WorkflowStepStatus};
 use tern_providers::models::OptionValue;
 use tern_scheduled::testing::{changed_workflow_run, workflow_run_detail};
 use tern_scheduled::workflows::Failure;
+use tern_scheduled::workflows::doing::{Act, Doing};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
-use tern_scheduled_view::workflows::Host as _;
+use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 
 use crate::state::{StepAgentPick, WorkflowsChange};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, receive_workflows};
-use crate::workspace::workflows::WorkspaceHost;
+use crate::workspace::workflows::tests::{ask, does};
 
 const RUN: &str = "run-11";
 
@@ -63,7 +64,7 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
             let run = workflow_run_detail(&WorkflowRunId(RUN.into()), Timestamp::now());
             let run = WorkflowEvent::Run(Box::new(run.unwrap()));
             this.receive(&key, Event::Workflows(run), cx);
-            let pick = WorkflowsChange::PickStep(Some("fix-2".into()));
+            let pick = WorkflowsChange::User(Doing::PickStep(Some("fix-2".into())));
             this.change_workflows(pick, cx);
         });
     });
@@ -93,7 +94,6 @@ fn the_picker_gives_the_picked_step_an_agent() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn picked_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let page = WorkspaceHost(workspace.downgrade());
     let shows = |cx: &VisualTestContext| {
         workspace.read_with(cx, |this, cx| {
             let shown = this.stage.pickers.step_agent.read(cx).shows();
@@ -107,7 +107,7 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(options.collect::<Vec<_>>(), ["effort"]);
     }
 
-    cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+    cx.update(|window, cx| ask(&workspace, PageAsk::OpenAgentPicker(true), window, cx));
     draw(cx);
     assert!(is_open(&workspace, cx));
     // The keys that go to a thread pick a model while it is open.
@@ -130,8 +130,8 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| assert_eq!(this.shown(), Shown::Workflows));
 
     cx.update(|window, cx| {
-        page.open_agent_picker(false, window, cx);
-        page.change_agents(cx);
+        ask(&workspace, PageAsk::OpenAgentPicker(false), window, cx);
+        does(&workspace, Doing::Act(Act::ChangeAgents), window, cx);
     });
     // Nothing else is picked while it is on its way.
     assert!(shows(cx).models.is_empty());
@@ -153,8 +153,7 @@ fn a_step_that_starts_closes_the_picker() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn started_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let page = WorkspaceHost(workspace.downgrade());
-    cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+    cx.update(|window, cx| ask(&workspace, PageAsk::OpenAgentPicker(true), window, cx));
     draw(cx);
     assert!(is_open(&workspace, cx));
     workspace.update(cx, |this, cx| {
@@ -177,13 +176,23 @@ fn started_in_scratch(cx: &mut TestAppContext) {
 
     // Leaving the page with it open leaves it closed for the next step.
     cx.update(|window, cx| {
-        page.pick_step(Some("fix-3".into()), cx);
-        page.open_agent_picker(true, window, cx);
+        does(
+            &workspace,
+            Doing::PickStep(Some("fix-3".into())),
+            window,
+            cx,
+        );
+        ask(&workspace, PageAsk::OpenAgentPicker(true), window, cx);
         workspace.update(cx, |this, cx| {
             this.close_workflows(window, cx);
             this.open_workflow_run(WorkflowRunId(RUN.into()), window, cx);
         });
-        page.edit_agent(AgentEditing::Start, cx);
+        does(
+            &workspace,
+            Doing::EditAgent(AgentEditing::Start),
+            window,
+            cx,
+        );
     });
     draw(cx);
     assert!(!is_open(&workspace, cx));
@@ -210,18 +219,22 @@ fn the_picker_picks_for_its_step_wherever_the_window_is() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn wherever_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let page = WorkspaceHost(workspace.downgrade());
     end_thread_below(&workspace, cx);
 
     // What is picked is for the step that is picked by then, though the picker shows the
     // same for both.
     for step in ["fix-2", "fix-3"] {
-        cx.update(|_, cx| {
-            page.edit_agent(AgentEditing::Leave, cx);
-            page.pick_step(Some(step.into()), cx);
+        cx.update(|window, cx| {
+            does(
+                &workspace,
+                Doing::EditAgent(AgentEditing::Leave),
+                window,
+                cx,
+            );
+            does(&workspace, Doing::PickStep(Some(step.into())), window, cx);
         });
         draw(cx);
-        cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+        cx.update(|window, cx| ask(&workspace, PageAsk::OpenAgentPicker(true), window, cx));
         draw(cx);
         cx.simulate_input("mini");
         draw(cx);
@@ -247,9 +260,8 @@ fn the_picker_of_a_step_stars_a_model_wherever_the_window_is() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn starred_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let page = WorkspaceHost(workspace.downgrade());
     end_thread_below(&workspace, cx);
-    cx.update(|window, cx| page.open_agent_picker(true, window, cx));
+    cx.update(|window, cx| ask(&workspace, PageAsk::OpenAgentPicker(true), window, cx));
     draw(cx);
     // The star shows at the row of the step's model, and takes it off the favorites.
     cx.update(|window, cx| window.click(("star", 0usize), cx));

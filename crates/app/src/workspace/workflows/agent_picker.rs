@@ -76,7 +76,7 @@ impl Workspace {
             true => AgentEditing::Start,
             false => AgentEditing::Stop,
         };
-        self.change_workflows(WorkflowsChange::EditAgent(editing), cx);
+        self.change_workflows(WorkflowsChange::User(Doing::EditAgent(editing)), cx);
     }
 
     /// Opens the picker or closes it.

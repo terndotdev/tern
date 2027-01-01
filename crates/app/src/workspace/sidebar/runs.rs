@@ -6,10 +6,9 @@
 
 use std::rc::Rc;
 
-use tern_scheduled::workflows::sidebar::{self as runs, Fold};
+use tern_scheduled::workflows::sidebar as runs;
 use tern_scheduled_view::workflows::{ListPlace, Project, WorkflowsPage};
 use tern_sidebar::groups;
-use tern_sidebar_view::card::{Badge, project_badge};
 use tern_sidebar_view::tabs;
 
 use super::*;
@@ -74,17 +73,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows what is in `fold` of the workflows, or hides it.
-    pub(in crate::workspace) fn fold_workflows(
-        &mut self,
-        fold: Fold,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_pages(PageChange::Fold { fold, open }, cx);
-        self.draw_workflows(cx);
-    }
-
     /// The projects of the active server, as its threads are listed under them.
     pub(in crate::workspace) fn listed_projects(&self, cx: &App) -> Vec<Project> {
         let (shell, settings) = (self.shell(), &prefs::get(cx).sidebar);
@@ -92,19 +80,10 @@ impl Workspace {
         groups::sort_groups(&mut listed, &shell.threads, settings.project_sort);
         let listed = listed.into_iter().map(|group| {
             let first = group.representative();
-            let name = SharedString::from(first.title.clone());
-            let (title, no_project) = (name.clone(), self.is_no_project_here(first));
-            let badge = move |cx: &App| {
-                let badge = match no_project {
-                    true => Badge::NoProject,
-                    false => Badge::Project(&title),
-                };
-                project_badge(badge, cx).into_any_element()
-            };
             let others = group.projects.iter().filter(|other| other.id != first.id);
             Project {
-                name,
-                badge: Some(Rc::new(badge)),
+                name: first.title.clone().into(),
+                is_none: self.is_no_project_here(first),
                 ids: std::iter::once(first)
                     .chain(others.copied())
                     .map(|project| project.id.clone())

@@ -9,28 +9,33 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Pixels, Render,
-    Styled as _, Task, TestAppContext, VisualTestContext, Window, div, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers,
+    ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_core::Shell;
-use tern_protocol::ids::{
-    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
-};
+use tern_core::{Shell, Unique};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
 use tern_protocol::server::WorkflowAutonomy;
-use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread};
+use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult};
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
-use tern_scheduled::workflows::launch::{Startable, Unready};
-use tern_scheduled::workflows::sidebar::{Fold, Folds};
+use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
+use tern_scheduled::workflows::launch::Unready;
+use tern_scheduled::workflows::shown::WorkflowsOf;
+use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::AgentEditing;
-use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::{CONTEXT, CloseWorkflows, Host, ListPlace, Project, ServerChoice, WorkflowsPage};
+use tern_ui::Sends;
+use tokio::sync::oneshot;
+
+use super::{
+    CONTEXT, CloseWorkflows, Host, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage,
+};
 
 mod agents;
 mod aside;
@@ -76,6 +81,7 @@ pub(super) struct Fake {
     folds: Folds,
     /// The thread under the page.
     thread: Option<ThreadId>,
+    followed: Unique,
 }
 
 impl Fake {
@@ -103,6 +109,7 @@ impl Fake {
             list: ListPlace::Page,
             folds: Folds::default(),
             thread: None,
+            followed: Unique::fresh(),
         }
     }
 
@@ -116,22 +123,154 @@ impl Fake {
     }
 }
 
-pub(super) struct FakeHost(pub(super) Entity<Fake>);
-
-impl FakeHost {
-    fn update(&self, cx: &mut App, change: impl FnOnce(&mut Fake)) {
-        self.0.update(cx, |fake, cx| {
-            change(fake);
-            cx.notify();
-        });
+impl Fake {
+    /// Which server is on screen.
+    fn of(&self) -> Option<WorkflowsOf> {
+        let environment = self.workflows.as_ref()?.environment();
+        Some(WorkflowsOf {
+            followed: self.followed,
+            environment: environment.map(str::to_owned),
+        })
     }
 
-    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Workflows)) {
-        self.update(cx, |fake| change(fake.workflows.as_mut().unwrap()));
+    fn change(&mut self, change: impl FnOnce(&mut Workflows)) {
+        change(self.workflows.as_mut().unwrap());
+    }
+
+    /// Does what the page asked of the server `of`, as the app would.
+    fn take(
+        &mut self,
+        (of, ask): (Option<WorkflowsOf>, PageAsk),
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if of != self.of() {
+            if let PageAsk::Form { asks, answer } = ask {
+                let _ = answer.send(asks.offline());
+            }
+            return;
+        }
+        match ask {
+            PageAsk::Do(doing) => self.on_page(doing),
+            PageAsk::Form { asks, answer } => self.form_asks(asks, answer, cx),
+            PageAsk::OpenAgentPicker(open) => self.open_picker(open),
+            PageAsk::ToggleMute(run) => {
+                if !self.muted.remove(&run) {
+                    self.muted.insert(run);
+                }
+            }
+            PageAsk::Fold { fold, open } => self.folds.set(fold, open),
+            PageAsk::OpenThread(thread) => self.asked.push(thread.thread_id.to_string()),
+            PageAsk::ShowServer(_) | PageAsk::ShowPage => {}
+            PageAsk::OpenSetting => self.asked.push("setting".into()),
+            PageAsk::Close => self.asked.push("close".into()),
+        }
+        cx.notify();
+    }
+
+    fn open_picker(&mut self, open: bool) {
+        self.picker_open = open;
+        let editing = match open {
+            true => AgentEditing::Start,
+            false => AgentEditing::Stop,
+        };
+        self.change(|workflows| workflows.edit_agent(editing));
+    }
+
+    fn on_page(&mut self, doing: Doing) {
+        let now = Timestamp::now();
+        match doing {
+            Doing::OpenRun(run) => self.open_run(run),
+            Doing::OpenWorkers(coordinator) => {
+                self.open_run(None);
+                self.coordination.as_mut().unwrap().open(Some(coordinator));
+            }
+            Doing::PickStep(step) => self.change(|workflows| workflows.pick_step(step)),
+            Doing::Reload => self.asked.push("reload".into()),
+            Doing::LoadOlder => {
+                self.change(|workflows| testing::load_older_workflow_runs(workflows, now));
+            }
+            Doing::FollowDefinitions => self.asked.push("definitions".into()),
+            Doing::FollowSchedules => self.asked.push("schedules".into()),
+            Doing::Browse(browsing) => {
+                self.change(|workflows| testing::browse_workflows(workflows, browsing, now));
+            }
+            Doing::WriteReason { question, reason } => {
+                self.change(|workflows| workflows.write_reason(&question, reason));
+            }
+            Doing::EditAgent(editing) => self.change(|workflows| workflows.edit_agent(editing)),
+            Doing::Act(act) => {
+                if let Act::Delete { threads, .. } = &act {
+                    self.dropped = threads.clone();
+                }
+                self.send(|workflows| act.command(workflows));
+            }
+            Doing::Dismiss(command) => self.change(|workflows| workflows.dismiss(command)),
+        }
+    }
+
+    fn open_run(&mut self, run: Option<WorkflowRunId>) {
+        self.change(|workflows| testing::open_workflow_run(workflows, run, Timestamp::now()));
+        if let Some(coordination) = &mut self.coordination {
+            coordination.open(None);
+        }
+    }
+
+    fn form_asks(
+        &mut self,
+        asks: FormAsks,
+        answer: oneshot::Sender<FormAnswer>,
+        cx: &mut Context<Self>,
+    ) {
+        let failure = self.fails.take();
+        let command = match asks {
+            FormAsks::Do(command) => *command,
+            FormAsks::WhatItTakes(workflow) => {
+                let workflows = self.workflows.as_ref().unwrap();
+                let takes = match failure {
+                    Some(failure) => Err(Unready::Failed(failure)),
+                    None => testing::startable(workflows, &workflow, Timestamp::now()),
+                };
+                let _ = answer.send(FormAnswer::Takes(takes));
+                return;
+            }
+        };
+        self.carried_out.push(command.clone());
+        let saves = failure.is_none() && matches!(command, Command::SaveTrigger(_));
+        let workflows = self.workflows.as_mut().filter(|_| saves);
+        let saving =
+            workflows.and_then(|workflows| testing::send_workflow_command(workflows, command));
+        cx.spawn(async move |fake, cx| {
+            cx.background_executor().timer(ANSWERS_IN).await;
+            let saved = fake.update(cx, |fake, cx| {
+                cx.notify();
+                let workflows = fake.workflows.as_mut()?;
+                testing::take_schedule_command(workflows, saving?, Timestamp::now())
+            });
+            let started = || {
+                Done::Started(WorkflowStartResult {
+                    run_id: WorkflowRunId("run-1".into()),
+                    started: true,
+                })
+            };
+            let done = match failure {
+                Some(failure) => Err(failure),
+                None => Ok(saved.ok().flatten().unwrap_or_else(started)),
+            };
+            let _ = answer.send(FormAnswer::Done(done));
+        })
+        .detach();
     }
 }
 
+/// What the page reads of the fake server.
+struct FakeHost(Entity<Fake>);
+
 impl Host for FakeHost {
+    fn of(&self, cx: &App) -> Option<WorkflowsOf> {
+        self.0.read(cx).of()
+    }
+
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         self.0.read(cx).workflows.as_ref()
     }
@@ -152,15 +291,9 @@ impl Host for FakeHost {
         self.0.read(cx).autonomy
     }
 
-    fn open_setting(&self, _: &mut Window, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push("setting".into()));
-    }
-
     fn servers(&self, _: &App) -> Vec<ServerChoice> {
         Vec::new()
     }
-
-    fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
 
     fn list_place(&self, cx: &App) -> ListPlace {
         self.0.read(cx).list
@@ -170,125 +303,29 @@ impl Host for FakeHost {
         Some(&self.0.read(cx).folds)
     }
 
-    fn fold(&self, fold: Fold, open: bool, cx: &mut App) {
-        self.update(cx, |fake| fake.folds.set(fold, open));
-    }
-
     fn projects(&self, _: &App) -> Vec<Project> {
         vec![Project {
             key: "sample".into(),
             name: "Sample project".into(),
-            badge: None,
+            is_none: false,
             ids: vec![ProjectId(testing::PROJECT.into())],
         }]
+    }
+
+    fn badge(&self, _: &Project, _: &App) -> Option<AnyElement> {
+        None
     }
 
     fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
         self.0.read(cx).thread.as_ref()
     }
 
-    fn show_page(&self, _: &mut Window, _: &mut App) {}
-
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
         self.0.read(cx).coordination.as_ref()
     }
 
-    fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
-        self.update(cx, |fake| {
-            let workflows = fake.workflows.as_mut().unwrap();
-            testing::open_workflow_run(workflows, run, Timestamp::now());
-            if let Some(coordination) = &mut fake.coordination {
-                coordination.open(None);
-            }
-        });
-    }
-
-    fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
-        self.open_run(None, cx);
-        self.update(cx, |fake| {
-            fake.coordination.as_mut().unwrap().open(Some(coordinator))
-        });
-    }
-
-    fn pick_step(&self, step: Option<String>, cx: &mut App) {
-        self.change(cx, |workflows| workflows.pick_step(step));
-    }
-
-    fn reload(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push("reload".into()));
-    }
-
-    fn load_older(&self, cx: &mut App) {
-        self.change(cx, |workflows| {
-            testing::load_older_workflow_runs(workflows, Timestamp::now())
-        });
-    }
-
-    fn open_thread(&self, thread: WorkflowThread, _: &mut Window, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push(thread.thread_id.to_string()));
-    }
-
-    fn close(&self, _: &mut Window, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push("close".into()));
-    }
-
-    fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App) {
-        self.change(cx, |workflows| workflows.write_reason(question, reason));
-    }
-
-    fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.send(|workflows| workflows.answer(question, choice))
-        });
-    }
-
-    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.resume(run)));
-    }
-
-    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.pause(run)));
-    }
-
-    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.cancel(run)));
-    }
-
-    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.pin(run, pinned)));
-    }
-
-    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.send(|workflows| workflows.rename(run, title))
-        });
-    }
-
-    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.dropped = threads;
-            fake.send(|workflows| workflows.delete(run));
-        });
-    }
-
     fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
         self.0.read(cx).muted.contains(run)
-    }
-
-    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App) {
-        self.update(cx, |fake| {
-            if !fake.muted.remove(run) {
-                fake.muted.insert(run.clone());
-            }
-        });
-    }
-
-    fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
-        self.change(cx, |workflows| workflows.edit_agent(editing));
-    }
-
-    fn change_agents(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.change_agents()));
     }
 
     fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
@@ -297,104 +334,32 @@ impl Host for FakeHost {
             .debug_selector(|| "agent-picker".into())
             .label("Picker")
             .disabled(!self.workflows(cx)?.can_pick_agent())
-            .on_click(move |_, window, cx| {
-                FakeHost(fake.clone()).open_agent_picker(true, window, cx);
+            .on_click(move |_, _, cx| {
+                fake.update(cx, |fake, cx| {
+                    fake.open_picker(true);
+                    cx.notify();
+                });
             });
         Some(button.into_any_element())
-    }
-
-    fn open_agent_picker(&self, open: bool, _: &mut Window, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.picker_open = open;
-            let editing = match open {
-                true => AgentEditing::Start,
-                false => AgentEditing::Stop,
-            };
-            fake.workflows.as_mut().unwrap().edit_agent(editing);
-        });
-    }
-
-    fn dismiss(&self, command: CommandId, cx: &mut App) {
-        self.change(cx, |workflows| workflows.dismiss(command));
-    }
-
-    fn browse(&self, browsing: Browsing, cx: &mut App) {
-        self.change(cx, |workflows| {
-            testing::browse_workflows(workflows, browsing, Timestamp::now())
-        });
-    }
-
-    fn follow_definitions(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push("definitions".into()));
-    }
-
-    fn approve(&self, hash: &str, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.approve(hash)));
-    }
-
-    fn remove_definition(&self, name: &str, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.send(|workflows| workflows.remove_definition(name))
-        });
     }
 
     fn current_project(&self, _: &App) -> Option<ProjectId> {
         None
     }
+}
 
-    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
-        if let Some(failure) = self.0.update(cx, |fake, _| fake.fails.take()) {
-            return Task::ready(Err(Unready::Failed(failure)));
-        }
-        let workflows = self.0.read(cx).workflows.as_ref().unwrap();
-        Task::ready(testing::startable(workflows, workflow, Timestamp::now()))
-    }
-
-    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.send(|workflows| workflows.switch_schedule(trigger, on))
-        });
-    }
-
-    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
-        self.update(cx, |fake| {
-            fake.send(|workflows| workflows.delete_schedule(trigger))
-        });
-    }
-
-    fn follow_schedules(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.asked.push("schedules".into()));
-    }
-
-    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
-        let (failure, saving) = self.0.update(cx, |fake, _| {
-            fake.carried_out.push(command.clone());
-            let failure = fake.fails.take();
-            let saves = failure.is_none() && matches!(command, Command::SaveTrigger(_));
-            let workflows = fake.workflows.as_mut().filter(|_| saves);
-            let saving =
-                workflows.and_then(|workflows| testing::send_workflow_command(workflows, command));
-            (failure, saving)
-        });
-        let fake = self.0.clone();
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(ANSWERS_IN).await;
-            if let Some(failure) = failure {
-                return Err(failure);
-            }
-            let saved = fake.update(cx, |fake, cx| {
-                cx.notify();
-                let workflows = fake.workflows.as_mut()?;
-                testing::take_schedule_command(workflows, saving?, Timestamp::now())
-            });
-            Ok(saved.unwrap_or_else(|| {
-                Done::Started(WorkflowStartResult {
-                    run_id: WorkflowRunId("run-1".into()),
-                    started: true,
-                })
-            }))
-        })
-    }
+/// The way of the page and of the bar over a step to `fake`, while its server is the one of
+/// now.
+pub(super) fn link(fake: &Entity<Fake>, window: AnyWindowHandle, cx: &App) -> Rc<Link> {
+    let of = fake.read(cx).of();
+    let named = of.clone();
+    let asks = Sends::new(
+        fake.downgrade(),
+        window,
+        move |ask| (named.clone(), ask),
+        Fake::take,
+    );
+    Rc::new(Link::new(of, Rc::new(FakeHost(fake.clone())), asks))
 }
 
 /// How wide the app's right panel is, beside the page.
@@ -406,23 +371,39 @@ const SIDEBAR: f32 = 261.;
 
 /// The page and the app's right panel, which leaves the page as wide while it is
 /// put away. Left of them is the app's sidebar while that shows.
-struct Beside(Entity<WorkflowsPage>, Entity<Fake>);
+struct Beside {
+    page: Entity<WorkflowsPage>,
+    fake: Entity<Fake>,
+}
+
+impl Beside {
+    /// Shows what `fake` has now, whose server can be another one.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = link(&self.fake, window.window_handle(), cx);
+        self.page.update(cx, |page, cx| {
+            if page.app.of() != link.of() {
+                page.ask_by(&link, cx);
+            }
+            cx.notify();
+        });
+    }
+}
 
 impl Render for Beside {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // As in the app, no one else reads what the page gets here.
-        let panel = self.1.update(cx, |fake, cx| {
+        let panel = self.fake.update(cx, |fake, cx| {
             let (workflows, coordination) = (fake.workflows.as_ref(), fake.coordination.as_ref());
-            self.0.update(cx, |page, cx| {
+            self.page.update(cx, |page, cx| {
                 page.render_inspector(workflows, coordination, window, cx)
             })
         });
-        let in_sidebar = self.1.read(cx).list == ListPlace::Sidebar;
+        let in_sidebar = self.fake.read(cx).list == ListPlace::Sidebar;
         let aside = in_sidebar.then(|| {
             let aside = div().h_full().flex_none().w(px(SIDEBAR)).border_r_1();
-            aside.child(WorkflowsPage::aside(&self.0))
+            aside.child(WorkflowsPage::aside(&self.page))
         });
-        let page = div().h_full().flex_1().min_w_0().child(self.0.clone());
+        let page = div().h_full().flex_1().min_w_0().child(self.page.clone());
         let panel = div().h_full().flex_none().w(px(PANEL)).children(panel);
         let row = div().flex().size_full().children(aside);
         row.child(page).child(panel)
@@ -436,11 +417,16 @@ impl Global for OnScreen {}
 
 /// Another server, which has the same runs, workflows and schedules.
 pub(super) fn other_server() -> Workflows {
+    on_server("there", testing::shaped_workflows(Timestamp::now()))
+}
+
+/// The runs of `other` as those of the server `environment`, with its workflows and schedules.
+fn on_server(environment: &str, mut other: Workflows) -> Workflows {
     let now = Timestamp::now();
     let config = serde_json::json!({
         "providers": [],
         "environment": {
-            "environmentId": "there",
+            "environmentId": environment,
             "capabilities": {
                 "workflows": true,
                 "workflowDefinitions": true,
@@ -448,7 +434,6 @@ pub(super) fn other_server() -> Workflows {
             },
         },
     });
-    let mut other = testing::shaped_workflows(now);
     other.config(&serde_json::from_value(config).unwrap());
     let definitions = Box::new(testing::workflow_definitions(now));
     other.receive(WorkflowEvent::Definitions(definitions));
@@ -463,6 +448,7 @@ struct Shown<'a> {
     /// What the server has that is not on screen, once there are two.
     away: Option<Workflows>,
     page: Entity<WorkflowsPage>,
+    beside: Entity<Beside>,
     cx: &'a mut VisualTestContext,
 }
 
@@ -475,24 +461,31 @@ impl<'a> Shown<'a> {
             cx.set_global(OnScreen("ws://home"));
             cx.new(|_| Fake::new(workflows))
         });
-        let host = Rc::new(FakeHost(fake.clone()));
-        let mut page = None;
+        let mut made = None;
         // The dialogs are drawn by the window's root.
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let shown = cx.new(|cx| WorkflowsPage::new(host, window, cx));
-            shown.read(cx).focus.clone().focus(window, cx);
-            page = Some(shown.clone());
-            let beside = cx.new(|_| Beside(shown, fake.clone()));
+            let link = link(&fake, window.window_handle(), cx);
+            let page = cx.new(|cx| WorkflowsPage::new(link, window, cx));
+            page.read(cx).focus.clone().focus(window, cx);
+            let beside = cx.new(|cx| {
+                cx.observe_in(&fake, window, |beside: &mut Beside, _, window, cx| {
+                    beside.show(window, cx);
+                })
+                .detach();
+                Beside {
+                    page: page.clone(),
+                    fake: fake.clone(),
+                }
+            });
+            made = Some((page, beside.clone()));
             Root::new(beside, window, cx)
         });
-        let page = page.unwrap();
-        page.update(cx, |_, cx| {
-            cx.observe(&fake, |_, _, cx| cx.notify()).detach();
-        });
+        let (page, beside) = made.unwrap();
         let mut shown = Self {
             fake,
             away: None,
             page,
+            beside,
             cx,
         };
         shown.resize(width, 500.);
@@ -506,6 +499,19 @@ impl<'a> Shown<'a> {
         let run = Some(WorkflowRunId(run.into()));
         shown.change(|workflows| testing::open_workflow_run(workflows, run, now));
         shown
+    }
+
+    /// Has the server send what `change` makes of it, and draws one frame of that.
+    fn first_frame(&mut self, change: impl FnOnce(&mut Fake), arrives: bool) {
+        let (page, fake, beside) = (self.page.clone(), self.fake.clone(), self.beside.clone());
+        self.cx.update(|window, cx| {
+            fake.update(cx, |fake, _| change(fake));
+            beside.update(cx, |beside, cx| beside.show(window, cx));
+            if arrives {
+                page.update(cx, WorkflowsPage::arrive);
+            }
+            window.draw(cx).clear(cx);
+        });
     }
 
     /// Gives the page another size.

@@ -7,7 +7,7 @@ use tern_scheduled::workflows::Done;
 use tern_scheduled::workflows::steps::Workers;
 
 use super::super::text::text;
-use super::{Shown, WorkflowsPage};
+use super::{Fake, Shown};
 
 /// A run that is still splitting its work into at most six parts.
 const SPLITTING: &str = "run-12";
@@ -76,15 +76,11 @@ fn workers_are_in_their_places_in_the_first_frame_that_has_them(cx: &mut TestApp
     for width in [1200., 420.] {
         let mut shown = Shown::at(width, SPLITTING, cx);
         shown.click(STEP);
-        let (page, fake) = (shown.page.clone(), shown.fake.clone());
-        shown.cx.update(|window, cx| {
-            fake.update(cx, |fake, _| {
-                let workflows = fake.workflows.as_mut().unwrap();
-                testing::change_workflow_run(workflows, |detail| split(detail, 5));
-            });
-            page.update(cx, |_: &mut WorkflowsPage, cx| cx.notify());
-            window.draw(cx).clear(cx);
-        });
+        let divide = |fake: &mut Fake| {
+            let workflows = fake.workflows.as_mut().unwrap();
+            testing::change_workflow_run(workflows, |detail| split(detail, 5));
+        };
+        shown.first_frame(divide, false);
         let first = shown.flow();
         assert_eq!(first.len(), 8, "{width}");
         shown.draw();

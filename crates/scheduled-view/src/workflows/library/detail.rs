@@ -36,7 +36,7 @@ use super::super::run::{WIDTH, fact, fact_over, facts, heading, note, section, s
 use super::super::steps::stands_for;
 use super::super::text::t as page;
 use super::super::{
-    Host, Leave, flow, launcher, list, marks, names, on_this_server, open_pane, tabs,
+    Leave, Link, flow, launcher, list, marks, names, on_this_server, open_pane, tabs,
 };
 use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
@@ -133,7 +133,7 @@ impl Shown<'_> {
 /// one that does not start so: a definition no one approved, or one that says
 /// so.
 pub(in super::super) fn starts(
-    app: &dyn Host,
+    app: &Link,
     workflow: &str,
     start: WorkflowStartKind,
     cx: &App,
@@ -156,13 +156,13 @@ pub(in super::super) fn can_delete(workflows: &Workflows, name: &str) -> bool {
 
 /// Asks before the definition `name`, which goes by `title`, is deleted.
 pub(in super::super) fn confirm_delete(
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     name: String,
     title: String,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let delete = on_this_server(app, move |app, cx| app.remove_definition(&name, cx), cx);
+    let delete = on_this_server(app, move |app, cx| app.remove_definition(&name, cx));
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let delete = delete.clone();
@@ -260,7 +260,7 @@ impl LibraryPane {
         let entry = workflows.entry(open.workflow());
         if let Some((plan, shown)) = entry
             .as_ref()
-            .and_then(|entry| shown(entry, open, &*self.app, cx))
+            .and_then(|entry| shown(entry, open, &self.app, cx))
         {
             return self.render_steps(plan, &shown, room.size, window, cx);
         }
@@ -305,7 +305,7 @@ impl LibraryPane {
         open: &OpenEntry,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let drawn = shown(entry, open, &*self.app, cx);
+        let drawn = shown(entry, open, &self.app, cx);
         let drawn = drawn.as_ref().map(|(plan, shown)| (*plan, shown));
         let mut content = Vec::new();
         // Without the steps, it stands in their place.
@@ -427,7 +427,7 @@ impl LibraryPane {
                 WorkflowStartKind::Schedule,
             ),
         };
-        let ready = starts(&*self.app, &workflow, start, cx)?;
+        let ready = starts(&self.app, &workflow, start, cx)?;
         // The approval is what a change is read for.
         let first = start == WorkflowStartKind::Manual && !workflows.can_approve();
         let button = Button::new(id).small();
@@ -730,7 +730,7 @@ impl LibraryPane {
         self.flow.show_picked();
         // The app reaches the page, which is busy with this.
         let app = self.app.clone();
-        cx.defer(move |cx| app.browse(Browsing::PickStep(pick), cx));
+        app.browse(Browsing::PickStep(pick), cx);
         cx.notify();
     }
 
@@ -860,7 +860,7 @@ fn opened(workflows: &Workflows) -> Option<(&Workflows, &Library, &OpenEntry)> {
 fn shown<'a>(
     entry: &Entry<'a>,
     open: &'a OpenEntry,
-    app: &dyn Host,
+    app: &Link,
     cx: &App,
 ) -> Option<(&'a WorkflowPlan, Shown<'a>)> {
     let shown = Shown {

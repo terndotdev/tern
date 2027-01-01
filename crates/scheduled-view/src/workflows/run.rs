@@ -182,7 +182,7 @@ impl WorkflowsPage {
         self.flow.show_picked();
         // The app reaches the page, which is busy with this.
         let app = self.app.clone();
-        cx.defer(move |cx| app.pick_step(pick, cx));
+        app.pick_step(pick, cx);
         cx.notify();
     }
 
@@ -193,7 +193,7 @@ impl WorkflowsPage {
         self.flow.show_picked();
         // The app reaches the page, which is busy with this.
         let app = self.app.clone();
-        cx.defer(move |cx| app.pick_step(Some(step), cx));
+        app.pick_step(Some(step), cx);
         cx.notify();
     }
 

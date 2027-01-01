@@ -36,7 +36,7 @@ pub(in super::super) struct Heading {
 }
 
 impl Heading {
-    pub(super) fn render(self, app: &Rc<dyn Host>, focus: &FocusHandle, cx: &App) -> AnyElement {
+    pub(super) fn render(self, app: &Rc<Link>, focus: &FocusHandle, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (muted, ring) = (theme.muted_foreground, theme.ring);
         let hover = theme.sidebar_accent.opacity(0.5);
@@ -389,10 +389,10 @@ impl WorkflowsPage {
         };
         let page = cx.weak_entity();
         let (app, opened, left) = (self.app.clone(), thread.clone(), page.clone());
-        let open: Press = Rc::new(move |_, window, cx| {
+        let open: Press = Rc::new(move |_, _, cx| {
             // The page can have gone. It is on nothing else once it is back.
             let _ = left.update(cx, |page, _| page.section = Section::Runs);
-            app.open_thread(opened.clone(), window, cx);
+            app.open_thread(opened.clone(), cx);
         });
         let origin = row.thread.workflow_run.clone();
         let show: Press = Rc::new(move |_, window, cx| {

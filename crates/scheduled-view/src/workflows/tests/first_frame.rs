@@ -7,7 +7,7 @@ use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::Workflows;
 
-use super::{Shown, WorkflowsPage};
+use super::Shown;
 
 /// Parts of a flow, and of what is beside it.
 const PARTS: [&str; 9] = [
@@ -31,12 +31,7 @@ fn places(shown: &mut Shown) -> [Option<Bounds<Pixels>>; PARTS.len()] {
 /// against the one that all it measured was taken in for.
 fn check(width: f32, open: impl FnOnce(&mut Workflows), cx: &mut TestAppContext) {
     let mut shown = Shown::new(width, Some(testing::shaped_workflows(Timestamp::now())), cx);
-    let (page, fake) = (shown.page.clone(), shown.fake.clone());
-    shown.cx.update(|window, cx| {
-        fake.update(cx, |fake, _| open(fake.workflows.as_mut().unwrap()));
-        page.update(cx, WorkflowsPage::arrive);
-        window.draw(cx).clear(cx);
-    });
+    shown.first_frame(|fake| open(fake.workflows.as_mut().unwrap()), true);
     let first = places(&mut shown);
     assert!(first.iter().flatten().count() > 3, "{first:?}");
     shown.draw();

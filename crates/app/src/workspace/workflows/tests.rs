@@ -1,9 +1,11 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, Bounds, Context, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext,
+    App, Bounds, Context, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext, Window,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -14,17 +16,19 @@ use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
+use tern_protocol::workflow::WorkflowRunRef;
 use tern_scheduled::testing::{subagent_thread, workflow_run, workflow_runs};
+use tern_scheduled::workflows::doing::{Act, Doing};
 use tern_scheduled::workflows::server::{Answer, Answered};
-use tern_scheduled::workflows::{Done, Failure};
+use tern_scheduled::workflows::{Command as Request, Done, Failure};
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
-use tern_scheduled_view::workflows::Host as _;
+use tern_scheduled_view::workflows::PageAsk;
 use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
 use tern_ui::text::ChosenLocale;
 
-use super::WorkspaceHost;
-use crate::state::{RunAct, WorkflowsChange};
+use super::are_on;
+use crate::state::WorkflowsChange;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
@@ -74,6 +78,28 @@ fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
     let server = this.servers().get(&ServerKey(key.into()))?;
     let open = server.workflows().open_run()?;
     Some((open.id().to_string(), open.step().map(str::to_owned)))
+}
+
+/// Asks this as the page of the server on screen does.
+pub(in crate::workspace) fn ask(
+    workspace: &Entity<Workspace>,
+    ask: PageAsk,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    workspace.update(cx, |this, cx| {
+        let of = this.state.workflows_of();
+        this.on_workflows_page((of, ask), window, cx);
+    });
+}
+
+pub(in crate::workspace) fn does(
+    workspace: &Entity<Workspace>,
+    doing: Doing,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    ask(workspace, PageAsk::Do(doing), window, cx);
 }
 
 #[test]
@@ -329,7 +355,7 @@ fn panel_in_scratch(cx: &mut TestAppContext) {
 
     // With no run open there is nothing for it, and the button does nothing.
     workspace.update(cx, |this, cx| {
-        this.change_workflows(WorkflowsChange::OpenRun(None), cx);
+        this.change_workflows(WorkflowsChange::User(Doing::OpenRun(None)), cx);
     });
     draw(cx);
     press_button(cx);
@@ -351,9 +377,12 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.show_workflow_step(step(), window, cx);
         });
-        let host = WorkspaceHost(workspace.downgrade());
-        host.write_reason(&question, "It is simpler".into(), cx);
-        host.answer(&question, "first", cx);
+        let write = |question, reason| Doing::WriteReason { question, reason };
+        let answer = |question, choice| Doing::Act(Act::Answer { question, choice });
+        let simpler = "It is simpler".into();
+        does(&workspace, write(question.clone(), simpler), window, cx);
+        let first = "first".into();
+        does(&workspace, answer(question.clone(), first), window, cx);
         workspace.update(cx, |this, cx| {
             assert!(
                 this.servers()
@@ -387,8 +416,11 @@ fn a_command_that_failed_is_told_of_once_where_the_user_is() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn failed_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let host = WorkspaceHost(workspace.downgrade());
     let [paused, other] = ["run-3", "run-2"].map(|run| WorkflowRunId(run.into()));
+    let resume = |window: &mut Window, cx: &mut App| {
+        let resume = Doing::Act(Act::Resume(paused.clone()));
+        does(&workspace, resume, window, cx);
+    };
     // How many notes are over the window, and what the page has to tell of.
     let told = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
@@ -401,28 +433,71 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
     };
 
     // The fake server has no connection. The page is not open.
-    cx.update(|_, cx| host.resume(&paused, cx));
+    cx.update(resume);
     assert_eq!(told(cx), (1, 0));
     // It is on another run.
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.open_workflow_run(other, window, cx);
         });
-        host.resume(&paused, cx);
+        resume(window, cx);
     });
     assert_eq!(told(cx), (2, 0));
     // It is on this one, and says so there.
-    cx.update(|_, cx| {
-        host.open_run(Some(paused.clone()), cx);
-        host.resume(&paused, cx);
+    cx.update(|window, cx| {
+        let open = Doing::OpenRun(Some(paused.clone()));
+        does(&workspace, open, window, cx);
+        resume(window, cx);
     });
     assert_eq!(told(cx), (2, 1));
     // The user goes to another server meanwhile.
-    cx.update(|_, cx| {
-        host.resume(&paused, cx);
+    cx.update(|window, cx| {
+        resume(window, cx);
         workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
     });
     assert_eq!(told(cx), (3, 0));
+}
+
+#[test]
+fn what_was_asked_for_another_server_does_nothing_here() {
+    run("other_server_in_scratch");
+}
+
+/// Both servers have the same runs, as after one took in a backup of the other.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_server_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let paused = WorkflowRunId("run-3".into());
+    let resume = Request::Resume(WorkflowRunRef {
+        run_id: paused.clone(),
+    });
+    let (to, answered) = (OTHER, Rc::new(RefCell::new(None)));
+    cx.update(|window, cx| {
+        let link = workspace.update(cx, |this, cx| {
+            receive_workflows(this, &ServerKey(to.into()), cx);
+            this.open_workflows(window, cx);
+            this.stage.pages.workflows_link.clone().unwrap()
+        });
+        // They come once the update that asks is over, with the other server on screen.
+        link.resume(&paused, cx);
+        link.open_run(Some(paused.clone()), cx);
+        let sends = link.carry_out(resume, cx);
+        let answered = answered.clone();
+        cx.spawn(async move |_| *answered.borrow_mut() = Some(sends.await))
+            .detach();
+        workspace.update(cx, |this, cx| this.switch_to(&ServerKey(to.into()), cx));
+    });
+    cx.run_until_parked();
+    // The form hears that it was not sent.
+    assert_eq!(*answered.borrow(), Some(Err(Failure::Offline)));
+    workspace.read_with(cx, |this, _| {
+        for (_, server) in this.servers().iter() {
+            assert!(server.workflows().commands().is_empty());
+            assert!(server.workflows().open_run().is_none());
+        }
+        assert!(this.stage.pages.forms.is_empty());
+    });
 }
 
 #[test]
@@ -446,7 +521,7 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
     // Has the server do what the page asks.
     let delete = |this: &mut Workspace, id: &str, threads, cx: &mut Context<Workspace>| {
         let run = WorkflowRunId(id.into());
-        let delete = WorkflowsChange::Act(RunAct::Delete { run, threads });
+        let delete = WorkflowsChange::User(Doing::Act(Act::Delete { run, threads }));
         this.change_workflows(delete, cx);
         let server = this.servers().active().unwrap();
         let command = server.workflows().commands().last().unwrap().id();
@@ -502,12 +577,11 @@ fn the_page_is_offered_only_where_the_server_runs_workflows() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn offered_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let host = WorkspaceHost(workspace.downgrade());
     cx.update(|window, cx| {
         assert_eq!(is_offered(&workspace, cx), [false; 2]);
         turn_workflows(true, &workspace, cx);
         assert_eq!(is_offered(&workspace, cx), [true; 2]);
-        assert!(host.is_on(cx));
+        assert!(are_on(cx));
 
         // The other server has not said.
         workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
@@ -519,8 +593,8 @@ fn offered_in_scratch(cx: &mut TestAppContext) {
         turn_workflows(false, &workspace, cx);
         assert_eq!(is_offered(&workspace, cx), [false; 2]);
         workspace.update(cx, |this, cx| this.show_workflow_step(step(), window, cx));
-        assert!(!host.is_on(cx));
-        host.open_setting(window, cx);
+        assert!(!are_on(cx));
+        ask(&workspace, PageAsk::OpenSetting, window, cx);
         assert_eq!(workspace.read(cx).shown(), Shown::Settings);
     });
 }
@@ -548,11 +622,10 @@ fn the_settings_have_the_workflows_section_only_while_they_are_on() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn section_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let host = WorkspaceHost(workspace.downgrade());
     cx.update(|window, cx| {
         keymap::apply(cx);
         window.activate_window();
-        host.open_setting(window, cx);
+        ask(&workspace, PageAsk::OpenSetting, window, cx);
     });
     let turn = |on, cx: &mut VisualTestContext| {
         cx.update(|_, cx| turn_workflows(on, &workspace, cx));

@@ -24,7 +24,7 @@ use tern_scheduled::workflows::state::decisions::{Finding, Stage};
 use super::inspector::Asks;
 use super::said::Said;
 use super::stops::Stops;
-use super::{Host, names};
+use super::{Link, names};
 
 mod card;
 mod choices;
@@ -60,7 +60,9 @@ type SaidBy = (WorkflowQuestionId, String);
 /// The open run's questions, and above them why it is paused and what failed.
 /// Empty when there is none of it.
 pub(super) struct Decisions {
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
+    /// The question whose reason the user is to write, until its field is there.
+    writes: Option<WorkflowQuestionId>,
     reasons: HashMap<WorkflowQuestionId, Reason>,
     said: HashMap<SaidBy, Said>,
     /// What the fields show while they are empty, in the window's language.
@@ -69,9 +71,20 @@ pub(super) struct Decisions {
 }
 
 impl Decisions {
-    pub(super) fn new(app: Rc<dyn Host>, stops: Rc<Stops>) -> Self {
+    /// The server of `link` can ask the same as the one before, but what was written there is
+    /// not for it. That is in the drafts of its own, which the fields are made from again.
+    pub(super) fn ask_by(&mut self, link: Rc<Link>) {
+        if self.app.of() != link.of() {
+            self.reasons.clear();
+            self.writes = None;
+        }
+        self.app = link;
+    }
+
+    pub(super) fn new(app: Rc<Link>, stops: Rc<Stops>) -> Self {
         Self {
             app,
+            writes: None,
             reasons: HashMap::new(),
             said: HashMap::new(),
             placeholder: "",
@@ -126,6 +139,11 @@ impl Decisions {
             let field = self.reason_field(id.clone(), reason, window, cx);
             self.reasons.insert(id, field);
         }
+        let field = self.writes.as_ref().and_then(|id| self.reasons.get(id));
+        if let Some(reason) = field {
+            reason.input.update(cx, |input, cx| input.focus(window, cx));
+            self.writes = None;
+        }
         self.said.retain(|key, _| kept.contains(key));
         for (key, words) in said {
             let said = Said::new(words, self.said.get(&key), cx);
@@ -146,15 +164,15 @@ impl Decisions {
                 .default_value(reason)
         });
         let app = self.app.clone();
-        let typed = cx.subscribe_in(&input, window, move |_, input, event, window, cx| {
+        let typed = cx.subscribe_in(&input, window, move |_, input, event, _, cx| {
             let (app, question) = (app.clone(), question.clone());
             match event {
                 InputEvent::Change => {
                     let reason = input.read(cx).value().to_string();
-                    cx.defer(move |cx| app.write_reason(&question, reason, cx));
+                    app.write_reason(&question, reason, cx);
                 }
                 // Sends what was picked before it had its reason.
-                InputEvent::PressEnter { .. } => window.defer(cx, move |_, cx| {
+                InputEvent::PressEnter { .. } => {
                     let draft = app
                         .workflows(cx)
                         .filter(|workflows| workflows.can_decide())
@@ -163,7 +181,7 @@ impl Decisions {
                     if let Some(picked) = picked {
                         app.answer(&question, &picked, cx);
                     }
-                }),
+                }
                 InputEvent::Focus | InputEvent::Blur => {}
             }
         });
@@ -195,17 +213,10 @@ impl Decisions {
         Some(reason.input.read(cx).value().to_string())
     }
 
-    /// Goes to the field for `question`'s reason, where the user is to write.
-    fn write(
-        &mut self,
-        question: &WorkflowQuestionId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.follow(window, cx);
-        if let Some(reason) = self.reasons.get(question) {
-            reason.input.update(cx, |input, cx| input.focus(window, cx));
-        }
+    /// Goes to the field for `question`'s reason, where the user is to write, once it is
+    /// there.
+    fn write(&mut self, question: &WorkflowQuestionId, cx: &mut Context<Self>) {
+        self.writes = Some(question.clone());
         cx.notify();
     }
 }

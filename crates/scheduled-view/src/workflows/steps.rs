@@ -144,9 +144,9 @@ impl WorkflowsPage {
                 t(cx).open_thread,
             )
             .debug_selector(|| format!("workflow-step-thread-{}", step.name))
-            .on_click(move |_, window, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                app.open_thread(thread.clone(), window, cx)
+                app.open_thread(thread.clone(), cx)
             }),
         )
     }
@@ -193,9 +193,7 @@ impl WorkflowsPage {
                             .small()
                             .icon(Lucide::MessageCircle)
                             .label(t(cx).open_thread)
-                            .on_click(move |_, window, cx| {
-                                app.open_thread(thread.clone(), window, cx)
-                            })
+                            .on_click(move |_, _, cx| app.open_thread(thread.clone(), cx))
                     })),
             )
             .children(render_why(step, shown, cx))

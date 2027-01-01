@@ -536,7 +536,9 @@ impl Workspace {
                 step_agent,
                 scheduled,
             } = &shown;
-            if *half_minutes != self.shown.half_minutes || *workflows != self.shown.workflows {
+            if *workflows != self.shown.workflows {
+                self.show_workflows(cx);
+            } else if *half_minutes != self.shown.half_minutes {
                 self.draw_workflows(cx);
             }
             if *toolbar != self.shown.toolbar {

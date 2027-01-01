@@ -17,7 +17,7 @@ use tern_scheduled::workflows::state::Workflows;
 use tern_ui::rename_dialog::{self, Words};
 
 use super::question::is_sent;
-use super::{Host, ShownServer, names, on_this_server};
+use super::{Link, names, on_this_server};
 use text::t;
 
 pub(super) mod text;
@@ -61,7 +61,7 @@ pub(super) fn pin(cx: &App) -> Icon {
 
 /// Asks for a new title of `run`, unless it cannot be renamed now. An empty one
 /// brings back what the run was started with, which the empty field says.
-pub fn rename(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &mut App) {
+pub fn rename(app: Rc<Link>, run: WorkflowRunId, window: &mut Window, cx: &mut App) {
     let titles = app.workflows(cx).and_then(|workflows| {
         edits(workflows, &run).rename.filter(|ready| *ready)?;
         let run = workflows.run(&run)?;
@@ -80,12 +80,11 @@ pub fn rename(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &m
         cancel: text.cancel,
         placeholder: started,
     };
-    let server = ShownServer::now(&app, cx);
     let current = title.clone();
     rename_dialog::open(words, title, true, window, cx, move |title, _, cx| {
         // Another server's can have come on screen meanwhile. The title of one of
         // tern's own workflows is in the user's language, which is no new title.
-        if server.is_shown(cx) && title.trim() != current.as_ref() {
+        if app.is_shown(cx) && title.trim() != current.as_ref() {
             app.rename(&run, title, cx);
         }
         true
@@ -93,14 +92,9 @@ pub fn rename(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &m
 }
 
 /// Asks before `run` is deleted, and whether the threads of its steps go too.
-pub(super) fn confirm_delete(
-    app: Rc<dyn Host>,
-    run: WorkflowRunId,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(super) fn confirm_delete(app: Rc<Link>, run: WorkflowRunId, window: &mut Window, cx: &mut App) {
     let found = app.workflows(cx).and_then(|workflows| {
-        let shell = app.shell(cx)?;
+        let shell = app.steps(cx)?;
         let threads = deletable_threads(workflows, &run, &shell.threads);
         let held = workflows.run(&run)?;
         let title = names(&held.workflow, cx).title(held).to_owned();
@@ -113,11 +107,11 @@ pub(super) fn confirm_delete(
     let with_threads = Rc::new(Cell::new(false));
     let delete = {
         let with_threads = with_threads.clone();
-        let delete = move |app: &dyn Host, cx: &mut App| {
+        let delete = move |app: &Link, cx: &mut App| {
             let threads = threads.iter().filter(|_| with_threads.get());
             app.delete(&run, threads.cloned().collect(), cx);
         };
-        on_this_server(app, delete, cx)
+        on_this_server(app, delete)
     };
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);

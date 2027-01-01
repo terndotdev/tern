@@ -15,9 +15,10 @@ use tern_scheduled::testing;
 use tern_scheduled::workflows::state::Workflows;
 
 use super::menus::{items, pick, right_click};
-use super::{Fake as Page, FakeHost, other_server};
+use super::{Fake as Page, link, other_server};
 use crate::step_bar::step_bar;
 use crate::thread_panel::WorkflowsHost;
+use crate::workflows::Link;
 
 const FIRST: &str = "run-2-first-answer";
 const SECOND: &str = "run-2-second-answer";
@@ -26,6 +27,7 @@ const SECOND: &str = "run-2-second-answer";
 struct Fake {
     /// What the menus read and ask, which has the same runs and threads.
     page: Entity<Page>,
+    link: Rc<Link>,
     workflows: Workflows,
     threads: Vec<ThreadShell>,
     thread: ThreadId,
@@ -46,12 +48,11 @@ impl WorkflowsHost for Fake {
 
 impl Render for Fake {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app: Rc<dyn crate::workflows::Host> = Rc::new(FakeHost(self.page.clone()));
         let mut threads = self.threads.iter();
         let thread = threads.find(|thread| thread.id == self.thread).unwrap();
         let origin = thread.workflow_run.as_ref().unwrap();
         let threads = &self.threads;
-        let bar = step_bar(&app, &self.workflows, origin, &thread.id, threads, cx);
+        let bar = step_bar(&self.link, &self.workflows, origin, &thread.id, threads, cx);
         div().size_full().child(bar)
     }
 }
@@ -63,8 +64,10 @@ fn open(cx: &mut TestAppContext) -> (Entity<Fake>, &mut VisualTestContext) {
         tern_ui::theme::install(cx);
         let runs = testing::workflow_library(Timestamp::now());
         let page = cx.new(|_| Page::new(Some(runs)));
+        let link = link(&page, window.window_handle(), cx);
         let fake = cx.new(|_| Fake {
             page,
+            link,
             workflows: known(),
             threads: testing::step_threads(Timestamp::now()),
             thread: ThreadId(FIRST.into()),

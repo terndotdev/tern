@@ -24,7 +24,7 @@ use crate::workflows::edits::text::t as edits;
 use crate::workflows::library::text::t as library;
 use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
-use crate::workflows::{Host, agents, names, on_this_server};
+use crate::workflows::{Link, agents, names, on_this_server};
 
 /// The open run while it is paused.
 pub(super) fn paused(workflows: &Workflows) -> Option<(&OpenRun, &WorkflowRun)> {
@@ -215,7 +215,7 @@ pub fn failure_note(sent: &Sent, server: Option<&str>, cx: &App) -> Option<Notif
 /// That the command `sent` came to nothing, or may have, and why
 /// ([`said_of`]). A button puts it away.
 pub(crate) fn failure_card(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     stops: &Stops,
     index: usize,
     sent: &Sent,
@@ -295,7 +295,7 @@ pub(in crate::workflows) fn course(workflows: &Workflows, run: &WorkflowRunId) -
 
 /// The button that has the open run start no further step. `None` unless a run
 /// that goes on is open, on a server that can pause it.
-pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
+pub(crate) fn pause_button(app: Rc<Link>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
     let run = workflows.open_run()?.id().clone();
     let ready = course(workflows, &run).pause?;
@@ -318,7 +318,7 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
 
 /// The button that ends the open run, once the user confirmed which work
 /// stops with it. `None` unless a run that can end is open.
-pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
+pub(crate) fn cancel_button(app: Rc<Link>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
     let run = workflows.open_run()?.id().clone();
     let ready = course(workflows, &run).cancel?;
@@ -338,24 +338,24 @@ pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
 /// Asks before `run` ends, and names the agents that stop as they start and
 /// finish meanwhile. One that is not on screen goes by its title.
 pub(in crate::workflows) fn confirm_cancel(
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     run: WorkflowRunId,
     window: &mut Window,
     cx: &mut App,
 ) {
     let titled = app
         .workflows(cx)
-        .filter(|_| open_id(&*app, cx).as_ref() != Some(&run))
+        .filter(|_| open_id(&app, cx).as_ref() != Some(&run))
         .and_then(|workflows| workflows.run(&run))
         .map(|run| names(&run.workflow, cx).title(run).to_owned());
     let (ended, is_titled) = (run.clone(), titled.is_some());
-    let cancel = move |app: &dyn Host, cx: &mut App| {
+    let cancel = move |app: &Link, cx: &mut App| {
         // Another run can have come on screen, from a notification.
         if is_titled || open_id(app, cx).as_ref() == Some(&ended) {
             app.cancel(&ended, cx);
         }
     };
-    let cancel = on_this_server(app.clone(), cancel, cx);
+    let cancel = on_this_server(app.clone(), cancel);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let workflows = app.workflows(cx);
@@ -386,7 +386,7 @@ pub(in crate::workflows) fn confirm_cancel(
     });
 }
 
-fn open_id(app: &dyn Host, cx: &App) -> Option<WorkflowRunId> {
+fn open_id(app: &Link, cx: &App) -> Option<WorkflowRunId> {
     let open = app.workflows(cx)?.open_run()?;
     Some(open.id().clone())
 }

@@ -43,6 +43,11 @@ impl ServerId {
     pub fn fresh() -> Self {
         Self(Unique::fresh())
     }
+
+    /// Tells this following of the server apart where the state is not known.
+    pub(super) fn followed(self) -> Unique {
+        self.0
+    }
 }
 
 /// Whether `item` can change a server's projects, not its threads alone.
