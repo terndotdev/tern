@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "results": [
+    {
+      "name": "long-rows",
+      "title": "#1792, scrolling a conversation of code and command output",
+      "reference": "before the change",
+      "candidate": "with it",
+      "comparisons": [
+        { "label": "1st run", "run": 52863721763 },
+        { "label": "2nd run", "run": 52880750350 }
+      ],
+      "panels": [
+        {
+          "title": "Time to draw a frame",
+          "workloads": {
+            "tern/scrolling work/frame-median": "Median frame",
+            "tern/scrolling work/frame-p95": "95th percentile",
+            "tern/scrolling work/frame-p99": "99th percentile"
+          }
+        },
+        {
+          "title": "Share of the frames",
+          "workloads": {
+            "tern/scrolling work/frames-over-refresh": "Drawn for longer than a refresh",
+            "tern/scrolling work/frames-late": "Late by half a refresh or more"
+          }
+        }
+      ],
+      "table_only": {
+        "tern/scrolling messages/frame-median": "Messages, median frame",
+        "tern/scrolling messages/frame-p95": "Messages, 95th percentile",
+        "tern/scrolling messages/frame-p99": "Messages, 99th percentile",
+        "tern/scrolling messages/frames-over-refresh": "Messages, longer than a refresh",
+        "tern/scrolling messages/frames-late": "Messages, late",
+        "tern/memory scrolled/app": "Memory of tern after scrolling pages"
+      }
+    },
+    {
+      "name": "main",
+      "title": "main against v1.20261231.1, the accepted release",
+      "reference": "v1.20261231.1",
+      "candidate": "main",
+      "comparisons": [{ "label": "2026-12-31", "run": 52900810659 }],
+      "panels": [
+        {
+          "title": "The app, against the release",
+          "relative": true,
+          "workloads": {
+            "tern/startup existing/first-frame": "Start, until the first frame",
+            "tern/startup existing/conversation": "Start, until a thread shows",
+            "tern/memory loaded/app": "Memory of tern with a thread open",
+            "tern/scrolling messages/first-view": "Opening 1,000 messages",
+            "tern/scrolling messages/frame-p95": "Scrolling messages, 95th percentile",
+            "tern/scrolling work/frame-p95": "Scrolling code, 95th percentile"
+          }
+        },
+        {
+          "title": "The server and the client's logic, against the release",
+          "relative": true,
+          "workloads": {
+            "tern-server/startup ready": "Server start, until it answers",
+            "tern-server/reads long-thread/bounded": "Server, opening a thread",
+            "tern-server/reads long-thread/history-page": "Server, a page of older turns",
+            "tern-conversation/conversation messages-1000/stream-a-turn": "One more turn after 1,000 messages",
+            "tern-git/diff large-file/parse": "Reading a patch of 40,400 lines",
+            "tern-terminal/emulator replay": "Replaying a log of 12,000 lines"
+          }
+        }
+      ],
+      "table_only": {}
+    }
+  ]
+}

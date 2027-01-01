@@ -80,21 +80,25 @@ class Refused(Exception):
 # --- Reading the results ----------------------------------------------------
 
 
-class Run:
-    """One result scripts/benchmark.py kept."""
+def opened(path):
+    """The result in a file scripts/benchmark.py kept."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)
+    except OSError as error:
+        raise Refused(
+            f"Could not read {path}: {error.strerror}. If a run was to write it, what that "
+            "run printed says why it did not"
+        ) from None
+    except ValueError as error:
+        raise Refused(f"{path} is not a result: {error}") from None
 
-    def __init__(self, side, path):
+
+class Run:
+    """One result scripts/benchmark.py kept, with the path it is or was at."""
+
+    def __init__(self, side, path, kept):
         self.name = f"the {side}'s {os.path.basename(path)}"
-        try:
-            with open(path, encoding="utf-8") as file:
-                kept = json.load(file)
-        except OSError as error:
-            raise Refused(
-                f"Could not read {path}: {error.strerror}. If a run was to write it, what that "
-                "run printed says why it did not"
-            ) from None
-        except ValueError as error:
-            raise Refused(f"{path} is not a result: {error}") from None
         found = kept.get("format") if isinstance(kept, dict) else None
         if found != benchmark.FORMAT:
             raise Refused(
@@ -150,7 +154,10 @@ def shown(value):
 
 
 def read(side, paths):
-    runs = [Run(side, path) for path in paths]
+    return one_build([Run(side, path, opened(path)) for path in paths])
+
+
+def one_build(runs):
     # One commit and one compiler, or the runs are not of one build.
     agree(runs, "The commit", lambda run: run.commit)
     agree(runs, "The compiler", lambda run: run.rustc)
