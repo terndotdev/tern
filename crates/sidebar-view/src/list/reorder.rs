@@ -110,8 +110,7 @@ pub(super) fn draggable<H: Host>(
                 }
             }))
     });
-    card.debug_selector(|| format!("sidebar-thread-{}", thread.id))
-        .relative()
+    card.relative()
         // The selection ring would paint over half of the insertion line.
         .drag_over::<Dragged<H::Server>>(|style, _, _, _| style.border_color(transparent_black()))
         .on_drag(source, move |_, offset, window, cx| {

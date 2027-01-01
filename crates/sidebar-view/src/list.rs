@@ -607,7 +607,8 @@ fn thread_row<H: Host>(
         };
         Some(thread_hover_card(hover, cx).into_any_element())
     };
-    let card = hover_card_on(card, card_id, on_rest, hover_card, cx);
+    let card = hover_card_on(card, card_id, on_rest, hover_card, cx)
+        .debug_selector(|| format!("sidebar-thread-{}", thread.id));
     // A search shows just a subset of the group, and shelves have their
     // own ordering. Only a complete project group can be rearranged.
     let card = if place.grouped
