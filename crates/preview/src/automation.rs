@@ -560,7 +560,14 @@ mod tests {
         // `..` that leaves the folder.
         let up = site.folder.join("site/../../private.html");
         assert!(outside(&up).unwrap_err().contains(&folder));
-        // A link inside the folder to a file outside it.
+        // A link inside the folder to the one around it, and to a file outside.
+        let around = site.folder.join("site/around");
+        crate::testing::link_folder(site.outside.parent().unwrap(), &around).unwrap();
+        assert!(
+            outside(&around.join("private.html"))
+                .unwrap_err()
+                .contains(&folder)
+        );
         #[cfg(unix)]
         {
             let link = site.folder.join("site/leak.html");
