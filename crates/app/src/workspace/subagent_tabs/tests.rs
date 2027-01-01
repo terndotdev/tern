@@ -141,7 +141,8 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
 
             // A side chat keeps what it forked with.
             this.let_go(&subagent("one"), cx);
-            this.change_tabs_here(TabChange::Open(PanelTab::SideChat(id("one"))), cx);
+            this.open_side_chat("a", "one", cx);
+            assert_eq!(beside(this, cx), Some(id("one")));
             assert_eq!(this.settings_target_in(Pane::Beside), None);
         });
     });
@@ -165,7 +166,13 @@ fn language_in_scratch(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
                 this.select(Some(id("a")), cx);
-                this.change_tabs_here(TabChange::Open(tab.clone()), cx);
+                if let PanelTab::SideChat(side) = &tab {
+                    let row = test_support::thread(side.as_str());
+                    this.change_shell(|shell| shell.threads.push(row), cx);
+                    this.open_side_chat("a", side.as_str(), cx);
+                } else {
+                    this.change_tabs_here(TabChange::Open(tab.clone()), cx);
+                }
             })
         });
         for (language, locale) in [

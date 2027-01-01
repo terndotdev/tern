@@ -1,10 +1,11 @@
 //! Which conversation shows beside the thread, what it is given and what its composer
 //! changes.
 
+use tern_conversation::side_chat::Fork;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::ids::ThreadId;
 
-use super::super::super::{Beside, PanelChange, SubagentChange, TabChange, Target};
+use super::super::super::{Beside, PanelChange, SideChatChange, SubagentChange, TabChange, Target};
 use super::*;
 
 const CHANGES: PanelTab = PanelTab::Tool(ToolTab::Changes);
@@ -56,6 +57,14 @@ pub(super) fn select(thread: &str) -> Input {
     Input::Select(Some(id(thread)))
 }
 
+/// Forks `parent` into the side chat `side`, which opens at once where that is listed.
+pub(super) fn side_chat(parent: &str, side: &str) -> Input {
+    Input::SideChats(SideChatChange::Start(Fork {
+        parent: id(parent),
+        side: id(side),
+    }))
+}
+
 /// What `out` has the server stream beside, each time, and whether the window follows.
 fn beside_of(out: Out) -> (Vec<Option<ThreadId>>, usize) {
     let requests = out.requests.into_iter();
@@ -99,11 +108,11 @@ fn the_conversation_beside_is_that_of_the_tab_that_shows_one() {
     ] {
         assert_eq!(beside_of(window.tab(change)), (vec![], 0));
     }
-    let side = PanelTab::SideChat(id("side"));
-    let shown = beside_of(window.tab(open(side.clone())));
-    assert_eq!(shown, (vec![Some(id("side"))], 1));
-    assert_eq!(window.state.beside_tab(), Some(side.clone()));
-    let next = beside_of(window.tab(TabChange::Close(side)));
+    let shown = beside_of(window.take(side_chat("a", "b")));
+    assert_eq!(shown, (vec![Some(id("b"))], 1));
+    assert_eq!(window.state.beside_tab(), Some(PanelTab::SideChat(id("b"))));
+    let close = SideChatChange::Close(id("b"));
+    let next = beside_of(window.take(Input::SideChats(close)));
     assert_eq!(next, (vec![child()], 1), "the next one shows");
 
     // Another thread has none, and this one's comes back with it.
@@ -165,7 +174,7 @@ fn the_composer_beside_changes_the_subagent_it_shows_and_no_side_chat() {
     assert_eq!(target(&window), None);
     window.tab(TabChange::Open(subagent("child")));
     assert_eq!(target(&window), Some(Target::Thread(id("child"))));
-    window.tab(TabChange::Open(PanelTab::SideChat(id("b"))));
+    window.take(side_chat("a", "b"));
     assert_eq!(target(&window), None, "it keeps what it was forked with");
     window.take(Input::Subagents(SubagentChange::OpenNew));
     assert_eq!(target(&window), Some(Target::NewSubagent(id("a"))));

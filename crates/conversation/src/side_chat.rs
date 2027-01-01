@@ -19,21 +19,34 @@ use uuid::Uuid;
 /// title, which every viewer shares, so it stays in English, as upstream's.
 pub const TITLE: &str = "Side chat";
 
-/// The command that forks `source`'s latest stable point into a new side
-/// chat, and the side chat's id. It works while `source` runs.
-pub fn fork(source: ThreadId) -> (ThreadId, Command) {
-    let target = ThreadId(Uuid::new_v4().to_string());
-    let command = Command::ThreadFork {
-        command_id: new_id(),
-        created_by: CreatedBy::User,
-        creation_source: CreationSource::Web,
-        source_thread_id: source,
-        target_thread_id: target.clone(),
-        source_point: ForkPoint::LatestStable,
-        title: Some(TITLE.to_owned()),
-        side_chat: true,
-    };
-    (target, command)
+/// A thread that is forked into a side chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fork {
+    pub parent: ThreadId,
+    pub side: ThreadId,
+}
+
+impl Fork {
+    /// Into a new one, which nothing else is named after.
+    pub fn of(parent: ThreadId) -> Self {
+        let side = ThreadId(Uuid::new_v4().to_string());
+        Self { parent, side }
+    }
+
+    /// What has the server do it, from the latest stable point. It works while the
+    /// thread runs.
+    pub fn command(&self) -> Command {
+        Command::ThreadFork {
+            command_id: new_id(),
+            created_by: CreatedBy::User,
+            creation_source: CreationSource::Web,
+            source_thread_id: self.parent.clone(),
+            target_thread_id: self.side.clone(),
+            source_point: ForkPoint::LatestStable,
+            title: Some(TITLE.to_owned()),
+            side_chat: true,
+        }
+    }
 }
 
 /// Why the thread on screen cannot start a side chat.
@@ -96,42 +109,16 @@ pub fn blocked_on_screen(
     blocked(shell.filter(|shell| Some(&shell.id) == open), supported)
 }
 
-/// A side chat on its way: forked, and waiting for the shell to list it.
-#[derive(Debug, Clone, PartialEq)]
-struct Starting<M> {
-    parent: ThreadId,
-    side: ThreadId,
-    message: Option<M>,
-}
-
-/// A side chat the shell listed, ready to show: its parent, its id and the
-/// message to send it first, if one came with `/side`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Started<M> {
-    pub parent: ThreadId,
-    pub side: ThreadId,
-    pub message: Option<M>,
-}
-
-/// The side chat open beside each thread, and the one on its way. `M` is
-/// the first message, as the UI sends it.
+/// The side chat open beside each thread, and the one on its way, forked and
+/// waiting for the shell to list it.
 ///
 /// Each thread shows one side chat at a time. The panel shows the one of the
 /// thread on screen, and keeps the others for when their thread comes back.
-#[derive(Debug, Clone)]
-pub struct SideChats<M> {
+#[derive(Debug, Default)]
+pub struct SideChats {
     /// The side chat open beside each thread, by the thread.
     open: HashMap<ThreadId, ThreadId>,
-    starting: Option<Starting<M>>,
-}
-
-impl<M> Default for SideChats<M> {
-    fn default() -> Self {
-        Self {
-            open: HashMap::new(),
-            starting: None,
-        }
-    }
+    starting: Option<Fork>,
 }
 
 /// What closing a side chat's tab asks of the server.
@@ -146,62 +133,37 @@ pub enum Closed {
     Gone,
 }
 
-impl<M> SideChats<M> {
-    /// Notes the side chat `side` forked from `parent`, with the message to
-    /// send it once the shell lists it. Returns false, and notes nothing,
-    /// while another side chat is still on its way.
-    pub fn begin(&mut self, parent: ThreadId, side: ThreadId, message: Option<M>) -> bool {
+impl SideChats {
+    /// Notes the side chat that `fork` starts. Returns false, and notes nothing,
+    /// while another one is still on its way.
+    pub fn begin(&mut self, fork: Fork) -> bool {
         if self.starting.is_some() {
             return false;
         }
-        self.starting = Some(Starting {
-            parent,
-            side,
-            message,
-        });
+        self.starting = Some(fork);
         true
     }
 
-    /// Whether a side chat is on its way.
-    pub fn is_starting(&self) -> bool {
-        self.starting.is_some()
-    }
-
     /// The side chat on its way, if there is one.
-    pub fn starting(&self) -> Option<&ThreadId> {
-        self.starting.as_ref().map(|starting| &starting.side)
+    pub fn starting(&self) -> Option<&Fork> {
+        self.starting.as_ref()
     }
 
-    /// Gives up on the side chat on its way, as when its fork failed, and
-    /// gives back the message it was to take, to put back where it was
-    /// typed.
-    pub fn cancel_start(&mut self) -> Option<M> {
-        self.starting.take()?.message
+    /// Gives up on the side chat on its way, as when its fork failed.
+    pub fn cancel_start(&mut self) -> Option<Fork> {
+        self.starting.take()
     }
 
     /// The side chat on its way, once `threads`, the shell's, list it. It
     /// opens beside its parent in place of the one open there before, which
     /// is returned to close.
-    pub fn take_started(&mut self, threads: &[ThreadShell]) -> Option<(Started<M>, Closed)> {
-        let starting = self.starting.as_ref()?;
-        if !threads.iter().any(|thread| thread.id == starting.side) {
-            return None;
-        }
-        let Starting {
-            parent,
-            side,
-            message,
-        } = self.starting.take()?;
-        let replaced = self.close(&parent, threads);
-        self.open.insert(parent.clone(), side.clone());
-        Some((
-            Started {
-                parent,
-                side,
-                message,
-            },
-            replaced,
-        ))
+    pub fn take_started(&mut self, threads: &[ThreadShell]) -> Option<(Fork, Closed)> {
+        let is_listed = |fork: &mut Fork| threads.iter().any(|thread| thread.id == fork.side);
+        let started = self.starting.take_if(is_listed)?;
+        let replaced = self.close(&started.parent, threads);
+        let Fork { parent, side } = started.clone();
+        self.open.insert(parent, side);
+        Some((started, replaced))
     }
 
     /// The side chat open beside `parent`, if any.
@@ -239,12 +201,6 @@ impl<M> SideChats<M> {
     pub fn prune(&mut self, threads: &[ThreadShell]) {
         self.open
             .retain(|parent, _| threads.iter().any(|thread| &thread.id == parent));
-    }
-
-    /// Forgets every side chat, as when the window leaves the server.
-    pub fn clear(&mut self) {
-        self.open.clear();
-        self.starting = None;
     }
 }
 
@@ -286,9 +242,17 @@ mod tests {
         )
     }
 
+    fn fork(parent: &str, side: &str) -> Fork {
+        Fork {
+            parent: id(parent),
+            side: id(side),
+        }
+    }
+
     #[test]
     fn a_side_chat_forks_the_latest_stable_point_as_a_side_chat() {
-        let (target, command) = fork(id("main"));
+        let fork = Fork::of(id("main"));
+        assert_ne!(fork.side, Fork::of(id("main")).side);
         let Command::ThreadFork {
             source_thread_id,
             target_thread_id,
@@ -296,12 +260,12 @@ mod tests {
             title,
             side_chat,
             ..
-        } = command
+        } = fork.command()
         else {
             panic!("expected a fork");
         };
         assert_eq!(source_thread_id, id("main"));
-        assert_eq!(target_thread_id, target);
+        assert_eq!(target_thread_id, fork.side);
         assert_eq!(source_point, ForkPoint::LatestStable);
         assert_eq!(title.as_deref(), Some(TITLE));
         assert!(side_chat);
@@ -346,8 +310,8 @@ mod tests {
     #[test]
     fn a_side_chat_opens_once_the_shell_lists_it() {
         let mut chats = SideChats::default();
-        assert!(chats.begin(id("a"), id("s"), Some("why?")));
-        assert!(chats.is_starting());
+        assert!(chats.begin(fork("a", "s")));
+        assert_eq!(chats.starting(), Some(&fork("a", "s")));
         // Not listed yet: nothing opens.
         assert_eq!(chats.take_started(&[main("a")]), None);
         assert_eq!(chats.shown(Some(&id("a"))), None);
@@ -355,16 +319,9 @@ mod tests {
         let (started, replaced) = chats
             .take_started(&[main("a"), side("s", "a")])
             .expect("listed");
-        assert_eq!(
-            started,
-            Started {
-                parent: id("a"),
-                side: id("s"),
-                message: Some("why?"),
-            }
-        );
+        assert_eq!(started, fork("a", "s"));
         assert_eq!(replaced, Closed::Nothing);
-        assert!(!chats.is_starting());
+        assert_eq!(chats.starting(), None);
         assert_eq!(chats.shown(Some(&id("a"))), Some(&id("s")));
         assert_eq!(chats.parent_of(&id("s")), Some(&id("a")));
         // Another thread has none.
@@ -373,11 +330,11 @@ mod tests {
     }
 
     #[test]
-    fn giving_up_on_a_side_chat_gives_its_message_back() {
+    fn a_side_chat_that_was_given_up_does_not_open_later() {
         let mut chats = SideChats::default();
-        chats.begin(id("a"), id("s"), Some("why?"));
-        assert_eq!(chats.cancel_start(), Some("why?"));
-        assert!(!chats.is_starting());
+        chats.begin(fork("a", "s"));
+        assert_eq!(chats.cancel_start(), Some(fork("a", "s")));
+        assert_eq!(chats.starting(), None);
         // Listed late, it no longer opens.
         assert_eq!(chats.take_started(&[main("a"), side("s", "a")]), None);
         assert_eq!(chats.cancel_start(), None);
@@ -385,20 +342,20 @@ mod tests {
 
     #[test]
     fn a_second_side_chat_waits_for_the_first() {
-        let mut chats = SideChats::<()>::default();
-        assert!(chats.begin(id("a"), id("s1"), None));
-        assert!(!chats.begin(id("a"), id("s2"), None));
-        assert_eq!(chats.cancel_start(), None);
-        assert!(chats.begin(id("a"), id("s2"), None));
+        let mut chats = SideChats::default();
+        assert!(chats.begin(fork("a", "s1")));
+        assert!(!chats.begin(fork("a", "s2")));
+        assert_eq!(chats.cancel_start(), Some(fork("a", "s1")));
+        assert!(chats.begin(fork("a", "s2")));
     }
 
     #[test]
     fn a_new_side_chat_replaces_the_one_open_beside_its_thread() {
-        let mut chats = SideChats::<()>::default();
+        let mut chats = SideChats::default();
         let threads = [main("a"), side("s1", "a"), side("s2", "a")];
-        chats.begin(id("a"), id("s1"), None);
+        chats.begin(fork("a", "s1"));
         chats.take_started(&threads);
-        chats.begin(id("a"), id("s2"), None);
+        chats.begin(fork("a", "s2"));
         let (_, replaced) = chats.take_started(&threads).expect("listed");
         assert_eq!(replaced, Closed::DeleteIfUnused(id("s1")));
         assert_eq!(chats.shown(Some(&id("a"))), Some(&id("s2")));
@@ -406,8 +363,8 @@ mod tests {
 
     #[test]
     fn closing_deletes_a_side_chat_unless_it_is_gone() {
-        let mut chats = SideChats::<()>::default();
-        chats.begin(id("a"), id("s"), None);
+        let mut chats = SideChats::default();
+        chats.begin(fork("a", "s"));
         chats.take_started(&[main("a"), side("s", "a")]);
         assert_eq!(
             chats.close(&id("a"), &[main("a"), side("s", "a")]),
@@ -417,15 +374,15 @@ mod tests {
         assert_eq!(chats.close(&id("a"), &[main("a")]), Closed::Nothing);
 
         // Deleted elsewhere: closing has nothing left to delete.
-        chats.begin(id("a"), id("s"), None);
+        chats.begin(fork("a", "s"));
         chats.take_started(&[main("a"), side("s", "a")]);
         assert_eq!(chats.close(&id("a"), &[main("a")]), Closed::Gone);
     }
 
     #[test]
     fn deleting_forgets_the_side_chat() {
-        let mut chats = SideChats::<()>::default();
-        chats.begin(id("a"), id("s"), None);
+        let mut chats = SideChats::default();
+        chats.begin(fork("a", "s"));
         chats.take_started(&[main("a"), side("s", "a")]);
         chats.deleted(&id("s"));
         assert_eq!(chats.shown(Some(&id("a"))), None);
@@ -434,25 +391,14 @@ mod tests {
 
     #[test]
     fn a_side_chat_stays_with_its_thread_until_the_thread_is_gone() {
-        let mut chats = SideChats::<()>::default();
+        let mut chats = SideChats::default();
         let threads = [main("a"), main("b"), side("s", "a")];
-        chats.begin(id("a"), id("s"), None);
+        chats.begin(fork("a", "s"));
         chats.take_started(&threads);
         // Another thread on screen leaves it for when "a" comes back.
         chats.prune(&threads);
         assert_eq!(chats.shown(Some(&id("a"))), Some(&id("s")));
         chats.prune(&[main("b")]);
-        assert_eq!(chats.shown(Some(&id("a"))), None);
-    }
-
-    #[test]
-    fn leaving_the_server_forgets_everything() {
-        let mut chats = SideChats::<()>::default();
-        chats.begin(id("a"), id("s"), None);
-        chats.take_started(&[main("a"), side("s", "a")]);
-        chats.begin(id("a"), id("t"), None);
-        chats.clear();
-        assert!(!chats.is_starting());
         assert_eq!(chats.shown(Some(&id("a"))), None);
     }
 }

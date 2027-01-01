@@ -524,8 +524,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
     for row_first in [false, true] {
         desk.update(|this, _, cx| {
             this.change_shell(|shell| shell.threads.push(thread("side")), cx);
-            assert!(this.side_chats.begin(id("a"), id("side"), None));
-            this.sync_side_chats(cx);
+            this.open_side_chat("a", "side", cx);
         });
         desk.sent();
         let delete = |desk: &mut Desk<'_, _>| {

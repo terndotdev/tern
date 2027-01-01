@@ -13,6 +13,7 @@ use tern_protocol::project::ReadFileResult;
 
 use super::Doing;
 use crate::prefs;
+use crate::state::{Input, SideChatChange};
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, device, devices, open_window, tell_devices,
 };
@@ -404,7 +405,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             let (backend, mut sent) = Backend::record_requests();
             this.answer_by(backend);
 
-            let mut opening = this.start_agents_side_chat(id("b"), cx);
+            let mut opening = this.start_agents_side_chat(id("b"), cx).unwrap();
             let Some(Recorded::Dispatch(Command::ThreadFork {
                 source_thread_id,
                 target_thread_id: side,
@@ -417,7 +418,6 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             assert!(opening.try_recv().is_err());
             let listed = test_support::thread(side.as_str());
             this.change_shell(|shell| shell.threads.push(listed), cx);
-            this.sync_side_chats(cx);
             assert_eq!(opening.try_recv(), Ok(Ok(())));
             let opened = this.show_agents_side_chat(&id("b"), cx).unwrap();
             assert_eq!(opened.side_chat_thread_id.as_ref(), Some(&side));
@@ -427,8 +427,12 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             assert!(this.panel().tabs().is_active(&PanelTab::SideChat(side)));
 
             // One the server refuses tells the agent why.
-            let mut refused = this.start_agents_side_chat(id("a"), cx);
-            this.side_chat_refused("no", cx);
+            let mut refused = this.start_agents_side_chat(id("a"), cx).unwrap();
+            let refused_fork = SideChatChange::Refused {
+                side: this.state.starting_side_chat().unwrap().clone(),
+                reason: "no".into(),
+            };
+            this.take(Input::SideChats(refused_fork), cx);
             assert_eq!(refused.try_recv(), Ok(Err("no".to_owned())));
         });
     });

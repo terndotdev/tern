@@ -187,8 +187,8 @@ impl Window {
                     | Effect::PanelTaken { .. }
                     | Effect::TreesMoved
                     | Effect::BesideMoved
+                    | Effect::SideChatEnded { .. }
                     | Effect::SubagentNotStarted { .. }
-                    | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
                     | Effect::Accounts(_)

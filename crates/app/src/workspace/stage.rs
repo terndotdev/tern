@@ -11,7 +11,7 @@ mod pickers;
 mod terminals;
 
 pub(super) use chrome::Chrome;
-pub(super) use conversations::Conversations;
+pub(super) use conversations::{Asker, Conversations};
 pub(super) use modals::Modals;
 pub(super) use panels::{PanelViews, Panels};
 pub(super) use pickers::Pickers;
