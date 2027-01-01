@@ -100,6 +100,20 @@ impl ThreadView {
         ids
     }
 
+    /// The images in the messages that it shows, by their ids, and whether each is there.
+    pub(crate) fn images_in_rows(&self) -> Vec<(String, bool)> {
+        let held = self.images.sent.borrow();
+        let images = self.conversation.rows().iter().flat_map(|row| match row {
+            Row::Message { images, .. } => images.to_vec(),
+            _ => Vec::new(),
+        });
+        let images = images.map(|image| {
+            let is_there = matches!(held.get(&image.id), Some(images::SentImage::Ready(..)));
+            (image.id.to_string(), is_there)
+        });
+        images.collect()
+    }
+
     pub(crate) fn fill_draft(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, cx| composer.fill(text, window, cx));
