@@ -1,5 +1,8 @@
 import { code, expect, session, test } from "./fake";
 
+const phone = { width: 390, height: 844 };
+const composer = { name: "Reply" };
+
 test("a code pairs and shows the threads", async ({ page, server: _ }) => {
 	await page.goto("/");
 	await page.getByLabel("Pairing code").fill("WRONG");
@@ -20,10 +23,53 @@ test("a pairing link pairs and leaves its code nowhere", async ({
 	await expect(
 		page.getByRole("button", { name: "Second thread" }),
 	).toBeVisible();
+	expect(new URL(page.url()).pathname).toBe("/");
 	expect(page.url()).not.toContain(code);
 	await page.goto("about:blank");
 	await page.goBack();
 	expect(page.url()).not.toContain(code);
+});
+
+test("a thread's address opens it, also after a reload", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto(`/threads/${server.thread}`);
+	const title = page.getByRole("heading", {
+		name: "Replay showcase",
+		level: 1,
+	});
+	await expect(title).toBeVisible();
+	await expect(
+		page.getByText("The project has a single math module."),
+	).toBeVisible();
+	await page.reload();
+	await expect(title).toBeVisible();
+});
+
+test("a thread an agent started has an address too", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto("/");
+	await page.getByRole("button", { name: "Started by an agent" }).click();
+	await expect(page).toHaveURL("/threads/mcp_3Alaunch_3A0a1b");
+	await page.reload();
+	await expect(
+		page.getByRole("heading", { name: "Started by an agent", level: 1 }),
+	).toBeVisible();
+});
+
+test("an address of no thread says so", async ({ page, server }) => {
+	await server.pairedBefore();
+	await page.goto("/threads/gone");
+	await expect(page.getByText("Couldn’t open this thread.")).toBeVisible();
+	await page.getByRole("button", { name: "Second thread" }).click();
+	await expect(
+		page.getByRole("heading", { name: "Second thread", level: 1 }),
+	).toBeVisible();
 });
 
 test("an approval is answered, and then a reply goes out", async ({
@@ -31,8 +77,7 @@ test("an approval is answered, and then a reply goes out", async ({
 	server,
 }) => {
 	await server.pairedBefore();
-	await page.goto("/");
-	await page.getByRole("button", { name: "Replay showcase" }).click();
+	await page.goto(`/threads/${server.thread}`);
 	// A request comes first, so a reply has to wait for it.
 	await expect(
 		page.getByText("Respond to the pending request first."),
@@ -47,7 +92,7 @@ test("an approval is answered, and then a reply goes out", async ({
 		},
 	]);
 
-	const reply = page.getByRole("textbox", { name: "Reply" });
+	const reply = page.getByRole("textbox", composer);
 	await reply.fill("Now subtract.");
 	await page.getByRole("button", { name: "Send", exact: true }).click();
 	await expect(
@@ -66,10 +111,9 @@ test("a lost connection says so, keeps what was typed and comes back", async ({
 	server,
 }) => {
 	await server.pairedBefore();
-	await page.goto("/");
-	await page.getByRole("button", { name: "Replay showcase" }).click();
+	await page.goto(`/threads/${server.thread}`);
 	await page.getByRole("button", { name: "Approve", exact: true }).click();
-	const reply = page.getByRole("textbox", { name: "Reply" });
+	const reply = page.getByRole("textbox", composer);
 	await reply.fill("Typed before");
 	const send = page.getByRole("button", { name: "Send", exact: true });
 	await expect(send).toBeEnabled();
@@ -87,10 +131,9 @@ test("what the agent does leaves a reader where they are", async ({
 	page,
 	server,
 }) => {
-	await page.setViewportSize({ width: 1440, height: 520 });
+	await page.setViewportSize({ width: 1440, height: 420 });
 	await server.pairedBefore();
-	await page.goto("/");
-	await page.getByRole("button", { name: "Replay showcase" }).click();
+	await page.goto(`/threads/${server.thread}`);
 	const answer = page.getByText("The project has a single math module.");
 	await expect(answer).toBeInViewport();
 	await answer.hover();
@@ -203,9 +246,12 @@ test("who scrolled up a little stays there as the answer goes on", async ({
 });
 
 test.describe("on a phone", () => {
-	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test.use({ viewport: phone, hasTouch: true });
 
-	test("Back goes from a thread to the list", async ({ page, server }) => {
+	test("Back goes from a thread to the list, where it was", async ({
+		page,
+		server,
+	}) => {
 		await server.pairedBefore();
 		await page.goto("/");
 		const row = page.getByRole("button", { name: "Replay showcase" });
@@ -215,18 +261,114 @@ test.describe("on a phone", () => {
 		).toBeVisible();
 		await expect(row).toBeHidden();
 		await page.getByRole("button", { name: "All threads" }).click();
+		await expect(page).toHaveURL("/");
+		await expect(row).toBeFocused();
+		// That was the browser's own step back, so Forward opens the thread again.
+		await page.goForward();
+		await expect(page).toHaveURL(`/threads/${server.thread}`);
+		await page.goBack();
 		await expect(row).toBeVisible();
+	});
+
+	test("what the agent does and asks comes into sight by itself", async ({
+		page,
+		server,
+	}) => {
+		server.rest();
+		await server.pairedBefore();
+		await page.goto(`/threads/${server.thread}`);
+		await expect(page.getByText("No messages yet.")).toBeVisible();
+		server.work();
+		await expect(
+			page.getByRole("button", { name: "Approve", exact: true }),
+		).toBeInViewport({ ratio: 1 });
+	});
+
+	test("a thread opened by its address goes up to the list too", async ({
+		page,
+		server,
+	}) => {
+		await server.pairedBefore();
+		await page.goto(`/threads/${server.thread}`);
+		await page.getByRole("button", { name: "All threads" }).click();
+		await expect(page).toHaveURL("/");
+		await expect(
+			page.getByRole("button", { name: "Second thread" }),
+		).toBeVisible();
 	});
 });
 
-test("signing out ends the session and forgets it", async ({
+test("the keyboard alone pairs, opens a thread, answers, replies and signs out", async ({
+	page,
+	server: _,
+	browserName,
+}) => {
+	// Safari on macOS keeps Tab for fields, and goes to every control with Option.
+	const tab =
+		browserName === "webkit" && process.platform === "darwin"
+			? "Alt+Tab"
+			: "Tab";
+	async function tabTo(
+		name: string | RegExp,
+		role: "button" | "textbox" = "button",
+	) {
+		const target = page.getByRole(role, { name });
+		await expect(target).toBeVisible();
+		for (let presses = 0; presses < 30; presses++) {
+			if (
+				await target.evaluate((element) => element === document.activeElement)
+			)
+				return;
+			await page.keyboard.press(tab);
+		}
+		throw new Error(`Tab does not reach ${name}`);
+	}
+	await page.goto("/");
+	await tabTo("Pairing code", "textbox");
+	await page.keyboard.type(code);
+	await page.keyboard.press("Enter");
+	await tabTo(/^Replay showcase/);
+	await page.keyboard.press("Enter");
+	await tabTo("Approve");
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("heading", { name: "Done" })).toBeVisible();
+	await tabTo("Reply", "textbox");
+	await page.keyboard.type("Thanks");
+	await tabTo("Send");
+	await page.keyboard.press("Enter");
+	await expect(
+		page.getByRole("article", { name: "You" }).getByText("Thanks"),
+	).toBeVisible();
+	await page.reload();
+	await tabTo("Application menu");
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("menuitem", { name: "Sign Out" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(
+		page.getByRole("alertdialog", { name: "Sign out?" }),
+	).toBeVisible();
+	await tabTo("Sign Out");
+	await page.keyboard.press("Enter");
+	await expect(page.getByLabel("Pairing code")).toBeVisible();
+});
+
+test("signing out asks first, ends the session and forgets it", async ({
 	page,
 	server,
 }) => {
 	await server.pairedBefore();
-	await page.goto("/");
-	await page.getByRole("button", { name: "Sign out" }).click();
+	await page.goto(`/threads/${server.thread}`);
+	const menu = page.getByRole("button", { name: "Application menu" });
+	await menu.click();
+	await page.getByRole("menuitem", { name: "Sign Out" }).click();
+	await page.getByRole("button", { name: "Cancel" }).click();
+	await expect(menu).toBeFocused();
+	expect(server.ended).toEqual([]);
+	await menu.click();
+	await page.getByRole("menuitem", { name: "Sign Out" }).click();
+	await page.getByRole("button", { name: "Sign Out" }).click();
 	await expect(page.getByLabel("Pairing code")).toBeVisible();
+	await expect(page).toHaveURL("/");
 	await expect.poll(() => server.ended).toEqual(["Bearer paired"]);
 	expect(
 		await page.evaluate((key) => localStorage.getItem(key), session),
