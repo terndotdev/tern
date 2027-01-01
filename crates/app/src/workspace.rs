@@ -28,6 +28,7 @@ use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
 use tern_git_view::branch_toolbar::BranchToolbar;
 use tern_notifications::present::DismissToasts;
+use tern_notifications_view::mutes;
 use tern_notifications_view::{notify, toast};
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
@@ -195,29 +196,6 @@ pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
 pub(crate) use workflows::are_on as workflows_are_on;
 
-/// What of a server has not moved to [`state::Server`] yet. It lasts as long as
-/// the server's [`Run`].
-struct Server {
-    /// The server's scheduled tasks.
-    scheduled: ScheduledState,
-    /// The server's workflow runs, and the one that is open.
-    workflows: tern_scheduled::workflows::state::Workflows,
-    /// The threads the server's agents started, and the coordinator of theirs
-    /// that is open.
-    coordination: tern_scheduled::coordination::Coordination,
-}
-
-impl Server {
-    /// What a server holds that sent nothing yet.
-    fn new() -> Self {
-        Self {
-            scheduled: ScheduledState::Loading,
-            workflows: Default::default(),
-            coordination: Default::default(),
-        }
-    }
-}
-
 /// What a server that sent nothing yet holds.
 static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
     std::sync::LazyLock::new(Default::default);
@@ -276,8 +254,9 @@ pub struct Workspace {
     /// The palette query that picked the thread being opened, for the visit
     /// that tells the server it opened.
     visit_query: Option<String>,
-    /// Desktop delivery can finish after the shell update drew the sidebar.
-    _unseen_changes: Subscription,
+    /// Desktop delivery can finish after the shell update drew the sidebar. The other tells
+    /// the state what the user muted.
+    _unseen_changes: [Subscription; 2],
 }
 
 impl Workspace {
@@ -389,6 +368,10 @@ impl Workspace {
             this.sync_files_changes(cx);
         });
         let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
+        let mute_changes = mutes::observe(cx, |this: &mut Self, cx| {
+            let muted = mutes::all(cx);
+            this.take(Input::Muted(muted), cx);
+        });
         let mut previous_route = Vec::new();
         let update_ends = cx.observe_self(move |this, cx| {
             this.show(cx);
@@ -452,6 +435,7 @@ impl Workspace {
             model_options: prefs::get(cx).model_options,
             claude_homes: accounts::homes_here(),
             accounts: accounts::prefs_now(cx),
+            muted: mutes::all(cx),
         };
         let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
@@ -525,7 +509,7 @@ impl Workspace {
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
-            _unseen_changes: unseen_changes,
+            _unseen_changes: [unseen_changes, mute_changes],
         };
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
@@ -936,9 +920,6 @@ impl Workspace {
         self.select(None, cx);
         self.picked.clear();
         self.take(Input::ServerLeft, cx);
-        // The Workflows page goes on to the next server's runs, and tern does
-        // not remember which was open on each.
-        self.leave_workflows();
         self.message_search = None;
         self._search_wait = None;
         self.close_panels(cx);
@@ -952,7 +933,6 @@ impl Workspace {
     /// Shows what the active server sent.
     fn enter_server(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
-        self.show_scheduled(cx);
         self.sync_project_search(cx);
         self.search_messages(cx);
         self.show_workflows_anew(cx);

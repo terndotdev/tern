@@ -34,6 +34,7 @@ impl Window {
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
             | Request::ReadArchive { .. }
+            | Request::Workflows { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
@@ -82,7 +83,8 @@ impl Window {
             | Request::ReadFile { .. }
             | Request::SearchFiles { .. }
             | Request::StopSearch { .. }
-            | Request::ReadArchive { .. } => {
+            | Request::ReadArchive { .. }
+            | Request::Workflows { .. } => {
                 panic!("nobody asked for a check")
             }
         });

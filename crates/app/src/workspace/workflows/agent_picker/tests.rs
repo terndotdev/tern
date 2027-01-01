@@ -8,12 +8,13 @@ use tern_core::Shell;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowStep, WorkflowStepStatus};
 use tern_providers::models::OptionValue;
-use tern_scheduled::testing::{change_workflow_run, workflow_run_detail};
+use tern_scheduled::testing::{changed_workflow_run, workflow_run_detail};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
 use tern_scheduled_view::workflows::Host as _;
 use tern_sidebar_view::footer::Shown;
 
+use crate::state::WorkflowsChange;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, receive_workflows};
 use crate::workspace::workflows::WorkspaceHost;
@@ -62,8 +63,8 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
             let run = workflow_run_detail(&WorkflowRunId(RUN.into()), Timestamp::now());
             let run = WorkflowEvent::Run(Box::new(run.unwrap()));
             this.receive(&key, Event::Workflows(run), cx);
-            let workflows = &mut this.active_run_mut().unwrap().old.workflows;
-            workflows.pick_step(Some("fix-2".into()));
+            let pick = WorkflowsChange::PickStep(Some("fix-2".into()));
+            this.change_workflows(pick, cx);
         });
     });
     draw(cx);
@@ -133,7 +134,7 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     assert!(shows(cx).models.is_empty());
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
-        let workflows = &this.active_run().unwrap().old.workflows;
+        let workflows = this.state.workflows().unwrap();
         // The fake server has no connection.
         assert_eq!(workflows.failed_change(), Some(&Failure::Offline));
         assert_eq!(workflows.picked_agent(), Some(&picked));
@@ -154,8 +155,8 @@ fn started_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert!(is_open(&workspace, cx));
     workspace.update(cx, |this, cx| {
-        let workflows = &mut this.active_run_mut().unwrap().old.workflows;
-        change_workflow_run(workflows, |detail| {
+        let workflows = this.state.workflows().unwrap();
+        let run = changed_workflow_run(workflows, |detail| {
             let last = detail.steps.last().unwrap().clone();
             detail.steps.push(WorkflowStep {
                 name: "fix-2".into(),
@@ -163,9 +164,10 @@ fn started_in_scratch(cx: &mut TestAppContext) {
                 ..last
             });
         });
-        let open = workflows.open_run().unwrap();
+        let run = run.unwrap();
+        this.receive(&ServerKey(SERVER.into()), Event::Workflows(run), cx);
+        let open = this.state.workflows().unwrap().open_run().unwrap();
         assert_eq!(open.missed(), Some(Missed::Started));
-        this.draw_workflows(cx);
     });
     draw(cx);
     assert!(!is_open(&workspace, cx));
@@ -223,7 +225,7 @@ fn wherever_in_scratch(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("enter escape");
         draw(cx);
         workspace.read_with(cx, |this, _| {
-            let workflows = &this.active_run().unwrap().old.workflows;
+            let workflows = this.state.workflows().unwrap();
             assert_eq!(workflows.open_run().unwrap().step(), Some(step));
             let picked = workflows
                 .picked_agent()

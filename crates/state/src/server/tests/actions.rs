@@ -4,6 +4,7 @@
 use tern_core::command::rename_thread;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
+use tern_scheduled::testing::workflow_runs;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::command::{archive_thread, pin_thread, settle_thread};
 use tern_sidebar::undo::{Action, NOTICE_FOR};
@@ -63,6 +64,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
         | Request::ReadArchive { .. }
+        | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
@@ -91,7 +93,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
-        | Effect::WorkflowsLeft
+        | Effect::WorkflowActFailed { .. }
+        | Effect::FormAnswered { .. }
         | Effect::Refocus(_)
         | Effect::Git(_)
         | Effect::Save(_) => panic!("nothing else goes on"),
@@ -234,14 +237,13 @@ fn only_a_wake_ends_the_time_to_undo() {
     window.settle(&["a"]);
     let ends = window.now + NOTICE_FOR;
     window.now = ends + SECOND / 2;
-    let quiet: [Input; 4] = [
+    let runs = Box::new(workflow_runs(window.time()));
+    let quiet = [
         Input::Seen { query: None },
-        Input::RunsWait {
+        Input::Workflows(WorkflowsChange::Came {
             server,
-            waiting: None,
-        },
-        Input::StepsAsk { server, asks: None },
-        Input::WorkersAsk { server, asks: None },
+            event: WorkflowEvent::Runs(runs),
+        }),
     ];
     for input in quiet {
         window.take(input);

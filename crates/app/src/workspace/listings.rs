@@ -281,9 +281,10 @@ pub fn install_listings(cx: &mut App) {
         step_threads: |cx| {
             let workspace = workspace(cx);
             let workspace = workspace.as_ref().map(|workspace| workspace.read(cx));
-            let run = workspace.and_then(|workspace| Some((workspace, workspace.active_run()?)));
-            run.map_or_else(HashSet::new, |(workspace, run)| {
-                current_threads(&run.old.workflows, &workspace.shell().threads)
+            let of =
+                workspace.and_then(|workspace| Some((workspace, workspace.state.workflows()?)));
+            of.map_or_else(HashSet::new, |(workspace, workflows)| {
+                current_threads(workflows, &workspace.shell().threads)
             })
         },
         open_thread: |thread, window, cx| {

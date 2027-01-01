@@ -1,8 +1,9 @@
 //! What the workflows feature asks of the server, on the backend's streams
-//! and the connection that is up.
+//! and the connection that is up. What is to be asked follows from [`Workflows`]
+//! alone and comes as a [`Request`]. [`ask`] has the backend do it.
 
 use tern_backend::{Backend, Session};
-use tern_core::RpcError;
+use tern_core::{RpcError, Unique};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
     ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN,
@@ -15,49 +16,150 @@ use tern_protocol::workflow::{
 };
 
 use super::launch::{Startable, Unready};
-use super::older::OlderPage;
-use super::state::library::{Ask, Browsing, Reading, Said, Sample};
+use super::older::{OlderPage, PageId};
+use super::state::library::{Ask, Browsing, ReadId, Reading, Said, Sample};
 use super::state::{CommandId, Workflows};
 use super::{Command, Done, Failure};
+
+/// Something the app is to do on a server's backend. The functions here that say what is to
+/// be asked give it, and [`ask`] does it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Follow the steps of this run in place of the one that was followed, or of none.
+    Open(Option<WorkflowRunId>),
+    FollowRuns,
+    FollowDefinitions,
+    FollowTriggers,
+    FollowCoordination,
+    Ask(Question),
+}
+
+/// What the server gives one answer to, which comes as an [`Answered`] whatever becomes of
+/// the connection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {
+    Older {
+        id: PageId,
+        before: WorkflowHistoryCursor,
+        /// How many runs to bring at least, if there are as many.
+        wanted: usize,
+    },
+    Read {
+        id: ReadId,
+        ask: Ask,
+    },
+    /// What a workflow takes, for the form with this number.
+    Startable {
+        form: Unique,
+        ask: Ask,
+    },
+    Send {
+        id: CommandId,
+        command: Box<Command>,
+    },
+}
+
+/// The answer to a [`Question`].
+#[derive(Debug)]
+pub enum Answered {
+    /// For [`Workflows::take_older`].
+    Older(OlderPage),
+    /// For [`Workflows::take_read`].
+    Read(Reading),
+    Startable {
+        form: Unique,
+        result: Result<Startable, Unready>,
+    },
+    /// For [`Workflows::finish`] or [`Workflows::finish_asked`].
+    Sent(Answer),
+}
 
 /// How the server answered a command, for [`Workflows::finish`].
 #[derive(Debug)]
 pub struct Answer {
-    pub(crate) command: CommandId,
-    pub(crate) result: Result<Done, Failure>,
+    pub command: CommandId,
+    pub result: Result<Done, Failure>,
 }
 
-/// Puts `run` on screen, in place of the one that was, and follows its steps
-/// from `backend`. `None` leaves the run, as when the user goes to another
-/// server: tern does not remember which run was open on each. The run that
-/// is open already is asked for again.
-pub fn open(workflows: &mut Workflows, backend: &Backend, run: Option<WorkflowRunId>) {
+/// Does what `request` says on `backend`, on the connection that is up. What it asks goes on
+/// no other connection, so a command that did not get through is never sent by itself later.
+/// `None` for what has no answer of its own.
+pub fn ask(
+    backend: &Backend,
+    request: Request,
+) -> Option<impl Future<Output = Answered> + Send + use<>> {
+    match request {
+        Request::Open(run) => backend.open_workflow_run(run),
+        Request::FollowRuns => backend.follow_workflows(),
+        Request::FollowDefinitions => backend.follow_workflow_definitions(),
+        Request::FollowTriggers => backend.follow_workflow_triggers(),
+        Request::FollowCoordination => backend.follow_coordination(),
+        Request::Ask(question) => return Some(answer(backend.session(), question)),
+    }
+    None
+}
+
+async fn answer(session: Option<Session>, question: Question) -> Answered {
+    match question {
+        Question::Older { id, before, wanted } => {
+            let result = match session {
+                Some(session) => older(&session, before, wanted).await,
+                None => Err(RpcError::Interrupted),
+            };
+            Answered::Older(OlderPage { id, result })
+        }
+        Question::Read { id, ask } => {
+            let result = match session {
+                Some(session) => say(&session, &ask).await,
+                None => Err(Failure::Offline),
+            };
+            Answered::Read(Reading { id, result })
+        }
+        Question::Startable { form, ask } => {
+            let said = match session {
+                Some(session) => say(&session, &ask).await,
+                None => Err(Failure::Offline),
+            };
+            let result = said.map_err(Unready::from);
+            let result = result.and_then(|said| Startable::of(ask, said).ok_or(Unready::Gone));
+            Answered::Startable { form, result }
+        }
+        Question::Send { id, command } => {
+            let result = match session {
+                Some(session) => carry_out(&session, *command)
+                    .await
+                    .map_err(|error| Failure::undone(&error)),
+                None => Err(Failure::Offline),
+            };
+            Answered::Sent(Answer {
+                command: id,
+                result,
+            })
+        }
+    }
+}
+
+/// Puts `run` on screen, in place of the one that was, and has its steps followed.
+/// `None` leaves the run, as when the user goes to another server: tern does not
+/// remember which run was open on each. The run that is open already is asked for
+/// again.
+pub fn open(workflows: &mut Workflows, run: Option<WorkflowRunId>) -> Request {
     workflows.open(run.clone());
-    backend.open_workflow_run(run);
+    Request::Open(run)
 }
 
 /// Asks for the runs again, after the server failed to send them
 /// ([`super::state::Standing::Failed`]).
-pub fn reload(workflows: &mut Workflows, backend: &Backend) {
-    if workflows.reload() {
-        backend.follow_workflows();
-    }
+pub fn reload(workflows: &mut Workflows) -> Option<Request> {
+    workflows.reload().then_some(Request::FollowRuns)
 }
 
-/// Asks for the next page of the runs that ended before those tern has, once
-/// the answer is awaited, which [`Workflows::take_older`] takes in. `None`
-/// while one is on its way, once there is no more, or without a connection.
-pub fn load_older(
-    workflows: &mut Workflows,
-    backend: &Backend,
-) -> Option<impl Future<Output = OlderPage> + use<>> {
-    let session = backend.session()?;
+/// Asks for the next page of the runs that ended before those tern has. `None` while
+/// one is on its way, once there is no more, or without a connection.
+pub fn load_older(workflows: &mut Workflows) -> Option<Request> {
     let (id, before) = workflows.begin_older()?;
     let wanted = workflows.older().wanted();
-    Some(async move {
-        let result = older(&session, before, wanted).await;
-        OlderPage { id, result }
-    })
+    Some(Request::Ask(Question::Older { id, before, wanted }))
 }
 
 /// The runs that ended before `before`, a page of them, or as many pages as it
@@ -83,60 +185,46 @@ async fn older(
 
 /// Asks again for what a person may have changed or deleted once it had ended,
 /// after the server sent its runs: the open run, and the older runs, which are
-/// taken in as [`load_older`]'s are. `None` when none of those are out of date.
-pub fn recheck(
-    workflows: &mut Workflows,
-    backend: &Backend,
-) -> Option<impl Future<Output = OlderPage> + use<>> {
-    if let Some(run) = workflows.take_recheck() {
-        backend.open_workflow_run(Some(run));
-    }
+/// taken in as [`load_older`]'s are.
+pub fn recheck(workflows: &mut Workflows) -> Vec<Request> {
+    let open = workflows.take_recheck();
+    let open = open.map(|run| Request::Open(Some(run)));
     let outdated = workflows.older().is_outdated();
-    outdated.then(|| load_older(workflows, backend)).flatten()
+    let older = outdated.then(|| load_older(workflows)).flatten();
+    open.into_iter().chain(older).collect()
 }
 
 /// Asks for the definitions again: after the server failed to send them, and
 /// as the user comes for them, since a file edited by hand shows no other way.
-pub fn follow_definitions(workflows: &mut Workflows, backend: &Backend) {
-    if workflows.reload_definitions() {
-        backend.follow_workflow_definitions();
-    }
+pub fn follow_definitions(workflows: &mut Workflows) -> Option<Request> {
+    let asks = workflows.reload_definitions();
+    asks.then_some(Request::FollowDefinitions)
 }
 
 /// Asks for the schedules again, after the server failed to send them.
-pub fn follow_triggers(workflows: &mut Workflows, backend: &Backend) {
-    if workflows.reload_triggers() {
-        backend.follow_workflow_triggers();
-    }
+pub fn follow_triggers(workflows: &mut Workflows) -> Option<Request> {
+    workflows
+        .reload_triggers()
+        .then_some(Request::FollowTriggers)
 }
 
 /// Takes in what the user does in the library and reads the workflow that is
 /// open ([`read`]).
 pub fn browse(
     workflows: &mut Workflows,
-    backend: &Backend,
     browsing: Browsing,
     sample: Option<&Sample>,
-) -> Option<impl Future<Output = Reading> + use<>> {
+) -> Option<Request> {
     workflows.browse(browsing);
-    read(workflows, backend, sample)
+    read(workflows, sample)
 }
 
-/// Asks for the open workflow of the library, once the answer is awaited,
-/// which [`Workflows::take_read`] takes in. `None` when it was read, and
+/// Asks for the open workflow of the library. `None` when it was read, and
 /// before the server said what it has, so this is asked for after all that a
 /// server sends. The plan of one of tern's own needs a `sample`.
-pub fn read(
-    workflows: &mut Workflows,
-    backend: &Backend,
-    sample: Option<&Sample>,
-) -> Option<impl Future<Output = Reading> + use<>> {
-    let session = backend.session()?;
+pub fn read(workflows: &mut Workflows, sample: Option<&Sample>) -> Option<Request> {
     let (id, ask) = workflows.begin_read(sample)?;
-    Some(async move {
-        let result = say(&session, &ask).await;
-        Reading { id, result }
-    })
+    Some(Request::Ask(Question::Read { id, ask }))
 }
 
 /// What the server says of a workflow.
@@ -169,51 +257,28 @@ fn unread(error: &RpcError) -> Failure {
     }
 }
 
-/// Asks what `workflow` takes, for a form to fill in, once the answer is
-/// awaited. One of tern's own needs a `sample`, as [`read`] does.
+/// Asks what `workflow` takes, for the `form` to fill in. One of tern's own needs a
+/// `sample`, as [`read`] does.
 pub fn startable(
     workflows: &Workflows,
-    backend: &Backend,
+    form: Unique,
     workflow: &str,
     sample: Option<&Sample>,
-) -> impl Future<Output = Result<Startable, Unready>> + use<> {
-    let session = backend.session();
-    let ask = workflows.ask(workflow, sample);
+) -> Result<Request, Unready> {
     let missing = match workflows.has_offers() {
         true => Unready::Gone,
         false => Unready::Failed(Failure::Offline),
     };
-    async move {
-        let session = session.ok_or(Unready::Failed(Failure::Offline))?;
-        let ask = ask.ok_or(missing)??;
-        let said = say(&session, &ask).await?;
-        Startable::of(ask, said).ok_or(Unready::Gone)
-    }
+    let ask = workflows.ask(workflow, sample).ok_or(missing)??;
+    Ok(Request::Ask(Question::Startable { form, ask }))
 }
 
-/// Sends `command` on the connection that is up, once the answer is awaited,
-/// which [`Workflows::finish`] takes in. It goes on no other connection, so
-/// one that did not get through is never sent by itself later. `None`, with
-/// nothing sent, while a command that acts on the same is on its way.
-pub fn send(
-    workflows: &mut Workflows,
-    backend: &Backend,
-    command: Command,
-) -> Option<impl Future<Output = Answer> + use<>> {
+/// Sends `command`, and says which of those of its server it is. `None`, with nothing sent,
+/// while a command that acts on the same is on its way.
+pub fn send(workflows: &mut Workflows, command: Command) -> Option<(CommandId, Request)> {
     let id = workflows.begin(command.clone())?;
-    let session = backend.session();
-    Some(async move {
-        let result = match session {
-            Some(session) => carry_out(&session, command)
-                .await
-                .map_err(|error| Failure::undone(&error)),
-            None => Err(Failure::Offline),
-        };
-        Answer {
-            command: id,
-            result,
-        }
-    })
+    let command = Box::new(command);
+    Some((id, Request::Ask(Question::Send { id, command })))
 }
 
 async fn carry_out(session: &Session, command: Command) -> Result<Done, RpcError> {

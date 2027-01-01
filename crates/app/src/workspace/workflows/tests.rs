@@ -2,8 +2,11 @@ use std::collections::HashSet;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    App, Bounds, Context, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext,
+};
 use jiff::Timestamp;
+use serde_json::json;
 use tern_backend::{Backend, Event, Recorded, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
@@ -12,7 +15,8 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_scheduled::testing::{subagent_thread, workflow_run, workflow_runs};
-use tern_scheduled::workflows::Failure;
+use tern_scheduled::workflows::server::{Answer, Answered};
+use tern_scheduled::workflows::{Done, Failure};
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::Host as _;
 use tern_search_view::palette::Host as _;
@@ -20,6 +24,7 @@ use tern_sidebar_view::footer::{Host as _, Page, Shown};
 use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
+use crate::state::{RunAct, WorkflowsChange};
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
@@ -66,8 +71,8 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
 
 /// The run open on the server at `key`, and the step picked in it.
 fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
-    let run = this.run(&ServerKey(key.into()))?;
-    let open = run.old.workflows.open_run()?;
+    let server = this.servers().get(&ServerKey(key.into()))?;
+    let open = server.workflows().open_run()?;
     Some((open.id().to_string(), open.step().map(str::to_owned)))
 }
 
@@ -273,7 +278,7 @@ fn servers_in_scratch(cx: &mut TestAppContext) {
             runs.runs.truncate(1);
             let runs = WorkflowEvent::Runs(Box::new(runs));
             this.receive(&home, Event::Workflows(runs), cx);
-            let kept = &this.run(&home).unwrap().old.workflows;
+            let kept = this.servers().get(&home).unwrap().workflows();
             assert_eq!(kept.list(tern_scheduled::workflows::Filter::All).len(), 1);
 
             this.drop_server(&other, cx);
@@ -324,8 +329,7 @@ fn panel_in_scratch(cx: &mut TestAppContext) {
 
     // With no run open there is nothing for it, and the button does nothing.
     workspace.update(cx, |this, cx| {
-        this.follow_workflow_run(None);
-        cx.notify();
+        this.change_workflows(WorkflowsChange::OpenRun(None), cx);
     });
     draw(cx);
     press_button(cx);
@@ -352,10 +356,10 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         host.answer(&question, "first", cx);
         workspace.update(cx, |this, cx| {
             assert!(
-                this.run(&home)
+                this.servers()
+                    .get(&home)
                     .unwrap()
-                    .old
-                    .workflows
+                    .workflows()
                     .is_deciding(&question)
             );
             // It is taken in for its own server, whichever shows by then.
@@ -364,7 +368,7 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     workspace.read_with(cx, |this, _| {
-        let workflows = &this.run(&home).unwrap().old.workflows;
+        let workflows = this.servers().get(&home).unwrap().workflows();
         assert!(!workflows.is_deciding(&question));
         // The fake server has no connection.
         let failed = workflows.failed_answer(&question).unwrap();
@@ -389,8 +393,9 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
     let told = |cx: &mut VisualTestContext| {
         cx.run_until_parked();
         cx.update(|window, cx| {
-            let home = workspace.read(cx).run(&ServerKey(SERVER.into()));
-            let kept = home.unwrap().old.workflows.commands().len();
+            let servers = workspace.read(cx).servers();
+            let home = servers.get(&ServerKey(SERVER.into())).unwrap();
+            let kept = home.workflows().commands().len();
             (window.notifications(cx).len(), kept)
         })
     };
@@ -430,16 +435,37 @@ fn the_page_leaves_a_run_that_was_deleted_and_the_picked_threads_go() {
 fn deleted_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
     let (backend, mut requests) = Backend::record_requests();
-    let home = ServerKey(SERVER.into());
+    let config = json!({
+        "providers": [],
+        "environment": {
+            "environmentId": "home",
+            "capabilities": { "workflows": true, "workflowRunEditing": true },
+        },
+    });
+    let config = serde_json::from_value(config).unwrap();
+    // Has the server do what the page asks.
+    let delete = |this: &mut Workspace, id: &str, threads, cx: &mut Context<Workspace>| {
+        let run = WorkflowRunId(id.into());
+        let delete = WorkflowsChange::Act(RunAct::Delete { run, threads });
+        this.change_workflows(delete, cx);
+        let server = this.servers().active().unwrap();
+        let command = server.workflows().commands().last().unwrap().id();
+        let answer = Answered::Sent(Answer {
+            command,
+            result: Ok(Done::Deleted),
+        });
+        let server = server.id();
+        this.change_workflows(WorkflowsChange::Answered { server, answer }, cx);
+    };
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.answer_by(backend);
-            this.open_workflow_run(WorkflowRunId("run-2".into()), window, cx);
-            // Another one went, which leaves this where it is.
-            let threads = vec![ThreadId("b".into())];
-            this.workflow_run_deleted(&home, &WorkflowRunId("run-4".into()), threads);
-            assert_eq!(open_at(this, SERVER), Some(("run-2".into(), None)));
-            this.workflow_run_deleted(&home, &WorkflowRunId("run-2".into()), Vec::new());
+            this.receive(&ServerKey(SERVER.into()), Event::Config(config), cx);
+            this.open_workflow_run(WorkflowRunId("run-5".into()), window, cx);
+            // Another one goes, which leaves this where it is.
+            delete(this, "run-4", vec![ThreadId("b".into())], cx);
+            assert_eq!(open_at(this, SERVER), Some(("run-5".into(), None)));
+            delete(this, "run-5", Vec::new(), cx);
             assert_eq!(open_at(this, SERVER), None);
             assert_eq!(this.shown(), Shown::Workflows);
         });

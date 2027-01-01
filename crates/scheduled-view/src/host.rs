@@ -6,21 +6,12 @@
 use gpui_kit::{App, Global, Window};
 use tern_backend::Backend;
 use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::scheduled_task::{ScheduledTask, ScheduledTaskList};
+use tern_protocol::scheduled_task::ScheduledTask;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::vcs::ListRefsResult;
 use tern_providers_interface::ModelChoice;
+pub use tern_scheduled::server::ScheduledState;
 use tern_scheduled::server::{self, ScheduledTaskCall};
-
-/// Where a server's scheduled tasks are.
-#[derive(Debug, Clone, Default)]
-pub enum ScheduledState {
-    #[default]
-    Loading,
-    /// The server has none to offer, as an older one.
-    Unavailable,
-    Loaded(ScheduledTaskList),
-}
 
 /// The active server's scheduled tasks, where the settings page and the
 /// conversation read them. `None` with no server.

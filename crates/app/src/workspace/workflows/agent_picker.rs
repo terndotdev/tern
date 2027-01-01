@@ -9,6 +9,7 @@ use tern_scheduled_view::workflows::planned_agent;
 use tern_sidebar_view::footer::Shown;
 
 use super::*;
+use crate::state::WorkflowsChange;
 
 #[cfg(test)]
 mod tests;
@@ -23,7 +24,7 @@ pub(in crate::workspace) struct PickedStep {
 
 impl Workspace {
     fn picked_step(&self) -> Option<PickedStep> {
-        let run = self.active_run()?.old.workflows.open_run();
+        let run = self.state.workflows()?.open_run();
         Some(PickedStep {
             server: self.servers().active()?.id(),
             step: run.and_then(|run| Some((run.id().clone(), run.step()?.to_owned()))),
@@ -32,7 +33,7 @@ impl Workspace {
 
     /// The agent of the picked step, or the one the user picked for it.
     fn step_agent(&self) -> Option<&ModelSelection> {
-        self.active_run()?.old.workflows.picked_agent()
+        self.state.workflows()?.picked_agent()
     }
 
     /// What the picker offers for the picked step: nothing while it takes no
@@ -40,7 +41,7 @@ impl Workspace {
     /// not open.
     fn step_agent_state(&self, cx: &App) -> Option<ModelPickerState> {
         self.state.workflows_page()?;
-        let workflows = &self.active_run()?.old.workflows;
+        let workflows = self.state.workflows()?;
         let editing = workflows.open_run().and_then(|open| open.agent_edit());
         let is_planned = editing.is_some_and(|editing| editing.pick() == Some(&Pick::Planned));
         let offered = self.state.models().iter();
@@ -108,10 +109,7 @@ impl Workspace {
     }
 
     pub(super) fn edit_step_agent(&mut self, editing: AgentEditing, cx: &mut Context<Self>) {
-        if let Some(run) = self.active_run_mut() {
-            run.old.workflows.edit_agent(editing);
-            self.draw_workflows(cx);
-        }
+        self.change_workflows(WorkflowsChange::EditAgent(editing), cx);
     }
 
     /// The user opened the picker, or closed it.

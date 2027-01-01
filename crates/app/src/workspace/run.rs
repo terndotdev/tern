@@ -1,6 +1,5 @@
-//! What runs for each server the window follows: its connection, and what of the
-//! server has not moved to `tern-state` yet. It ends once the state no longer
-//! has the server.
+//! What runs for each server the window follows, which is its connection and what is asked
+//! on it. It ends once the state no longer has the server.
 
 use std::collections::HashMap;
 
@@ -13,7 +12,6 @@ use crate::state::{self, AccessId, ServerId, WatchId};
 
 pub(super) struct Run {
     pub(super) backend: Backend,
-    pub(super) old: Server,
     _follow: Task<()>,
     /// The streams it is asked for while something shows them.
     watches: HashMap<WatchId, Task<()>>,
@@ -28,7 +26,6 @@ impl Run {
     pub(super) fn new(backend: Backend, follow: Task<()>) -> Self {
         Self {
             backend,
-            old: Server::new(),
             _follow: follow,
             watches: HashMap::new(),
             asked: None,
@@ -67,6 +64,7 @@ impl Runs {
         self.servers.get(&server.id())
     }
 
+    #[cfg(test)]
     pub(super) fn of_mut(&mut self, server: &state::Server) -> Option<&mut Run> {
         self.servers.get_mut(&server.id())
     }
@@ -136,16 +134,8 @@ impl Workspace {
         self.runs.of(self.servers().get(server)?)
     }
 
-    pub(super) fn run_mut(&mut self, server: &ServerKey) -> Option<&mut Run> {
-        self.runs.of_mut(self.state.servers().get(server)?)
-    }
-
     /// The run of the server on screen.
     pub(super) fn active_run(&self) -> Option<&Run> {
         self.runs.of(self.servers().active()?)
-    }
-
-    pub(super) fn active_run_mut(&mut self) -> Option<&mut Run> {
-        self.runs.of_mut(self.state.servers().active()?)
     }
 }

@@ -75,8 +75,47 @@ impl Client {
         }
     }
 
+    fn open(&mut self, id: &str) {
+        let asked = open(&mut self.workflows, Some(run(id)));
+        assert!(ask(&self.backend, asked).is_none(), "it comes on a stream");
+    }
+
+    /// The answer to `request`, which is asked at once.
+    fn ask(&self, request: Request) -> impl Future<Output = Answered> + use<> {
+        ask(&self.backend, request).unwrap()
+    }
+
     fn send(&mut self, command: Command) -> impl Future<Output = Answer> + use<> {
-        send(&mut self.workflows, &self.backend, command).unwrap()
+        let (_, request) = send(&mut self.workflows, command).unwrap();
+        let answered = self.ask(request);
+        async move {
+            match answered.await {
+                Answered::Sent(answer) => answer,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn take_older(&mut self, page: Answered) {
+        let Answered::Older(page) = page else {
+            panic!("{page:?}");
+        };
+        self.workflows.take_older(page);
+    }
+
+    /// What `workflow` takes, or why it cannot start.
+    fn startable(
+        &self,
+        workflow: &str,
+    ) -> impl Future<Output = Result<Startable, Unready>> + use<> {
+        let request = startable(&self.workflows, Unique::fresh(), workflow, None);
+        let answered = request.map(|request| self.ask(request));
+        async move {
+            match answered?.await {
+                Answered::Startable { result, .. } => result,
+                other => panic!("{other:?}"),
+            }
+        }
     }
 }
 
@@ -193,7 +232,7 @@ fn is_current(workflows: &Workflows) -> bool {
 async fn a_decision_goes_on_its_own_connection_and_never_by_itself_on_the_next() {
     let first = listen().await;
     let mut client = Client::start(&first);
-    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    client.open("run-1");
     let mut server = Server::accept(&first, true).await;
     server.follow().await;
     client.until(is_current).await;
@@ -267,13 +306,13 @@ async fn a_decision_goes_on_its_own_connection_and_never_by_itself_on_the_next()
 async fn a_server_without_workflows_is_not_asked_for_them() {
     let listener = listen().await;
     let mut client = Client::start(&listener);
-    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    client.open("run-1");
     let mut server = Server::accept(&listener, false).await;
     client
         .until(|workflows| *workflows.standing() == Standing::Unsupported)
         .await;
     // The open run is asked for again, and still not of this server.
-    open(&mut client.workflows, &client.backend, Some(run("run-1")));
+    client.open("run-1");
     let _answer = client.backend.call::<_, Value>("probe", json!({}));
     server.ask("probe").await;
     assert!(
@@ -305,7 +344,8 @@ async fn runs_the_server_could_not_send_are_asked_for_again_on_request() {
             if refusal.reason == WorkflowErrorReason::Failed && refusal.message == "Try again."
     ));
 
-    reload(&mut client.workflows, &client.backend);
+    let again = reload(&mut client.workflows).unwrap();
+    assert!(ask(&client.backend, again).is_none());
     let runs = server.ask(SUBSCRIBE_WORKFLOWS).await;
     let now = Timestamp::UNIX_EPOCH;
     server.chunk(&runs, json!(workflow_runs(now))).await;
@@ -328,15 +368,15 @@ async fn older_runs_are_asked_for_behind_the_last_one() {
     server.chunk(&asked, json!(runs)).await;
     client.until(|workflows| workflows.older().has_more()).await;
 
-    let page = load_older(&mut client.workflows, &client.backend).unwrap();
-    assert!(load_older(&mut client.workflows, &client.backend).is_none());
-    let page = tokio::spawn(page);
+    let page = load_older(&mut client.workflows).unwrap();
+    assert!(load_older(&mut client.workflows).is_none());
+    let page = tokio::spawn(client.ask(page));
     let (asked, input) = server.ask_with_input(WORKFLOW_HISTORY).await;
     assert_eq!(input, json!({"before": cursor}));
     server
         .succeed(&asked, json!(older_workflow_runs(now)))
         .await;
-    client.workflows.take_older(page.await.unwrap());
+    client.take_older(page.await.unwrap());
     assert_eq!(client.workflows.list(Filter::All).len(), 7);
     assert!(!client.workflows.older().has_more());
 }
@@ -345,7 +385,7 @@ async fn older_runs_are_asked_for_behind_the_last_one() {
 async fn what_a_person_changed_of_ended_runs_is_read_again() {
     let listener = listen().await;
     let mut client = Client::start(&listener);
-    open(&mut client.workflows, &client.backend, Some(run("run-6")));
+    client.open("run-6");
     let mut server = Server::accept(&listener, true).await;
     let now = Timestamp::UNIX_EPOCH;
     let mut runs = workflow_runs(now);
@@ -355,13 +395,13 @@ async fn what_a_person_changed_of_ended_runs_is_read_again() {
     let stream = server.ask(SUBSCRIBE_WORKFLOWS).await;
     server.chunk(&stream, json!(runs)).await;
     client.until(|workflows| workflows.older().has_more()).await;
-    assert!(recheck(&mut client.workflows, &client.backend).is_none());
-    let page = load_older(&mut client.workflows, &client.backend).unwrap();
-    let page = tokio::spawn(page);
+    assert!(recheck(&mut client.workflows).is_empty());
+    let page = load_older(&mut client.workflows).unwrap();
+    let page = tokio::spawn(client.ask(page));
     let asked = server.ask(WORKFLOW_HISTORY).await;
     let older = older_workflow_runs(now);
     server.succeed(&asked, json!(older)).await;
-    client.workflows.take_older(page.await.unwrap());
+    client.take_older(page.await.unwrap());
 
     // The open run is one of the older ones and was deleted, which its stream
     // does not say.
@@ -372,8 +412,13 @@ async fn what_a_person_changed_of_ended_runs_is_read_again() {
     client
         .until(|workflows| workflows.older().is_outdated())
         .await;
-    let pages = recheck(&mut client.workflows, &client.backend).unwrap();
-    let pages = tokio::spawn(pages);
+    let asked = recheck(&mut client.workflows);
+    let mut answers = asked
+        .into_iter()
+        .filter_map(|asked| ask(&client.backend, asked));
+    let pages = tokio::spawn(answers.next().unwrap());
+    assert!(answers.next().is_none());
+    drop(answers);
     // As many pages as it takes to have as many runs again.
     for (before, run, next) in [
         (first, &older.runs[1], cursor(&older.runs[1])),
@@ -384,7 +429,7 @@ async fn what_a_person_changed_of_ended_runs_is_read_again() {
         let page = json!({"revision": 11, "runs": [run], "next": next});
         server.succeed(&asked, page).await;
     }
-    client.workflows.take_older(pages.await.unwrap());
+    client.take_older(pages.await.unwrap());
     assert!(client.workflows.run(&run("run-6")).is_none());
     assert!(client.workflows.run(&run("run-7")).is_some());
     let mut asked = server.asked.iter();
@@ -395,11 +440,12 @@ async fn what_a_person_changed_of_ended_runs_is_read_again() {
 async fn what_a_workflow_takes_is_read_only_with_a_connection_that_lasts() {
     let listener = listen().await;
     let mut client = Client::start(&listener);
-    let read = |client: &Client, workflow: &str| {
-        startable(&client.workflows, &client.backend, workflow, None)
-    };
     let offline = Err(Unready::Failed(Failure::Offline));
-    assert_eq!(read(&client, NIGHTLY).await, offline, "nothing is up yet");
+    assert_eq!(
+        client.startable(NIGHTLY).await,
+        offline,
+        "nothing is up yet"
+    );
 
     let now = Timestamp::UNIX_EPOCH;
     let mut server = Server::accept_with(
@@ -414,20 +460,20 @@ async fn what_a_workflow_takes_is_read_only_with_a_connection_that_lasts() {
     server.chunk(&definitions, known).await;
     client.until(Workflows::has_offers).await;
     assert_eq!(
-        read(&client, "second-opinion").await,
+        client.startable("second-opinion").await,
         Err(Unready::NeedsProject)
     );
-    assert_eq!(read(&client, "custom/other").await, Err(Unready::Gone));
+    assert_eq!(client.startable("custom/other").await, Err(Unready::Gone));
 
     // The file has something else by now. What starts is what was approved.
-    let reading = tokio::spawn(read(&client, NIGHTLY));
+    let reading = tokio::spawn(client.startable(NIGHTLY));
     let id = server.ask(READ_WORKFLOW_DEFINITION).await;
     let detail = workflow_definition("nightly-check", now).unwrap();
     server.succeed(&id, json!(detail)).await;
     let startable = reading.await.unwrap().unwrap();
     assert_eq!(startable.template().version, 2);
 
-    let lost = tokio::spawn(read(&client, NIGHTLY));
+    let lost = tokio::spawn(client.startable(NIGHTLY));
     server.ask(READ_WORKFLOW_DEFINITION).await;
     drop(server);
     assert_eq!(lost.await.unwrap(), offline);
@@ -451,7 +497,8 @@ async fn a_definition_is_read_then_approved_by_the_hash_it_had() {
         .await;
 
     let open = Browsing::Open("custom/fix-and-review".into());
-    let reading = browse(&mut client.workflows, &client.backend, open, None).unwrap();
+    let reading = browse(&mut client.workflows, open, None).unwrap();
+    let reading = client.ask(reading);
     let detail = workflow_definition("fix-and-review", now).unwrap();
     let hash = detail.definition.hash.clone().unwrap();
     let answers = async {
@@ -460,6 +507,9 @@ async fn a_definition_is_read_then_approved_by_the_hash_it_had() {
         server.succeed(&id, json!(detail)).await;
     };
     let (reading, ()) = tokio::join!(reading, answers);
+    let Answered::Read(reading) = reading else {
+        panic!("{reading:?}");
+    };
     client.workflows.take_read(reading);
 
     let command = client.workflows.approve(&hash).unwrap();

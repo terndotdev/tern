@@ -8,13 +8,14 @@ use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
 use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
+use tern_scheduled::workflows;
 use tern_thread_panel::sections::Section;
 use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
     Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Layer, LayerId, Open, Out,
-    Reply, Request, Shown,
+    Reply, Request, Shown, WorkflowsChange,
 };
 
 #[cfg(test)]
@@ -385,6 +386,18 @@ impl Workspace {
                 };
                 self.run_job(ticket.read(answer, Input::ArchiveRead), cx);
             }
+            Request::Workflows { server, request } => {
+                let backend = self.runs.backend(server);
+                let answer = backend.and_then(|backend| workflows::server::ask(backend, request));
+                if let Some(answer) = answer {
+                    let answered = async move {
+                        let answer = answer.await;
+                        let answered = WorkflowsChange::Answered { server, answer };
+                        Some(Input::Workflows(answered))
+                    };
+                    self.run_job(Job(Box::pin(answered)), cx);
+                }
+            }
             Request::WriteFile(request) => self.write_file(request, cx),
             Request::CloseDevice { server, input } => {
                 if let Some(backend) = self.runs.backend(server) {
@@ -442,7 +455,10 @@ impl Workspace {
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),
             Effect::HeldBack(held) => self.held_back(held, cx),
-            Effect::WorkflowsLeft => self.leave_workflows(),
+            Effect::WorkflowActFailed { server, command } => {
+                self.say_workflow_failure(server, command, cx);
+            }
+            Effect::FormAnswered { form, answer } => self.stage.pages.answer_form(form, *answer),
             Effect::Save(effect) => self.follow_save(effect),
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
@@ -481,6 +497,10 @@ impl Workspace {
             (self.stage.pages).match_layers(&self.state.layers().collect::<Vec<_>>()),
             "each open page has its view"
         );
+        debug_assert!(
+            self.state.forms_match(self.stage.pages.forms.keys()),
+            "each form that waits hears once"
+        );
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);
@@ -512,8 +532,10 @@ impl Workspace {
                 trees,
                 docker,
                 archive,
+                workflows,
+                scheduled,
             } = &shown;
-            if *half_minutes != self.shown.half_minutes {
+            if *half_minutes != self.shown.half_minutes || *workflows != self.shown.workflows {
                 self.draw_workflows(cx);
             }
             if *toolbar != self.shown.toolbar {
@@ -554,6 +576,9 @@ impl Workspace {
                 && let (Some((_, archive)), Some(page)) = (archive, self.stage.pages.archive())
             {
                 page.update(cx, |page, cx| page.show(archive.clone(), cx));
+            }
+            if *scheduled != self.shown.scheduled {
+                self.show_scheduled(cx);
             }
             self.shown = shown;
         }

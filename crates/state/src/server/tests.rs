@@ -8,10 +8,11 @@ use tern_l10n::Locale;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig};
 use tern_protocol::shell::ShellStreamItem;
+use tern_scheduled::workflows::WorkflowEvent;
 
 use super::super::{
     AccountPrefs, Effect, Failure, Input, Launch, Layer, LimitsChange, ListingKind, Out,
-    PageChange, Request, State,
+    PageChange, Request, State, WorkflowsChange,
 };
 use super::{Link, ProjectMoved, Server, ServerId};
 
@@ -45,6 +46,7 @@ mod subagents;
 mod switching;
 mod terminals;
 mod watches;
+mod workflows;
 
 const HOME: &str = "ws://127.0.0.1:3773";
 const AWAY: &str = "wss://away.invalid";

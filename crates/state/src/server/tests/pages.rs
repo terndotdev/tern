@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use tern_connections::node::NoNode;
 use tern_core::Ticket;
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::ArchivedShellSnapshot;
+use tern_scheduled::workflows::server::Request as Ask;
 use tern_sidebar::archive::ShownArchive;
 
 use super::super::super::LayerId;
@@ -65,12 +66,27 @@ impl Window {
     }
 }
 
-/// How often `out` has the window let go of what was open on the page of the workflows.
+/// Has a run open on the page of the workflows.
+fn open_run() -> Input {
+    Input::Workflows(WorkflowsChange::OpenRun(Some(WorkflowRunId(
+        "run-1".into(),
+    ))))
+}
+
+/// How often `out` has the server no longer follow the run that was open on the page of the
+/// workflows.
 fn lets_go(out: &Out) -> usize {
-    let effects = out.effects.iter();
-    effects
-        .filter(|effect| matches!(effect, Effect::WorkflowsLeft))
-        .count()
+    let mut requests = out.requests.iter();
+    let lets_go = |request: &&Request| {
+        matches!(
+            request,
+            Request::Workflows {
+                request: Ask::Open(None),
+                ..
+            }
+        )
+    };
+    requests.by_ref().filter(lets_go).count()
 }
 
 #[test]
@@ -121,6 +137,9 @@ fn what_the_window_goes_to_closes_the_page_in_its_place() {
         for layer in EACH {
             let (mut window, _) = window();
             window.take(open(layer));
+            if layer == Layer::Workflows {
+                window.take(open_run());
+            }
             let out = window.take(way());
             assert_eq!(
                 window.state.is_open(layer),
@@ -202,7 +221,8 @@ fn the_page_of_the_workflows_waits_behind_the_thread_of_a_step_alone() {
     let stays = |window: &mut Window| {
         window.take(open(Layer::Workflows));
         let page = window.id_of(Layer::Workflows);
-        window.take(Input::Select(Some(id("a"))));
+        window.take(open_run());
+        assert_eq!(lets_go(&window.take(Input::Select(Some(id("a"))))), 1);
         assert_eq!(window.state.open().workflows, None);
         window.take(Input::Pages(PageChange::StaysBehind(page)));
         let behind = window.state.open().workflows;

@@ -1,10 +1,9 @@
 //! What a server has to tell the user, and when, whichever server is on screen.
 //! Which changes are news is `tern-notifications`' to test.
 
-use tern_notifications::workflows::{Need, News, Waiting};
+use tern_notifications::workflows::News;
 use tern_notifications::{About, AlertKind};
 use tern_protocol::ids::ThreadId;
-use tern_protocol::workflow::{WorkflowQuestion, WorkflowRun};
 
 use super::*;
 
@@ -127,35 +126,4 @@ fn what_is_held_back_waits_for_the_server_to_say_how_it_is_after_a_lost_connecti
     window.now += HELD;
     let time = window.time();
     assert_eq!(window.done(Input::Woke(time)), [(HOME.into(), a())]);
-}
-
-#[test]
-fn a_question_of_a_run_is_told_of_the_server_that_has_it_and_not_of_the_one_before() {
-    let run: WorkflowRun = serde_json::from_value(json!({
-        "runId": "run-1", "workflow": "second-opinion", "version": 1, "title": "Why?",
-        "status": "running", "currentSteps": [], "pauses": 0, "retired": false,
-        "startedAt": "2026-12-23T09:00:00.000Z", "updatedAt": "2026-12-23T09:00:00.000Z",
-    }))
-    .unwrap();
-    let question: WorkflowQuestion = serde_json::from_value(json!({
-        "runId": "run-1", "name": "decide", "questionId": "question-1",
-        "title": "Which?", "text": "Two will do.", "choices": [], "references": [],
-        "askedAt": "2026-12-23T09:10:00.000Z",
-    }))
-    .unwrap();
-    let mut window = Window::new();
-    window.follow(HOME, "token");
-    let before = window.follow(AWAY, "old");
-    let away = window.follow(AWAY, "new");
-    let mut told = |server, waiting| window.take(Input::RunsWait { server, waiting }).news;
-    let asks = || Some(vec![Waiting::new(&run, &[&question])]);
-    assert_eq!(told(away, Some(Vec::new())), []);
-    assert_eq!(told(before, asks()), []);
-    let news = told(away, asks());
-    let [(server, News { settled, alerts })] = &news[..] else {
-        panic!("{news:?}");
-    };
-    assert_eq!((server, &settled[..]), (&key(AWAY), &[][..]));
-    let need = Need::Answer(question.question_id.clone());
-    assert_eq!(alerts[0].about, About::Run(run.run_id.clone(), need));
 }

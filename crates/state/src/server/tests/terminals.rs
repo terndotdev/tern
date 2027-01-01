@@ -128,6 +128,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::SearchFiles { .. }
         | Request::StopSearch { .. }
         | Request::ReadArchive { .. }
+        | Request::Workflows { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only terminals close"),
     });
@@ -386,7 +387,8 @@ impl Window {
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)
                 | Effect::HeldBack(_)
-                | Effect::WorkflowsLeft
+                | Effect::WorkflowActFailed { .. }
+                | Effect::FormAnswered { .. }
                 | Effect::Git(_)
                 | Effect::Save(_)) => panic!("{other:?}"),
             })

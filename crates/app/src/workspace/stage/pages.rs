@@ -1,15 +1,18 @@
 //! The views of the pages over the conversation, and where the keys were before each
 //! opened. Which pages there are and which lies over which, the state says.
 
+use std::collections::HashMap;
+
 use gpui_kit::{App, Entity, FocusHandle, Focusable as _, Subscription, Window};
 use tern_core::Unique;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_scheduled_view::workflows::WorkflowsPage;
 use tern_sidebar_view::archive::ArchivePage;
 use tern_usage_view::page::UsagePage;
+use tokio::sync::oneshot;
 
 use crate::settings_page::SettingsPage;
-use crate::state::{Layer, LayerId};
+use crate::state::{FormAnswer, Layer, LayerId};
 use crate::workspace::listings::Listing;
 
 pub(in crate::workspace) struct Pages {
@@ -22,6 +25,9 @@ pub(in crate::workspace) struct Pages {
     usage: Option<(LayerId, Entity<UsagePage>)>,
     /// The menu of a link on the listing, which goes with it, by a number of its own.
     pub(in crate::workspace) link_menu: Option<(Unique, LinkMenu)>,
+    /// The forms of the page of the workflows that wait for an answer, by the number the state
+    /// has for each.
+    pub(in crate::workspace) forms: HashMap<Unique, oneshot::Sender<FormAnswer>>,
     /// Set as a page that closes gives the keys back while the sidebar is hidden, where they
     /// may have been. Only the next frame shows whether that is still there.
     pub(in crate::workspace) given_back: bool,
@@ -104,6 +110,7 @@ impl Pages {
             settings: None,
             usage: None,
             link_menu: None,
+            forms: HashMap::new(),
             given_back: false,
         }
     }
@@ -124,6 +131,13 @@ impl Pages {
         self.workflows.take_if(|(id, _)| workflows != Some(*id));
         self.settings.take_if(|(id, ..)| !is_open(*id));
         self.usage.take_if(|(id, _)| !is_open(*id));
+    }
+
+    pub(in crate::workspace) fn answer_form(&mut self, form: Unique, answer: FormAnswer) {
+        if let Some(waits) = self.forms.remove(&form) {
+            // It can have closed meanwhile.
+            let _ = waits.send(answer);
+        }
     }
 
     pub(in crate::workspace) fn has_opened(&self, id: LayerId) -> bool {
