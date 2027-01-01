@@ -3,7 +3,8 @@
 //! `leaving`, and what their notice says in `undo`. What becomes of what the user
 //! typed is in `typing`.
 
-use gpui_kit::{App, Context, TestAppContext};
+use gpui_kit::{Context, TestAppContext};
+use jiff::Timestamp;
 use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
 use tern_core::command::{Refused, rename_thread};
@@ -11,7 +12,6 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRegeneration};
 use tern_sidebar::awaited::Origin;
-use tern_sidebar_view::menus::Host as _;
 
 use crate::state::{Ask, Input, Pane, TalkFailure};
 use crate::workspace::Workspace;
@@ -55,10 +55,11 @@ fn names(request: &CommandId) -> Option<TitleRegeneration> {
 }
 
 /// Whether the menu of the thread `a` offers a new title.
-fn offers(this: &Workspace, cx: &App) -> bool {
-    let row = &this.shell().threads[0];
-    assert_eq!(row.id.0, "a");
-    !this.thread_menu(row, cx).regenerating
+fn offers(this: &Workspace) -> bool {
+    let server = this.servers().active_key().unwrap();
+    let a = ThreadId("a".into());
+    let menu = this.state.thread_menu(server, &a, Timestamp::now());
+    !menu.unwrap().regenerating
 }
 
 /// Whether the window says anything, in the footer or as a notice.
@@ -72,13 +73,13 @@ fn ask(
     sent: &mut impl FnMut() -> Vec<Command>,
     cx: &mut Context<Workspace>,
 ) -> (CommandId, Command) {
-    assert!(offers(this, cx));
+    assert!(offers(this));
     let click = |this: &mut Workspace, cx: &mut Context<Workspace>| {
         let (thread, origin) = (ThreadId("a".into()), Origin::Sidebar);
         this.take(Input::RegenerateTitle { thread, origin }, cx);
     };
     click(this, cx);
-    assert!(!offers(this, cx));
+    assert!(!offers(this));
     // A second click does not ask twice.
     click(this, cx);
     let [command] = sent().try_into().expect("one request goes");
@@ -106,18 +107,18 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
             let rename = rename_thread(ThreadId("a".into()), "a", "Mine").unwrap();
             let refused = Refused::of(&rename);
             receive(this, Event::CommandFailed(refused, "no".into()), cx);
-            assert!(!offers(this, cx), "another command was refused");
+            assert!(!offers(this), "another command was refused");
             this.forget_failure(cx);
 
             let refused = Refused::of(&command);
             receive(this, Event::CommandFailed(refused, "no".into()), cx);
             assert!(this.state.failure().is_some());
-            assert!(offers(this, cx));
+            assert!(offers(this));
 
             // The server took it all the same, and its answer was lost with
             // the connection.
             update(this, 1, |row| row.title_regeneration = names(&request), cx);
-            assert!(!offers(this, cx));
+            assert!(!offers(this));
             update(this, 2, |row| row.title = "New".into(), cx);
             ask(this, &mut sent, cx);
         });
@@ -141,9 +142,9 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             let (request, _) = ask(this, &mut sent, cx);
             receive(this, Event::CommandTaken(request.clone(), 2), cx);
             update(this, 1, |row| row.title = "Before".into(), cx);
-            assert!(!offers(this, cx), "the row is from before the request");
+            assert!(!offers(this), "the row is from before the request");
             update(this, 2, |row| row.title_regeneration = names(&request), cx);
-            assert!(!offers(this, cx));
+            assert!(!offers(this));
             update(this, 3, |row| row.title = "Mine".into(), cx);
             assert!(!says(this));
 
@@ -151,9 +152,9 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
             // the request, as when the server sends only the latest row.
             let (request, _) = ask(this, &mut sent, cx);
             update(this, 5, |row| row.title = "Mine again".into(), cx);
-            assert!(!offers(this, cx), "the server has not answered yet");
+            assert!(!offers(this), "the server has not answered yet");
             receive(this, Event::CommandTaken(request, 4), cx);
-            assert!(offers(this, cx));
+            assert!(offers(this));
             assert!(!says(this));
         });
     });

@@ -1,17 +1,13 @@
-//! What the right-click menus act on: the sidebar's threads and projects, the
-//! file the panel shows, and links. `tern_sidebar_view::menus` draws the
-//! sidebar's menus and asks for these through its `Host`.
+//! What the right-click menus are about and do: those of the sidebar's threads and projects,
+//! which `tern_sidebar_view::menus` draws, of the file the panel shows, and of links.
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
 use tern_conversation_view::images;
 use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
-use tern_protocol::shell::ProjectShell;
-use tern_sidebar::menus::{
-    self as thread_menus, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
-};
-use tern_sidebar_view::menus::{self as sidebar_menus, Picked};
+use tern_sidebar::menus::{PickedAction, ProjectAction, ThreadAction};
+use tern_sidebar_view::menus::{self as sidebar_menus, OfThread};
 
 use super::*;
 use crate::state::{Click, FoundMessage};
@@ -60,62 +56,71 @@ impl Workspace {
     }
 }
 
-impl sidebar_menus::Host for Workspace {
-    type Server = ServerKey;
-
-    fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu {
-        let session = (self.state.selected() == Some(&thread.id))
-            .then(|| self.stage.conversations.main.read(cx).provider_session_id())
-            .flatten();
-        ThreadMenu {
-            id: thread.id.clone(),
-            title: thread.title.clone(),
-            offers: thread_menus::offers(self.shell(), thread, Timestamp::now()),
-            regenerating: thread.title_regeneration.is_some() || self.state.asks_title(&thread.id),
-            link: ThreadLink {
-                environment: self.environment().map(str::to_owned),
-                thread: thread.id.clone(),
-            },
-            session,
-            local: self.on_this_mac(),
-        }
-    }
-
-    fn picked_with(&self, thread: &ThreadId) -> Option<Picked> {
+/// The menus of the sidebar's rows.
+impl Workspace {
+    /// What the menu of a thread's row is about.
+    pub(super) fn thread_menu(
+        &self,
+        server: &ServerKey,
+        thread: &ThreadId,
+        cx: &App,
+    ) -> Option<OfThread<ServerKey>> {
         let picked = self.state.picked();
-        picked.contains(thread).then(|| Picked {
-            count: picked.len(),
-            bulk: self.state.picked_bulk(),
+        if self.servers().is_active(server) && picked.contains(thread) {
+            return Some(OfThread::Picked {
+                count: picked.len(),
+                bulk: self.state.picked_bulk(),
+            });
+        }
+        let mut menu = self.state.thread_menu(server, thread, Timestamp::now())?;
+        if self.servers().is_active(server) && self.state.selected() == Some(thread) {
+            let view = self.stage.conversations.main.read(cx);
+            menu.session = view.provider_session_id();
+        }
+        let muted = ServerThread::new(server.clone(), thread.clone());
+        Some(OfThread::Thread {
+            server: server.clone(),
+            menu,
+            muted: mutes::is_muted(&muted.key(), cx),
         })
     }
 
-    fn is_muted(&self, thread: &ThreadId, cx: &App) -> Option<bool> {
-        self.scoped(thread)
-            .map(|thread| mutes::is_muted(&thread.key(), cx))
-    }
-
-    fn project_menu(&self, server: &ServerKey, project: &ProjectShell) -> ProjectMenu<ServerKey> {
-        ProjectMenu {
-            server: server.clone(),
-            id: project.id.clone(),
-            title: project.title.clone(),
-            folder: project.workspace_root.clone(),
-            local: self.on_this_mac(),
-            movable: !self
-                .servers()
-                .get(server)
-                .is_some_and(|server| server.is_no_project(project)),
+    pub(super) fn answer_menu(
+        &mut self,
+        ask: sidebar_menus::Ask<ServerKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use sidebar_menus::Ask;
+        match ask {
+            Ask::Thread {
+                server: _,
+                thread,
+                title,
+                action,
+            } => self.act_on_thread(thread, title, action, window, cx),
+            Ask::Picked(action) => self.act_on_picked(action, cx),
+            Ask::ClearPicked => self.change_sidebar(SidebarChange::ClearPicked, cx),
+            Ask::Project {
+                server,
+                project,
+                title,
+                action,
+            } => {
+                let project = ServerProject::new(server, project);
+                self.act_on_project(project, title, action, window, cx);
+            }
         }
     }
 
     fn act_on_thread(
         &mut self,
-        thread: &ThreadMenu,
+        id: ThreadId,
+        title: String,
         action: ThreadAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = thread.id.clone();
         match action {
             ThreadAction::Change(change) => {
                 if let Some(command) = change.command(id, self.shell()) {
@@ -134,54 +139,38 @@ impl sidebar_menus::Host for Workspace {
                     mutes::toggle(thread.key(), cx);
                 }
             }
-            ThreadAction::Rename => rename_thread_dialog(
-                id,
-                thread.title.clone().into(),
-                cx.weak_entity(),
-                window,
-                cx,
-            ),
+            ThreadAction::Rename => {
+                rename_thread_dialog(id, title.into(), cx.weak_entity(), window, cx)
+            }
             ThreadAction::RegenerateTitle => {
                 let (thread, origin) = (id, Origin::Sidebar);
                 self.take(Input::RegenerateTitle { thread, origin }, cx)
             }
-            ThreadAction::Delete => delete_dialog(
-                id,
-                thread.title.clone().into(),
-                cx.weak_entity(),
-                window,
-                cx,
-            ),
+            ThreadAction::Delete => delete_dialog(id, title.into(), cx.weak_entity(), window, cx),
         }
     }
 
-    fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
+    /// Does `action` to those of the picked threads that it changes, and drops the pick.
+    pub(super) fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
         self.change_sidebar(SidebarChange::ActOnPicked(action), cx);
-    }
-
-    fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.change_sidebar(SidebarChange::ClearPicked, cx);
     }
 
     fn act_on_project(
         &mut self,
-        project: &ProjectMenu<ServerKey>,
+        project: ServerProject,
+        title: String,
         action: ProjectAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (id, title) = (project.id.clone(), project.title.clone().into());
+        let (id, title) = (project.id.clone(), title.into());
         match action {
             ProjectAction::NewThread => self.new_thread(id, cx),
             ProjectAction::NewThreadDefaults => {
-                let project = ServerProject::new(project.server.clone(), id);
-                self.open_project_thread_defaults(project, window, cx);
+                self.open_project_thread_defaults(project, window, cx)
             }
             ProjectAction::Rename => rename_project_dialog(id, title, cx.weak_entity(), window, cx),
-            ProjectAction::ChangeFolder => {
-                let project = ServerProject::new(project.server.clone(), id);
-                self.change_project_folder(project, window, cx);
-            }
+            ProjectAction::ChangeFolder => self.change_project_folder(project, window, cx),
             ProjectAction::Remove => remove_project_dialog(id, title, cx.weak_entity(), window, cx),
         }
     }

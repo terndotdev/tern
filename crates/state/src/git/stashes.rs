@@ -2,12 +2,12 @@
 //! call for them, so the window runs `git` on this computer, which it can only for a
 //! server that runs here.
 
-use tern_connections::folders::{self, Picker};
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::{Answer, Asked, Ticket};
 use tern_git::stash::{self, Context, Done, Failure, Op, Stash};
 use tern_protocol::ids::ThreadId;
 
+use super::super::sidebar::is_on_this_computer;
 use super::super::{Effect, Out, Request, Slot, State};
 use super::GitEffect;
 
@@ -276,7 +276,7 @@ impl State {
     /// are here.
     pub fn is_on_this_computer(&self) -> bool {
         let server = self.servers.active_key();
-        server.is_some_and(|key| folders::picker(key.origin()) == Picker::Finder)
+        server.is_some_and(is_on_this_computer)
     }
 
     /// Where a command on the stashes shown goes.

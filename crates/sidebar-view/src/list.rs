@@ -5,8 +5,7 @@
 //! The list draws only the rows on screen. `tern_sidebar::rows` works them
 //! out, and a change splices in only the rows that differ, so the rows around
 //! keep their place. The workspace says what a row needs and does what its
-//! clicks ask, through [`Host`], and what its menus ask through
-//! [`menus::Host`].
+//! clicks ask, through [`Host`].
 
 mod reorder;
 
@@ -23,8 +22,10 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::badge::Badge;
 use tern_sidebar::hover_card::{Branch, Checkout};
+use tern_sidebar::menus::ProjectMenu;
 use tern_sidebar::rows::{self, List, Row};
 use tern_sidebar::{Entry, Group, Heading, Shelf};
+use tern_ui::Sends;
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
 
@@ -96,7 +97,10 @@ pub struct HoverFacts {
 }
 
 /// The workspace the sidebar lists the threads of.
-pub trait Host: menus::Host {
+pub trait Host: Sized + 'static {
+    /// Names a server among those the sidebar lists.
+    type Server: Clone + PartialEq + 'static;
+
     /// The server's address, which tells its rows' ids from other servers'.
     fn origin(server: &Self::Server) -> &str;
 
@@ -136,6 +140,22 @@ pub trait Host: menus::Host {
     /// The mark of the agent that runs the thread.
     fn agent_mark(&self, server: &Self::Server, thread: &ThreadShell, cx: &App) -> AnyElement;
     fn hover_facts(&self, server: &Self::Server, thread: &ThreadShell, cx: &App) -> HoverFacts;
+
+    /// What the menu of a thread is about, unless it has gone.
+    fn thread_menu(
+        &self,
+        server: &Self::Server,
+        thread: &ThreadId,
+        cx: &App,
+    ) -> Option<menus::OfThread<Self::Server>>;
+    /// The same of a project.
+    fn project_menu(
+        &self,
+        server: &Self::Server,
+        project: &ProjectId,
+    ) -> Option<ProjectMenu<Self::Server>>;
+    /// What the user asks for in the menus.
+    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<Self::Server>>;
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Opens a new thread in the project on screen.
@@ -445,9 +465,12 @@ fn group_row<H: Host>(
         Some(project) if host.is_no_project(server, project) => Badge::NoProject,
         _ => Badge::Project(&group.title),
     };
-    let menu = project
-        .filter(|_| host.is_active(server))
-        .map(|project| menus::of_project(host.project_menu(server, project), cx.weak_entity()));
+    let menu = project.filter(|_| host.is_active(server)).map(|project| {
+        let (view, server, project) = (cx.weak_entity(), server.clone(), project.id.clone());
+        // The host outlives its menus.
+        let read = move |cx: &App| view.upgrade()?.read(cx).project_menu(&server, &project);
+        menus::of_project(Rc::new(read), host.menu_asks(cx))
+    });
     let id = |part: &str| SharedString::from(format!("{part}-{origin}-{}", group.key));
     let hover = id("group");
     let key = group.key.clone();
@@ -614,7 +637,11 @@ fn thread_row<H: Host>(
             .on_click(cx.listener(move |host, _, _, cx| host.open_thread_on(&server, &id, cx)))
             .into_any_element();
     }
-    let menu = menus::of_thread(host.thread_menu(thread, cx), cx.weak_entity());
+    let menu = {
+        let (view, server, thread) = (cx.weak_entity(), server.clone(), id.clone());
+        let read = move |cx: &App| view.upgrade()?.read(cx).thread_menu(&server, &thread, cx);
+        menus::of_thread(Rc::new(read), host.menu_asks(cx))
+    };
     card.on_click(cx.listener(move |host, event: &ClickEvent, window, cx| {
         host.press_thread(&id, event.modifiers(), window, cx)
     }))

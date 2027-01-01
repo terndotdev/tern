@@ -69,9 +69,8 @@ pub enum Copied {
 }
 
 impl ThreadMenu {
-    /// The entries, for a thread that is `muted` or not. `None` has no entry for that, as
-    /// without a server to keep it by.
-    pub fn entries(&self, muted: Option<bool>) -> Vec<ThreadEntry> {
+    /// The entries, for a thread that is `muted` or not.
+    pub fn entries(&self, muted: bool) -> Vec<ThreadEntry> {
         use ThreadAction as Action;
         let Self {
             id,
@@ -115,10 +114,10 @@ impl ThreadMenu {
             ReadMark::MarkRead => Change::MarkRead,
             ReadMark::MarkUnread => Change::MarkUnread,
         }));
-        entries.extend(muted.map(|on| ThreadEntry::Toggle {
+        entries.push(ThreadEntry::Toggle {
             action: Action::ToggleMute,
-            on,
-        }));
+            on: muted,
+        });
         entries.push(ThreadEntry::Separator);
         let copied = [
             Some(Copied::Title(title.clone())),
@@ -278,7 +277,7 @@ mod tests {
     }
 
     fn copied(menu: &ThreadMenu) -> Vec<Copied> {
-        let entries = menu.entries(None).into_iter();
+        let entries = menu.entries(false).into_iter();
         let mut copies = entries.filter_map(|entry| match entry {
             ThreadEntry::Copy(copied) => Some(copied),
             _ => None,
@@ -291,9 +290,9 @@ mod tests {
         let mut menu = menu();
         let ask = ThreadEntry::Act(Action::RegenerateTitle);
         let off = ThreadEntry::Off(Action::RegenerateTitle);
-        assert!(menu.entries(None).contains(&ask));
+        assert!(menu.entries(false).contains(&ask));
         menu.regenerating = true;
-        let entries = menu.entries(None);
+        let entries = menu.entries(false);
         assert!(entries.contains(&off) && !entries.contains(&ask));
     }
 
@@ -317,9 +316,9 @@ mod tests {
     fn a_folder_opens_only_on_the_computer_that_has_it() {
         let mut menu = menu();
         let reveal = ThreadEntry::Reveal("/project".into());
-        assert!(!menu.entries(None).contains(&reveal));
+        assert!(!menu.entries(false).contains(&reveal));
         menu.local = true;
-        assert!(menu.entries(None).contains(&reveal));
+        assert!(menu.entries(false).contains(&reveal));
 
         let mut project = ProjectMenu {
             server: (),
@@ -340,16 +339,14 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_is_muted_only_where_that_is_kept() {
+    fn the_mute_is_on_while_the_thread_is_muted() {
         let mute = |on| ThreadEntry::Toggle {
             action: Action::ToggleMute,
             on,
         };
         for muted in [true, false] {
-            assert!(menu().entries(Some(muted)).contains(&mute(muted)));
+            assert!(menu().entries(muted).contains(&mute(muted)));
         }
-        let entries = menu().entries(None);
-        assert!(!entries.contains(&mute(true)) && !entries.contains(&mute(false)));
     }
 
     #[test]

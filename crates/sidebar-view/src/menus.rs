@@ -1,6 +1,6 @@
 //! How the sidebar's menus draw: a thread's, the picked threads' and a project's.
-//! `tern_sidebar::menus` says what each lists, and the app what that goes by. The app
-//! does what they ask, through [`Host`].
+//! `tern_sidebar::menus` says what each lists, and the app what that goes by as it opens. The
+//! app hears what the user [asks](Ask) for there.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -9,88 +9,90 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 use jiff::ZonedDateTime;
 use tern_core::paths::key as folder_key;
-use tern_protocol::ids::ThreadId;
-use tern_protocol::shell::{ProjectShell, ThreadShell};
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_sidebar::menus::{
     Bulk, Change, Copied, PickedAction, PickedEntry, ProjectAction, ProjectEntry, ProjectMenu,
     ThreadAction, ThreadEntry, ThreadMenu,
 };
 use tern_sidebar::settings::Grouping;
 use tern_sidebar::snooze;
+use tern_ui::Sends;
 use tern_ui::text::locale;
 
 use crate::prefs;
 use crate::settings::grouping_label;
 use crate::text::{Text, t};
 
+/// What the menu of a thread's row is about. `S` names a server.
+pub enum OfThread<S> {
+    /// The thread, which is on this server and muted or not.
+    Thread {
+        server: S,
+        menu: ThreadMenu,
+        muted: bool,
+    },
+    /// The picked threads, when it is one of them, and which of them each action changes.
+    Picked { count: usize, bulk: Bulk },
+}
+
+/// What a menu asks for.
+#[derive(Debug, Clone)]
+pub enum Ask<S> {
+    Thread {
+        server: S,
+        thread: ThreadId,
+        title: String,
+        action: ThreadAction,
+    },
+    /// To do this to those of the picked threads that it changes, which drops them.
+    Picked(PickedAction),
+    ClearPicked,
+    Project {
+        server: S,
+        project: ProjectId,
+        title: String,
+        action: ProjectAction,
+    },
+}
+
+/// Gives what a menu is about as it opens. There is nothing once what it is of has gone.
+pub(crate) type Reads<T> = Rc<dyn Fn(&App) -> Option<T>>;
+
 /// Builds a menu as it opens.
 pub(crate) type Menu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
-/// The picked threads, and which of them each action changes.
-#[derive(Debug, Clone)]
-pub struct Picked {
-    pub count: usize,
-    pub bulk: Bulk,
-}
-
-/// The workspace the menus act on.
-pub trait Host: Sized + 'static {
-    /// Names a server among those the sidebar lists.
-    type Server: Clone + PartialEq + 'static;
-
-    /// What the menu of a thread of the active server shows.
-    fn thread_menu(&self, thread: &ThreadShell, cx: &App) -> ThreadMenu;
-    /// The picked threads, when `thread` is one of them, so its menu acts on
-    /// all of them.
-    fn picked_with(&self, thread: &ThreadId) -> Option<Picked>;
-    /// Whether a thread of the active server is muted, or `None` without a
-    /// server.
-    fn is_muted(&self, thread: &ThreadId, cx: &App) -> Option<bool>;
-    /// What the menu of a project of the active server shows.
-    fn project_menu(
-        &self,
-        server: &Self::Server,
-        project: &ProjectShell,
-    ) -> ProjectMenu<Self::Server>;
-
-    fn act_on_thread(
-        &mut self,
-        thread: &ThreadMenu,
-        action: ThreadAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-    /// Runs `action` on the picked threads it changes and drops the pick.
-    fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>);
-    /// Drops the pick.
-    fn clear_picked(&mut self, cx: &mut Context<Self>);
-    fn act_on_project(
-        &mut self,
-        project: &ProjectMenu<Self::Server>,
-        action: ProjectAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-}
-
 /// The menu of a thread's row: the picked threads' when it is one of them.
-pub(crate) fn of_thread<H: Host>(thread: ThreadMenu, host: WeakEntity<H>) -> Menu {
-    let thread = Rc::new(thread);
-    Rc::new(move |menu, window, cx| {
-        let picked = host
-            .upgrade()
-            .and_then(|host| host.read(cx).picked_with(&thread.id));
-        match picked {
-            Some(picked) => picked_menu(menu, &picked, &host, cx),
-            None => thread_menu(menu, &thread, &host, window, cx),
-        }
+pub(crate) fn of_thread<S: Clone + 'static>(read: Reads<OfThread<S>>, asks: Sends<Ask<S>>) -> Menu {
+    Rc::new(move |popup, window, cx| match read(cx) {
+        Some(OfThread::Thread {
+            server,
+            menu,
+            muted,
+        }) => thread_menu(popup, &server, &menu, muted, &asks, window, cx),
+        Some(OfThread::Picked { count, bulk }) => picked_menu(popup, count, &bulk, &asks, cx),
+        None => popup,
     })
 }
 
 /// The menu of a project's header, on right-click and behind its ⋯ button.
-pub(crate) fn of_project<H: Host>(project: ProjectMenu<H::Server>, host: WeakEntity<H>) -> Menu {
-    let project = Rc::new(project);
-    Rc::new(move |menu, window, cx| project_menu(menu, &project, &host, window, cx))
+pub(crate) fn of_project<S: Clone + 'static>(
+    read: Reads<ProjectMenu<S>>,
+    asks: Sends<Ask<S>>,
+) -> Menu {
+    Rc::new(move |popup, window, cx| match read(cx) {
+        Some(project) => project_menu(popup, &project, &asks, window, cx),
+        None => popup,
+    })
+}
+
+/// An item that asks for `ask`.
+fn asking<S: Clone + 'static>(
+    label: impl Into<SharedString>,
+    ask: Ask<S>,
+    asks: &Sends<Ask<S>>,
+) -> PopupMenuItem {
+    let asks = asks.clone();
+    PopupMenuItem::new(label).on_click(move |_, _, cx| asks.send(ask.clone(), cx))
 }
 
 /// An item that copies `text`.
@@ -107,27 +109,27 @@ fn reveal(folder: String, cx: &App) -> PopupMenuItem {
 }
 
 /// The menu of one thread's row.
-fn thread_menu<H: Host>(
+fn thread_menu<S: Clone + 'static>(
     menu: PopupMenu,
-    thread: &Rc<ThreadMenu>,
-    host: &WeakEntity<H>,
+    server: &S,
+    thread: &ThreadMenu,
+    muted: bool,
+    asks: &Sends<Ask<S>>,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
     let t = t(cx);
-    let muted = host
-        .upgrade()
-        .and_then(|host| host.read(cx).is_muted(&thread.id, cx));
     let item = {
-        let (thread, host) = (thread.clone(), host.clone());
+        let (server, asks) = (server.clone(), asks.clone());
+        let (thread, title) = (thread.id.clone(), thread.title.clone());
         move |label: SharedString, action: ThreadAction| {
-            let (thread, host) = (thread.clone(), host.clone());
-            PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                // The host outlives its menus.
-                let _ = host.update(cx, |host, cx| {
-                    host.act_on_thread(&thread, action.clone(), window, cx)
-                });
-            })
+            let ask = Ask::Thread {
+                server: server.clone(),
+                thread: thread.clone(),
+                title: title.clone(),
+                action,
+            };
+            asking(label, ask, &asks)
         }
     };
     let act = |action: ThreadAction| item(thread_label(&action, t).into(), action);
@@ -205,10 +207,11 @@ fn thread_label(action: &ThreadAction, t: &'static Text) -> &'static str {
 }
 
 /// The menu of the picked threads.
-fn picked_menu<H: Host>(
+fn picked_menu<S: Clone + 'static>(
     menu: PopupMenu,
-    picked: &Picked,
-    host: &WeakEntity<H>,
+    count: usize,
+    bulk: &Bulk,
+    asks: &Sends<Ask<S>>,
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
@@ -218,32 +221,21 @@ fn picked_menu<H: Host>(
         PickedAction::Settle => (t.settle_count)(count),
         PickedAction::Archive => (t.archive_count)(count),
     };
-    let menu = menu.label((t.threads_selected)(picked.count));
-    let entries = picked.bulk.entries().into_iter();
+    let menu = menu.label((t.threads_selected)(count));
+    let entries = bulk.entries().into_iter();
     entries.fold(menu, |menu, entry| match entry {
         PickedEntry::Act(action, count) => {
-            let host = host.clone();
-            let item = PopupMenuItem::new(label(action, count));
-            menu.item(item.on_click(move |_, _, cx| {
-                // The host outlives its menus.
-                let _ = host.update(cx, |host, cx| host.act_on_picked(action, cx));
-            }))
+            menu.item(asking(label(action, count), Ask::Picked(action), asks))
         }
         PickedEntry::Separator => menu.separator(),
-        PickedEntry::Clear => {
-            let host = host.clone();
-            let item = PopupMenuItem::new(t.clear_selection);
-            menu.item(item.on_click(move |_, _, cx| {
-                let _ = host.update(cx, |host, cx| host.clear_picked(cx));
-            }))
-        }
+        PickedEntry::Clear => menu.item(asking(t.clear_selection, Ask::ClearPicked, asks)),
     })
 }
 
-fn project_menu<H: Host>(
+fn project_menu<S: Clone + 'static>(
     menu: PopupMenu,
-    project: &Rc<ProjectMenu<H::Server>>,
-    host: &WeakEntity<H>,
+    project: &ProjectMenu<S>,
+    asks: &Sends<Ask<S>>,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
@@ -258,14 +250,13 @@ fn project_menu<H: Host>(
     let entries = project.entries().into_iter();
     entries.fold(menu, |menu, entry| match entry {
         ProjectEntry::Act(action) => {
-            let (project, host) = (project.clone(), host.clone());
-            let item = PopupMenuItem::new(label(action));
-            menu.item(item.on_click(move |_, window, cx| {
-                // The host outlives its menus.
-                let _ = host.update(cx, |host, cx| {
-                    host.act_on_project(&project, action, window, cx)
-                });
-            }))
+            let ask = Ask::Project {
+                server: project.server.clone(),
+                project: project.id.clone(),
+                title: project.title.clone(),
+                action,
+            };
+            menu.item(asking(label(action), ask, asks))
         }
         ProjectEntry::Grouping => {
             let folder = project.folder.clone();

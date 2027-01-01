@@ -7,11 +7,13 @@ use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
+use tern_sidebar::menus::ProjectMenu;
 use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
+use tern_sidebar_view::menus::{self, OfThread};
 use tern_sidebar_view::tabs::{Live, Tab};
 use tern_ui::Sends;
 use tern_updater_view::updater;
@@ -321,6 +323,8 @@ impl Workspace {
 }
 
 impl list::Host for Workspace {
+    type Server = ServerKey;
+
     fn origin(server: &ServerKey) -> &str {
         server.origin()
     }
@@ -448,6 +452,27 @@ impl list::Host for Workspace {
                 .get(server)
                 .map_or(0, |server| server.terminals().running(&thread.id)),
         }
+    }
+
+    fn thread_menu(
+        &self,
+        server: &ServerKey,
+        thread: &ThreadId,
+        cx: &App,
+    ) -> Option<OfThread<ServerKey>> {
+        Self::thread_menu(self, server, thread, cx)
+    }
+
+    fn project_menu(
+        &self,
+        server: &ServerKey,
+        project: &ProjectId,
+    ) -> Option<ProjectMenu<ServerKey>> {
+        self.state.project_menu(server, project)
+    }
+
+    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<ServerKey>> {
+        self.sending(|ask| ask, Self::answer_menu, cx)
     }
 
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
