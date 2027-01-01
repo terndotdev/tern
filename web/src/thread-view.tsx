@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import { Virtuoso } from "react-virtuoso";
 import { browserFetch } from "./auth";
+import { useFollow } from "./follow";
 import {
 	type command$Command,
 	ORCHESTRATION_PROTOCOL_VERSION,
@@ -203,11 +204,10 @@ export function ThreadView({
 	const [draft, setDraft] = useState("");
 	const [attempt, setAttempt] = useState<CommandState<Reply>>();
 	const [forbidden, setForbidden] = useState(false);
-	const [atBottom, setAtBottom] = useState(true);
+	const { atEnd, toEnd, props: follow } = useFollow();
 	const model = useRef<ThreadProjection>(null);
 	const history = useRef<AbortController>(null);
 	const sending = useRef(false);
-	const list = useRef<VirtuosoHandle>(null);
 	const id = thread.id;
 
 	useEffect(() => {
@@ -342,6 +342,7 @@ export function ThreadView({
 			await dispatch(rpc, command);
 			setDraft("");
 			setAttempt(undefined);
+			toEnd();
 		} catch (error) {
 			if (operatingPermissionMissing(error)) setForbidden(true);
 			setAttempt({ command, state: failure(error) });
@@ -389,7 +390,7 @@ export function ThreadView({
 			)}
 			{rows.length ? (
 				<Virtuoso
-					ref={list}
+					{...follow}
 					key={`${retry}/${view.revision}/${loadedRpc === rpc}`}
 					className="conversation-scroll"
 					aria-label={thread.title}
@@ -397,9 +398,6 @@ export function ThreadView({
 					firstItemIndex={view.firstIndex}
 					initialTopMostItemIndex={{ index: rows.length - 1, align: "end" }}
 					alignToBottom
-					followOutput={(bottom) => (bottom ? "auto" : false)}
-					atBottomStateChange={setAtBottom}
-					atBottomThreshold={56}
 					increaseViewportBy={180}
 					computeItemKey={(_, row) => rowKey(row)}
 					itemContent={(_, row) => (
@@ -415,14 +413,8 @@ export function ThreadView({
 					<p role="status">{connected ? text.empty : text.loading}</p>
 				</div>
 			)}
-			{!atBottom && rows.length > 0 && (
-				<button
-					className="latest-button"
-					type="button"
-					onClick={() =>
-						list.current?.scrollToIndex({ index: "LAST", align: "end" })
-					}
-				>
+			{!atEnd && rows.length > 0 && (
+				<button className="latest-button" type="button" onClick={toEnd}>
 					{text.latest}
 				</button>
 			)}

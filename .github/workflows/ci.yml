@@ -116,6 +116,7 @@ jobs:
       - run: ./scripts/check-layers.py
       - run: ./scripts/check-schema.py
       - run: ./scripts/protocol-ts.py --check
+      - run: ./scripts/web-theme.py --check
       - run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
   # The affected crates of tern-server and its areas on Linux: clippy with
@@ -359,6 +360,36 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # What a user does in the web client, in Chromium and WebKit on the built
+  # files, under the content security policy tern-server sends: pairing,
+  # opening a thread, answering, replying, losing the connection and going
+  # back on a phone.
+  common-web-browser:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium webkit
+      - run: npm run test:browser
+      # A screenshot and a trace of each test that failed. The pages hold
+      # made-up data alone.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-browser-failures
+          path: web/e2e-results
+          retention-days: 7
+          if-no-files-found: ignore
+
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
   # files it should and no Claude Agent SDK and answers its handshake with and
@@ -408,7 +439,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, common-lint, common-bridge, common-web, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -416,6 +447,7 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.common-lint.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-bridge.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-web-browser.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-test.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-server.result) &&
@@ -461,7 +493,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, common-lint, common-bridge, common-web, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

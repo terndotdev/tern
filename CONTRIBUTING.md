@@ -42,7 +42,11 @@ In another terminal, run `cd web && npm ci && npm run dev` and open the local
 URL Vite prints. The [web client](docs/web.md) can pair with that server and list its threads. Stop both processes with Ctrl-C.
 
 From `web/`, run `npm run lint`, `npm run typecheck`, `npm test` and
-`npm run build` before pushing.
+`npm run test:browser` before pushing. The last builds the client and uses it in
+Chromium and WebKit without a window ([Tests](docs/web.md#tests)). Install those
+once per Playwright version with
+`npx playwright install --only-shell chromium webkit`.
+`PLAYWRIGHT_BROWSERS_PATH` puts them in a folder of your choice.
 
 ## Build machine
 
@@ -188,6 +192,7 @@ HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ign
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate grows, its dependencies change or the window's structs change
 ./scripts/check-schema.py                  # when a wire type changes: --write updates the schema
+./scripts/web-theme.py --check             # when crates/ui/themes/tern.json changes: without --check it updates the web client's colors
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes; needs Node 22.13 or later
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```

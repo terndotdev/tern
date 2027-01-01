@@ -471,7 +471,7 @@ def left_to_ci(owned, others, changed, nextest, crates):
             skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
         skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["common-lint"]})
         if "common-web" in jobs:
-            skipped.append({"what": "web client checks and build", "jobs": ["common-web"]})
+            skipped.append({"what": "web client checks, build and browser tests", "jobs": ["common-web", "common-web-browser"]})
         if "common-bridge" in jobs:
             skipped.append({"what": "tern-server started with the adapter", "jobs": ["common-bridge"]})
     groups = {}

@@ -1,0 +1,362 @@
+/* The shared controls: sizes, corners and states as docs/ui.md has them ("Look"). */
+:root {
+	--text-sm: 0.875rem;
+	--text-xs: 0.75rem;
+	--icon-button: 1.75rem;
+	--button: 2rem;
+	--row: 1.75rem;
+	--mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+/* A finger needs 44 px, and Safari zooms into a field whose text is under 16 px. */
+@media (max-width: 39.99rem), (pointer: coarse) {
+	:root {
+		--icon-button: 2.75rem;
+		--button: 2.75rem;
+		--row: 2.75rem;
+	}
+}
+@media (max-width: 39.99rem) {
+	:root {
+		--text-sm: 1rem;
+		--text-xs: 0.8125rem;
+	}
+}
+
+*,
+::before,
+::after {
+	box-sizing: border-box;
+}
+html {
+	background: var(--background);
+	color: var(--foreground);
+	font:
+		var(--text-sm) / 1.25rem system-ui,
+		sans-serif;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
+	/* Korean breaks between words, as docs/l10n.md asks. */
+	word-break: keep-all;
+}
+body,
+h1,
+h2,
+p,
+ul {
+	margin: 0;
+}
+h1,
+h2 {
+	font-size: inherit;
+	font-weight: 500;
+}
+ul {
+	padding: 0;
+	list-style: none;
+}
+a {
+	color: var(--link);
+}
+svg {
+	flex: none;
+}
+button,
+input,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+button {
+	border: 0;
+	padding: 0;
+	background: none;
+	cursor: pointer;
+}
+button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+:focus-visible {
+	outline: 2px solid var(--ring);
+	outline-offset: 1px;
+}
+
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: var(--button);
+	padding: 0 0.75rem;
+	border: 1px solid transparent;
+	border-radius: 8px;
+	font-weight: 500;
+}
+.button.primary {
+	background: var(--primary);
+	color: var(--primary-foreground);
+}
+.button.primary:hover:not(:disabled) {
+	background: var(--primary-hover);
+}
+.button.danger {
+	background: var(--danger);
+	color: var(--danger-foreground);
+}
+.button.danger:hover:not(:disabled) {
+	background: var(--danger-hover);
+}
+.button.outline {
+	border-color: var(--input-border);
+}
+.button.ghost {
+	color: var(--muted-foreground);
+}
+.button:is(.outline, .ghost):hover:not(:disabled) {
+	background: var(--accent);
+	color: var(--accent-foreground);
+}
+
+.icon-button {
+	display: inline-grid;
+	flex: none;
+	place-items: center;
+	width: var(--icon-button);
+	height: var(--icon-button);
+	border-radius: 8px;
+}
+.icon-button:is(:hover, [data-popup-open]):not(:disabled) {
+	background: var(--accent);
+}
+
+/* Plain words that act, beside others in a line. */
+.inline-action {
+	color: var(--muted-foreground);
+	font-weight: 500;
+}
+.inline-action.strong,
+.inline-action:is(:hover, [data-popup-open]):not(:disabled) {
+	color: var(--foreground);
+}
+.inline-action:hover:not(:disabled) {
+	text-decoration: underline;
+}
+
+.field {
+	width: 100%;
+	height: var(--button);
+	padding: 0 0.625rem;
+	border: 1px solid var(--input-border);
+	border-radius: 8px;
+	background: none;
+}
+.field:focus-visible {
+	border-color: var(--ring);
+	outline-offset: 0;
+}
+::placeholder {
+	color: var(--muted-foreground);
+	opacity: 1;
+}
+
+.positioner {
+	z-index: 10;
+}
+.tooltip,
+.menu,
+.popover,
+.dialog,
+.toast {
+	border: 1px solid var(--border);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+.tooltip {
+	padding: 0.25rem 0.5rem;
+	border-radius: 6px;
+	font-size: var(--text-xs);
+}
+.popover {
+	max-width: min(24rem, 100vw - 1rem);
+	padding: 0.75rem;
+	border-radius: 8px;
+}
+.menu {
+	max-width: calc(100vw - 1rem);
+	padding: 4px;
+	border-radius: 8px;
+	outline: none;
+}
+.menu-item {
+	align-content: center;
+	min-height: var(--row);
+	padding: 0.25rem 0.5rem;
+	border-radius: 6px;
+	outline: none;
+	cursor: pointer;
+}
+.menu-item[data-highlighted] {
+	background: var(--accent);
+	color: var(--accent-foreground);
+}
+.menu-item[data-disabled] {
+	opacity: 0.5;
+	cursor: default;
+}
+.menu-item small {
+	display: block;
+	color: var(--muted-foreground);
+	font-size: var(--text-xs);
+}
+.menu-rule {
+	height: 1px;
+	margin: 4px 0;
+	background: var(--border);
+}
+
+.backdrop {
+	position: fixed;
+	z-index: 10;
+	inset: 0;
+	background: var(--overlay);
+}
+.dialog {
+	position: fixed;
+	z-index: 10;
+	top: 50%;
+	left: 50%;
+	translate: -50% -50%;
+	width: min(32rem, 100vw - 2rem);
+	max-height: calc(100dvh - 2rem);
+	overflow: auto;
+	padding: 1.25rem;
+	border-radius: 16px;
+}
+.dialog h2 {
+	font-size: 1.125rem;
+	font-weight: 600;
+	line-height: 1.5;
+}
+.dialog p {
+	margin-top: 0.5rem;
+	color: var(--muted-foreground);
+}
+.dialog-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 1.25rem;
+}
+/* They fade in from a little smaller, as docs/ui.md has dialogs ("Look and motion"). */
+@media (prefers-reduced-motion: no-preference) {
+	.backdrop,
+	.dialog {
+		transition:
+			opacity 200ms ease-in-out,
+			scale 200ms ease-in-out;
+	}
+	.backdrop[data-starting-style],
+	.dialog[data-starting-style] {
+		opacity: 0;
+	}
+	.dialog[data-starting-style] {
+		scale: 0.98;
+	}
+}
+
+.tabs {
+	display: flex;
+	gap: 4px;
+}
+.tab {
+	min-height: max(1.5rem, var(--row) - 0.25rem);
+	padding: 0 8px;
+	color: var(--muted-foreground);
+	font-size: var(--text-xs);
+}
+.tab:hover {
+	color: var(--foreground);
+}
+
+/* A row or tab of a list that one is picked from. Its border keeps its room, so picking
+   moves no text. */
+.pickable {
+	border: 1px solid transparent;
+	border-radius: 6px;
+}
+.pickable:hover {
+	background: color-mix(in srgb, var(--sidebar-accent) 50%, transparent);
+}
+.pickable:is([aria-current], [data-active]) {
+	border-color: light-dark(
+		color-mix(in srgb, var(--sidebar-border) 70%, transparent),
+		transparent
+	);
+	background: var(--sidebar-accent);
+	color: var(--sidebar-accent-foreground);
+}
+
+.toasts {
+	position: fixed;
+	z-index: 10;
+	top: calc(12px + env(safe-area-inset-top));
+	right: 12px;
+	display: grid;
+	gap: 8px;
+	width: min(22rem, 100vw - 24px);
+}
+.toast {
+	display: flex;
+	align-items: start;
+	gap: 8px;
+	padding: 0.75rem;
+	border-radius: 12px;
+}
+.toast > div {
+	flex: 1;
+}
+.toast h2 {
+	font-weight: 600;
+}
+.toast p {
+	color: var(--muted-foreground);
+}
+
+.dot {
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	border-radius: 50%;
+	background: currentColor;
+}
+.problem {
+	display: flex;
+	gap: 6px;
+	overflow-wrap: anywhere;
+}
+.problem svg {
+	margin-top: 0.1875rem;
+	color: var(--danger);
+}
+/* Read by a screen reader and not shown. */
+.unseen {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+.spin {
+	animation: spin 1s linear infinite;
+}
+@keyframes spin {
+	to {
+		rotate: 1turn;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.spin {
+		animation: none;
+	}
+}

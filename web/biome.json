@@ -4,8 +4,12 @@
 			"**",
 			"!!src/protocol/generated.ts",
 			"!!dist",
+			"!!dist-gallery",
+			"!!e2e-results",
 			"!!package-lock.json"
 		]
 	},
-	"linter": { "enabled": true }
+	"linter": {
+		"enabled": true
+	}
 }
