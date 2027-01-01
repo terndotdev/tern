@@ -241,7 +241,7 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     let opens = |desk: &mut Desk| {
         desk.update(|this, window, cx| {
             this.toggle_app_menu(&ToggleAppMenu, window, cx);
-            let opens = this.app_menu.is_some();
+            let opens = this.stage.chrome.app_menu.is_some();
             this.close_app_menu(window, cx);
             opens
         })

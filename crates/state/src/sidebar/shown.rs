@@ -3,7 +3,8 @@
 
 use jiff::Timestamp;
 use tern_connections::folders::{self, Picker};
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerThread};
+use tern_notifications::badge::Badge;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ProjectShell;
 use tern_protocol::thread_links::ThreadLink;
@@ -28,6 +29,7 @@ impl State {
         let project = followed.project(&thread.project_id);
         let config = followed.config();
         let pressure = self.pressure().filter(|_| on_screen);
+        let alert = ServerThread::new(server.clone(), thread.id.clone()).key();
         let around = AroundThread {
             thread,
             project,
@@ -39,8 +41,14 @@ impl State {
             driver: config.and_then(|config| hover_card::driver(thread, &config.providers)),
             pressure: pressure.and_then(|pressure| weighing_on(pressure, &thread.id)),
             selected: on_screen && self.is_shown_selected(&thread.id),
+            unseen: self.unseen_alerts().contains(&alert),
         };
         Some(around.shown())
+    }
+
+    /// What has an alert that the user has not seen, by its key.
+    pub fn unseen_alerts(&self) -> &Badge {
+        self.window.unseen()
     }
 
     /// Whether the sidebar shows `thread` of the server on screen as selected: what is open,

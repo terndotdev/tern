@@ -351,7 +351,7 @@ impl Workspace {
         }
         let covered = !tern_preview_view::host::COMPOSITED
             && (self.stage.panels.add_menu_open
-                || self.app_menu.is_some()
+                || self.stage.chrome.app_menu.is_some()
                 || self.thread_panel_flags(cx).popover_open()
                 || window.has_active_dialog(cx)
                 || window.has_active_sheet(cx)

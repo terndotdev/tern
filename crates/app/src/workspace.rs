@@ -174,7 +174,7 @@ use menus::FileAction;
 use run::{Run, Runs};
 use stage::{Chrome, Conversations, Modals, PageView, Pickers, Stage};
 use tern_git::status_reads::Reread;
-use text_selection::{TextPane, TextPanes, without_text};
+use text_selection::{TextPane, without_text};
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
@@ -197,8 +197,7 @@ static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
     std::sync::LazyLock::new(Default::default);
 
 pub struct Workspace {
-    /// What the window knows, which takes over the fields below step by step
-    /// (docs/state.md).
+    /// What the window knows (docs/state.md).
     state: State,
     /// What the views were last given of it.
     shown: crate::state::Shown,
@@ -207,18 +206,12 @@ pub struct Workspace {
     place: PlaceId,
     /// When the state looks again, and the task that waits for it.
     wake: Option<(std::time::Instant, Task<()>)>,
-    /// What the window needs GPUI for, which takes over the views below.
+    /// What the window needs GPUI for.
     stage: Stage,
     /// How a task reaches the window.
     door: Door,
     /// What runs for each server it follows.
     runs: Runs,
-    app_menu: Option<app_menu::Open>,
-    /// Which pane the window's selected text is in.
-    text_panes: std::rc::Rc<TextPanes>,
-    /// Desktop delivery can finish after the shell update drew the sidebar. The other tells
-    /// the state what the user muted.
-    _unseen_changes: [Subscription; 2],
 }
 
 impl Workspace {
@@ -339,7 +332,13 @@ impl Workspace {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
         });
-        let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
+        // Desktop delivery can finish after the shell update drew the sidebar.
+        let unseen_changes = cx.observe_global::<notify::Unseen>(|this, cx| {
+            let unseen = notify::all_unseen(cx);
+            if unseen != *this.state.unseen_alerts() {
+                this.take(Input::Unseen(unseen), cx);
+            }
+        });
         let mute_changes = mutes::observe(cx, |this: &mut Self, cx| {
             let muted = mutes::all(cx);
             this.take(Input::Muted(muted), cx);
@@ -396,6 +395,7 @@ impl Workspace {
             claude_homes: accounts::homes_here(),
             accounts: accounts::prefs_now(cx),
             muted: mutes::all(cx),
+            unseen: notify::all_unseen(cx),
             sidebar: sidebar::prefs_now(cx),
             auto_float: prefs::get(cx).auto_float,
         };
@@ -421,6 +421,9 @@ impl Workspace {
                     },
                     thread_card: thread_panel::card(&door, cx),
                     docks: Docks::default(),
+                    app_menu: None,
+                    text_panes: Default::default(),
+                    _alert_changes: [unseen_changes, mute_changes],
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
@@ -462,9 +465,6 @@ impl Workspace {
                 limits::watch_claude_sign_in(cx),
                 limits::watch_google_sign_in(cx),
             ]),
-            app_menu: None,
-            text_panes: Default::default(),
-            _unseen_changes: [unseen_changes, mute_changes],
         };
         for endpoint in saved.endpoints {
             this.follow(endpoint, cx);
@@ -1371,8 +1371,10 @@ impl Render for Workspace {
             let page = self.render_workflows_page(cx);
             let listing = self.stage.pages.listing().map(Self::render_listing);
             let center = page.or(listing).or(conversation);
-            let center = center.map(|center| self.text_panes.draw(TextPane::Main, center));
-            let tools = tools.map(|tools| self.text_panes.draw(TextPane::Tools, tools));
+            let center =
+                center.map(|center| self.stage.chrome.text_panes.draw(TextPane::Main, center));
+            let tools =
+                tools.map(|tools| self.stage.chrome.text_panes.draw(TextPane::Tools, tools));
             let drawer = drawer
                 .map(|drawer| without_text(div().size_full().child(drawer)).into_any_element());
             let (docks, change) = (&self.stage.chrome.docks, self.layout_changes(cx));
@@ -1399,7 +1401,7 @@ impl Render for Workspace {
                 |this, _, window, cx| this.leave_thread_card(window, cx),
             )))
             .child(self.stage.chrome.presence.pointer_listener())
-            .child(self.text_panes.listener())
+            .child(self.stage.chrome.text_panes.listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {
                 this.new_thread_without_project(false, cx)

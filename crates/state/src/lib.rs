@@ -121,6 +121,7 @@ use tern_devices::apart::ScreenWindow;
 use tern_devices::device_tabs::LIST;
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
+use tern_notifications::badge::Badge;
 use tern_notifications::mutes::Mutes;
 use tern_notifications::present::DismissToasts;
 use tern_notifications::workflows::News;
@@ -343,6 +344,8 @@ pub enum Input {
     },
     /// These are the threads and the runs that the user muted by now.
     Muted(Mutes),
+    /// These have an alert by now that the user has not seen.
+    Unseen(Badge),
     /// How far the setup of a provider instance of the server is.
     ProviderSetup {
         server: ServerId,
@@ -1319,6 +1322,7 @@ impl State {
                 self.mute(muted, &mut out);
                 return out;
             }
+            Input::Unseen(alerts) => self.window.set_unseen(alerts),
             Input::ProviderSetup {
                 server: id,
                 instance,

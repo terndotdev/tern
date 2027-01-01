@@ -393,7 +393,8 @@ opens, searches and measures without an error.
 | --- | --- |
 | The user's grouping, order and card layout, which the desktop keeps in its preferences | the page has the defaults |
 | The branch a thread's folder is on, which shows with another layout than the default | a request of the state that the page names and does not make |
-| The dot of an unseen alert, and the mark of a thread that weighs on the computer | `notify::unseen` and the pressure of `tern-sidebar-view` |
+| The dot of an unseen alert | `Input::Unseen`, which the page does not send, and `unseen` of the card's value |
+| The mark of a thread that weighs on the computer | the pressure of `tern-sidebar-view` |
 | All of a row's menu but pinning and settling | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each |
 | Which input a server's event becomes | `route` of the app, again in `desk.rs` for the thread list and the config |
 | The words and the marks of agents | `text.rs` of `tern-sidebar-view`, again in `words.ts`, and `provider_icon` of `tern-providers-view` |

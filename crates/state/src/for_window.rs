@@ -10,6 +10,7 @@ use tern_core::{Instant, Kept};
 use tern_devices::apart::Screens;
 use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
+use tern_notifications::badge::Badge;
 use tern_notifications::mutes::Mutes;
 use tern_protocol::preview_automation::ReportInput;
 #[cfg(test)]
@@ -52,6 +53,8 @@ pub struct Launch {
     pub claude_homes: Homes,
     pub accounts: AccountPrefs,
     pub muted: Mutes,
+    /// What has an alert that the user has not seen.
+    pub unseen: Badge,
     pub sidebar: SidebarPrefs,
     /// Whether a device floats by itself where the user would not see it else.
     pub auto_float: bool,
@@ -87,6 +90,7 @@ impl Launch {
                 own_server: "ws://127.0.0.1:3773".to_owned(),
             },
             muted: Mutes::default(),
+            unseen: Badge::default(),
             sidebar: SidebarPrefs::default(),
             auto_float: true,
         }
@@ -162,6 +166,8 @@ pub(super) struct ForWindow {
     pages: OverServers,
     /// The threads and the runs whose alerts the user muted, by their keys.
     muted: Kept<Mutes>,
+    /// What has an alert that the user has not seen, by the same keys.
+    unseen: Badge,
     sidebar: OfSidebar,
 }
 
@@ -196,6 +202,7 @@ impl ForWindow {
             claude_homes,
             accounts,
             muted,
+            unseen,
             sidebar,
             auto_float,
         } = launch;
@@ -233,6 +240,7 @@ impl ForWindow {
             browsers_told: None,
             pages: OverServers::none(),
             muted: Kept::new(muted),
+            unseen,
             sidebar: OfSidebar::new(sidebar),
         }
     }
@@ -511,6 +519,14 @@ impl ForWindow {
 
     pub(super) fn mute(&mut self, muted: Mutes) {
         *self.muted.change() = muted;
+    }
+
+    pub(super) fn unseen(&self) -> &Badge {
+        &self.unseen
+    }
+
+    pub(super) fn set_unseen(&mut self, unseen: Badge) {
+        self.unseen = unseen;
     }
 
     pub(super) fn pages_mut(&mut self) -> &mut OverServers {

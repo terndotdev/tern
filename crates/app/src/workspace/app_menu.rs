@@ -105,7 +105,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.app_menu.is_some() {
+        if self.stage.chrome.app_menu.is_some() {
             self.close_app_menu(window, cx);
             return;
         }
@@ -122,7 +122,7 @@ impl Workspace {
             .focused(cx)
             .unwrap_or_else(|| self.stage.chrome.focus_handle.clone());
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.app_menu = None;
+            this.stage.chrome.app_menu = None;
             cx.notify();
         });
         focus.focus(window, cx);
@@ -136,12 +136,12 @@ impl Workspace {
             scroll: ScrollHandle::new(),
         };
         open.step(true, self.covers_thread(), cx);
-        self.app_menu = Some(open);
+        self.stage.chrome.app_menu = Some(open);
         cx.notify();
     }
 
     pub(super) fn close_app_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = self.app_menu.take() {
+        if let Some(open) = self.stage.chrome.app_menu.take() {
             if open.previous.is_rendered(window) {
                 open.previous.focus(window, cx);
             } else {
@@ -153,14 +153,14 @@ impl Workspace {
 
     fn step_app_menu(&mut self, down: bool, cx: &mut Context<Self>) {
         let covered = self.covers_thread();
-        if let Some(open) = &mut self.app_menu {
+        if let Some(open) = &mut self.stage.chrome.app_menu {
             open.step(down, covered, cx);
             cx.notify();
         }
     }
 
     fn parent_menu(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.app_menu
+        if let Some(open) = &mut self.stage.chrome.app_menu
             && let Some(index) = open.path.pop()
         {
             open.selected = Some(index);
@@ -172,7 +172,7 @@ impl Workspace {
 
     fn choose_menu_item(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         let covered = self.covers_thread();
-        let Some(open) = &mut self.app_menu else {
+        let Some(open) = &mut self.stage.chrome.app_menu else {
             return;
         };
         let index = match pick {
@@ -213,8 +213,8 @@ impl Workspace {
         let button = look::icon_button("application-menu", Lucide::Menu, label)
             .debug_selector(|| "application-menu".into())
             .accessibility_label(label)
-            .aria_expanded(self.app_menu.is_some())
-            .selected(self.app_menu.is_some())
+            .aria_expanded(self.stage.chrome.app_menu.is_some())
+            .selected(self.stage.chrome.app_menu.is_some())
             .tooltip_with_action(label, &ToggleAppMenu, None)
             .on_click(
                 cx.listener(|this, _, window, cx| this.toggle_app_menu(&ToggleAppMenu, window, cx)),
@@ -227,7 +227,7 @@ impl Workspace {
                 .child(button),
         )
         .offset(px(6.));
-        let Some(open) = &self.app_menu else {
+        let Some(open) = &self.stage.chrome.app_menu else {
             return popup.into_any_element();
         };
         let Some(menu) = page(&open.path, self.covers_thread(), cx) else {
@@ -286,7 +286,7 @@ impl Workspace {
             }))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_app_menu(window, cx)))
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                if let Some(open) = &this.app_menu
+                if let Some(open) = &this.stage.chrome.app_menu
                     && !open.trigger.get().contains(&event.position)
                 {
                     this.close_app_menu(window, cx);
@@ -373,7 +373,7 @@ impl Open {
             .when(active, |row| {
                 row.cursor_pointer()
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(open) = &mut this.app_menu
+                        if let Some(open) = &mut this.stage.chrome.app_menu
                             && open.selected != Some(index)
                         {
                             open.selected = Some(index);

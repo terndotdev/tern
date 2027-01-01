@@ -301,13 +301,13 @@ impl Example {
             driver: None,
             pressure: (id.0 == "working").then(|| "Codex (2.1 GB, 180%)".into()),
             selected: on_screen && selected,
+            unseen: false,
         };
         ShownRow::Thread(Box::new(ThreadRow {
             shown: around.shown(),
             at,
             thread: id,
             agent: div().size_3().into_any_element(),
-            unseen: false,
             lines,
             grouped,
             working,
