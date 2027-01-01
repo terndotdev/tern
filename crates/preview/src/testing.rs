@@ -32,12 +32,28 @@ pub fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
 #[cfg(windows)]
 pub fn link_folder(target: &Path, link: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    let made = std::process::Command::new("cmd")
+    let mut child = Command::new("cmd")
         .args(["/d", "/c", "mklink", "/J"])
         .args([link, target])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Only stops one that hangs. What it says of an error fits in the pipe.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::other("mklink /J did not end"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let made = child.wait_with_output()?;
     if made.status.success() {
         Ok(())
     } else {

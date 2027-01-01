@@ -326,8 +326,14 @@ mod tests {
             // The console of its own would show on the screen.
             command
                 .creation_flags(CREATE_NO_WINDOW)
-                .env("TERN_CODE", code);
-            command.status().await.unwrap().success()
+                .env("TERN_CODE", code)
+                .kill_on_drop(true);
+            // Only stops one that hangs.
+            tokio::time::timeout(Duration::from_secs(60), command.status())
+                .await
+                .expect("PowerShell ends")
+                .unwrap()
+                .success()
         };
         for (service, args) in [(Service::Codex, "login"), (Service::Google, "acp --login")] {
             assert!(signs_in(&binary, service, "0").await);
