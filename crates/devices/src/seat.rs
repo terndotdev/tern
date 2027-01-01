@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use tern_core::Unique;
+use tern_core::Instant;
 use tern_protocol::device::{DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
@@ -24,8 +24,8 @@ pub const RESTART_WAIT: Duration = Duration::from_secs(20);
 enum Standing {
     /// The thread has it open.
     Open,
-    /// It closed and may restart, until this wait ends.
-    Waiting(Unique),
+    /// It closed and may restart, until then.
+    Waiting(Instant),
     /// The server starts it for the thread again.
     Starting,
     /// It did not come back. Its place shows nothing, and is still its own
@@ -112,18 +112,19 @@ impl Seat {
     }
 
     /// Takes in what the server says of `device` on `thread`. One that came
-    /// back with another id puts it in `device`. Answers the wait that began,
-    /// for [`Self::give_up`] once [`RESTART_WAIT`] is over.
+    /// back with another id puts it in `device`. One that closed is waited for
+    /// from `now` on, for [`RESTART_WAIT`].
     pub fn follow(
         &mut self,
         device: &mut DeviceKey,
         thread: &ThreadId,
         state: &DeviceServiceState,
-    ) -> Option<Unique> {
+        now: Instant,
+    ) {
         if let Some(back) = self.identity.open_on(device, thread, state) {
             *device = back;
             self.standing = Standing::Open;
-            return None;
+            return;
         }
         let starting = state.booting_devices.iter().any(|starting| {
             let key = DeviceKey {
@@ -146,22 +147,25 @@ impl Seat {
             waiting @ Standing::Waiting(_) => waiting,
             // The server is done starting a device a moment before the thread
             // has it open, so this waits too.
-            Standing::Open | Standing::Starting => {
-                let wait = Unique::fresh();
-                self.standing = Standing::Waiting(wait);
-                return Some(wait);
-            }
+            Standing::Open | Standing::Starting => Standing::Waiting(now + RESTART_WAIT),
         };
-        None
     }
 
-    /// Ends `wait`, and says whether the device was still waited for.
-    pub fn give_up(&mut self, wait: Unique) -> bool {
-        let ended = self.standing == Standing::Waiting(wait);
-        if ended {
+    /// When the wait for the device is over, while there is one that ends.
+    pub fn waits_until(&self) -> Option<Instant> {
+        match self.standing {
+            Standing::Waiting(until) => Some(until),
+            Standing::Open | Standing::Starting | Standing::Gone => None,
+        }
+    }
+
+    /// Ends the wait that is over by `now`, and says whether there was one.
+    pub fn end_wait(&mut self, now: Instant) -> bool {
+        let ends = self.waits_until().is_some_and(|until| until <= now);
+        if ends {
             self.standing = Standing::Gone;
         }
-        ended
+        ends
     }
 }
 

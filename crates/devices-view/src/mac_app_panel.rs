@@ -328,8 +328,10 @@ impl MacAppPanel {
     }
 
     pub fn set_in_window(&mut self, in_window: bool, cx: &mut Context<Self>) {
-        self.in_window = in_window;
-        cx.notify();
+        if self.in_window != in_window {
+            self.in_window = in_window;
+            cx.notify();
+        }
     }
 
     fn gate(&self) -> Gate {

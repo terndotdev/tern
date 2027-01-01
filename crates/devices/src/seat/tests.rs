@@ -12,10 +12,17 @@ fn an_emulator_is_known_by_its_name_when_it_comes_back_with_another_id() {
     let mut device = key("emulator-5554");
     let mut seat = Seat::default();
     let running = state(android, &[("emulator-5554", "Pixel")], &["emulator-5554"]);
-    assert_eq!(seat.follow(&mut device, &thread(), &running), None);
+    let now = Instant::now();
+    let mut follow = |state: &DeviceServiceState| {
+        seat.follow(&mut device, &thread(), state, now);
+        (device.clone(), seat.clone())
+    };
+    let (_, seat) = follow(&running);
+    assert!(seat.is_open() && seat.waits_until().is_none());
 
     let off = state(android, &[("Pixel", "Pixel")], &[]);
-    assert!(seat.follow(&mut device, &thread(), &off).is_some());
+    let (_, seat) = follow(&off);
+    assert!(seat.waits_until().is_some());
     let starting = DeviceServiceState {
         booting_devices: vec![BootingDevice {
             host_id: "local".into(),
@@ -26,16 +33,16 @@ fn an_emulator_is_known_by_its_name_when_it_comes_back_with_another_id() {
         }],
         ..off
     };
-    assert_eq!(seat.follow(&mut device, &thread(), &starting), None);
-    assert!(seat.is_waiting() && seat.is_taken());
+    let (_, seat) = follow(&starting);
+    assert!(seat.waits_until().is_none() && seat.is_waiting() && seat.is_taken());
 
     // Another emulator took its number meanwhile.
     let listed = [("emulator-5554", "Tablet"), ("emulator-5556", "Pixel")];
     let other = state(android, &listed, &["emulator-5554"]);
-    assert!(seat.follow(&mut device, &thread(), &other).is_some());
-    assert!(!seat.is_open());
+    let (_, seat) = follow(&other);
+    assert!(seat.waits_until().is_some() && !seat.is_open());
     let back = state(android, &listed, &["emulator-5554", "emulator-5556"]);
-    assert_eq!(seat.follow(&mut device, &thread(), &back), None);
+    let (device, seat) = follow(&back);
     assert!(seat.is_open());
     assert_eq!(device, key("emulator-5556"));
 }
@@ -45,9 +52,12 @@ fn simulators_of_one_name_are_told_apart_by_their_ids() {
     let ios = DevicePlatform::Ios;
     let listed = [("one", "iPhone"), ("two", "iPhone")];
     let (mut device, mut seat) = (key("one"), Seat::default());
-    seat.follow(&mut device, &thread(), &state(ios, &listed, &["one"]));
-    let wait = seat.follow(&mut device, &thread(), &state(ios, &listed, &["two"]));
-    assert!(wait.is_some() && !seat.is_open());
+    for open in ["one", "two"] {
+        let said = state(ios, &listed, &[open]);
+        seat.follow(&mut device, &thread(), &said, Instant::now());
+        assert_eq!(seat.is_open(), open == "one");
+    }
+    assert!(seat.is_waiting());
 }
 
 #[test]
@@ -58,17 +68,22 @@ fn a_wait_ends_once_and_only_for_the_restart_it_began_with() {
         state(ios, &[("phone", "iPhone")], &[]),
     );
     let (mut device, mut seat) = (key("phone"), Seat::default());
-    let first = seat.follow(&mut device, &thread(), &off).unwrap();
-    // The same news again begins no new wait.
-    assert_eq!(seat.follow(&mut device, &thread(), &off), None);
-    seat.follow(&mut device, &thread(), &open);
-    let second = seat.follow(&mut device, &thread(), &off).unwrap();
-    assert!(!seat.give_up(first) && seat.is_waiting());
-    assert!(seat.give_up(second) && !seat.shows());
+    let began = Instant::now();
+    let second = Duration::from_secs(1);
+    seat.follow(&mut device, &thread(), &off, began);
+    // The same news again puts its end off no further.
+    seat.follow(&mut device, &thread(), &off, began + second);
+    let first = seat.waits_until().unwrap();
+    assert_eq!(first, began + RESTART_WAIT);
+    seat.follow(&mut device, &thread(), &open, began + second);
+    seat.follow(&mut device, &thread(), &off, began + 2 * second);
+    assert!(!seat.end_wait(first) && seat.is_waiting());
+    let end = first + 2 * second;
+    assert!(seat.end_wait(end) && !seat.shows());
     // Later news of it off or starting brings nothing back on its own.
-    assert_eq!(seat.follow(&mut device, &thread(), &off), None);
-    assert!(!seat.shows());
-    seat.follow(&mut device, &thread(), &open);
+    seat.follow(&mut device, &thread(), &off, end);
+    assert!(!seat.shows() && !seat.end_wait(end + RESTART_WAIT));
+    seat.follow(&mut device, &thread(), &open, end);
     assert!(seat.is_open());
 }
 
@@ -76,8 +91,8 @@ fn a_wait_ends_once_and_only_for_the_restart_it_began_with() {
 fn a_device_the_server_does_not_list_any_more_is_not_waited_for() {
     let (mut device, mut seat) = (key("phone"), Seat::default());
     let none = DeviceServiceState::default();
-    assert_eq!(seat.follow(&mut device, &thread(), &none), None);
-    assert!(!seat.shows());
+    seat.follow(&mut device, &thread(), &none, Instant::now());
+    assert!(!seat.shows() && seat.waits_until().is_none());
 }
 
 #[test]
@@ -91,23 +106,19 @@ fn a_card_gives_way_to_another_device_only_while_its_own_is_gone() {
     assert!(players.floats(&thread(), &phone));
 
     // The agent closed the phone, and opens the tablet in its place.
-    let waits = players.follow(&state(ios, &listed, &[]), |thread| Some(thread));
-    assert_eq!(waits.len(), 1);
+    let now = Instant::now();
+    players.follow(&state(ios, &listed, &[]), |thread| Some(thread), now);
+    assert_eq!(players.waits_until(), Some(now + RESTART_WAIT));
     assert!(players.floats(&thread(), &phone));
     players.offer(thread(), key("tablet"));
     assert!(players.floats(&thread(), &tablet));
-    players.follow(&state(ios, &listed, &["phone", "tablet"]), |thread| {
-        Some(thread)
-    });
+    let both = state(ios, &listed, &["phone", "tablet"]);
+    players.follow(&both, |thread| Some(thread), now);
     assert!(players.floats(&thread(), &tablet));
 
     // Another server's news is not about this thread.
-    assert!(
-        players
-            .follow(&state(ios, &listed, &[]), |_| None)
-            .is_empty()
-    );
-    assert!(players.is_taken(&thread()));
+    players.follow(&state(ios, &listed, &[]), |_| None, now);
+    assert!(players.is_taken(&thread()) && players.waits_until().is_none());
 }
 
 /// The user closes a device they opened, which closes on the server too. One
@@ -117,7 +128,8 @@ fn a_device_that_closes_as_the_user_asked_is_free_to_open_again() {
     let ios = DevicePlatform::Ios;
     let listed = [("phone", "iPhone")];
     let follow = |players: &mut Players<ThreadId>, open: &[&str]| {
-        players.follow(&state(ios, &listed, open), |thread| Some(thread));
+        let said = state(ios, &listed, open);
+        players.follow(&said, |thread| Some(thread), Instant::now());
         players.is_put_away(&thread(), &key("phone"))
     };
     for closing in [true, false] {

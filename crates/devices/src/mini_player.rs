@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use tern_core::Unique;
+use tern_core::Instant;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
@@ -167,7 +167,29 @@ pub struct Player {
     seat: Seat,
 }
 
+/// Where a drag left a player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Left {
+    /// It was moved, and has the size it had.
+    At(Point),
+    Resized(Frame),
+}
+
 impl Player {
+    /// Takes in where a drag left it.
+    pub fn place(&mut self, left: Left) {
+        match left {
+            Left::At(position) => self.position = Some(position),
+            Left::Resized(frame) => {
+                self.width = Some(frame.width);
+                self.position = Some(Point {
+                    x: frame.x,
+                    y: frame.y,
+                });
+            }
+        }
+    }
+
     /// Whether what it shows is the last of a device that closed and may
     /// restart.
     pub fn is_waiting(&self) -> bool {
@@ -308,58 +330,52 @@ impl<K: Eq + Hash> Players<K> {
     /// Takes in what a server says of its devices. `thread_of` names the
     /// thread of a player on that server, and is `None` for another's. A
     /// device that closed keeps its player for a while, and one that is back
-    /// has its own again. Answers the waits that began, for
-    /// [`Self::give_up`] once [`crate::seat::RESTART_WAIT`] is over.
+    /// has its own again.
     pub fn follow(
         &mut self,
         state: &DeviceServiceState,
         thread_of: impl Fn(&K) -> Option<&ThreadId>,
-    ) -> Vec<Unique> {
-        let mut waits = Vec::new();
+        now: Instant,
+    ) {
         for (thread, player) in &mut self.by_thread {
             if let (Some(thread), Source::Device(device)) = (thread_of(thread), &mut player.source)
             {
-                waits.extend(player.seat.follow(device, thread, state));
+                player.seat.follow(device, thread, state, now);
             }
         }
         self.put_away.retain_mut(|away| {
             let Some(thread) = thread_of(&away.thread) else {
                 return true;
             };
-            waits.extend(away.seat.follow(&mut away.device, thread, state));
+            away.seat.follow(&mut away.device, thread, state, now);
             away.seat.is_open() || (away.seat.shows() && !away.closing)
         });
-        waits
     }
 
-    /// Ends `wait`, and says whether a device was still waited for.
-    pub fn give_up(&mut self, wait: Unique) -> bool {
+    /// When the first wait for a device is over, if there is one.
+    pub fn waits_until(&self) -> Option<Instant> {
+        let players = self.by_thread.values().map(|player| &player.seat);
+        let away = self.put_away.iter().map(|away| &away.seat);
+        players.chain(away).filter_map(Seat::waits_until).min()
+    }
+
+    /// Ends the waits that are over by `now`, and says whether a player has
+    /// nothing to show since.
+    pub fn end_waits(&mut self, now: Instant) -> bool {
         let mut ended = false;
         for player in self.by_thread.values_mut() {
-            ended |= player.seat.give_up(wait);
+            ended |= player.seat.end_wait(now);
         }
         // One that opens after this is a new one, which may show.
-        self.put_away.retain_mut(|away| !away.seat.give_up(wait));
+        self.put_away.retain_mut(|away| !away.seat.end_wait(now));
         ended
     }
 
-    /// Moves `thread`'s player, unless it shows another source by now, as
-    /// a drag that outlived its source would.
-    pub fn move_to(&mut self, thread: &K, source: &Source, position: Point) {
-        if let Some(player) = self.matching(thread, source) {
-            player.position = Some(position);
-        }
-    }
-
-    /// Takes the frame a resize left, under the same guard as
-    /// [`Players::move_to`].
-    pub fn resize(&mut self, thread: &K, source: &Source, frame: Frame) {
-        if let Some(player) = self.matching(thread, source) {
-            player.width = Some(frame.width);
-            player.position = Some(Point {
-                x: frame.x,
-                y: frame.y,
-            });
+    /// Takes in where a drag left `thread`'s player. It goes for what the player shows by
+    /// now, as another source takes the place it had.
+    pub fn place(&mut self, thread: &K, left: Left) {
+        if let Some(player) = self.by_thread.get_mut(thread) {
+            player.place(left);
         }
     }
 
@@ -374,12 +390,6 @@ impl<K: Eq + Hash> Players<K> {
         self.by_thread.retain(|thread, player| {
             !(on(thread) && matches!(&player.source, Source::Device(shown) if shown == device))
         });
-    }
-
-    fn matching(&mut self, thread: &K, source: &Source) -> Option<&mut Player> {
-        self.by_thread
-            .get_mut(thread)
-            .filter(|player| &player.source == source)
     }
 }
 
@@ -769,7 +779,7 @@ mod tests {
         let mut players = Players::default();
         players.open(1, device("a"));
         players.open(2, Source::MacApp);
-        players.move_to(&1, &device("a"), Point { x: 40., y: 50. });
+        players.place(&1, Left::At(Point { x: 40., y: 50. }));
 
         assert!(players.floats(&1, &device("a")));
         assert!(players.floats(&2, &Source::MacApp));
@@ -785,7 +795,7 @@ mod tests {
     fn opening_again_keeps_the_place_and_size() {
         let mut players = Players::default();
         players.open(1, device("a"));
-        players.resize(&1, &device("a"), frame(30., 40., 200., 400.));
+        players.place(&1, Left::Resized(frame(30., 40., 200., 400.)));
         players.open(1, device("b"));
 
         let player = players.get(&1).unwrap();
@@ -805,14 +815,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gesture_on_another_source_changes_nothing() {
+    fn a_move_keeps_the_size_and_makes_no_player() {
         let mut players = Players::default();
         players.open(1, device("a"));
-        players.move_to(&1, &device("b"), Point { x: 1., y: 2. });
-        players.resize(&1, &device("b"), frame(1., 2., 300., 600.));
-        players.move_to(&2, &device("a"), Point { x: 1., y: 2. });
+        players.place(&1, Left::Resized(frame(1., 2., 300., 600.)));
+        let to = Point { x: 5., y: 6. };
+        players.place(&1, Left::At(to));
+        players.place(&2, Left::At(to));
 
-        assert_eq!(players.get(&1).unwrap(), &player(None, None));
+        assert_eq!(players.get(&1).unwrap(), &player(Some(to), Some(300.)));
         assert!(players.get(&2).is_none());
     }
 

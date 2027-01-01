@@ -6,7 +6,8 @@ use std::hash::Hash;
 use tern_protocol::device::DeviceServiceState;
 
 use crate::DeviceKey;
-use crate::mini_player::{Players, Source};
+use crate::apart::Screens;
+use crate::mini_player::Source;
 
 /// The running iPhone of [`device_state`].
 pub fn floating_device() -> DeviceKey {
@@ -16,12 +17,12 @@ pub fn floating_device() -> DeviceKey {
     }
 }
 
-/// The floating players of a session: `thread` floats
-/// [`floating_device`] in the default place.
-pub fn players<K: Eq + Hash>(thread: K) -> Players<K> {
-    let mut players = Players::default();
-    players.open(thread, Source::Device(floating_device()));
-    players
+/// What shows apart from the panels: `thread` floats [`floating_device`]
+/// in the default place.
+pub fn screens<K: Eq + Hash, S: Eq + Hash>(thread: K) -> Screens<K, S> {
+    let mut screens = Screens::none();
+    (screens.cards).open(thread, Source::Device(floating_device()));
+    screens
 }
 
 /// A server whose hub is ready on this machine, with iOS simulators and

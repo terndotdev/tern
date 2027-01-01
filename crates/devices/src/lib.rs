@@ -13,6 +13,7 @@
 
 #[cfg(not(target_family = "wasm"))]
 pub mod android;
+pub mod apart;
 pub mod call_error;
 pub mod controls;
 pub mod device;

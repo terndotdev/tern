@@ -192,7 +192,8 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(tabs(&workspace, cx), [file("one.rs")]);
     let floats = workspace.read_with(cx, |this, _| {
         this.floating
-            .players
+            .screens
+            .cards
             .floats_anywhere(&Source::Device(device("phone")))
     });
     assert!(floats);

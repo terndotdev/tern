@@ -52,7 +52,7 @@ fn at_once_in_scratch(cx: &mut TestAppContext) {
     // The same in its tab alone, where nothing waits for it.
     set_auto_float(false, cx);
     workspace.update(cx, |this, cx| {
-        this.close_window(cx);
+        this.close_screen_window(cx);
         this.change_shell(|shell| shell.threads.push(thread("tab")), cx);
     });
     let on = || devices(&[("tab", "phone")], &[]);
