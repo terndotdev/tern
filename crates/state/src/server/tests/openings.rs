@@ -70,6 +70,7 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::AskForSdk { .. }
         | Effect::LookFor(..)
         | Effect::TitleKept
+        | Effect::ServerGone
         | Effect::TitleFailed(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
@@ -100,6 +101,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
             thread_id
         }
         Request::MakeNoProject { .. }
+        | Request::ChangeProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
@@ -150,6 +152,7 @@ impl Window {
             .filter_map(|request| match request {
                 Request::MakeNoProject { ticket, .. } => Some(ticket),
                 Request::Dispatch { .. }
+                | Request::ChangeProject { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }

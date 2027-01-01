@@ -391,7 +391,6 @@ fn a_notice_stays_until_the_user_puts_it_away() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn notice_in_scratch(cx: &mut TestAppContext) {
     use tern_connections_view::host::Host as _;
-    use tern_sidebar_view::footer::Host as _;
     let (mut desk, [_, other]) = desk(cx);
     let [said, another] = ["one", "two"].map(SharedString::from);
     desk.update(|this, _, cx| this.show_notice(said.clone(), cx));

@@ -461,7 +461,14 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         crate::hear_appearance_and_language(cx);
         crate::set_menus(cx);
-        workspace.read(cx).sidebar_focus.clone().focus(window, cx);
+        workspace
+            .read(cx)
+            .stage
+            .chrome
+            .sidebar
+            .focus
+            .clone()
+            .focus(window, cx);
     });
     draw(cx);
     cx.simulate_click(button, Default::default());
@@ -469,7 +476,15 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     assert!(menu(cx));
     keys("down right escape", cx);
     assert!(!menu(cx));
-    assert!(cx.update(|window, cx| workspace.read(cx).sidebar_focus.is_focused(window)));
+    assert!(cx.update(|window, cx| {
+        workspace
+            .read(cx)
+            .stage
+            .chrome
+            .sidebar
+            .focus
+            .is_focused(window)
+    }));
 
     // View > Toggle Sidebar. The right arrow never runs an action.
     keys("f10 down down down right down right", cx);

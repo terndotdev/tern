@@ -49,7 +49,12 @@ impl Workspace {
             self.of_layer(
                 Layer::Archive,
                 id,
-                |_, Delete { thread, title }, window, cx| {
+                |this, Delete { thread, title }, window, cx| {
+                    // While the page is open, its server is the one on screen.
+                    let Some(server) = this.servers().active_key().cloned() else {
+                        return;
+                    };
+                    let thread = ServerThread::new(server, thread);
                     #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
                     let workspace = cx.weak_entity();
                     delete_dialog(thread, title.into(), workspace, window, cx);

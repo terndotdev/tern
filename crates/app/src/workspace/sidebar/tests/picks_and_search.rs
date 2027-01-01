@@ -125,11 +125,14 @@ impl Desk<'_> {
     fn search(&mut self, query: &str) {
         let search = self
             .workspace
-            .read_with(self.cx, |this, _| this.search.clone());
+            .read_with(self.cx, |this, _| this.stage.chrome.sidebar.search.clone());
         self.cx
             .update(|window, cx| search.update(cx, |input, cx| input.focus(window, cx)));
         self.update(|this, window, cx| {
-            this.search
+            this.stage
+                .chrome
+                .sidebar
+                .search
                 .update(cx, |input, cx| input.set_value("", window, cx))
         });
         self.cx.simulate_input(query);
@@ -226,7 +229,15 @@ fn searched_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(found(&mut desk), ["b"]);
 
     desk.update(|this, _, cx| this.switch_to(&ServerKey(AWAY.into()), cx));
-    let typed = desk.update(|this, _, cx| this.search.read(cx).value().to_string());
+    let typed = desk.update(|this, _, cx| {
+        this.stage
+            .chrome
+            .sidebar
+            .search
+            .read(cx)
+            .value()
+            .to_string()
+    });
     assert_eq!(typed, "needles");
     assert_eq!(found(&mut desk), [""; 0]);
 }
@@ -253,7 +264,7 @@ fn composed_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(shows(&mut desk), (true, true));
     for (text, a, k) in [("하", false, false), ("한", false, true)] {
         desk.update(|this, window, cx| {
-            this.search.update(cx, |field, cx| {
+            this.stage.chrome.sidebar.search.update(cx, |field, cx| {
                 field.replace_and_mark_text_in_range(None, text, Some(1..1), window, cx)
             });
         });

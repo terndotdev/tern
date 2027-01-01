@@ -457,7 +457,15 @@ fn given_back_in_scratch(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             let this = workspace.read(cx);
             assert_eq!(this.stage.chrome.focus_handle.is_focused(window), hidden);
-            assert_eq!(this.search.focus_handle(cx).is_focused(window), !hidden);
+            assert_eq!(
+                this.stage
+                    .chrome
+                    .sidebar
+                    .search
+                    .focus_handle(cx)
+                    .is_focused(window),
+                !hidden
+            );
         });
     }
 }
@@ -478,7 +486,15 @@ fn find_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         cx.simulate_input("queue");
         draw(cx);
-        workspace.read_with(cx, |this, cx| this.search.read(cx).value().to_string())
+        workspace.read_with(cx, |this, cx| {
+            this.stage
+                .chrome
+                .sidebar
+                .search
+                .read(cx)
+                .value()
+                .to_string()
+        })
     };
     press(TAB, cx);
     assert_eq!(find(cx), "");
@@ -492,7 +508,7 @@ fn find_in_scratch(cx: &mut TestAppContext) {
     press(THREADS, cx);
     press("sidebar-thread-a", cx);
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).sidebar_focus.clone();
+        let focus = workspace.read(cx).stage.chrome.sidebar.focus.clone();
         focus.focus(window, cx);
     });
     assert_eq!(find(cx), "queue");

@@ -7,7 +7,7 @@
 //! place, and in the sidebar's footer what is of no conversation on screen, such as a new thread
 //! the user left before the server refused it.
 
-use tern_connections_view::folder_change::Project;
+use tern_connections_view::folder_change::{Gone, Project};
 
 use super::*;
 
@@ -24,9 +24,9 @@ impl Workspace {
         if failure.is_some_and(|failure| failure.without_folder.is_none()) {
             self.forget_failure(cx);
         }
-        let (Some(server), Some(run)) = (
+        let (Some(server), Some(folders)) = (
             self.servers().get(&project.server),
-            self.run(&project.server),
+            self.folders_of(&project.server, cx),
         ) else {
             return;
         };
@@ -36,7 +36,12 @@ impl Workspace {
             return;
         };
         let asked = Project {
-            backend: run.backend.clone(),
+            server: folders,
+            say_gone: self.sending(
+                |gone: Gone| gone,
+                |this, _, _, cx| this.say_server_gone(cx),
+                cx,
+            ),
             picker: folders::picker(project.server.origin()),
             supported: server
                 .config()

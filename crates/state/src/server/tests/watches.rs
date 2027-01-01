@@ -66,6 +66,7 @@ impl Window {
             Request::TellBrowsers { .. } => None,
             Request::Dispatch { .. }
             | Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CloseDevice { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }

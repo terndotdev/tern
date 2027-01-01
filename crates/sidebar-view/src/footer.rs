@@ -3,16 +3,16 @@
 //! news and errors, and a row of the app's pages, or the Back button while
 //! one of them shows. An update to tern has a button at the row's end, with a
 //! callout over it ([`callout`]). The app says what it shows in a [`Footer`]
-//! and does what it asks through [`Host`].
+//! and hears what the user [asks](Ask) for there.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_sidebar::undo::Action;
+use tern_ui::Sends;
 use tern_ui::look;
 
-use crate::list;
 use crate::text::t;
 
 mod callout;
@@ -111,33 +111,40 @@ pub struct Servers<S> {
     pub active: Option<(S, SharedString)>,
 }
 
-/// The workspace, as the footer reaches it.
-pub trait Host: list::Host {
-    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>);
-    /// Goes back from a page to the view it replaced, as Esc does.
-    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Opens the form that adds a server.
-    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Undoes the last action on threads.
-    fn undo(&mut self, cx: &mut Context<Self>);
-    fn dismiss_notice(&mut self, cx: &mut Context<Self>);
-    fn dismiss_error(&mut self, cx: &mut Context<Self>);
-    /// Asks where the folder is now that the error says is not there.
-    fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>);
+/// What the user asks for in the footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask<S> {
+    Open(Page),
+    /// To go back from a page to the view it replaced, as Esc does.
+    GoBack,
+    /// For the form that adds a server.
+    AddServer,
+    /// To forget the server, which goes by this name, once they are sure.
+    RemoveServer {
+        server: S,
+        name: SharedString,
+    },
+    /// To undo the last action on threads.
+    Undo,
+    DismissNotice,
+    DismissError,
+    /// To say where the folder is now that the error says is not there.
+    ChangeFolder,
 }
 
 /// The footer: news and errors, the servers, and a row of the app's pages,
 /// or the Back button while one of them shows.
-pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
+pub fn footer<S: Clone + 'static>(footer: Footer<S>, asks: &Sends<Ask<S>>, cx: &App) -> Div {
+    let ask = |ask| asking(asks, ask);
     let (row, callout) = match bottom_row(footer.shown) {
-        Some(BottomRow::Back) => (back(cx), None),
+        Some(BottomRow::Back) => (back(ask(Ask::GoBack), cx), None),
         Some(BottomRow::Icons) => {
             let connected = footer.connected && !footer.locked;
             let (button, callout) = match footer.update {
                 Some(Update { button, callout }) => (Some(button), callout),
                 None => (None, None),
             };
-            (icons(connected, button, cx), callout)
+            (icons(connected, button, asks, cx), callout)
         }
         None => (div(), None),
     };
@@ -146,7 +153,7 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
     let servers = div()
         .relative()
         .w_full()
-        .child(servers_line(footer.servers, footer.locked, cx))
+        .child(servers_line(footer.servers, footer.locked, asks, cx))
         .children(callout.map(|content| callout::over_the_button(content, !news, cx)));
     let t = t(cx);
     let theme = cx.theme();
@@ -175,19 +182,16 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
                             .xsmall()
                             .label((t.undo_with_shortcut)(footer.undo_shortcut.as_deref()))
                             .disabled(footer.locked)
-                            .on_click(cx.listener(|host, _, _, cx| host.undo(cx))),
+                            .on_click(ask(Ask::Undo)),
                     ),
             )
         })
         .when_some(footer.notice, |this, notice| {
-            this.child(notice).child(
-                dismiss("dismiss-notice")
-                    .on_click(cx.listener(|host, _, _, cx| host.dismiss_notice(cx))),
-            )
+            this.child(notice)
+                .child(dismiss("dismiss-notice").on_click(ask(Ask::DismissNotice)))
         })
         .when_some(footer.error, |this, error| {
-            let dismiss = dismiss("dismiss-error")
-                .on_click(cx.listener(|host, _, _, cx| host.dismiss_error(cx)));
+            let dismiss = dismiss("dismiss-error").on_click(ask(Ask::DismissError));
             this.child(div().text_color(theme.danger).child(error.says))
                 .map(|this| match error.folder_missing {
                     true => this.child(
@@ -201,9 +205,7 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
                                     .xsmall()
                                     .label(t.change_folder)
                                     .disabled(footer.locked)
-                                    .on_click(cx.listener(|host, _, window, cx| {
-                                        host.change_folder(window, cx)
-                                    })),
+                                    .on_click(ask(Ask::ChangeFolder)),
                             )
                             .child(dismiss),
                     ),
@@ -223,10 +225,24 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
         .child(row)
 }
 
+/// Asks for `ask` on a click.
+fn asking<S: Clone + 'static>(
+    asks: &Sends<Ask<S>>,
+    ask: Ask<S>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let asks = asks.clone();
+    move |_, _, cx| asks.send(ask.clone(), cx)
+}
+
 /// The connection, followed by a dot in its color, and the server buttons on
 /// one line. With more servers, each server's row says how it is, so the
 /// line keeps only the buttons.
-fn servers_line<H: Host>(servers: Servers<H::Server>, locked: bool, cx: &mut Context<H>) -> Div {
+fn servers_line<S: Clone + 'static>(
+    servers: Servers<S>,
+    locked: bool,
+    asks: &Sends<Ask<S>>,
+    cx: &App,
+) -> Div {
     let t = t(cx);
     h_flex()
         .w_full()
@@ -241,7 +257,7 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, locked: bool, cx: &mut Con
             this.child(
                 look::icon_button("add-server", IconName::Plus, t.add_server)
                     .disabled(locked)
-                    .on_click(cx.listener(|host, _, window, cx| host.add_server(window, cx))),
+                    .on_click(asking(asks, Ask::AddServer)),
             )
             .children(servers.active.map(|(server, name)| {
                 look::icon_button(
@@ -250,9 +266,7 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, locked: bool, cx: &mut Con
                     t.remove_server,
                 )
                 .disabled(locked)
-                .on_click(cx.listener(move |host, _, window, cx| {
-                    host.ask_remove_server(&server, name.clone(), window, cx)
-                }))
+                .on_click(asking(asks, Ask::RemoveServer { server, name }))
             }))
         })
 }
@@ -269,7 +283,12 @@ const PAGES: [Page; 5] = [
     Page::Archive,
 ];
 
-fn icons<H: Host>(connected: bool, update: Option<AnyElement>, cx: &mut Context<H>) -> Div {
+fn icons<S: Clone + 'static>(
+    connected: bool,
+    update: Option<AnyElement>,
+    asks: &Sends<Ask<S>>,
+    cx: &App,
+) -> Div {
     let t = t(cx);
     let svg = |path: &'static str| Icon::empty().path(path);
     let buttons = PAGES.map(|page| {
@@ -295,7 +314,7 @@ fn icons<H: Host>(connected: bool, update: Option<AnyElement>, cx: &mut Context<
         look::icon_button(id, icon, tooltip)
             // Only the settings open without a server.
             .disabled(!connected && page != Page::Settings)
-            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)))
+            .on_click(asking(asks, Ask::Open(page)))
     });
     icon_row(buttons, update)
 }
@@ -321,7 +340,7 @@ fn icon_row(buttons: impl IntoIterator<Item = Button>, update: Option<AnyElement
 /// full width, 32px high, an arrow and the word in medium muted text, filled
 /// only under the pointer. Going back needs no server, so it stays enabled
 /// while the server is away.
-fn back<H: Host>(cx: &mut Context<H>) -> Div {
+fn back(go: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, cx: &App) -> Div {
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.sidebar_foreground);
     div().px_2().child(
@@ -338,7 +357,7 @@ fn back<H: Host>(cx: &mut Context<H>) -> Div {
             .text_color(muted.opacity(0.8))
             .cursor_pointer()
             .hover(|this| this.bg(look::hover_fill(cx)).text_color(foreground))
-            .on_click(cx.listener(|host, _, window, cx| host.go_back(window, cx)))
+            .on_click(go)
             .child(Icon::new(IconName::ArrowLeft).size_4())
             .child(div().min_w_0().truncate().child(t(cx).back)),
     )

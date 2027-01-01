@@ -7,14 +7,14 @@ use gpui_kit::{
 };
 use serde_json::json;
 use tern_backend::{Backend, Event};
-use tern_connections::servers::{ServerKey, ServerProject};
+use tern_connections::servers::{ServerKey, ServerProject, ServerThread};
 use tern_connections_view::host::Host as _;
 use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{GET_ARCHIVED_SHELL, ShellStreamItem, ThreadLocation};
 use tern_protocol::thread_links::ThreadLink;
 use tern_search_view::palette::Host as _;
-use tern_sidebar_view::footer::{Host as _, Page};
+use tern_sidebar_view::footer::Page;
 
 use crate::keymap;
 use crate::state::{Layer, ListingKind, PageChange};
@@ -197,7 +197,14 @@ impl<'a> Desk<'a> {
                 Keys::On(page)
             } else if composer.is_focused(window) {
                 Keys::Composer
-            } else if this.search.focus_handle(cx).is_focused(window) {
+            } else if this
+                .stage
+                .chrome
+                .sidebar
+                .search
+                .focus_handle(cx)
+                .is_focused(window)
+            {
                 Keys::Search
             } else if this.stage.chrome.focus_handle.is_focused(window) {
                 Keys::Window
@@ -543,7 +550,12 @@ fn same_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.shows(), (vec![], Keys::Composer), "{page:?}");
         desk.begin(&[page]);
         desk.act(|this, window, cx| {
-            this.search.focus_handle(cx).focus(window, cx);
+            this.stage
+                .chrome
+                .sidebar
+                .search
+                .focus_handle(cx)
+                .focus(window, cx);
             this.select(Some(id("a")), cx);
         });
         assert_eq!(desk.shows(), (vec![], Keys::Search), "{page:?}");
@@ -698,7 +710,8 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
         desk.begin(&[page]);
         let workspace = desk.workspace.downgrade();
         desk.cx.update(|window, cx| {
-            delete_dialog(id("b"), "b".into(), workspace, window, cx);
+            let thread = ServerThread::new(server(SERVER), id("b"));
+            delete_dialog(thread, "b".into(), workspace, window, cx);
         });
         draw(desk.cx);
         let asks = |desk: &mut Desk| desk.cx.update(|window, cx| window.has_active_dialog(cx));

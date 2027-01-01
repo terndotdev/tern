@@ -127,7 +127,7 @@ use tern_protocol::command::Command;
 use tern_protocol::device::DeviceCloseInput;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::preview_automation::ReportInput;
-use tern_protocol::project::SearchContentsInput;
+use tern_protocol::project::{ProjectMutation, SearchContentsInput};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ArchivedShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
@@ -244,6 +244,17 @@ pub enum Input {
     NoProjectMade(Answer<Made>),
     /// The user did something on the server on screen, at this place in the window.
     Send(Box<Command>, Origin),
+    /// The user asked for this where that server was on screen. It can be another by now, as
+    /// a dialog and a menu stay open.
+    SendTo {
+        server: ServerKey,
+        command: Box<Command>,
+    },
+    /// The same of a project.
+    ChangeProject {
+        server: ServerKey,
+        change: Box<ProjectMutation>,
+    },
     /// The user settles these threads of the server on screen together. The one on
     /// screen gives way to the next once the server settled it.
     Settle {
@@ -546,6 +557,11 @@ pub enum Request {
         server: ServerId,
         command: Box<Command>,
     },
+    /// To change one of its projects.
+    ChangeProject {
+        server: ServerId,
+        change: Box<ProjectMutation>,
+    },
     /// To make its No project, unless that is there, and to say which one it is.
     MakeNoProject {
         server: ServerId,
@@ -710,6 +726,8 @@ pub enum Effect {
     Tell(Tell),
     /// The server has no No project to start a thread without a project in.
     NoProjectRefused(Refusal),
+    /// The user asked for something of a server that the window follows no more.
+    ServerGone,
     /// The server kept a title it was asked to change: it fits already.
     TitleKept,
     /// The server made no title, with the reason if it said one.
@@ -1063,6 +1081,18 @@ impl State {
             Input::Send(command, origin) => {
                 let mut out = Out::nothing();
                 self.send(*command, origin, now, &mut out);
+                return out;
+            }
+            Input::SendTo { server, command } => return self.send_to(&server, *command, now),
+            Input::ChangeProject { server, change } => {
+                let mut out = Out::nothing();
+                match self.servers.get(&server) {
+                    Some(server) => out.requests.push(Request::ChangeProject {
+                        server: server.id(),
+                        change,
+                    }),
+                    None => out.effects.push(Effect::ServerGone),
+                }
                 return out;
             }
             Input::Settle { threads, origin } => return self.settle(threads, origin, now),
@@ -1518,6 +1548,28 @@ impl State {
                 command: Box::new(command),
             }));
         Some(id)
+    }
+
+    /// Has `server` do `command`, which the user asked for in the sidebar. What is not on
+    /// screen takes it all the same, with nothing to undo or to go on to.
+    fn send_to(&mut self, server: &ServerKey, command: Command, now: Instant) -> Out {
+        let mut out = Out::nothing();
+        let Some(followed) = self.servers.get(server) else {
+            out.effects.push(Effect::ServerGone);
+            return out;
+        };
+        let id = followed.id();
+        // What the footer says is about an earlier command.
+        self.on_screen.fail(None);
+        if self.servers.is_active(server) {
+            self.send(command, Origin::Sidebar, now, &mut out);
+        } else {
+            out.requests.push(Request::Dispatch {
+                server: id,
+                command: Box::new(command),
+            });
+        }
+        out
     }
 
     fn settle(&mut self, threads: Vec<ThreadId>, origin: Origin, now: Instant) -> Out {

@@ -21,6 +21,9 @@ use crate::state::{Click, SidebarChange};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
 
+mod folders;
+mod servers;
+
 /// A server on this computer, whose folders open here.
 const HERE: &str = "ws://127.0.0.1:3773";
 

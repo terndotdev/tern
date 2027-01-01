@@ -17,7 +17,6 @@ use tern_core::command::Attempt;
 use tern_protocol::command::{started_subagent_message, started_subagent_thread};
 use tern_protocol::ids::{MessageId, ProjectId, RunId, RuntimeRequestId};
 use tern_protocol::thread::ApprovalDecision;
-use tern_sidebar_view::footer::Host as _;
 
 use super::*;
 use crate::thread_view::ThreadView;

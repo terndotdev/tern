@@ -50,6 +50,7 @@ impl Window {
         let commands = requests.filter_map(|request| match request {
             Request::Dispatch { command, .. } => Some(*command),
             Request::MakeNoProject { .. }
+            | Request::ChangeProject { .. }
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }

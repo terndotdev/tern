@@ -23,9 +23,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_protocol::thread_links::ThreadLink;
 use tern_sidebar::hover_card::{Branch, Checkout};
-use tern_sidebar::menus::{
-    PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu, bulk, offers,
-};
+use tern_sidebar::menus::{ProjectMenu, ThreadAction, ThreadMenu, bulk, offers};
 use tern_sidebar::order::Arrangement;
 use tern_sidebar::rows::{List, ServerList};
 use tern_sidebar::spot::{Around, Spots};
@@ -33,10 +31,10 @@ use tern_sidebar::undo::Action;
 use tern_sidebar::{Shelf, SidebarSettings};
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
-use tern_sidebar_view::menus::{self, Picked};
+use tern_sidebar_view::menus::{self, OfThread};
 use tern_sidebar_view::prefs;
 use tern_sidebar_view::tabs::{self, Live, Tab};
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// The workflow runs that go on, on a server that has none.
 const LIVE: Live = Live {
@@ -55,6 +53,7 @@ struct FakeServer {
 
 /// The window's content: the sidebar, as wide as the window.
 struct Example {
+    window: AnyWindowHandle,
     servers: [FakeServer; 2],
     active: Server,
     list: SidebarList<Server>,
@@ -86,6 +85,7 @@ impl Example {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(words.search_placeholder));
         let shell = tern_sidebar::testing::shell(Timestamp::now());
         Self {
+            window: window.window_handle(),
             _search_changed: cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -168,84 +168,84 @@ fn toggle(threads: &mut Vec<ThreadId>, thread: &ThreadId) {
     }
 }
 
-impl menus::Host for Example {
-    type Server = Server;
-
-    fn thread_menu(&self, thread: &ThreadShell, _: &App) -> ThreadMenu {
-        ThreadMenu {
-            id: thread.id.clone(),
-            title: thread.title.clone(),
-            offers: offers(&self.servers[self.active].shell, thread, Timestamp::now()),
-            regenerating: false,
-            link: ThreadLink {
-                environment: None,
-                thread: thread.id.clone(),
-            },
-            session: None,
-            local: true,
+impl Example {
+    fn answer_menu(&mut self, ask: menus::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
+        use menus::Ask;
+        match ask {
+            Ask::Thread {
+                thread,
+                title,
+                action,
+                ..
+            } => {
+                match action {
+                    ThreadAction::ToggleMute => toggle(&mut self.muted, &thread),
+                    ThreadAction::Settle => self.undo = Some((Action::Settled, 1)),
+                    _ => {}
+                }
+                self.say(format!("{action:?} “{title}”"), cx);
+            }
+            Ask::Picked(action) => {
+                self.say(format!("{action:?} {} threads", self.picked.len()), cx);
+                self.picked.clear();
+            }
+            Ask::ClearPicked => {
+                self.picked.clear();
+                cx.notify();
+            }
+            Ask::Project { title, action, .. } => self.say(format!("{action:?} “{title}”"), cx),
         }
     }
+}
 
-    fn picked_with(&self, thread: &ThreadId) -> Option<Picked> {
-        let threads = &self.servers[self.active].shell.threads;
-        self.picked.contains(thread).then(|| Picked {
-            count: self.picked.len(),
-            bulk: bulk(threads.iter().filter(|row| self.picked.contains(&row.id))),
+impl list::Host for Example {
+    type Server = Server;
+
+    fn thread_menu(&self, server: &Server, thread: &ThreadId, _: &App) -> Option<OfThread<Server>> {
+        let shell = &self.servers[*server].shell;
+        if self.picked.contains(thread) {
+            let threads = shell.threads.iter();
+            return Some(OfThread::Picked {
+                count: self.picked.len(),
+                bulk: bulk(threads.filter(|row| self.picked.contains(&row.id))),
+            });
+        }
+        let thread = shell.threads.iter().find(|row| row.id == *thread)?;
+        Some(OfThread::Thread {
+            server: *server,
+            menu: ThreadMenu {
+                id: thread.id.clone(),
+                title: thread.title.clone(),
+                offers: offers(shell, thread, Timestamp::now()),
+                regenerating: false,
+                link: ThreadLink {
+                    environment: None,
+                    thread: thread.id.clone(),
+                },
+                session: None,
+                local: true,
+            },
+            muted: self.muted.contains(&thread.id),
         })
     }
 
-    fn is_muted(&self, thread: &ThreadId, _: &App) -> Option<bool> {
-        Some(self.muted.contains(thread))
-    }
-
-    fn project_menu(&self, server: &Server, project: &ProjectShell) -> ProjectMenu<Server> {
-        ProjectMenu {
+    fn project_menu(&self, server: &Server, project: &ProjectId) -> Option<ProjectMenu<Server>> {
+        let mut projects = self.servers[*server].shell.projects.iter();
+        let project = projects.find(|row| row.id == *project)?;
+        Some(ProjectMenu {
             server: *server,
             id: project.id.clone(),
             title: project.title.clone(),
             folder: project.workspace_root.clone(),
             local: true,
             movable: true,
-        }
+        })
     }
 
-    fn act_on_thread(
-        &mut self,
-        thread: &ThreadMenu,
-        action: ThreadAction,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match action {
-            ThreadAction::ToggleMute => toggle(&mut self.muted, &thread.id),
-            ThreadAction::Settle => self.undo = Some((Action::Settled, 1)),
-            _ => {}
-        }
-        self.say(format!("{action:?} “{}”", thread.title), cx);
+    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<Server>> {
+        asks(Self::answer_menu, self.window, cx)
     }
 
-    fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
-        self.say(format!("{action:?} {} threads", self.picked.len()), cx);
-        self.picked.clear();
-    }
-
-    fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.picked.clear();
-        cx.notify();
-    }
-
-    fn act_on_project(
-        &mut self,
-        project: &ProjectMenu<Server>,
-        action: ProjectAction,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.say(format!("{action:?} “{}”", project.title), cx);
-    }
-}
-
-impl list::Host for Example {
     fn origin(server: &Server) -> &str {
         ["this-computer", "studio"][*server]
     }
@@ -393,44 +393,49 @@ impl list::Host for Example {
     }
 }
 
-impl footer::Host for Example {
-    fn open_page(&mut self, page: Page, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = match page {
-            Page::Archive => Shown::Archive,
-            Page::PullRequests => Shown::PullRequests,
-            Page::Issues => Shown::Issues,
-            Page::Settings | Page::Usage => self.shown,
-        };
-        self.say(format!("Open {page:?}"), cx);
+impl Example {
+    fn answer_footer(&mut self, ask: footer::Ask<Server>, _: &mut Window, cx: &mut Context<Self>) {
+        use footer::Ask;
+        match ask {
+            Ask::Open(page) => {
+                self.shown = match page {
+                    Page::Archive => Shown::Archive,
+                    Page::PullRequests => Shown::PullRequests,
+                    Page::Issues => Shown::Issues,
+                    Page::Settings | Page::Usage => self.shown,
+                };
+                self.say(format!("Open {page:?}"), cx);
+            }
+            Ask::GoBack => {
+                self.shown = Shown::Thread;
+                self.say("Back to the thread", cx);
+            }
+            Ask::AddServer => self.say("Add a server", cx),
+            Ask::RemoveServer { name, .. } => self.say(format!("Ask before removing {name}"), cx),
+            Ask::Undo => {
+                self.undo = None;
+                self.say("Undone", cx);
+            }
+            Ask::DismissNotice => {
+                self.said = None;
+                cx.notify();
+            }
+            Ask::DismissError => {
+                self.error = None;
+                cx.notify();
+            }
+            Ask::ChangeFolder => self.say("Change the project's folder", cx),
+        }
     }
+}
 
-    fn go_back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = Shown::Thread;
-        self.say("Back to the thread", cx);
-    }
-
-    fn add_server(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("Add a server", cx);
-    }
-
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        self.undo = None;
-        self.say("Undone", cx);
-    }
-
-    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.said = None;
-        cx.notify();
-    }
-
-    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-    }
-
-    fn change_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.say("Change the project's folder", cx);
-    }
+/// Sends what the user asks for to `take`.
+fn asks<T: 'static>(
+    take: fn(&mut Example, T, &mut Window, &mut Context<Example>),
+    window: AnyWindowHandle,
+    cx: &Context<Example>,
+) -> Sends<T> {
+    Sends::new(cx.weak_entity(), window, |ask| ask, take)
 }
 
 impl Render for Example {
@@ -473,7 +478,8 @@ impl Render for Example {
                     .into_any_element()
             }),
             banner: None,
-            footer: footer::footer(shown, cx).into_any_element(),
+            footer: footer::footer(shown, &asks(Self::answer_footer, self.window, cx), cx)
+                .into_any_element(),
         };
         let example = cx.weak_entity();
         let show = move |tab, _: &mut Window, cx: &mut App| {

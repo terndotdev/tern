@@ -7,12 +7,15 @@ use tern_conversation_view::unsaved;
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
+use tern_sidebar::menus::ProjectMenu;
 use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
+use tern_sidebar_view::menus::{self, OfThread};
 use tern_sidebar_view::tabs::{Live, Tab};
+use tern_ui::Sends;
 use tern_updater_view::updater;
 
 use super::*;
@@ -36,7 +39,10 @@ impl Workspace {
     pub(super) fn sidebar_width(&self, window: &Window, cx: &App) -> f32 {
         let window = f32::from(window.viewport_size().width);
         let set = self
-            .dragged_sidebar_width
+            .stage
+            .chrome
+            .sidebar
+            .dragged_width
             .unwrap_or_else(|| f32::from(prefs::get(cx).sidebar_width));
         width::clamp(set, window)
     }
@@ -44,14 +50,14 @@ impl Workspace {
     /// Follows the sidebar's edge as it is dragged.
     pub(super) fn drag_sidebar_edge(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let window = f32::from(window.viewport_size().width);
-        self.dragged_sidebar_width = Some(width::clamp(f32::from(x), window));
+        self.stage.chrome.sidebar.dragged_width = Some(width::clamp(f32::from(x), window));
         cx.notify();
     }
 
     /// Keeps the width a drag on the sidebar's edge left.
     pub(super) fn end_sidebar_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.drag_sidebar_edge(window.mouse_position().x, window, cx);
-        if let Some(width) = self.dragged_sidebar_width.take() {
+        if let Some(width) = self.stage.chrome.sidebar.dragged_width.take() {
             prefs::set_sidebar_width(width, cx);
         }
     }
@@ -76,9 +82,16 @@ impl Workspace {
     /// Has the list be of what it goes by now.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
         // The state has heard of both by the time the window draws.
-        debug_assert_eq!(self.search.read(cx).value(), self.state.sidebar_query());
+        debug_assert_eq!(
+            self.stage.chrome.sidebar.search.read(cx).value(),
+            self.state.sidebar_query()
+        );
         debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
-        self.sidebar.show(self.state.sidebar(Timestamp::now()));
+        self.stage
+            .chrome
+            .sidebar
+            .list
+            .show(self.state.sidebar(Timestamp::now()));
     }
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -88,12 +101,13 @@ impl Workspace {
         let unsaved = has_server.then(|| self.left_unsaved(cx)).flatten();
         let frame = Frame {
             width: px(self.sidebar_width(window, cx)),
-            focus: self.sidebar_focus.clone(),
+            focus: self.stage.chrome.sidebar.focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
             instead: self.sidebar_workflows(),
             banner: self.sidebar_notices(cx),
-            footer: footer::footer(self.sidebar_footer(unsaved, cx), cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(unsaved, cx), &self.footer_asks(cx), cx)
+                .into_any_element(),
         };
         let sidebar = list::sidebar(self, frame, cx);
         if self.state.lock_reason().is_some() {
@@ -111,7 +125,9 @@ impl Workspace {
     /// Takes the focus out of the sidebar once that is hidden, where the keys would
     /// lead nowhere.
     pub(super) fn leave_hidden_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.sidebar_hidden() && self.sidebar_focus.contains_focused(window, cx) {
+        if self.state.sidebar_hidden()
+            && self.stage.chrome.sidebar.focus.contains_focused(window, cx)
+        {
             self.focus_shown(window, cx);
         }
     }
@@ -132,9 +148,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let width = self.sidebar_width(window, cx);
-        let dragging = self.dragged_sidebar_width.is_some();
+        let dragging = self.stage.chrome.sidebar.dragged_width.is_some();
         let reset = |this: &mut Self, cx: &mut Context<Self>| {
-            this.dragged_sidebar_width = None;
+            this.stage.chrome.sidebar.dragged_width = None;
             prefs::set_sidebar_width(width::DEFAULT, cx);
         };
         edge::edge(width, dragging, reset, cx)
@@ -232,8 +248,38 @@ fn update(cx: &App) -> Option<footer::Update> {
     Some(footer::Update { button, callout })
 }
 
-impl footer::Host for Workspace {
-    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+/// What the user asks for in the footer.
+impl Workspace {
+    fn footer_asks(&self, cx: &Context<Self>) -> Sends<footer::Ask<ServerKey>> {
+        self.sending(|ask| ask, Self::answer_footer, cx)
+    }
+
+    fn answer_footer(
+        &mut self,
+        ask: footer::Ask<ServerKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use footer::Ask;
+        match ask {
+            Ask::Open(page) => self.open_page(page, window, cx),
+            Ask::GoBack => self.go_back(window, cx),
+            Ask::AddServer => tern_connections_view::connect::add_server(self, window, cx),
+            Ask::RemoveServer { server, name } => self.ask_remove_server(server, name, window, cx),
+            Ask::Undo => self.take(Input::Undo(Timestamp::now()), cx),
+            Ask::DismissNotice => self.dismiss_notice(cx),
+            Ask::DismissError => self.dismiss_error(cx),
+            Ask::ChangeFolder => {
+                let failure = self.state.failure();
+                let project = failure.and_then(|failure| failure.without_folder.clone());
+                if let Some(project) = project {
+                    self.change_project_folder(project, window, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         match page {
             Page::Settings => self.open_settings(window, cx),
             Page::PullRequests => self.toggle_listing(ListingKind::Pulls, window, cx),
@@ -243,7 +289,7 @@ impl footer::Host for Workspace {
         }
     }
 
-    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.is_open(Layer::Archive) {
             self.close_archive(window, cx);
         } else if self.state.is_open(Layer::Workflows) {
@@ -253,33 +299,32 @@ impl footer::Host for Workspace {
         }
     }
 
-    fn add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        tern_connections_view::connect::add_server(self, window, cx);
-    }
-
-    fn undo(&mut self, cx: &mut Context<Self>) {
-        self.take(Input::Undo(Timestamp::now()), cx);
-    }
-
-    fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         self.take(Input::Notice(None), cx);
         self.take(Input::LeftUnsaved(LeftUnsavedChange::PutAway), cx);
     }
 
-    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.forget_failure(cx);
         cx.notify();
     }
 
-    fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let failure = self.state.failure();
-        if let Some(project) = failure.and_then(|failure| failure.without_folder.clone()) {
-            self.change_project_folder(project, window, cx);
-        }
+    /// Asks before the server is forgotten, which goes by `name`.
+    fn ask_remove_server(
+        &mut self,
+        server: ServerKey,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+        remove_server_dialog(server, name, cx.weak_entity(), window, cx);
     }
 }
 
 impl list::Host for Workspace {
+    type Server = ServerKey;
+
     fn origin(server: &ServerKey) -> &str {
         server.origin()
     }
@@ -289,11 +334,11 @@ impl list::Host for Workspace {
     }
 
     fn sidebar_list(&self) -> &SidebarList<ServerKey> {
-        &self.sidebar
+        &self.stage.chrome.sidebar.list
     }
 
     fn search_input(&self) -> &Entity<InputState> {
-        &self.search
+        &self.stage.chrome.sidebar.search
     }
 
     fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
@@ -409,6 +454,27 @@ impl list::Host for Workspace {
         }
     }
 
+    fn thread_menu(
+        &self,
+        server: &ServerKey,
+        thread: &ThreadId,
+        cx: &App,
+    ) -> Option<OfThread<ServerKey>> {
+        Self::thread_menu(self, server, thread, cx)
+    }
+
+    fn project_menu(
+        &self,
+        server: &ServerKey,
+        project: &ProjectId,
+    ) -> Option<ProjectMenu<ServerKey>> {
+        self.state.project_menu(server, project)
+    }
+
+    fn menu_asks(&self, cx: &Context<Self>) -> Sends<menus::Ask<ServerKey>> {
+        self.sending(|ask| ask, Self::answer_menu, cx)
+    }
+
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_project(window, cx);
     }
@@ -432,8 +498,7 @@ impl list::Host for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        remove_server_dialog(server.clone(), name, cx.weak_entity(), window, cx);
+        Self::ask_remove_server(self, server.clone(), name, window, cx);
     }
 
     fn open_thread_on(&mut self, server: &ServerKey, thread: &ThreadId, cx: &mut Context<Self>) {

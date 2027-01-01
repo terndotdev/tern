@@ -89,6 +89,7 @@ impl Window {
                 | Request::ReadArchive { .. }
                 | Request::Workflows { .. }
                 | Request::MakeNoProject { .. }
+                | Request::ChangeProject { .. }
                 | Request::CheckProvider { .. }
                 | Request::CheckProviders { .. }
                 | Request::FollowSetup { .. }

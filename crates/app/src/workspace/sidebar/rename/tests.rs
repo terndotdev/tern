@@ -7,7 +7,7 @@ use gpui_kit::{
     TestAppContext, VisualTestContext,
 };
 use tern_backend::{Backend, Recorded};
-use tern_connections::servers::ServerKey;
+use tern_connections::servers::{ServerKey, ServerProject};
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_scheduled::workflows::Command as WorkflowCommand;
@@ -94,12 +94,20 @@ fn asks(cx: &mut VisualTestContext) -> bool {
 }
 
 fn sidebar_has_focus(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, cx| workspace.read(cx).sidebar_focus.is_focused(window))
+    cx.update(|window, cx| {
+        workspace
+            .read(cx)
+            .stage
+            .chrome
+            .sidebar
+            .focus
+            .is_focused(window)
+    })
 }
 
 fn focus_sidebar(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        let focus = workspace.read(cx).sidebar_focus.clone();
+        let focus = workspace.read(cx).stage.chrome.sidebar.focus.clone();
         window.focus(&focus, cx);
     });
     draw(cx);
@@ -178,7 +186,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
 
     // The sidebar's search and the composer, with text typed and with a
     // syllable an input method still composes.
-    let search = workspace.read_with(cx, |this, _| this.search.clone());
+    let search = workspace.read_with(cx, |this, _| this.stage.chrome.sidebar.search.clone());
     let composer = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
     for composing in [false, true] {
         cx.update(|window, cx| search.focus_handle(cx).focus(window, cx));
@@ -224,8 +232,8 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.update(|window, cx| {
         let this = workspace.read(cx);
-        this.sidebar_focus.contains_focused(window, cx)
-            && !this.sidebar_focus.is_focused(window)
+        this.stage.chrome.sidebar.focus.contains_focused(window, cx)
+            && !this.stage.chrome.sidebar.focus.is_focused(window)
             && !search.focus_handle(cx).is_focused(window)
     }));
     hold(RENAME_KEY, false, cx);
@@ -245,7 +253,7 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let project = workspace.read(cx).shell().projects[0].clone();
         super::rename_project_dialog(
-            project.id,
+            ServerProject::new(ServerKey(SERVER.into()), project.id),
             project.title.into(),
             workspace.downgrade(),
             window,
@@ -296,7 +304,7 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
     };
     assert_eq!(opened(cx), "a");
     if PRIMARY_IS_CONTROL {
-        let search = workspace.read_with(cx, |this, _| this.search.clone());
+        let search = workspace.read_with(cx, |this, _| this.stage.chrome.sidebar.search.clone());
         cx.update(|window, cx| search.focus_handle(cx).focus(window, cx));
         draw(cx);
         press("enter", cx);

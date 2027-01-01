@@ -47,6 +47,7 @@ fn sent(out: Out) -> Vec<Command> {
     let requests = out.requests.into_iter().map(|request| match request {
         Request::Dispatch { command, .. } => *command,
         Request::MakeNoProject { .. }
+        | Request::ChangeProject { .. }
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
@@ -79,6 +80,7 @@ fn sent(out: Out) -> Vec<Command> {
 fn effects(out: Out) -> Vec<String> {
     let effects = out.effects.into_iter().map(|effect| match effect {
         Effect::TitleKept => "title kept".into(),
+        Effect::ServerGone => "server gone".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
         | Effect::NoProjectRefused(_)

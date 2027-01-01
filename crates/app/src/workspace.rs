@@ -215,16 +215,6 @@ pub struct Workspace {
     door: Door,
     /// What runs for each server it follows.
     runs: Runs,
-    /// Holds focus after a press on the sidebar, so Cmd-F searches the
-    /// threads and the rename key renames the selected one.
-    sidebar_focus: FocusHandle,
-    /// Filters the thread list by title.
-    search: Entity<InputState>,
-    _search_changes: [Subscription; 2],
-    /// The sidebar's list and the rows it shows.
-    sidebar: SidebarList<ServerKey>,
-    /// The sidebar's width while its edge is dragged, until the drag ends.
-    dragged_sidebar_width: Option<f32>,
     app_menu: Option<app_menu::Open>,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
@@ -425,6 +415,13 @@ impl Workspace {
                     focus_handle,
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
                     connect_fields,
+                    sidebar: stage::Sidebar {
+                        list: SidebarList::default(),
+                        search,
+                        focus: cx.focus_handle(),
+                        dragged_width: None,
+                        _search_changes: [search_changes, search_composing],
+                    },
                     thread_card: thread_panel::card(&door, cx),
                     docks: Docks::default(),
                     _window_activation: window_activation,
@@ -468,11 +465,6 @@ impl Workspace {
                 limits::watch_claude_sign_in(cx),
                 limits::watch_google_sign_in(cx),
             ]),
-            sidebar_focus: cx.focus_handle(),
-            search,
-            _search_changes: [search_changes, search_composing],
-            sidebar: SidebarList::default(),
-            dragged_sidebar_width: None,
             app_menu: None,
             text_panes: Default::default(),
             floating: Default::default(),
@@ -735,7 +727,7 @@ impl Workspace {
         self.take(Input::Language(locale), cx);
         let fields = &self.stage.chrome.connect_fields;
         fields.relocalize(locale, window, cx);
-        self.search.update(cx, |input, cx| {
+        self.stage.chrome.sidebar.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
         });
         self.stage
@@ -953,7 +945,12 @@ impl Workspace {
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_sidebar(false, cx);
         self.leave_page(cx);
-        self.search.focus_handle(cx).focus(window, cx);
+        self.stage
+            .chrome
+            .sidebar
+            .search
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
     }
 
@@ -1740,13 +1737,6 @@ fn failure_text(failure: &Failure, cx: &App) -> String {
         Some(server) => format!("{server}: {failed}"),
         None => failed,
     }
-}
-
-/// Sends `command` through the workspace's backend, for the sidebar and the
-/// archive.
-fn dispatch(workspace: &WeakEntity<Workspace>, command: Command, cx: &mut App) {
-    // The workspace outlives its sidebar and dialogs.
-    let _ = workspace.update(cx, |workspace, cx| workspace.dispatch(command, cx));
 }
 
 /// `content` in the column the composer is in, as far in from the

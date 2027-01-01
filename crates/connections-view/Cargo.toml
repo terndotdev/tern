@@ -22,5 +22,10 @@ tern-l10n.workspace = true
 tern-ui.workspace = true
 tokio.workspace = true
 
+[dev-dependencies]
+# A test has the folders of a server read that is removed meanwhile.
+gpui-kit = { workspace = true, features = ["test-support"] }
+tern-backend = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

@@ -8,19 +8,24 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
-use tern_backend::Backend;
 use tern_connections::folders::Picker;
 use tern_connections::project::{self, FolderAnswer};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::project::{ChangedFolder, FolderChange, FolderRefusal, PROJECTS_MUTATE};
+use tern_ui::Sends;
 
 use self::text::t;
 use crate::folder_browser;
 
+/// The user wants to change a folder of a server that was removed.
+pub struct Gone;
+
 /// The project to change the folder of, and the server it is on.
 #[derive(Clone)]
 pub struct Project {
-    pub backend: Backend,
+    pub server: folder_browser::Server,
+    /// Says that the server was removed, so that the folder did not change.
+    pub say_gone: Sends<Gone>,
     /// How the user picks a folder of the server's.
     pub picker: Picker,
     /// Whether the server says it can change a project's folder.
@@ -45,13 +50,13 @@ pub fn open(project: Project, window: &mut Window, cx: &mut App) {
     let project = Rc::new(project);
     let help = (t(cx).help)(&project.title, &project.folder);
     if project.picker == Picker::Server {
-        let (backend, t) = (project.backend.clone(), t(cx));
+        let (server, t) = (project.server.clone(), t(cx));
         let words = folder_browser::Words {
             heading: t.heading,
             help: Some(help.into()),
             choose: t.change,
         };
-        folder_browser::pick(backend, words, window, cx, move |folder, window, cx| {
+        folder_browser::pick(server, words, window, cx, move |folder, window, cx| {
             change(project.clone(), folder, false, window, cx);
         });
         return;
@@ -101,7 +106,12 @@ fn change(project: Rc<Project>, folder: String, anyway: bool, window: &mut Windo
     let Some(mutation) = project::change_folder(id, &project.folder, &folder, anyway) else {
         return;
     };
+    if !(project.server.is_followed)(cx) {
+        project.say_gone.send(Gone, cx);
+        return;
+    }
     let answer = project
+        .server
         .backend
         .call::<_, ChangedFolder>(PROJECTS_MUTATE, mutation);
     window

@@ -10,11 +10,23 @@ impl Workspace {
     pub(super) fn pick_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_failure(cx);
         if self.folder_picker() == folders::Picker::Server {
-            if let Some(backend) = self.backend().cloned() {
-                folder_browser::open(backend, window, cx);
+            let server = self.servers().active_key().cloned();
+            if let Some(key) = server
+                && let Some(server) = self.folders_of(&key, cx)
+            {
+                let add = self.sending(
+                    move |folder_browser::Add(folder)| (key.clone(), folder),
+                    |this, (server, folder), _, cx| {
+                        this.add_project_in(server, std::path::Path::new(&folder), cx)
+                    },
+                    cx,
+                );
+                folder_browser::open(server, add, window, cx);
             }
             return;
         }
+        // The user can work on another server by the time they have picked one.
+        let server = self.servers().active_key().cloned();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -26,12 +38,8 @@ impl Workspace {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let added = paths
-                    .first()
-                    .and_then(|folder| project::add(folder))
-                    .zip(this.backend());
-                if let Some((mutation, backend)) = added {
-                    backend.mutate_project(mutation);
+                if let Some((server, folder)) = server.zip(paths.first()) {
+                    this.add_project_in(server, folder, cx);
                 }
                 cx.notify();
             });
@@ -86,6 +94,41 @@ impl Workspace {
         }
     }
 
+    /// The server at `key` as a dialog that lists its folders has it.
+    pub(super) fn folders_of(
+        &self,
+        key: &ServerKey,
+        cx: &Context<Self>,
+    ) -> Option<folder_browser::Server> {
+        let backend = self.run(key)?.backend.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the dialog reads the window outside every update"
+        )]
+        let workspace = cx.weak_entity();
+        let key = key.clone();
+        let is_followed = move |cx: &App| {
+            let workspace = workspace.upgrade();
+            workspace.is_some_and(|this| this.read(cx).servers().contains(&key))
+        };
+        Some(folder_browser::Server {
+            backend,
+            is_followed: std::rc::Rc::new(is_followed),
+        })
+    }
+
+    /// Adds the project in `folder` to `server`, where the user asked for it.
+    pub(super) fn add_project_in(
+        &mut self,
+        server: ServerKey,
+        folder: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(change) = project::add(folder).map(Box::new) {
+            self.take(Input::ChangeProject { server, change }, cx);
+        }
+    }
+
     /// Shows an empty thread in `project` that its first message starts.
     pub(super) fn new_thread(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let carries = false;
@@ -118,6 +161,13 @@ impl Workspace {
             self.send(command, Origin::Sidebar, cx);
             cx.notify();
         }
+    }
+
+    /// Sends `command` to `server`, which the user asked for in the sidebar while that was on
+    /// screen.
+    pub(super) fn send_to(&mut self, server: ServerKey, command: Command, cx: &mut Context<Self>) {
+        let command = Box::new(command);
+        self.take(Input::SendTo { server, command }, cx);
     }
 
     /// Sends `command` for what the user did at `origin`.
@@ -163,10 +213,15 @@ impl Workspace {
     }
 
     /// Moves pinned `thread` one place up or down the pinned list.
-    pub(super) fn move_pin(&mut self, thread: &ThreadId, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_pin(&mut self, thread: &ServerThread, up: bool, cx: &mut Context<Self>) {
+        let ServerThread { server, id } = thread;
+        let Some(followed) = self.servers().get(server) else {
+            return self.say_server_gone(cx);
+        };
+        let moves = pin_order::move_in(followed.shell(), id, up, Timestamp::now());
         self.forget_failure(cx);
-        for (id, key) in pin_order::move_in(self.shell(), thread, up, Timestamp::now()) {
-            self.send(sidebar_command::reorder_pin(id, key), Origin::Sidebar, cx);
+        for (id, key) in moves {
+            self.send_to(server.clone(), sidebar_command::reorder_pin(id, key), cx);
         }
         cx.notify();
     }
@@ -182,6 +237,14 @@ impl Workspace {
             return;
         };
         self.forget_failure(cx);
+        // Both were there as the menu opened, which can be a while ago.
+        let shell = self.shell();
+        if !shell.threads.iter().any(|row| row.id == thread) {
+            return self.fail(conversation_text(cx).thread_link_not_found, cx);
+        }
+        if !shell.projects.iter().any(|row| row.id == project) {
+            return self.fail(tern_listings_view::text::t(cx).project_gone, cx);
+        }
         match relocate::move_thread(self.shell(), &thread, &project, self.environment()) {
             Some(launch) => {
                 let first = launch.initial_message.message_id.clone();

@@ -1,6 +1,6 @@
 //! What the dialogs that rename and remove threads, projects and servers send
-//! once the user answers. The dialogs are `tern_sidebar_view::dialogs`'s and
-//! `tern_connections_view::connect`'s.
+//! once the user answers, to the server that they were opened for. The dialogs are
+//! `tern_sidebar_view::dialogs`'s and `tern_connections_view::connect`'s.
 
 use tern_connections_view::connect;
 use tern_sidebar_view::dialogs;
@@ -8,7 +8,7 @@ use tern_sidebar_view::dialogs;
 use super::*;
 
 pub(super) fn rename_thread_dialog(
-    thread: ThreadId,
+    thread: ServerThread,
     title: SharedString,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
@@ -16,14 +16,15 @@ pub(super) fn rename_thread_dialog(
 ) {
     let current = title.clone();
     dialogs::rename_thread(title, window, cx, move |value, cx| {
-        if let Some(command) = command::rename_thread(thread.clone(), &current, value) {
-            dispatch(&workspace, command, cx);
+        let ServerThread { server, id } = thread.clone();
+        if let Some(command) = command::rename_thread(id, &current, value) {
+            send_to(&workspace, server, command, cx);
         }
     });
 }
 
 pub(super) fn rename_project_dialog(
-    id: ProjectId,
+    project: ServerProject,
     title: SharedString,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
@@ -31,21 +32,23 @@ pub(super) fn rename_project_dialog(
 ) {
     let current = title.clone();
     dialogs::rename_project(title, window, cx, move |value, cx| {
-        if let Some(mutation) = project::rename(id.clone(), &current, value) {
-            mutate(&workspace, mutation, cx);
+        let ServerProject { server, id } = project.clone();
+        if let Some(change) = project::rename(id, &current, value) {
+            change_project(&workspace, server, change, cx);
         }
     });
 }
 
 pub(super) fn remove_project_dialog(
-    id: ProjectId,
+    project: ServerProject,
     title: SharedString,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) {
     dialogs::remove_project(title, window, cx, move |cx| {
-        mutate(&workspace, project::remove(id.clone()), cx);
+        let ServerProject { server, id } = project.clone();
+        change_project(&workspace, server, project::remove(id), cx);
     });
 }
 
@@ -75,23 +78,32 @@ pub(super) fn remove_server_dialog(
     });
 }
 
-/// Sends a project change through the workspace's backend.
-pub(super) fn mutate(workspace: &WeakEntity<Workspace>, mutation: ProjectMutation, cx: &mut App) {
-    let _ = workspace.update(cx, |workspace, _| {
-        if let Some(backend) = workspace.backend() {
-            backend.mutate_project(mutation);
-        }
+fn send_to(workspace: &WeakEntity<Workspace>, server: ServerKey, command: Command, cx: &mut App) {
+    // The workspace outlives its dialogs.
+    let _ = workspace.update(cx, |this, cx| this.send_to(server, command, cx));
+}
+
+fn change_project(
+    workspace: &WeakEntity<Workspace>,
+    server: ServerKey,
+    change: ProjectMutation,
+    cx: &mut App,
+) {
+    let change = Box::new(change);
+    let _ = workspace.update(cx, |this, cx| {
+        this.take(Input::ChangeProject { server, change }, cx)
     });
 }
 
 pub(super) fn delete_dialog(
-    thread: ThreadId,
+    thread: ServerThread,
     title: SharedString,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) {
     dialogs::delete_thread(title, window, cx, move |cx| {
-        dispatch(&workspace, command::delete_thread(thread.clone()), cx);
+        let ServerThread { server, id } = thread.clone();
+        send_to(&workspace, server, command::delete_thread(id), cx);
     });
 }

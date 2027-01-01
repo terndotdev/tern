@@ -98,7 +98,9 @@ fn calls_out(cx: &mut VisualTestContext) -> bool {
 fn callout_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     assert!(!calls_out(cx));
-    let search = workspace.read_with(cx, |this, cx| this.search.focus_handle(cx));
+    let search = workspace.read_with(cx, |this, cx| {
+        this.stage.chrome.sidebar.search.focus_handle(cx)
+    });
     cx.update(|window, cx| search.focus(window, cx));
 
     // The check at launch finds a release. The callout comes with no pointer
