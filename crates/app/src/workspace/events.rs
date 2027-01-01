@@ -229,7 +229,9 @@ impl Workspace {
             }
             // The file picker asked the server it opened for.
             Event::Entries { cwd, query, result } => {
-                if let Some(picker) = self.stage.modals.files.upgrade() {
+                let files = self.stage.modals.files.as_ref();
+                let files = files.filter(|files| files.server == *from);
+                if let Some(picker) = files.and_then(|files| files.picker.upgrade()) {
                     let (cwd, query, result) = (cwd.clone(), query.clone(), result.clone());
                     picker.update(cx, |picker, cx| picker.receive(cwd, query, result, cx));
                 }

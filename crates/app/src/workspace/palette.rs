@@ -4,14 +4,17 @@
 use std::rc::Rc;
 
 use tern_conversation::file_links::OpenHtmlWith;
+use tern_core::panel::owners::Owner;
 use tern_preview::links::OpenLinksWith;
 use tern_search_view::palette::{
     self as pickers, Ask, Content, FileAsk, PaletteCommand, PaletteThread, PickerTarget, Reads,
 };
 use tern_search_view::text::t as search_text;
 
+use super::stage::Files;
 use super::*;
 use crate::prefs::{Appearance, Language};
+use crate::state::{FileAsked, FileChange};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
@@ -495,40 +498,85 @@ impl Workspace {
             cwd,
         });
         let local = self.on_this_mac();
-        let folder = cwd.unwrap_or_default();
-        let asks = self.sending(
-            move |ask| (server.clone(), folder.clone(), ask),
-            |this, (server, folder, ask), window, cx| {
-                this.answer_files(&server, folder, ask, window, cx)
-            },
-            cx,
-        );
+        let asks = self.sending(|ask| ask, Self::answer_files, cx);
         let picker = pickers::open_file_picker(asks, target, local, window, cx);
-        self.stage.modals.files = picker.downgrade();
+        self.stage.modals.files = Some(Files {
+            picker: picker.downgrade(),
+            server,
+            folder: cwd,
+            owner: self.state.panel_owner().clone(),
+            title: self.state.unlisted_title().map(str::to_owned),
+        });
     }
 
-    /// Does what the picker of the files in `folder` of `server` asks for.
-    fn answer_files(
-        &mut self,
-        server: &ServerKey,
-        folder: String,
-        ask: FileAsk,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn answer_files(&mut self, ask: FileAsk, window: &mut Window, cx: &mut Context<Self>) {
+        let files = self.stage.modals.files.as_ref();
         match ask {
             FileAsk::Search(query) => {
-                if let Some(run) = self.run(server) {
+                let Some(files) = files else {
+                    return;
+                };
+                if let Some((run, folder)) = self.run(&files.server).zip(files.folder.clone()) {
                     run.backend.search_entries(folder, query);
                 }
             }
-            FileAsk::Open(path) => {
-                if let Some(backend) = self.backend() {
-                    backend.read_file(folder, path, None);
-                }
-            }
+            FileAsk::Open(path) => self.open_picked_file(path, cx),
             FileAsk::Palette => self.open_palette(window, cx),
         }
+    }
+
+    /// Opens the file at `path` in the panel that the picker was opened for, and goes there
+    /// where the user went elsewhere meanwhile, so that they see it.
+    fn open_picked_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(files) = self.stage.modals.files.take() else {
+            return;
+        };
+        let Files {
+            picker: _,
+            server,
+            folder,
+            owner,
+            title,
+        } = files;
+        let Some(cwd) = folder else {
+            return;
+        };
+        if !self.servers().contains(&server) {
+            return self.say_server_gone(cx);
+        }
+        let open = move |this: &mut Self, cx: &mut Context<Self>| {
+            if this.go_back_to(&owner, title, cx) {
+                let line = None;
+                let file = FileAsked { cwd, path, line };
+                this.take(Input::Files(FileChange::Ask { owner, file }), cx);
+            }
+        };
+        self.switch_server(server, open, cx);
+    }
+
+    /// Goes to the thread or the new thread whose panel `owner` names, unless it is on screen,
+    /// and says so where there is none any more. An unlisted one goes by `title`.
+    fn go_back_to(&mut self, owner: &Owner, title: Option<String>, cx: &mut Context<Self>) -> bool {
+        if self.state.panel_owner() == owner {
+            return true;
+        }
+        let is_there = self.state.can_have_panel(owner);
+        match owner {
+            Owner::Thread(_) if !is_there => {
+                self.fail(conversation_text(cx).thread_link_not_found, cx);
+            }
+            Owner::Draft(_) if !is_there => {
+                self.fail(tern_listings_view::text::t(cx).project_gone, cx);
+            }
+            Owner::Thread(thread) => match title {
+                Some(title) => self.select_unlisted(thread.clone(), title.into(), None, cx),
+                None => self.select(Some(thread.clone()), cx),
+            },
+            Owner::Draft(project) => self.new_thread(project.clone(), cx),
+            // Without a thread there are no files to pick.
+            Owner::Nothing => {}
+        }
+        is_there
     }
 
     /// The project of the thread or new thread on screen.

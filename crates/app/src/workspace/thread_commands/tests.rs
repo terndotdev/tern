@@ -301,7 +301,10 @@ fn goes_to_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bo
     draw(cx);
     cx.simulate_keystrokes(primary_key!("p"));
     draw(cx);
-    let picks = workspace.read_with(cx, |this, _| this.stage.modals.files.upgrade().is_some());
+    let picks = workspace.read_with(cx, |this, _| {
+        let files = this.stage.modals.files.as_ref();
+        files.is_some_and(|files| files.picker.upgrade().is_some())
+    });
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     cx.update(|window, cx| window.close_all_dialogs(cx));
     draw(cx);

@@ -530,6 +530,8 @@ pub struct FilePicker {
     query: String,
     /// The query last sent to the server.
     asked: Option<String>,
+    /// Why nothing can be searched any more.
+    gone: Option<SharedString>,
     /// The server's latest answer, with the query it answers.
     answer: Option<(String, Result<Vec<ProjectEntry>, String>)>,
     /// The paths listed, as drawn last.
@@ -553,6 +555,7 @@ impl FilePicker {
             state: cx.new(|cx| CommandState::new(window, cx)),
             query: String::new(),
             asked: None,
+            gone: None,
             answer: None,
             shown: Vec::new(),
             _wait: None,
@@ -584,6 +587,14 @@ impl FilePicker {
             let _ = this.update(cx, |this, cx| this.ask(cx));
         }));
         cx.notify();
+    }
+
+    /// Says `why` in place of the files, once nobody can search them any more.
+    pub fn end(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        if self.gone.as_ref() != Some(&why) {
+            self.gone = Some(why);
+            cx.notify();
+        }
     }
 
     /// Takes the server's answer. One for another folder, or for a query
@@ -638,7 +649,7 @@ impl FilePicker {
     /// What the list shows now: the latest answer, narrowed to the query
     /// typed since.
     fn matches(&self) -> Vec<FileMatch> {
-        let Some((query, Ok(entries))) = &self.answer else {
+        let (None, Some((query, Ok(entries)))) = (&self.gone, &self.answer) else {
             return Vec::new();
         };
         let fresh = *query == file_picker::server_query(&self.query);
@@ -647,6 +658,9 @@ impl FilePicker {
 
     /// Why the list is empty.
     fn empty_text(&self, cx: &App) -> SharedString {
+        if let Some(why) = &self.gone {
+            return why.clone();
+        }
         let t = t(cx);
         let waiting = self.answer.as_ref().map(|(query, _)| query) != self.asked.as_ref()
             || self.query.trim() != self.asked.as_deref().unwrap_or("").trim();
@@ -806,4 +820,47 @@ pub fn open_file_picker(
     let state = target.map(|_| picker.read(cx).state.clone());
     open_picker(picker.clone(), state, window, cx);
     picker
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use tern_protocol::project::{EntryKind, ProjectEntry, SearchEntriesResult};
+    use tern_ui::Sends;
+
+    use super::{FilePicker, PickerTarget};
+
+    #[gpui_kit::test]
+    fn a_picker_whose_files_are_gone_says_so_and_lists_none(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| gpui_kit::Empty);
+        let picker = cx.update(|window, cx| {
+            let target = PickerTarget {
+                cwd: "/project".into(),
+                name: "Project".into(),
+            };
+            cx.new(|cx| {
+                let asks = Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, {
+                    |_: &mut FilePicker, _, _, _| {}
+                });
+                FilePicker::new(asks, Some(target), false, window, cx)
+            })
+        });
+        let found = || SearchEntriesResult {
+            entries: vec![ProjectEntry {
+                path: "one.rs".into(),
+                kind: EntryKind::File,
+                ignored: false,
+            }],
+            truncated: false,
+        };
+        picker.update(cx, |picker, cx| {
+            picker.receive("/project".into(), String::new(), Ok(found()), cx);
+            assert_eq!(picker.matches().len(), 1);
+            picker.end("The server was removed.".into(), cx);
+            picker.receive("/project".into(), String::new(), Ok(found()), cx);
+            assert_eq!(picker.matches().len(), 0);
+            assert_eq!(picker.empty_text(cx), "The server was removed.");
+        });
+    }
 }
