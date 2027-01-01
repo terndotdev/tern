@@ -12,7 +12,7 @@ use tern_protocol::shell::ThreadShell;
 
 use tern_core::Shell;
 
-use crate::sections::pinned_threads;
+use crate::spot::pinned_threads;
 
 const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
 const TIER: &str = "0";

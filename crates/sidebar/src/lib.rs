@@ -5,6 +5,9 @@
 //! The list is plain data, so the app draws only the entries on screen and
 //! the shortcuts that step through threads follow the same order.
 //!
+//! `spot` works out what places each thread and project, and `order` sorts
+//! them by that alone.
+//!
 //! `rows` puts the lists of the servers tern follows together, with the
 //! threads found by their messages, into the rows the sidebar draws.
 //!
@@ -24,14 +27,15 @@ pub mod groups;
 pub mod hover_card;
 pub mod menus;
 pub mod no_project;
+pub mod order;
 pub mod pin_order;
 pub mod row_layout;
 pub mod rows;
 pub mod search;
-pub mod sections;
 pub mod selection;
 pub mod settings;
 pub mod snooze;
+pub mod spot;
 pub mod status;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -47,10 +51,11 @@ use jiff::Timestamp;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
 
-use sections::{pinned_threads, settled_threads, snoozed_threads};
+use order::Arrangement;
 pub use settings::SidebarSettings;
-use tern_core::shell::{Section, Shelves, section};
-use tern_core::{Shell, matches_query};
+use spot::{Around, Spot, Spots};
+use tern_core::Shell;
+use tern_core::shell::Shelves;
 
 /// What the list depends on besides the shell.
 #[derive(Debug, Clone, Copy)]
@@ -68,8 +73,21 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
-    fn searching(&self) -> bool {
-        !self.query.trim().is_empty()
+    fn around(&self) -> Around<'_> {
+        Around {
+            settings: self.settings,
+            query: self.query,
+            now: self.now,
+        }
+    }
+
+    fn arrangement(&self) -> Arrangement {
+        Arrangement {
+            orders: self.settings.orders().cloned(),
+            collapsed: self.collapsed.clone(),
+            shelves: self.shelves,
+            searching: !self.query.trim().is_empty(),
+        }
     }
 }
 
@@ -137,11 +155,6 @@ impl Listing {
     }
 }
 
-/// Whether `thread` sits on the working shelf under `view`.
-fn on_shelf(thread: &ThreadShell, view: &View) -> bool {
-    view.settings.working_shelf && status::is_working(thread)
-}
-
 /// The sidebar's list of a server's shell.
 pub trait ShellSidebar {
     /// The sidebar's entries under `view`.
@@ -158,146 +171,8 @@ pub trait ShellSidebar {
 }
 
 impl ShellSidebar for Shell {
-    /// The sidebar's entries under `view`.
-    ///
-    /// Each thread shows once. A snooze outranks Settled, Settled a pin,
-    /// and a pin the working shelf. While searching, every shelf and group
-    /// opens, and a group with no match is left out.
     fn sidebar(&self, view: &View) -> Listing {
-        let searching = view.searching();
-        let listed: Vec<(&ThreadShell, Section)> = self
-            .threads
-            .iter()
-            .filter(|thread| thread.lineage.is_listed() && matches_query(&thread.title, view.query))
-            .map(|thread| (thread, section(thread, view.now)))
-            .collect();
-        let in_section = |wanted: Section| {
-            listed
-                .iter()
-                .filter(move |(_, section)| *section == wanted)
-                .map(|(thread, _)| *thread)
-        };
-        let mut entries = Vec::new();
-
-        let mut working: Vec<&ThreadShell> = in_section(Section::Active)
-            .filter(|thread| on_shelf(thread, view))
-            .collect();
-        // Newest first by when the user last asked for work.
-        working.sort_by_cached_key(|thread| {
-            let asked = thread
-                .latest_user_authored_message_at
-                .as_deref()
-                .or(thread.latest_run_requested_at.as_deref())
-                .and_then(|at| at.parse::<Timestamp>().ok());
-            let created = thread.created_at.parse::<Timestamp>().ok();
-            (std::cmp::Reverse(asked.max(created)), thread.id.0.clone())
-        });
-        entries.extend(
-            working
-                .iter()
-                .map(|thread| Entry::Working(thread.id.clone())),
-        );
-
-        let pinned: Vec<&ThreadShell> = pinned_threads(self, view.now)
-            .into_iter()
-            .filter(|thread| matches_query(&thread.title, view.query))
-            .collect();
-        if !pinned.is_empty() {
-            entries.push(Entry::Heading(Heading::Pinned));
-            entries.extend(pinned.iter().map(|thread| Entry::Thread {
-                id: thread.id.clone(),
-                grouped: false,
-            }));
-        }
-
-        let active: Vec<&ThreadShell> = in_section(Section::Active)
-            .filter(|thread| !on_shelf(thread, view))
-            .collect();
-        let mut project_groups = groups::group_projects(&self.projects, view.settings);
-        groups::sort_groups(
-            &mut project_groups,
-            &self.threads,
-            view.settings.project_sort,
-        );
-        for group in project_groups {
-            let mut threads: Vec<&ThreadShell> = active
-                .iter()
-                .copied()
-                .filter(|thread| group.contains(&thread.project_id))
-                .collect();
-            // While searching, a group with no match is noise.
-            if searching && threads.is_empty() {
-                continue;
-            }
-            groups::sort_threads(
-                &mut threads,
-                view.settings.thread_sort,
-                view.settings.order(view.origin, &group.key),
-            );
-            let collapsed = !searching && view.collapsed.contains(&group.key);
-            let representative = group.representative();
-            entries.push(Entry::Group(Group {
-                key: group.key.clone(),
-                project: representative.id.clone(),
-                title: representative.title.clone(),
-                count: threads.len(),
-                collapsed,
-            }));
-            if !collapsed {
-                entries.extend(threads.iter().map(|thread| Entry::Thread {
-                    id: thread.id.clone(),
-                    grouped: true,
-                }));
-            }
-        }
-
-        let shelf = |entries: &mut Vec<Entry>,
-                     threads: Vec<&ThreadShell>,
-                     heading: fn(usize, bool) -> Heading,
-                     open: bool| {
-            let threads: Vec<&ThreadShell> = threads
-                .into_iter()
-                .filter(|thread| matches_query(&thread.title, view.query))
-                .collect();
-            let open = open || searching;
-            entries.push(Entry::Heading(heading(threads.len(), open)));
-            if open {
-                entries.extend(threads.iter().map(|thread| Entry::Thread {
-                    id: thread.id.clone(),
-                    grouped: false,
-                }));
-            }
-            threads.len()
-        };
-        let snoozed = snoozed_threads(self, view.now);
-        if snoozed
-            .iter()
-            .any(|thread| matches_query(&thread.title, view.query))
-        {
-            shelf(
-                &mut entries,
-                snoozed,
-                |count, open| Heading::Snoozed { count, open },
-                view.shelves.snoozed,
-            );
-        }
-        // The settled threads close the list under their heading, which
-        // always shows with how many there are, as upstream's
-        // `settled-header`. A search shows it only with a match.
-        let settled = settled_threads(self, view.now);
-        if !searching
-            || settled
-                .iter()
-                .any(|thread| matches_query(&thread.title, view.query))
-        {
-            shelf(
-                &mut entries,
-                settled,
-                |count, open| Heading::Settled { count, open },
-                view.shelves.settled,
-            );
-        }
-        Listing { entries }
+        Spots::of(self, &view.around()).listing(view.origin, &view.arrangement())
     }
 
     /// The thread to open once `current` and `also` are settled: the next
@@ -314,25 +189,21 @@ impl ShellSidebar for Shell {
         also: &[ThreadId],
         view: &View,
     ) -> Option<ThreadId> {
-        let mut before = self.clone();
-        let row = before.threads.iter_mut().find(|row| row.id == current.id)?;
-        row.clone_from(current);
-        let listing = before.sidebar(view);
+        let around = view.around();
+        let mut spots = Spots::of(self, &around);
+        let mut threads = spots.threads.iter_mut();
+        let spot = threads.find(|spot| spot.id == current.id)?;
+        *spot = Spot::of(current, &around)?;
+        let listing = spots.listing(view.origin, &view.arrangement());
         let order: Vec<&ThreadId> = listing.threads().collect();
         let index = order.iter().position(|thread| *thread == &current.id)?;
-        order[index + 1..]
-            .iter()
-            .chain(&order[..index])
-            .find(|id| {
-                !also.contains(id)
-                    && self.threads.iter().any(|thread| {
-                        &&thread.id == *id
-                            && !matches!(
-                                section(thread, view.now),
-                                Section::Settled | Section::Snoozed
-                            )
-                    })
-            })
+        let is_open = |id: &ThreadId| {
+            let mut threads = spots.threads.iter();
+            threads.any(|spot| &spot.id == id && !spot.place.is_put_away())
+        };
+        let mut others = order[index + 1..].iter().chain(&order[..index]);
+        others
+            .find(|id| !also.contains(id) && is_open(id))
             .map(|id| (*id).clone())
     }
 }

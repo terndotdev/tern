@@ -613,4 +613,5 @@ fn a_thread_was_last_active_at_its_latest_message_or_run() {
     assert_eq!(active(json!({"updatedAt": at(9)})), time(9));
 }
 
+mod order;
 mod reorder;

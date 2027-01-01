@@ -53,18 +53,15 @@ impl ThreadOrders {
         true
     }
 
-    fn get(&self, origin: &str, group: &str) -> Option<&[ThreadId]> {
+    pub(crate) fn get(&self, origin: &str, group: &str) -> Option<&[ThreadId]> {
         Some(self.0.get(origin)?.get(group)?.as_slice())
     }
 }
 
 impl SidebarSettings {
-    pub(crate) fn order(&self, origin: &str, group: &str) -> Option<&[ThreadId]> {
-        if self.manual_thread_order {
-            self.thread_orders.get(origin, group)
-        } else {
-            None
-        }
+    /// The orders of the user's own, while the lists go by them.
+    pub fn orders(&self) -> Option<&ThreadOrders> {
+        self.manual_thread_order.then_some(&self.thread_orders)
     }
 
     /// Move a thread relative to another in the same group. Work from the

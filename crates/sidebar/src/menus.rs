@@ -10,7 +10,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
-use crate::sections::pinned_threads;
+use crate::spot::pinned_threads;
 use crate::{command, pin_order, snooze};
 
 mod entries;

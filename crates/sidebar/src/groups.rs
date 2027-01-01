@@ -8,10 +8,11 @@
 
 use jiff::Timestamp;
 use tern_core::paths::{self, key as folder_key};
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::ids::ProjectId;
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 
 use super::settings::{Grouping, ProjectSort, SidebarSettings, ThreadSort};
+use super::spot::{ProjectSpot, Spots};
 
 /// Where `project`'s folder sits in its repository: `Some("")` at the
 /// root, `Some("sub/dir")` below it, `None` outside it or when unknown.
@@ -25,6 +26,11 @@ fn path_in_repository(project: &ProjectShell) -> Option<String> {
         return Some(String::new());
     }
     paths::relative(&folder, &root)
+}
+
+/// Whether `project`'s folder is the root of its repository.
+pub(crate) fn is_at_root(project: &ProjectShell) -> bool {
+    path_in_repository(project).as_deref() == Some("")
 }
 
 /// The key of the group of the project in `folder` alone.
@@ -59,61 +65,13 @@ pub fn group_key(project: &ProjectShell, settings: &SidebarSettings) -> String {
     }
 }
 
-/// Projects that show as one group.
-#[derive(Debug, Clone)]
-pub struct ProjectGroup<'a> {
-    pub key: String,
-    /// The members in the order the server lists them.
-    pub projects: Vec<&'a ProjectShell>,
-}
-
-impl<'a> ProjectGroup<'a> {
-    /// The project that stands for the group: its new threads start there,
-    /// and its name and badge are the group's. The one at the repository's
-    /// root, else the first.
-    pub fn representative(&self) -> &'a ProjectShell {
-        self.projects
-            .iter()
-            .copied()
-            .find(|project| path_in_repository(project).as_deref() == Some(""))
-            .unwrap_or(self.projects[0])
-    }
-
-    pub fn contains(&self, project: &ProjectId) -> bool {
-        self.projects.iter().any(|member| &member.id == project)
-    }
-}
-
-/// `projects` in their groups, in the order the server lists the first
-/// member of each. An archived project is left out.
-pub fn group_projects<'a>(
-    projects: &'a [ProjectShell],
-    settings: &SidebarSettings,
-) -> Vec<ProjectGroup<'a>> {
-    let mut groups: Vec<ProjectGroup<'a>> = Vec::new();
-    for project in projects
-        .iter()
-        .filter(|project| project.archived_at.is_none())
-    {
-        let key = group_key(project, settings);
-        match groups.iter_mut().find(|group| group.key == key) {
-            Some(group) => group.projects.push(project),
-            None => groups.push(ProjectGroup {
-                key,
-                projects: vec![project],
-            }),
-        }
-    }
-    groups
-}
-
 fn parse(at: Option<&str>) -> Option<Timestamp> {
     at?.parse().ok()
 }
 
 /// The time `thread` sorts by: when it was created, or, for the latest
 /// message, when the user last wrote in it, else when it was created.
-pub fn thread_time(thread: &ThreadShell, sort: ThreadSort) -> Option<Timestamp> {
+pub(crate) fn thread_time(thread: &ThreadShell, sort: ThreadSort) -> Option<Timestamp> {
     let created = || parse(Some(&thread.created_at)).or_else(|| parse(Some(&thread.updated_at)));
     match sort {
         ThreadSort::CreatedAt => created(),
@@ -123,56 +81,66 @@ pub fn thread_time(thread: &ThreadShell, sort: ThreadSort) -> Option<Timestamp> 
     }
 }
 
-/// New threads precede the saved order, newest first by `sort`. With
-/// no saved order this is the automatic order of the whole group.
-pub fn sort_threads(threads: &mut [&ThreadShell], sort: ThreadSort, order: Option<&[ThreadId]>) {
-    let ranks: std::collections::HashMap<_, _> = order
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-        .map(|(rank, id)| (id, rank))
-        .collect();
-    threads.sort_by_cached_key(|thread| {
-        (
-            ranks.get(&thread.id).copied(),
-            std::cmp::Reverse(thread_time(thread, sort)),
-            thread.id.0.clone(),
-        )
-    });
+/// The time `project` itself sorts by.
+pub(crate) fn project_time(project: &ProjectShell, sort: ProjectSort) -> Option<Timestamp> {
+    let created = || parse(Some(&project.created_at));
+    match sort {
+        ProjectSort::UpdatedAt => parse(Some(&project.updated_at)).or_else(created),
+        ProjectSort::CreatedAt => created(),
+    }
 }
 
-/// Sorts `groups` newest first by their threads' times under `sort`, or
-/// by their projects' own times when they have no thread. The name breaks
-/// ties, then the key.
+/// Projects that show as one group.
+#[derive(Debug, Clone)]
+pub struct ProjectGroup<'a> {
+    pub key: &'a str,
+    /// The members in the order the server lists them. There is one at least.
+    pub projects: Vec<&'a ProjectSpot>,
+}
+
+impl<'a> ProjectGroup<'a> {
+    /// The project that stands for the group: its new threads start there,
+    /// and its name and badge are the group's. The one at the repository's
+    /// root, else the first.
+    pub fn representative(&self) -> &'a ProjectSpot {
+        let mut projects = self.projects.iter().copied();
+        let at_root = projects.find(|project| project.at_root);
+        at_root.unwrap_or(self.projects[0])
+    }
+
+    pub fn contains(&self, project: &ProjectId) -> bool {
+        self.projects.iter().any(|member| &member.id == project)
+    }
+}
+
+/// The groups of a server's projects, newest first by their threads' times, or by their
+/// projects' own where they have no thread. The name breaks ties, then the key.
 ///
 /// Ported from `sortProjectGroups` in
 /// `upstream/apps/web/src/components/Sidebar.logic.ts`.
-pub fn sort_groups(groups: &mut [ProjectGroup<'_>], threads: &[ThreadShell], sort: ProjectSort) {
-    let thread_sort = match sort {
-        ProjectSort::UpdatedAt => ThreadSort::UpdatedAt,
-        ProjectSort::CreatedAt => ThreadSort::CreatedAt,
-    };
+pub fn sorted_groups(spots: &Spots) -> Vec<ProjectGroup<'_>> {
+    let mut groups: Vec<ProjectGroup<'_>> = Vec::new();
+    for project in &spots.projects {
+        match groups.iter_mut().find(|group| group.key == project.group) {
+            Some(group) => group.projects.push(project),
+            None => groups.push(ProjectGroup {
+                key: &project.group,
+                projects: vec![project],
+            }),
+        }
+    }
     groups.sort_by_cached_key(|group| {
+        let threads = spots.threads.iter();
         let newest_thread = threads
-            .iter()
-            .filter(|thread| thread.lineage.is_listed() && group.contains(&thread.project_id))
-            .filter_map(|thread| thread_time(thread, thread_sort))
+            .filter(|thread| group.contains(&thread.project))
+            .filter_map(|thread| thread.group_time)
             .max();
-        let time = newest_thread.or_else(|| {
-            group
-                .projects
-                .iter()
-                .filter_map(|project| match sort {
-                    ProjectSort::UpdatedAt => parse(Some(&project.updated_at))
-                        .or_else(|| parse(Some(&project.created_at))),
-                    ProjectSort::CreatedAt => parse(Some(&project.created_at)),
-                })
-                .max()
-        });
+        let of_projects = || group.projects.iter().filter_map(|project| project.time);
         (
-            std::cmp::Reverse(time),
+            std::cmp::Reverse(newest_thread.or_else(|| of_projects().max())),
             group.representative().title.to_lowercase(),
-            group.key.clone(),
+            group.key,
         )
     });
+    groups
 }
