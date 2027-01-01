@@ -474,10 +474,10 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     // View > Toggle Sidebar. The right arrow never runs an action.
     keys("f10 down down down right down right", cx);
     assert!(menu(cx));
-    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(!workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
     keys("enter", cx);
     assert!(!menu(cx));
-    assert!(workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
 
     cx.update(|window, cx| {
         let keys = serde_json::json!({"app.menu": "f9", "sidebar.toggle": "ctrl-shift-b"});
@@ -492,7 +492,7 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     });
     draw(cx);
     keys("ctrl-shift-b f10", cx);
-    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(!workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
     assert!(!menu(cx));
     keys("f9 down down down enter down", cx);
     assert!(menu(cx));
@@ -508,7 +508,7 @@ fn app_menu_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_click(toggle, Default::default());
     draw(cx);
     assert!(menu(cx));
-    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(!workspace.read_with(cx, |this, _| this.state.sidebar_hidden()));
     // Only Appearance and Language can be entered. Choose Dark.
     keys("right left right down down enter", cx);
     assert!(!menu(cx));

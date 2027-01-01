@@ -24,8 +24,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::state::{
-    DevicesChange, DraftChange, FileAsked, FileChange, GitChange, LimitsChange, TerminalChange,
-    WorkflowsChange,
+    DevicesChange, DraftChange, FileAsked, FileChange, GitChange, LimitsChange, SidebarChange,
+    TerminalChange, WorkflowsChange,
 };
 
 /// What the old code gets of an event.
@@ -107,6 +107,7 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             server,
             command,
             taken,
+            time: Timestamp::now(),
         })
     };
     match event {
@@ -229,6 +230,14 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let suggested = Input::Talk(TalkChange::Suggested { thread, suggestion });
             (on_screen.then_some(suggested), Left::Nothing)
         }
+        Event::SearchResults(query, matches) => {
+            let found = SidebarChange::Found {
+                server,
+                query,
+                matches,
+            };
+            (Some(Input::Sidebar(found)), Left::Nothing)
+        }
         Event::AttachmentBytes(id, bytes) => {
             let input = on_screen.then(|| Input::AttachmentCame(id.clone()));
             (input, Left::Attachment { id, bytes })
@@ -260,7 +269,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         // Not moved yet.
         Event::SendFailed(..)
         | Event::ResetCreditUsed(_)
-        | Event::SearchResults(..)
         | Event::Entries { .. }
         | Event::TurnDiff { .. }
         | Event::MediaBytes(..)

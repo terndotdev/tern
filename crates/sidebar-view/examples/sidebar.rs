@@ -22,7 +22,6 @@ use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_protocol::thread_links::ThreadLink;
-use tern_sidebar::SidebarSettings;
 use tern_sidebar::card::Shows;
 use tern_sidebar::hover_card::{Branch, Checkout};
 use tern_sidebar::menus::{
@@ -30,6 +29,7 @@ use tern_sidebar::menus::{
 };
 use tern_sidebar::rows::{Key, Listed};
 use tern_sidebar::undo::Action;
+use tern_sidebar::{Shelf, SidebarSettings};
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::list::{self, Frame, Host as _, HoverFacts, SidebarList};
 use tern_sidebar_view::menus::{self, Picked};
@@ -260,8 +260,10 @@ impl list::Host for Example {
         &self.search
     }
 
-    fn open_shelves(&mut self) -> &mut Shelves {
-        &mut self.shelves
+    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        let open = shelf.of(&mut self.shelves);
+        *open = !*open;
+        cx.notify();
     }
 
     fn shell_of(&self, server: &Server) -> Option<&Shell> {

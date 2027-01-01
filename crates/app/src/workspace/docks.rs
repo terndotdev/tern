@@ -51,7 +51,7 @@ impl Workspace {
         window: &Window,
         cx: &App,
     ) -> Layout {
-        let sidebar = if self.sidebar_hidden {
+        let sidebar = if self.state.sidebar_hidden() {
             0.
         } else {
             self.sidebar_width(window, cx)

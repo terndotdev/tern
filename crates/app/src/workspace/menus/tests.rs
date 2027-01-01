@@ -5,17 +5,19 @@ use gpui_kit::{
     ElementId, Entity, Modifiers, MouseButton, Pixels, Point, SharedString, TestAppContext,
     VisualTestContext, point, px,
 };
+use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::Backend;
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
-use tern_core::shell::Shelves;
 use tern_l10n::Locale;
 use tern_notifications_view::mutes;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ProjectShell, SettledOverride, ThreadShell};
+use tern_sidebar::Shelf;
 use tern_sidebar_view::text::text;
 
+use crate::state::{Click, SidebarChange};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
 
@@ -122,10 +124,9 @@ fn close(cx: &mut VisualTestContext) {
 fn show(workspace: &Entity<Workspace>, threads: Vec<ThreadShell>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.change_shell(|shell| shell.threads = threads, cx);
-        this.shelves = Shelves {
-            snoozed: true,
-            settled: true,
-        };
+        for shelf in [Shelf::Snoozed, Shelf::Settled] {
+            this.change_sidebar(SidebarChange::ToggleShelf(shelf), cx);
+        }
         this.sidebar_epoch += 1;
         cx.notify();
     });
@@ -287,7 +288,12 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     show(&workspace, vec![thread("a"), snoozed("later")], cx);
     workspace.update(cx, |this, cx| {
         for id in ["a", "later"] {
-            this.picked.toggle(&ThreadId(id.into()), None);
+            let pick = SidebarChange::Clicked {
+                thread: ThreadId(id.into()),
+                click: Click::Pick,
+                time: Timestamp::now(),
+            };
+            this.change_sidebar(pick, cx);
         }
         cx.notify();
     });

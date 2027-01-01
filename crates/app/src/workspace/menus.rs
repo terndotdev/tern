@@ -14,6 +14,7 @@ use tern_sidebar::menus::{
 use tern_sidebar_view::menus::{self as sidebar_menus, Picked};
 
 use super::*;
+use crate::state::{Click, FoundMessage};
 
 impl Workspace {
     /// Whether the server followed runs on this Mac, so the folders it names
@@ -31,25 +32,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let toggle = crate::keymap::primary_modifier(modifiers);
-        if toggle || modifiers.shift {
-            let order: Vec<ThreadId> = self.listing(cx).threads().cloned().collect();
-            // The open thread counts only while the sidebar lists it.
-            let open = self.state.selected().filter(|open| order.contains(open));
-            if toggle {
-                self.picked.toggle(&thread, open);
-            } else {
-                self.picked.extend_to(&thread, &order, open);
-            }
-            cx.notify();
-            return;
+        let click = if crate::keymap::primary_modifier(modifiers) {
+            Click::Pick
+        } else if modifiers.shift {
+            Click::PickTo
+        } else {
+            Click::Open
+        };
+        let clicked = Input::Sidebar(SidebarChange::Clicked {
+            thread,
+            click,
+            time: Timestamp::now(),
+        });
+        // A thread that the search found by a message opens there.
+        if let Some(Reply::FindAt(found)) = self.take_for_reply(clicked, cx) {
+            let FoundMessage { query, message } = found;
+            let view = self.stage.conversations.main.clone();
+            view.update(cx, |view, cx| view.open_find_at(query, message, window, cx));
         }
-        if !self.picked.is_empty() {
-            self.picked.clear();
-            cx.notify();
-        }
-        self.select(Some(thread.clone()), cx);
-        self.find_message_match(&thread, window, cx);
     }
 
     /// `thread` of the active server among every server's, which its mute is
@@ -57,20 +57,6 @@ impl Workspace {
     fn scoped(&self, thread: &ThreadId) -> Option<ServerThread> {
         let key = self.servers().active_key()?;
         Some(ServerThread::new(key.clone(), thread.clone()))
-    }
-
-    fn picked_rows(&self) -> impl Iterator<Item = &ThreadShell> {
-        self.picked
-            .threads()
-            .iter()
-            .filter_map(|id| self.shell().threads.iter().find(|row| &row.id == id))
-    }
-
-    /// Forgets the picked threads the shell no longer lists.
-    pub(super) fn prune_picked(&mut self) {
-        let shell = active_shell(&self.state);
-        self.picked
-            .retain(|id| shell.threads.iter().any(|row| &row.id == id));
     }
 }
 
@@ -96,9 +82,10 @@ impl sidebar_menus::Host for Workspace {
     }
 
     fn picked_with(&self, thread: &ThreadId) -> Option<Picked> {
-        self.picked.contains(thread).then(|| Picked {
-            count: self.picked.len(),
-            bulk: thread_menus::bulk(self.picked_rows()),
+        let picked = self.state.picked();
+        picked.contains(thread).then(|| Picked {
+            count: picked.len(),
+            bulk: self.state.picked_bulk(),
         })
     }
 
@@ -169,41 +156,11 @@ impl sidebar_menus::Host for Workspace {
     }
 
     fn act_on_picked(&mut self, action: PickedAction, cx: &mut Context<Self>) {
-        let bulk = thread_menus::bulk(self.picked_rows());
-        self.clear_picked(cx);
-        self.forget_failure(cx);
-        match action {
-            PickedAction::MarkRead => {
-                let commands: Vec<Command> = bulk
-                    .mark_read
-                    .iter()
-                    .filter_map(|id| self.shell().threads.iter().find(|row| &row.id == id))
-                    .map(thread_menus::mark_read)
-                    .collect();
-                for command in commands {
-                    self.send(command, Origin::Sidebar, cx);
-                }
-            }
-            PickedAction::MarkUnread => {
-                for id in bulk.mark_unread {
-                    self.send(sidebar_command::mark_unread(id), Origin::Sidebar, cx);
-                }
-            }
-            PickedAction::Settle => {
-                let (threads, origin) = (bulk.settle, Origin::Sidebar);
-                self.take(Input::Settle { threads, origin }, cx)
-            }
-            PickedAction::Archive => {
-                for id in bulk.archive {
-                    self.send(sidebar_command::archive_thread(id), Origin::Sidebar, cx);
-                }
-            }
-        }
+        self.change_sidebar(SidebarChange::ActOnPicked(action), cx);
     }
 
     fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.picked.clear();
-        cx.notify();
+        self.change_sidebar(SidebarChange::ClearPicked, cx);
     }
 
     fn act_on_project(

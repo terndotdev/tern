@@ -47,7 +47,7 @@ impl Workspace {
     /// Where the list of the Workflows page is. On a server that runs no workflows
     /// the sidebar keeps the threads, and the page has its list itself.
     pub(in crate::workspace) fn workflow_list_place(&self) -> ListPlace {
-        match (self.state.lists_workflows(), self.sidebar_hidden) {
+        match (self.state.lists_workflows(), self.state.sidebar_hidden()) {
             (false, _) => ListPlace::Page,
             (true, false) => ListPlace::Sidebar,
             (true, true) => ListPlace::Hidden,
@@ -65,7 +65,7 @@ impl Workspace {
             return;
         };
         if self.state.lists_workflows() {
-            self.sidebar_hidden = false;
+            self.hide_sidebar(false, cx);
         } else if !page.read(cx).has_list() {
             // What is open has the list's place on the page.
             return;

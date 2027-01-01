@@ -138,7 +138,8 @@ impl Workspace {
         let shown = match self.stage.pages.settings() {
             Some(page) => page.clone().into_any_element(),
             None => {
-                let sidebar = (!self.sidebar_hidden).then(|| self.render_sidebar(window, cx));
+                let sidebar =
+                    (!self.state.sidebar_hidden()).then(|| self.render_sidebar(window, cx));
                 h_flex()
                     .size_full()
                     .children(sidebar)

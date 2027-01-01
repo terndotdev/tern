@@ -97,6 +97,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. } => None,
     });
     reads.collect()
@@ -375,6 +376,7 @@ fn led(out: Out) -> Led {
             | Request::ReadArchive { .. }
             | Request::Workflows { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. } => {}
         }
     }

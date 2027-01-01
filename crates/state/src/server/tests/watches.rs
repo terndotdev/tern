@@ -73,6 +73,7 @@ impl Window {
             | Request::FollowConversation { .. }
             | Request::FollowBeside { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Limits { .. }

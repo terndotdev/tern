@@ -1,11 +1,20 @@
-//! What the sidebar says of the servers and of the threads they list.
+//! What the sidebar says of the servers and of the threads they list, and what the user
+//! picks, searches for and goes to in it.
 
 use tern_git::status_reads::Reread;
+use tern_protocol::ids::{MessageId, ThreadId};
+use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::vcs::VcsStatus;
+use tern_sidebar::Shelf;
+use tern_sidebar::awaited::Origin;
 use tern_sidebar::hover_card::Checkout;
+use tern_sidebar::menus::PickedAction;
+use tern_sidebar::search::DEBOUNCE_MS;
 
-use super::super::super::{GitChange, GitRequest, ServerStatus, Threads};
+use super::super::super::{
+    Click, GitChange, GitRequest, Reply, ServerStatus, SidebarChange, SidebarPrefs, Threads,
+};
 use super::*;
 
 /// The row of the thread `id` of the server at `origin`.
@@ -141,4 +150,271 @@ fn a_thread_without_a_project_has_no_branch_to_read() {
     window.shell(home, in_project("/project"));
     assert!(!window.server(HOME).is_without_project(&a));
     assert_eq!(window.state.checkout(&a), Checkout::Reading);
+}
+
+/// The rows of a server that lists these threads, each with these fields as well.
+fn listed(threads: &[(&str, Value)]) -> Value {
+    let mut rows = in_project("/project");
+    let row = rows["snapshot"]["threads"][1].clone();
+    let threads = threads.iter().map(|(id, change)| {
+        let mut row = row.clone();
+        row["id"] = json!(id);
+        row["title"] = json!(id);
+        for (field, value) in change.as_object().unwrap() {
+            row[field] = value.clone();
+        }
+        row
+    });
+    rows["snapshot"]["threads"] = threads.collect();
+    rows
+}
+
+fn id(id: &str) -> ThreadId {
+    ThreadId(id.into())
+}
+
+/// A window on the thread `a` of a server that lists `a`, `b` and `c` in this order.
+fn window() -> (Window, ServerId) {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    window.link(home, Link::Connected);
+    window.shell(home, listed(&["a", "b", "c"].map(|id| (id, json!({})))));
+    window.take(Input::Select(Some(id("a"))));
+    (window, home)
+}
+
+impl Window {
+    fn sidebar(&mut self, change: SidebarChange) -> Out {
+        self.take(Input::Sidebar(change))
+    }
+
+    fn click(&mut self, thread: &str, click: Click) -> Out {
+        let (thread, time) = (id(thread), self.time());
+        self.sidebar(SidebarChange::Clicked {
+            thread,
+            click,
+            time,
+        })
+    }
+
+    fn picked(&self) -> Vec<&str> {
+        let picked = self.state.picked().threads().iter();
+        picked.map(|thread| thread.0.as_str()).collect()
+    }
+
+    fn selected(&self) -> Option<&str> {
+        self.state.selected().map(|thread| thread.0.as_str())
+    }
+
+    /// Which servers are asked for which messages by what comes next, as `wait` passes.
+    fn asks_after(&mut self, wait: Duration) -> Vec<(ServerId, String)> {
+        self.now += wait;
+        let time = self.time();
+        let requests = self.take(Input::Woke(time)).requests.into_iter();
+        let asked = requests.filter_map(|request| {
+            let Request::SearchMessages { server, query } = request else {
+                return None;
+            };
+            Some((server, query))
+        });
+        asked.collect()
+    }
+}
+
+const PAUSE: Duration = Duration::from_millis(DEBOUNCE_MS);
+
+#[test]
+fn the_messages_are_searched_once_the_user_pauses_and_on_the_next_server_too() {
+    let (mut window, home) = window();
+    let away = window.follow(AWAY, "token");
+    window.link(away, Link::Connected);
+    window.sidebar(SidebarChange::Search("nee".into()));
+    let half = PAUSE / 2;
+    assert!(window.asks_after(half).is_empty());
+    window.sidebar(SidebarChange::Search("needle".into()));
+    assert!(window.asks_after(half).is_empty(), "the pause starts over");
+    assert!(window.state.wakes().earliest() <= window.now + half);
+    assert_eq!(window.asks_after(half), [(home, "needle".into())]);
+    assert!(window.asks_after(PAUSE).is_empty(), "it asks once");
+
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerShown(key(AWAY)));
+    assert_eq!(window.asks_after(PAUSE), [(away, "needle".into())]);
+    // What is too short for the messages asks for nothing, nor does a server that is gone.
+    window.sidebar(SidebarChange::Search("n".into()));
+    assert!(window.asks_after(PAUSE).is_empty());
+    window.sidebar(SidebarChange::Search("needle".into()));
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerDropped(key(AWAY)));
+    assert_eq!(window.asks_after(PAUSE), [(home, "needle".into())]);
+}
+
+#[test]
+fn only_the_answer_of_the_server_on_screen_to_what_is_typed_now_counts() {
+    let (mut window, home) = window();
+    let away = window.follow(AWAY, "token");
+    window.sidebar(SidebarChange::Search("needle".into()));
+    let found = |server, query: &str| SidebarChange::Found {
+        server,
+        query: query.into(),
+        matches: vec![ThreadSearchMatch {
+            thread_id: id("b"),
+            project_id: ProjectId("project".into()),
+            snippet: "here is the needle".into(),
+            message_id: Some(MessageId("message".into())),
+        }],
+    };
+    for (late, is_listed) in [
+        (found(home, "need"), false),
+        (found(away, "needle"), false),
+        (found(home, "needle"), true),
+    ] {
+        window.sidebar(late);
+        let listed = window.state.found_in_messages().into_iter();
+        assert_eq!(listed.map(|row| &row.id).eq([&id("b")]), is_listed);
+    }
+    // What was just answered is not asked for again.
+    window.sidebar(SidebarChange::Search("needle ".into()));
+    assert!(window.asks_after(PAUSE).is_empty());
+
+    // The thread opens at the message, and another just opens.
+    assert!(window.click("c", Click::Open).reply.is_none());
+    let Some(Reply::FindAt(at)) = window.click("b", Click::Open).reply else {
+        panic!("find opens");
+    };
+    assert_eq!(at.message, Some(MessageId("message".into())));
+    assert_eq!(window.selected(), Some("b"));
+}
+
+#[test]
+fn the_picked_threads_are_those_that_the_server_on_screen_lists() {
+    let (mut window, home) = window();
+    window.click("c", Click::PickTo);
+    assert_eq!(window.picked(), ["a", "b", "c"]);
+    window.shell(home, listed(&["a", "c"].map(|id| (id, json!({})))));
+    assert_eq!(window.picked(), ["a", "c"]);
+    window.click("a", Click::Pick);
+    assert_eq!((window.picked(), window.selected()), (vec!["c"], Some("a")));
+    window.take(Input::ServerLeft);
+    assert!(window.picked().is_empty());
+}
+
+#[test]
+fn an_action_goes_for_the_picked_threads_that_it_changes() {
+    let (mut window, home) = window();
+    // One of each: with an answer that was not read, settled, with no answer, and read.
+    let answered = |visited: &str| {
+        let ended = "2026-12-01T11:00:00Z";
+        json!({ "status": "completed", "latestRunCompletedAt": ended, "lastVisitedAt": visited })
+    };
+    let threads = [
+        ("a", answered("2026-12-01T10:00:00Z")),
+        ("b", json!({ "settledOverride": "settled" })),
+        ("c", json!({})),
+        ("d", answered("2026-12-01T11:30:00Z")),
+    ];
+    for (action, sends, to) in [
+        (PickedAction::MarkRead, "thread.visit", "a"),
+        (PickedAction::MarkUnread, "thread.mark-unread", "d"),
+        (PickedAction::Settle, "thread.settle", "a c d"),
+        (PickedAction::Archive, "thread.archive", "a b c d"),
+    ] {
+        window.shell(home, listed(&threads));
+        window.sidebar(SidebarChange::ClearPicked);
+        for (thread, _) in &threads {
+            window.take(Input::Select(None));
+            window.click(thread, Click::Pick);
+        }
+        let out = window.sidebar(SidebarChange::ActOnPicked(action));
+        let sent = out.requests.into_iter().filter_map(|request| {
+            let Request::Dispatch { command, .. } = request else {
+                return None;
+            };
+            let command = serde_json::to_value(command).unwrap();
+            assert_eq!(command["type"], sends);
+            Some(command["threadId"].as_str().unwrap().to_owned())
+        });
+        assert_eq!(sent.collect::<Vec<_>>().join(" "), to, "{action:?}");
+        assert!(window.picked().is_empty());
+        // Each goes again, as another server would take it.
+        window.take(Input::ServerLeft);
+        window.take(Input::ServerShown(key(HOME)));
+    }
+}
+
+#[test]
+fn the_shortcuts_go_by_the_list_as_the_sidebar_shows_it() {
+    let (mut window, home) = window();
+    let (later, done) = (
+        json!({ "snoozedUntil": "2026-12-01T12:30:00Z" }),
+        json!({ "settledOverride": "settled" }),
+    );
+    let threads = [
+        ("a", json!({})),
+        ("b", later),
+        ("c", json!({})),
+        ("d", done),
+    ];
+    window.shell(home, listed(&threads));
+    let time = window.time();
+    let step = |by| SidebarChange::Step { by, time };
+    window.sidebar(step(1));
+    assert_eq!(window.selected(), Some("c"));
+    window.sidebar(step(1));
+    assert_eq!(window.selected(), Some("c"), "it ends there");
+    window.sidebar(SidebarChange::ToggleShelf(Shelf::Settled));
+    window.sidebar(step(1));
+    assert_eq!(window.selected(), Some("d"));
+    // The snooze ends at that time, whatever the sidebar drew last.
+    let to = |to, time| SidebarChange::Jump { to, time };
+    window.sidebar(to(1, "2026-12-01T12:31:00Z".parse().unwrap()));
+    assert_eq!(window.selected(), Some("b"));
+    window.sidebar(to(9, time));
+    assert_eq!(window.selected(), Some("b"));
+
+    // Its group is folded, or what is searched for is not in it.
+    let prefs = SidebarPrefs {
+        collapsed: ["folder:/project".into()].into(),
+        ..SidebarPrefs::default()
+    };
+    window.sidebar(SidebarChange::Prefs(prefs));
+    window.sidebar(to(0, time));
+    assert_eq!(window.selected(), Some("d"));
+    window.sidebar(SidebarChange::Search("c".into()));
+    window.sidebar(to(0, time));
+    assert_eq!(window.selected(), Some("c"));
+}
+
+#[test]
+fn the_thread_after_a_settled_one_opens_with_the_answer() {
+    let (mut window, home) = window();
+    let settles = |window: &mut Window, thread: &str| {
+        let (threads, origin) = (vec![id(thread)], Origin::Sidebar);
+        let out = window.take(Input::Settle { threads, origin });
+        let [Request::Dispatch { command, .. }] = &out.requests[..] else {
+            panic!("it goes");
+        };
+        command.id().clone()
+    };
+    // The user's own order is that of the list.
+    let mut prefs = SidebarPrefs::default();
+    let listing = window.state.sidebar_listing(window.time());
+    let (group, c, b) = ("folder:/project", id("c"), id("b"));
+    let sorted = &mut prefs.settings;
+    assert!(sorted.move_thread(HOME, &listing, group, &c, &b, false));
+    window.sidebar(SidebarChange::Prefs(prefs));
+    let settle = settles(&mut window, "a");
+    window.take(command_answered(home, settle, Some(2)));
+    assert_eq!(window.selected(), Some("c"));
+
+    // Another server answers for its own threads alone.
+    let away = window.follow(AWAY, "token");
+    window.link(away, Link::Connected);
+    window.shell(away, listed(&[("z", json!({}))]));
+    let settle = settles(&mut window, "c");
+    window.take(Input::ServerLeft);
+    window.take(Input::ServerShown(key(AWAY)));
+    window.take(Input::Select(Some(id("z"))));
+    window.take(command_answered(home, settle, Some(3)));
+    assert_eq!(window.selected(), Some("z"));
 }

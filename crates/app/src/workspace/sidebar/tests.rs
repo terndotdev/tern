@@ -9,6 +9,7 @@ use gpui_kit::{
     Background, Context, Focusable as _, MouseButton, Pixels, Point, TestAppContext,
     VisualTestContext, point, px,
 };
+use jiff::Timestamp;
 use tern_updater_view::updater::testing::{downloaded, downloading, found, tried_to_download};
 
 use crate::state::Layer;
@@ -55,9 +56,9 @@ fn reorder_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
         let row = cx.debug_bounds("sidebar-thread-c").unwrap();
         assert_eq!(row.top(), if cancel { c.top() } else { b.top() });
-        workspace.read_with(cx, |this, cx| {
+        workspace.read_with(cx, |this, _| {
             assert!(this.state.selected().is_none());
-            let listing = this.listing(cx);
+            let listing = this.state.sidebar_listing(Timestamp::now());
             let order: Vec<_> = listing.threads().map(|id| id.0.as_str()).collect();
             assert_eq!(
                 order,
@@ -118,8 +119,7 @@ fn callout_in_scratch(cx: &mut TestAppContext) {
     // It goes with the button it is over: with the sidebar, on the pages that
     // trade the row for the way back, and in the settings.
     let toggle = |this: &mut Workspace, cx: &mut Context<Workspace>| {
-        this.sidebar_hidden = !this.sidebar_hidden;
-        cx.notify();
+        this.toggle_sidebar(cx);
     };
     workspace.update(cx, toggle);
     assert!(!calls_out(cx));
@@ -215,3 +215,5 @@ fn buttons_tooltip_in_scratch(cx: &mut TestAppContext) {
     assert!(!calls_out(cx));
     assert!(shows_tooltip_at(button, cx));
 }
+
+mod picks_and_search;

@@ -117,14 +117,15 @@ impl Actions {
         Some(command)
     }
 
-    /// Takes in that the server took `command` as the shell's change with
-    /// `sequence`, and gives what comes of that.
+    /// Takes in that the server took `command` as the shell's change with `sequence`.
+    /// Gives how titles went by that, and the thread that gives way to the next, if it was
+    /// to once this was taken.
     pub(super) fn taken(
         &mut self,
         command: &CommandId,
         sequence: u64,
         shell: &Shell,
-    ) -> Vec<Effect> {
+    ) -> (Vec<Effect>, Option<Leaving>) {
         let mut effects = Vec::new();
         if let Some(asked) = self.titles.iter_mut().find(|asked| &asked.id == command) {
             asked.taken_at = Some(sequence);
@@ -132,9 +133,8 @@ impl Actions {
             effects = self.end_titles(shell);
         }
         let leaving = self.awaited.leaving_with(command).cloned();
-        effects.extend(leaving.map(|leaving| Effect::OpenAfter(Box::new(leaving))));
         self.awaited.answer(command, true);
-        effects
+        (effects, leaving)
     }
 
     /// Takes in that the server refused `command`, and gives where the user did what

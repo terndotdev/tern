@@ -28,6 +28,7 @@ use super::pages::OverServers;
 use super::panels::PanelPrefs;
 use super::sending::Sending;
 use super::server::ServerId;
+use super::sidebar::{OfSidebar, SidebarPrefs};
 use super::subagents::Subagents;
 
 /// How the window is as it opens.
@@ -49,6 +50,7 @@ pub struct Launch {
     pub claude_homes: Homes,
     pub accounts: AccountPrefs,
     pub muted: Mutes,
+    pub sidebar: SidebarPrefs,
 }
 
 #[cfg(test)]
@@ -81,6 +83,7 @@ impl Launch {
                 own_server: "ws://127.0.0.1:3773".to_owned(),
             },
             muted: Mutes::default(),
+            sidebar: SidebarPrefs::default(),
         }
     }
 }
@@ -147,6 +150,7 @@ pub(super) struct ForWindow {
     pages: OverServers,
     /// The threads and the runs whose alerts the user muted, by their keys.
     muted: Kept<Mutes>,
+    sidebar: OfSidebar,
 }
 
 /// A picker that a shortcut opens and closes.
@@ -180,6 +184,7 @@ impl ForWindow {
             claude_homes,
             accounts,
             muted,
+            sidebar,
         } = launch;
         Self {
             locale,
@@ -212,6 +217,7 @@ impl ForWindow {
             browsers_told: None,
             pages: OverServers::none(),
             muted: Kept::new(muted),
+            sidebar: OfSidebar::new(sidebar),
         }
     }
 
@@ -449,6 +455,14 @@ impl ForWindow {
     /// The pages that stay open as the window goes to another server.
     pub(super) fn pages(&self) -> &OverServers {
         &self.pages
+    }
+
+    pub(super) fn sidebar(&self) -> &OfSidebar {
+        &self.sidebar
+    }
+
+    pub(super) fn sidebar_mut(&mut self) -> &mut OfSidebar {
+        &mut self.sidebar
     }
 
     pub(super) fn muted(&self) -> &Kept<Mutes> {

@@ -262,11 +262,7 @@ fn a_side_chat_that_the_user_deletes_closes_with_the_answer_or_its_row() {
             let id = command.id().clone();
             (Input::Send(Box::new(command), Origin::Conversation), id)
         };
-        let answered = |command, taken| Input::CommandAnswered {
-            server: home,
-            command,
-            taken,
-        };
+        let answered = |command, taken| command_answered(home, command, taken);
         // One that the server refused stays.
         let (refused, command) = delete();
         window.take(refused);

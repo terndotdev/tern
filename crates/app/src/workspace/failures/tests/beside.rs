@@ -202,7 +202,7 @@ fn with_the_sidebar_put_away_an_open_tab_keeps_what_was_refused_there() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
     leave_tabs(cx, |this, begun, name, still_open, cx| {
-        this.sidebar_hidden = true;
+        this.hide_sidebar(true, cx);
         refuse_begun(this, begun, cx);
         let expected = if still_open {
             Said::in_tab(Attempt::Action, cx)

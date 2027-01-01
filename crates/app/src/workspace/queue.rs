@@ -318,6 +318,11 @@ impl Workspace {
                     tern_terminal::server::close(backend, thread, terminal);
                 }
             }
+            Request::SearchMessages { server, query } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.search_threads(query);
+                }
+            }
             Request::LoadAttachment { server, attachment } => {
                 if let Some(backend) = self.runs.backend(server) {
                     backend.load_attachment(attachment);
@@ -505,7 +510,6 @@ impl Workspace {
                 self.take(Input::Talk(TalkChange::LookedFor(looked)), cx);
             }
             Effect::TreesMoved => self.show_trees(cx),
-            Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
             Effect::Accounts(effect) => self.account_effect(effect, cx),

@@ -68,6 +68,7 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
@@ -77,7 +78,6 @@ fn sent(out: Out) -> Vec<Command> {
 /// What the window is to do, in words.
 fn effects(out: Out) -> Vec<String> {
     let effects = out.effects.into_iter().map(|effect| match effect {
-        Effect::OpenAfter(_) => "open the next".into(),
         Effect::TitleKept => "title kept".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
@@ -123,11 +123,11 @@ impl Window {
     }
 
     fn answer(&mut self, command: &CommandId, taken: bool) -> Out {
-        self.take(Input::CommandAnswered {
-            server: self.state.servers().active().unwrap().id(),
-            command: command.clone(),
-            taken: taken.then_some(2),
-        })
+        self.take(command_answered(
+            self.state.servers().active().unwrap().id(),
+            command.clone(),
+            taken.then_some(2),
+        ))
     }
 
     /// Asks for a title for the thread `a`, and gives the command that goes.
@@ -181,7 +181,10 @@ fn the_next_thread_opens_with_the_answer_that_settled_the_one_on_screen() {
     assert!(effects(window.answer(other, true)).is_empty());
     let out = window.answer(open, true);
     assert_eq!(out.refused, None);
-    assert_eq!(effects(out), ["open the next"]);
+    // Nothing that was not settled along with it is left, so a new one in its project opens.
+    let mut went = out.effects.iter();
+    assert!(went.any(|effect| matches!(effect, Effect::Moved)));
+    assert_eq!(window.state.draft(), Some(&ProjectId("project".into())));
     // The same answer again finds nothing that waits.
     assert!(effects(window.answer(open, true)).is_empty());
 }
@@ -354,7 +357,8 @@ fn settling_again_while_that_waits_goes_with_the_first() {
     let first = window.settle(&["a"]).swap_remove(0);
     assert!(window.settle(&["a"]).is_empty());
     assert!(window.act(settle_thread(id("a"))).is_empty());
-    assert_eq!(effects(window.answer(&first, true)), ["open the next"]);
+    window.answer(&first, true);
+    assert_eq!(window.state.selected(), Some(&id("b")));
 }
 
 #[test]

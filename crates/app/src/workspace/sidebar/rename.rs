@@ -25,7 +25,7 @@ impl Workspace {
         if self.sidebar_tab() != Tab::Threads {
             return None;
         }
-        let thread = match self.picked.threads() {
+        let thread = match self.state.picked().threads() {
             [] => self.state.selected()?,
             [picked] => picked,
             _ => return None,
@@ -70,10 +70,15 @@ impl Workspace {
         if self.selected_for_rename(window, cx).is_none() {
             return;
         }
-        self.rename_press.press();
+        let mut press = self.state.rename_press();
+        press.press();
+        self.take_quietly(Input::Sidebar(SidebarChange::RenamePress(press)), cx);
         // Dispatched without a key event, it renames as its turn ends.
         cx.defer_in(window, |this, window, cx| {
-            if this.rename_press.settle() {
+            let mut press = this.state.rename_press();
+            let renames = press.settle();
+            this.take_quietly(Input::Sidebar(SidebarChange::RenamePress(press)), cx);
+            if renames {
                 this.rename_selected(window, cx);
             }
         });
@@ -87,9 +92,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(renames) = self.rename_press.key_down(event.is_held) else {
+        let mut press = self.state.rename_press();
+        let Some(renames) = press.key_down(event.is_held) else {
             return false;
         };
+        self.take_quietly(Input::Sidebar(SidebarChange::RenamePress(press)), cx);
         cx.stop_propagation();
         if renames {
             self.rename_selected(window, cx);

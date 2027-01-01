@@ -133,6 +133,7 @@ fn closes(out: &Out) -> Vec<(ServerId, &str, &str)> {
         | Request::StopSearch { .. }
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only terminals close"),
     });
@@ -388,7 +389,6 @@ impl Window {
                 | Effect::SideChatEnded { .. }
                 | Effect::AskForSdk { .. }
                 | Effect::LookFor(..)
-                | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)

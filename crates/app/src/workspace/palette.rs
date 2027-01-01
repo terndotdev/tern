@@ -429,8 +429,13 @@ impl Host for Workspace {
         self.state.checkout(thread).matching_branch(thread)
     }
 
-    fn jump_threads(&self, cx: &App) -> Vec<ThreadId> {
-        self.listing(cx).threads().take(9).cloned().collect()
+    fn jump_threads(&self, _: &App) -> Vec<ThreadId> {
+        self.state
+            .sidebar_listing(Timestamp::now())
+            .threads()
+            .take(9)
+            .cloned()
+            .collect()
     }
 
     fn palette_selected(&self) -> Option<&ThreadId> {

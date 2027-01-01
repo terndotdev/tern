@@ -122,6 +122,9 @@ impl Workspace {
         }
         for ProjectMoved { old, new, .. } in moved {
             prefs::move_project_folder(from.origin(), &old, &new, cx);
+            // The state hears of the preferences as the update ends, and the next event may
+            // go by the list before that.
+            self.follow_sidebar_prefs(cx);
             if self.servers().is_active(from) {
                 for view in [
                     &self.stage.conversations.main,

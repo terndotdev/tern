@@ -71,7 +71,6 @@ fn went(out: Out, state: &State) -> Vec<String> {
         | Effect::LookFor(..)
         | Effect::TitleKept
         | Effect::TitleFailed(_)
-        | Effect::OpenAfter(_)
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)
@@ -122,6 +121,7 @@ fn settles(out: &Out) -> Vec<&ThreadId> {
         | Request::ReadArchive { .. }
         | Request::Workflows { .. }
         | Request::CloseTerminal { .. }
+        | Request::SearchMessages { .. }
         | Request::LoadAttachment { .. }
         | Request::Git { .. } => panic!("only commands go"),
     });
@@ -171,6 +171,7 @@ impl Window {
                 | Request::ReadArchive { .. }
                 | Request::Workflows { .. }
                 | Request::CloseTerminal { .. }
+                | Request::SearchMessages { .. }
                 | Request::LoadAttachment { .. }
                 | Request::Git { .. } => None,
             });

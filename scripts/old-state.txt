@@ -3,21 +3,15 @@
 # on a field these structs gain, on a listed one that is gone and on one the base
 # branch does not list, so the list only shrinks.
 
-Workspace.picked
 Workspace.sidebar_focus
-Workspace.rename_press
 Workspace.search
 Workspace._search_changes
-Workspace.sidebar_hidden
-Workspace.shelves
 Workspace.sidebar
 Workspace.sidebar_epoch
 Workspace.dragged_sidebar_width
 Workspace.app_menu
 Workspace.text_panes
 Workspace.floating
-Workspace.message_search
-Workspace._search_wait
 Workspace.file_picker
 Workspace._unseen_changes
 

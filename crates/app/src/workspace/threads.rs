@@ -2,8 +2,6 @@
 
 use tern_connections_view::folder_browser;
 
-use tern_sidebar::awaited::Leaving;
-
 use super::*;
 
 impl Workspace {
@@ -43,28 +41,8 @@ impl Workspace {
 
     /// Opens the thread `step` places from the selected one in the sidebar.
     pub(super) fn step_thread(&mut self, step: isize, cx: &mut Context<Self>) {
-        if let Some(thread) = self.listing(cx).step(self.state.selected(), step) {
-            self.select(Some(thread), cx);
-        }
-    }
-
-    /// Opens the thread after the one on screen, which the server settled, or
-    /// a new thread in its project when no other is open.
-    pub(super) fn open_after(&mut self, settled: &Leaving, cx: &mut Context<Self>) {
-        let prefs = prefs::get(cx);
-        let query = self.search.read(cx).value();
-        let view = tern_sidebar::View {
-            origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.sidebar,
-            query: &query,
-            shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),
-            collapsed: &prefs.collapsed_groups,
-            now: Timestamp::now(),
-        };
-        match settled.next(self.shell(), &view) {
-            Some(next) => self.select(Some(next), cx),
-            None => self.new_thread(settled.project().clone(), cx),
-        }
+        let time = Timestamp::now();
+        self.change_sidebar(SidebarChange::Step { by: step, time }, cx);
     }
 
     /// Opens the thread at `index` of the sidebar's list.
@@ -79,10 +57,8 @@ impl Workspace {
         if self.step_agent_jump(index + 1, cx) {
             return;
         }
-        let thread = self.listing(cx).threads().nth(index).cloned();
-        if thread.is_some() {
-            self.select(thread, cx);
-        }
+        let time = Timestamp::now();
+        self.change_sidebar(SidebarChange::Jump { to: index, time }, cx);
     }
 
     /// Asks this of the thread that was drawn last.

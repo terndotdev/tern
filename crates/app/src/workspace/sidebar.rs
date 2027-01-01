@@ -9,7 +9,7 @@ use tern_providers_view::effort;
 use tern_sidebar::card::Shows;
 use tern_sidebar::hover_card::{self as hover_facts, Branch, Checkout};
 use tern_sidebar::rows::{self, Listed};
-use tern_sidebar::{View, width};
+use tern_sidebar::{Shelf, width};
 use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::AgentModel;
@@ -23,6 +23,15 @@ use crate::state::LeftUnsavedChange;
 mod rename;
 pub(crate) use rename::RENAME_CONTEXT;
 pub(super) mod runs;
+
+/// What the preferences keep of the sidebar's list.
+pub(super) fn prefs_now(cx: &App) -> SidebarPrefs {
+    let prefs = prefs::get(cx);
+    SidebarPrefs {
+        settings: prefs.sidebar,
+        collapsed: prefs.collapsed_groups,
+    }
+}
 
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
@@ -49,102 +58,42 @@ impl Workspace {
         }
     }
 
-    /// Asks the server for the threads whose messages match the search, once
-    /// typing pauses.
-    pub(super) fn search_messages(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = search::server_query(&self.search.read(cx).value()) else {
-            self.message_search = None;
-            self._search_wait = None;
-            return;
-        };
-        if self
-            .message_search
-            .as_ref()
-            .is_some_and(|(searched, _)| *searched == query)
-        {
-            return;
+    pub(super) fn change_sidebar(&mut self, change: SidebarChange, cx: &mut Context<Self>) {
+        self.take(Input::Sidebar(change), cx);
+    }
+
+    /// Puts the sidebar away, or has it back.
+    pub(super) fn hide_sidebar(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.change_sidebar(SidebarChange::Hidden(hidden), cx);
+    }
+
+    /// Has the state go by what the preferences keep of the sidebar.
+    pub(super) fn follow_sidebar_prefs(&mut self, cx: &mut Context<Self>) {
+        let prefs = prefs_now(cx);
+        if prefs != *self.state.sidebar_prefs() {
+            self.change_sidebar(SidebarChange::Prefs(prefs), cx);
         }
-        self._search_wait = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(search::DEBOUNCE_MS))
-                .await;
-            let _ = this.update(cx, |this, _| {
-                if let Some(backend) = this.backend() {
-                    backend.search_threads(query);
-                }
-            });
-        }));
-    }
-
-    /// Opens find in `thread`, just opened from the sidebar, at the message
-    /// the search listed it for, as upstream's sidebar opens a message match.
-    pub(super) fn find_message_match(
-        &mut self,
-        thread: &ThreadId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let query = self.search.read(cx).value().to_string();
-        if !self
-            .found_in_messages(&query)
-            .iter()
-            .any(|listed| &listed.id == thread)
-        {
-            return;
-        }
-        let Some(found) = self
-            .message_search
-            .as_ref()
-            .and_then(|(_, matches)| matches.iter().find(|found| &found.thread_id == thread))
-        else {
-            return;
-        };
-        let find = tern_conversation::find::query_for_snippet(&found.snippet, &query);
-        let message = found.message_id.clone();
-        self.stage
-            .conversations
-            .main
-            .update(cx, |view, cx| view.open_find_at(find, message, window, cx));
-    }
-
-    /// The threads to list for their messages under the current search.
-    fn found_in_messages(&self, query: &str) -> Vec<&ThreadShell> {
-        search::found(self.shell(), query, self.message_search.as_ref())
-    }
-
-    /// The active server's list as the sidebar shows it now, for the
-    /// shortcuts that step through it.
-    pub(super) fn listing(&self, cx: &App) -> tern_sidebar::Listing {
-        let prefs = prefs::get(cx);
-        let query = self.search.read(cx).value();
-        self.shell().sidebar(&View {
-            origin: self.servers().active_key().map_or("", ServerKey::origin),
-            settings: &prefs.sidebar,
-            query: &query,
-            shelves: rows::shelves_shown(self.shelves, &query),
-            collapsed: &prefs.collapsed_groups,
-            now: Timestamp::now(),
-        })
     }
 
     /// Works the rows out again when what they depend on changed.
     fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
-        let prefs = prefs::get(cx);
-        let query = self.search.read(cx).value().to_string();
         let now = Timestamp::now();
-        let found: Vec<ThreadId> = self
-            .found_in_messages(&query)
-            .into_iter()
-            .map(|thread| thread.id.clone())
-            .collect();
+        let SidebarPrefs {
+            settings,
+            collapsed,
+        } = self.state.sidebar_prefs().clone();
+        // The state has heard of both by the time the window draws.
+        debug_assert_eq!(self.search.read(cx).value(), self.state.sidebar_query());
+        debug_assert_eq!(prefs_now(cx), *self.state.sidebar_prefs());
+        let found = self.state.found_in_messages().into_iter();
         let key = rows::Key {
             epoch: self.sidebar_epoch,
             active: self.servers().active_key().cloned(),
-            query,
-            shelves: self.shelves,
-            settings: prefs.sidebar.clone(),
-            collapsed: prefs.collapsed_groups.clone(),
-            found,
+            query: self.state.sidebar_query().to_owned(),
+            shelves: self.state.shelves(),
+            settings,
+            collapsed,
+            found: found.map(|thread| thread.id.clone()).collect(),
             minute: now.as_second() / 60,
         };
         if self.sidebar.is_of(&key) {
@@ -201,7 +150,7 @@ impl Workspace {
     /// Takes the focus out of the sidebar once that is hidden, where the keys would
     /// lead nowhere.
     pub(super) fn leave_hidden_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_hidden && self.sidebar_focus.contains_focused(window, cx) {
+        if self.state.sidebar_hidden() && self.sidebar_focus.contains_focused(window, cx) {
             self.focus_shown(window, cx);
         }
     }
@@ -386,8 +335,8 @@ impl list::Host for Workspace {
         &self.search
     }
 
-    fn open_shelves(&mut self) -> &mut Shelves {
-        &mut self.shelves
+    fn toggle_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        self.change_sidebar(SidebarChange::ToggleShelf(shelf), cx);
     }
 
     fn shell_of(&self, server: &ServerKey) -> Option<&Shell> {
@@ -428,10 +377,10 @@ impl list::Host for Workspace {
         if self.state.lock_reason().is_some() {
             // The start screen shows in its place.
             false
-        } else if self.picked.is_empty() {
+        } else if self.state.picked().is_empty() {
             self.state.selected() == Some(thread)
         } else {
-            self.picked.contains(thread)
+            self.state.picked().contains(thread)
         }
     }
 

@@ -115,6 +115,23 @@ pub enum Heading {
     Settled { count: usize, open: bool },
 }
 
+/// A part of the list that is folded until the user opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Snoozed,
+    Settled,
+}
+
+impl Shelf {
+    /// Whether it is among `opened`.
+    pub fn of(self, opened: &mut Shelves) -> &mut bool {
+        match self {
+            Self::Snoozed => &mut opened.snoozed,
+            Self::Settled => &mut opened.settled,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub key: String,

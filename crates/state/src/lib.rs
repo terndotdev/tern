@@ -102,6 +102,7 @@ pub use server::{
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
+pub use sidebar::{Click, FoundMessage, SidebarChange, SidebarPrefs};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::SubagentChange;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
@@ -257,11 +258,15 @@ pub enum Input {
         thread: ThreadId,
         origin: Origin,
     },
+    Sidebar(SidebarChange),
     /// The server took a command, as its rows' change with this number, or refused it.
     CommandAnswered {
         server: ServerId,
         command: CommandId,
         taken: Option<u64>,
+        /// The computer's time as it came, by which the thread after a settled one is snoozed
+        /// or not.
+        time: Timestamp,
     },
     /// The window follows the server at `key`, in place of what it followed there.
     ServerFollowed {
@@ -425,6 +430,8 @@ pub struct Out {
 /// Only the input that is about them has one, for whoever sent it.
 #[derive(Debug, PartialEq)]
 pub enum Reply {
+    /// Where find opens in the thread of [`SidebarChange::Clicked`].
+    FindAt(FoundMessage),
     /// The user opened the attachment of [`Input::AttachmentCame`]. An image has none.
     Opening(OpeningFile),
     /// Whether the text of [`SaveChange::Refreshed`] shows.
@@ -623,6 +630,11 @@ pub enum Request {
     StopSearch {
         server: ServerId,
     },
+    /// To search the messages of its threads, which comes as [`SidebarChange::Found`].
+    SearchMessages {
+        server: ServerId,
+        query: String,
+    },
     /// To send its archived threads. The answer comes as [`Input::ArchiveRead`].
     ReadArchive {
         server: ServerId,
@@ -701,9 +713,6 @@ pub enum Effect {
     TitleKept,
     /// The server made no title, with the reason if it said one.
     TitleFailed(Option<String>),
-    /// The server settled the thread on screen, which gives way to the next one.
-    /// For now the window says which that is, as it goes by what the sidebar shows.
-    OpenAfter(Box<Leaving>),
     /// The user, or an agent, closed the terminal drawer on screen, or its last
     /// terminal. The next launch leaves it closed.
     DrawerClosed,
@@ -812,6 +821,8 @@ pub struct Wakes {
     limit_notice: Option<Instant>,
     /// As a composer goes on from the question that a single choice was picked for.
     choice: Option<Instant>,
+    /// As the messages are searched for what the user typed.
+    search: Option<Instant>,
 }
 
 impl Wakes {
@@ -830,6 +841,7 @@ impl Wakes {
             side_chat,
             limit_notice,
             choice,
+            search,
         } = self;
         let others = [
             news,
@@ -844,6 +856,7 @@ impl Wakes {
             side_chat,
             limit_notice,
             choice,
+            search,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -1038,10 +1051,12 @@ impl State {
             Input::RegenerateTitle { thread, origin } => {
                 return self.regenerate_title(thread, origin);
             }
+            Input::Sidebar(change) => return self.change_sidebar(change, now),
             Input::CommandAnswered {
                 server,
                 command,
                 taken,
+                time,
             } => {
                 let mut out = Out::nothing();
                 self.edit_answered(&command, taken.is_some(), &mut out);
@@ -1059,8 +1074,11 @@ impl State {
                 let actions = self.on_screen.actions_mut();
                 match (taken, self.servers.active()) {
                     (Some(sequence), Some(server)) => {
-                        let opens = actions.taken(&command, sequence, server.shell());
-                        out.effects.extend(opens);
+                        let (titles, leaving) = actions.taken(&command, sequence, server.shell());
+                        out.effects.extend(titles);
+                        if let Some(leaving) = leaving {
+                            self.open_after(&leaving, time, now, &mut out);
+                        }
                     }
                     (None, Some(_)) => out.refused = actions.refused(&command, now),
                     // Nothing waits where there is no server.
@@ -1091,7 +1109,11 @@ impl State {
                     self.finish_writes(server, now, &mut out);
                 }
                 self.end_forms_of(&key, &mut out);
+                let was_on_screen = self.servers.is_active(&key);
                 self.servers.remove(&key);
+                if was_on_screen {
+                    self.search_messages(now);
+                }
                 self.close_without_servers();
                 self.drop_install(&key);
                 self.give_back(key, Unsent::Disconnected, &mut out);
@@ -1100,6 +1122,7 @@ impl State {
             Input::ServerShown(key) => {
                 self.servers.activate(&key);
                 self.note_stashes_may_show();
+                self.search_messages(now);
             }
             Input::ServerLeft => {
                 let mut out = Out::nothing();
@@ -1160,6 +1183,7 @@ impl State {
                         self.on_screen.talks_mut().folder_changed(&moved.old);
                     }
                     self.follow_rows(now, &mut out);
+                    self.prune_picked();
                     if out.changed {
                         self.drop_gone_panels(&mut out);
                     }
@@ -1352,6 +1376,7 @@ impl State {
                 self.save_paused(now, &mut out);
                 self.end_late_writes(now);
                 self.end_late_side_chat(now, &mut out);
+                self.ask_messages(now, &mut out);
                 self.on_screen.talks_mut().end_limits(now, time);
                 self.on_screen.talks_mut().end_choices(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
@@ -1756,6 +1781,7 @@ impl State {
             side_chat: self.on_screen.side_chats().until(),
             limit_notice: self.on_screen.talks().limit_changes(),
             choice: self.on_screen.talks().choice_ends(),
+            search: self.on_screen.sidebar().asks_at(),
         }
     }
 

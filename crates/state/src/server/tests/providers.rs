@@ -38,6 +38,7 @@ impl Window {
             | Request::ReadArchive { .. }
             | Request::Workflows { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
                 panic!("a card's refresh asks for its own check alone")
@@ -76,6 +77,7 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::CloseTerminal { .. }
+            | Request::SearchMessages { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_)
