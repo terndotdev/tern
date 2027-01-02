@@ -567,7 +567,8 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
     assert!(folder.exists());
     desk.wait(SECOND * 2);
     assert!(!folder.exists());
-    assert_eq!(desk.error(), Some(AccountError::AlreadyKept));
+    let account = "two".to_owned();
+    assert_eq!(desk.error(), Some(AccountError::AlreadyKept { account }));
     assert_eq!(desk.names(), names);
 }
 

@@ -413,7 +413,8 @@ fn an_added_account_is_kept_a_moment_after_its_folder_names_it() {
 
 #[test]
 fn an_account_that_is_kept_or_not_says_nothing_of_the_one_added_after_it() {
-    let failed = Err(AccountError::AlreadyKept);
+    let account = "new".to_owned();
+    let failed = Err(AccountError::AlreadyKept { account });
     for result in [Ok(Stepped::Kept("new".into())), failed] {
         let (mut window, _) = window();
         let ticket = sign_in(&mut window);

@@ -77,7 +77,10 @@ fn the_account_in_use_is_not_switched_to_when_it_is_signed_out(cx: &mut TestAppC
             email: true,
         },
     };
-    for error in [another, AccountError::AlreadyKept] {
+    let twice = |account: &str| AccountError::AlreadyKept {
+        account: account.into(),
+    };
+    for error in [another, twice(SIGNED_IN), twice("gone")] {
         for locale in [Locale::English, Locale::Korean] {
             let shown = shown(true, Some(error.clone()));
             cx.update(|_, cx| {

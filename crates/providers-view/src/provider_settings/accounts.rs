@@ -46,10 +46,26 @@ fn can_add_accounts(content: &Content) -> bool {
     })
 }
 
-/// What an account step's failure says.
-fn describe(error: &AccountError, cx: &App) -> AnyElement {
+/// What an account step's failure says, by the accounts as they show now.
+fn describe(error: &AccountError, shown: &ShownAccounts, cx: &App) -> AnyElement {
     let at = at(cx);
     let text = match error {
+        AccountError::AlreadyKept { account } => {
+            let kept = shown.accounts.iter().find(|kept| kept.id == *account);
+            // One that was removed since has no name any more.
+            let (name, email) = kept.map_or((account.as_str(), None), |kept| {
+                (kept.name(), kept.email_name())
+            });
+            // The card's sign-in is there only then, and is no other account's.
+            let again = shown.signed_out.as_ref() == Some(account);
+            return v_flex()
+                .child(email::text_with(&(at.error_already_kept)(name), email))
+                .child(at.error_already_kept_add)
+                .when(again, |this| {
+                    this.child(look::with_code(at.error_already_kept_again, cx))
+                })
+                .into_any_element();
+        }
         AccountError::SignedInToAnother { other } => {
             let says = (at.error_signed_in_to_another)(&other.text);
             return v_flex()
@@ -60,7 +76,6 @@ fn describe(error: &AccountError, cx: &App) -> AnyElement {
         AccountError::NeedsSignIn => at.error_needs_sign_in.to_owned(),
         AccountError::AlreadyActive => at.error_already.to_owned(),
         AccountError::Unknown => at.error_unknown.to_owned(),
-        AccountError::AlreadyKept => at.error_already_kept.to_owned(),
         AccountError::InUse => at.error_in_use.to_owned(),
         AccountError::StillRunning => at.error_still_running.to_owned(),
         AccountError::DefaultHome => at.error_default.to_owned(),
@@ -485,7 +500,7 @@ impl ClaudeAccountsView {
             div()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(describe(error, cx))
+                .child(describe(error, shown, cx))
         });
         let info_with = |text: AnyElement| {
             h_flex()
@@ -558,7 +573,11 @@ impl ClaudeAccountsView {
             .small()
             .icon(Lucide::UserPlus)
             .label(at.add)
-            .tooltip(at.add_help)
+            .tooltip(if shown.signed_out.is_some() {
+                at.add_help_signed_out
+            } else {
+                at.add_help
+            })
             .loading(matches!(
                 adding.map(|shown| &shown.adding.phase),
                 Some(Phase::Preparing)

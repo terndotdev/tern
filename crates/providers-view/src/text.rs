@@ -1043,6 +1043,9 @@ pub struct AccountStrings {
     pub empty: &'static str,
     pub add: &'static str,
     pub add_help: &'static str,
+    /// [`Self::add_help`] while the server finds the account in use signed
+    /// out, which a new folder would not change.
+    pub add_help_signed_out: &'static str,
     pub preparing: &'static str,
     pub keeping_added: &'static str,
     pub signing_in: &'static str,
@@ -1097,7 +1100,11 @@ pub struct AccountStrings {
     pub error_needs_sign_in: &'static str,
     pub error_already: &'static str,
     pub error_unknown: &'static str,
-    pub error_already_kept: &'static str,
+    /// What tern says of an account added twice, each on a line of its own:
+    /// which it is, how to add another, and how to sign in to it again.
+    pub error_already_kept: fn(&str) -> String,
+    pub error_already_kept_add: &'static str,
+    pub error_already_kept_again: &'static str,
     pub error_signed_in_to_another: fn(&str) -> String,
     pub error_signed_in_to_another_help: &'static str,
     pub error_in_use: &'static str,
@@ -1135,9 +1142,10 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     empty: "No accounts yet.",
     add: "Add Account",
     add_help: "Sign in to another account in the browser, in a folder of its own. Claude keeps the account it uses now.",
+    add_help_signed_out: "Sign in to another account in the browser, in a folder of its own. To sign in to the current account again, use the Sign In button above.",
     preparing: "Making a folder for the account…",
     keeping_added: "Keeping the new account…",
-    signing_in: "In the browser that opens, sign in to the account to add.",
+    signing_in: "In the browser that opens, sign in to the account to add.\nIf it goes straight to an account you already added, sign out of claude.ai there or open the link below in a private window.",
     signing_in_again: |name| format!("In the browser that opens, sign in to {name}."),
     signing_in_here: "In the browser that opens, sign in to the account Claude should use.",
     terminal_hint: "If the browser does not open, open the link below.",
@@ -1200,7 +1208,11 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     error_needs_sign_in: "No folder is signed in to this account. Sign in to it again.",
     error_already: "That account is already in use.",
     error_unknown: "tern does not keep that account.",
-    error_already_kept: "That account is already in the list, so tern removed the new folder.",
+    error_already_kept: |name| {
+        format!("{name} is already in the list, so tern removed the new folder.")
+    },
+    error_already_kept_add: "To add a different account, sign out of claude.ai in the browser or use a private window.",
+    error_already_kept_again: "To sign in to this account again, use ‘Sign In’ above.",
     error_signed_in_to_another: |name| {
         format!("You signed in to {name}, so tern didn't keep that sign-in.")
     },
@@ -1245,10 +1257,11 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     empty: "저장한 계정이 없어요.",
     add: "계정 추가",
     add_help: "브라우저에서 다른 계정으로 로그인해요. 새 계정은 자기 폴더에 저장돼요. Claude는 지금 계정을 계속 써요.",
+    add_help_signed_out: "브라우저에서 다른 계정으로 로그인해요. 새 계정은 자기 폴더에 저장돼요. 지금 계정에 다시 로그인하려면 위의 로그인 버튼을 눌러 주세요.",
     preparing: "계정 폴더를 만드는 중…",
     keeping_added: "새 계정을 저장하는 중…",
-    signing_in: "열린 브라우저에서 추가할 계정으로 로그인하세요.",
-    signing_in_again: |name| format!("열린 브라우저에서 {name} 계정으로 로그인하세요."),
+    signing_in: "열린 브라우저에서 추가할 계정으로 로그인해 주세요.\n이미 추가한 계정으로 바로 넘어가면 claude.ai에서 로그아웃하거나 아래 링크를 시크릿 창에서 열어 주세요.",
+    signing_in_again: |name| format!("열린 브라우저에서 {name} 계정으로 로그인해 주세요."),
     signing_in_here: "열린 브라우저에서 Claude가 쓸 계정으로 로그인해 주세요.",
     terminal_hint: "브라우저가 열리지 않으면 아래 링크를 여세요.",
     added: |name| format!("{name} 계정을 추가했어요."),
@@ -1310,7 +1323,9 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     error_needs_sign_in: "이 계정으로 로그인된 폴더가 없어요. 다시 로그인하세요.",
     error_already: "이미 사용 중인 계정이에요.",
     error_unknown: "저장되지 않은 계정이에요.",
-    error_already_kept: "이미 목록에 있는 계정이라 새 폴더를 지웠어요.",
+    error_already_kept: |name| format!("{name} 계정은 이미 목록에 있어서 새 폴더를 지웠어요."),
+    error_already_kept_add: "다른 계정을 추가하려면 브라우저의 claude.ai에서 로그아웃하거나 시크릿 창을 사용해 주세요.",
+    error_already_kept_again: "이 계정에 다시 로그인하려면 위의 ‘로그인’을 눌러 주세요.",
     error_signed_in_to_another: |name| format!("{name} 계정으로 로그인해서 저장하지 않았어요."),
     error_signed_in_to_another_help: "브라우저에서 계정을 바꾼 뒤 다시 로그인해 주세요.",
     error_in_use: "지금 쓰고 있는 계정이에요. 먼저 다른 계정으로 전환하세요.",

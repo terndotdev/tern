@@ -202,7 +202,9 @@ pub fn keep_added(
     match accounts.add_in_folder(&identity, name) {
         Added::AlreadyKept => {
             discard_folder(name, binary)?;
-            Err(AccountError::AlreadyKept)
+            Err(AccountError::AlreadyKept {
+                account: identity.id,
+            })
         }
         Added::New | Added::SignedInAgain => {
             save(accounts)?;

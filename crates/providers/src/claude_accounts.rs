@@ -751,9 +751,11 @@ pub enum AccountError {
     NeedsSignIn,
     AlreadyActive,
     Unknown,
-    /// The account a new folder signed in to is already kept, so the
-    /// folder was removed.
-    AlreadyKept,
+    /// The account a new folder signed in to, by its id, is already kept,
+    /// so the folder was removed.
+    AlreadyKept {
+        account: String,
+    },
     /// The user signed in to `other` in the folder of another account, which
     /// Claude runs in, so that was signed out again.
     SignedInToAnother {

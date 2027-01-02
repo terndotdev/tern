@@ -431,7 +431,9 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     let (twice, twice_path) = folder_for("before", &default_home);
     assert_eq!(
         store::keep_added(&mut list, &twice, &ok).map(|identity| identity.id),
-        Err(AccountError::AlreadyKept)
+        Err(AccountError::AlreadyKept {
+            account: "before".into()
+        })
     );
     assert!(!twice_path.exists());
     assert_eq!(list.get("before").unwrap().home, Home::Default);
