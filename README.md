@@ -13,11 +13,11 @@ Every day is compared with v1.20261231.1 ([493682e16](https://github.com/terndot
 
 | Count | Commits | Issue | Still there | Before | After |
 | --- | --- | --- | --- | ---: | ---: |
-| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
-| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
-| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 881.43 kB | 881.48 kB |
-| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.18 MB | 3.18 MB |
-| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.55 kB | 56.65 kB |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2039 | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2038 | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2037 | yes | 881.43 kB | 881.48 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2036 | yes | 3.18 MB | 3.18 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2035 | yes | 56.55 kB | 56.65 kB |
 
 ### Counts that differ from the release
 
@@ -221,11 +221,11 @@ Every day is compared with v1.20261231.1 ([493682e16](https://github.com/terndot
 
 | Count | Commits | Issue | Still there | Before | After |
 | --- | --- | --- | --- | ---: | ---: |
-| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
-| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
-| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 884.75 kB | 884.80 kB |
-| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.19 MB | 3.19 MB |
-| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.57 kB | 56.66 kB |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2039 | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2038 | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2037 | yes | 884.75 kB | 884.80 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2036 | yes | 3.19 MB | 3.19 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2035 | yes | 56.57 kB | 56.66 kB |
 
 ### Counts that differ from the release
 
@@ -423,11 +423,11 @@ Every day is compared with v1.20261231.1 ([493682e16](https://github.com/terndot
 
 | Count | Commits | Issue | Still there | Before | After |
 | --- | --- | --- | --- | ---: | ---: |
-| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
-| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
-| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 884.75 kB | 884.80 kB |
-| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.19 MB | 3.19 MB |
-| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.57 kB | 56.66 kB |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2039 | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2038 | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2037 | yes | 884.75 kB | 884.80 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2036 | yes | 3.19 MB | 3.19 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | #2035 | yes | 56.57 kB | 56.66 kB |
 
 ### Counts that differ from the release
 
