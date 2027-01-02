@@ -4,6 +4,13 @@ import { dirname, resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 
+/**
+ * What draws Mermaid diagrams, by the start of its names. The service worker stores no such file
+ * ahead, as they are larger than the rest of the client and most users meet no diagram. Each
+ * comes from the server with the first one, and the browser keeps it as it keeps others.
+ */
+const withADiagram = /^assets\/(?:mermaid-worker|tern_mermaid)/;
+
 function pwa(): Plugin {
 	return {
 		name: "tern-pwa",
@@ -20,7 +27,9 @@ function pwa(): Plugin {
 					"utf8",
 				);
 				const assets = Object.keys(bundle)
-					.filter((name) => name.startsWith("assets/"))
+					.filter(
+						(name) => name.startsWith("assets/") && !withADiagram.test(name),
+					)
 					.sort()
 					.map((name) => `/${name}`);
 				const id = createHash("sha256")
