@@ -48,7 +48,7 @@ fn label(surface: Surface, _: &App) -> &'static str {
     match surface {
         Surface::Browser => "Browser",
         Surface::Terminal => "Terminal",
-        Surface::Subagent => "New subagent",
+        Surface::Subagent => "Subagent",
         Surface::MacApp => "Mac app",
         Surface::Tool(ToolTab::Explorer) => "Files",
         Surface::Tool(ToolTab::Search) => "Search",

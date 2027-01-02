@@ -329,13 +329,22 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::h_flex;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+        AppContext as _, Context, Decorations, Entity, InteractiveElement as _, IntoElement,
+        NoAction, ParentElement as _, Pixels, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window,
         div, point, px,
     };
+    use tern_core::panel::launcher::{Offer, Surface};
+    use tern_ui::Sends;
 
-    use super::{PanelTab, TabScroll};
+    use super::{AddMenu, Asks, Face, PanelTab, TabScroll, ToolTab};
+    use crate::docks::{self, Docks};
+    use crate::launcher::{Launcher, Style};
+    use crate::placement::{self, PanelLayouts};
+    use crate::top_bar::{self, Panel, PanelTabs, Place, Sidebar, Tool, Tools, TopBar};
+    use crate::window_controls;
 
     /// A strip 200px wide of tabs `tab_width` wide.
     struct Strip {
@@ -413,5 +422,130 @@ mod tests {
             cx.notify();
         });
         assert_eq!(offset(cx), px(-100.));
+    }
+
+    /// The top bar over a panel just wide enough for it to hold the tabs.
+    struct Bar {
+        names: Vec<SharedString>,
+        scroll: TabScroll,
+        add_menu: Entity<Launcher>,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tabs = self.names.iter().map(|name| {
+                let face = Face {
+                    label: name.clone(),
+                    pending: false,
+                    path: None,
+                    status: None,
+                    logo: None,
+                };
+                (PanelTab::Tool(ToolTab::Changes), face)
+            });
+            let strip = super::Strip {
+                tabs: tabs.collect(),
+                active: None,
+                scroll: self.scroll.clone(),
+                add: AddMenu {
+                    offers: vec![Offer {
+                        surface: Surface::Terminal,
+                        unavailable: None,
+                    }],
+                    launcher: self.add_menu.clone(),
+                    open: false,
+                },
+                asks: Asks::new(Sends::unheard(), Sends::unheard(), Sends::unheard()),
+            };
+            let layout_buttons = docks::layout_buttons(
+                &Docks::default(),
+                PanelLayouts::default(),
+                placement::Surface::Tools,
+                Sends::unheard(),
+                cx,
+            );
+            let tool = || Tool {
+                tooltip: "",
+                action: Box::new(NoAction),
+                open: false,
+                disabled: false,
+            };
+            let shown = TopBar {
+                menu: None,
+                sidebar: Sidebar {
+                    width: Some(px(280.)),
+                    toggle: "",
+                    tabs: None,
+                },
+                place: Place::default(),
+                panel: Panel {
+                    tabs: Some(PanelTabs {
+                        width: px(360.) + window_controls::width_at_right(window, cx),
+                        strip,
+                        layout_buttons: Some(layout_buttons.into_any_element()),
+                    }),
+                    at_bottom: false,
+                    open: true,
+                    disabled: false,
+                },
+                tools: Some(Tools {
+                    thread_panel: div().size(px(top_bar::BAR_BUTTON)).into_any_element(),
+                    terminal: tool(),
+                    changes: tool(),
+                }),
+                locked: false,
+                may_close: |_| true,
+                asks: top_bar::Asks::new(
+                    Sends::unheard(),
+                    Sends::unheard(),
+                    Sends::unheard(),
+                    Sends::unheard(),
+                ),
+            };
+            top_bar::top_bar(shown, window, cx)
+        }
+    }
+
+    /// On Windows a panel at its narrowest had the name of its tab cut short
+    /// and no "+", beside the buttons of the bar and of the window.
+    #[gpui_kit::test]
+    fn the_top_bar_keeps_the_strip_clear_of_the_buttons_after_it(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (bar, cx) = cx.add_window_view(|_, cx| Bar {
+            names: vec!["Changes".into()],
+            scroll: TabScroll::default(),
+            add_menu: cx.new(|cx| Launcher::new(Style::Menu, |_, _| "", cx)),
+        });
+        // Linux has the window's buttons in the bar only then.
+        let client = Decorations::Client {
+            tiling: Default::default(),
+        };
+        cx.simulate_window_decorations_change(cx.windows()[0], client);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            bar.read_with(cx, |bar, _| bar.scroll.handle.clone())
+        };
+        let strip = draw(cx);
+        let add = strip.bounds_for_item(1).unwrap();
+        assert!(add.right() <= strip.bounds().right());
+        let width = strip.bounds().size.width;
+
+        // More tabs than fit scroll in the same room.
+        bar.update(cx, |bar, cx| {
+            bar.names = vec!["A file with a name too long for its tab".into(); 8];
+            cx.notify();
+        });
+        let strip = draw(cx);
+        assert!(strip.max_offset().x > px(0.));
+        assert_eq!(strip.bounds().size.width, width);
+        cx.update(|window, cx| {
+            let [dock, panel] =
+                ["dock-tool-panel", "toggle-right-panel"].map(|id| window.find(id).bounds());
+            assert!(strip.bounds().right() <= dock.left());
+            assert!(dock.right() <= panel.left());
+            let controls = window_controls::width_at_right(window, cx);
+            assert!(panel.right() <= window.viewport_size().width - controls);
+        });
     }
 }

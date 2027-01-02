@@ -17,11 +17,12 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::resize::{DragUntilRelease as _, column_edge, row_edge};
 
 use crate::text::t;
+use crate::window_controls;
 
 mod layout;
 
 pub use layout::{DockResize, LISTING_WIDTH, Layout, MAIN_WIDTH};
-use layout::{DraggedExtent, Split};
+use layout::{DraggedExtent, Frame, Split};
 
 /// How the user has a surface show from now on, which the app keeps for the next launch.
 pub enum LayoutChange {
@@ -82,7 +83,10 @@ impl Docks {
         }
         self.sized_by = shown.sized_by;
         let layout = Layout::new(
-            window.viewport_size(),
+            Frame {
+                size: window.viewport_size(),
+                controls: window_controls::width_at_right(window, cx),
+            },
             sidebar,
             panels,
             shown.tools,
