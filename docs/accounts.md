@@ -11,7 +11,7 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | The switch tern owes, the runs that wait for it, and what the log says of it | `crates/providers/src/claude_auto_switch.rs` |
 | Which Claude instances a switch moves, the home Claude runs with, and the files the sign-in watch reads | `crates/providers/src/claude_homes.rs` |
 | Which account Claude runs with, the step under way, the account that is added, the checks, and when a switch is made and a stopped run goes on | `crates/state/src/accounts.rs` and its folder |
-| Doing on the disk and asking the servers what that says, and telling the user | `crates/app/src/workspace/accounts.rs` |
+| Doing on the disk and asking the servers what that says, and telling the user | `crates/app/src/desk/accounts.rs` |
 | Checking the limits of the accounts not in use | `crates/providers/src/claude_usage.rs`, `crates/server-providers/src/drivers/claude/accounts.rs` |
 | What runs in each Claude home on the server | `crates/server-claude/src/homes.rs` |
 | The list on disk, and removing tern's old sign-ins | `crates/app/src/claude_accounts.rs` |
@@ -210,6 +210,6 @@ A copy that cannot be deleted, as when the Keychain refuses, leaves the rest of 
 
 Never touch the real `~/.claude` or `~/.claude.json`, and sign in to no real account. Point `HOME` at a scratch folder and run tern with `TERN_KEYCHAIN=off`.
 
-Put a stand-in `claude` first on the scratch `HOME`'s `PATH` (in its `.zshrc`, since the terminal's login shell runs `path_helper`), one whose `auth login` writes an `oauthAccount` into `$CLAUDE_CONFIG_DIR/.claude.json` and whose `auth logout` removes it. `crates/app/src/workspace/accounts/tests.rs` has one, and runs adding, switching and removing against it. For the limits, `bridge/test/fixtures/fake-claude.mjs` answers with what `fake-usage.json` in its config folder says; `crates/server/tests/it/own_claude_accounts.rs` checks several folders with it through the server and the adapter. A debug build with `TERN_NO_BROWSER` set prints the pages it would open, such as Codex's ChatGPT sign-in, instead of opening them.
+Put a stand-in `claude` first on the scratch `HOME`'s `PATH` (in its `.zshrc`, since the terminal's login shell runs `path_helper`), one whose `auth login` writes an `oauthAccount` into `$CLAUDE_CONFIG_DIR/.claude.json` and whose `auth logout` removes it. `crates/app/src/desk/accounts/tests.rs` has one, and runs adding, switching and removing against it. For the limits, `bridge/test/fixtures/fake-claude.mjs` answers with what `fake-usage.json` in its config folder says; `crates/server/tests/it/own_claude_accounts.rs` checks several folders with it through the server and the adapter. A debug build with `TERN_NO_BROWSER` set prints the pages it would open, such as Codex's ChatGPT sign-in, instead of opening them.
 
 What a stand-in cannot show is that the real CLI's `--resume` finds a session from another folder. Check that by hand when Claude Code changes where it keeps sessions: with a scratch `HOME` and two test accounts, start a thread on one, switch, and send another message.

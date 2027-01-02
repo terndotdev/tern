@@ -9,7 +9,7 @@ use gpui_kit::{App, Entity, Global};
 use tern_core::dirs;
 use tern_crash_reports::{Build, Redactor, Session, SystemReports};
 
-use crate::workspace::Workspace;
+use crate::desk::Workspace;
 
 /// The run under way.
 struct Followed(Session);

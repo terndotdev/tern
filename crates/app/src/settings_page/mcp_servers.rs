@@ -13,8 +13,8 @@ use tern_protocol::server::SettingsPatch;
 use tern_protocol::thread::McpStartupFailure;
 
 use super::given::{Given, Way};
+use crate::desk::McpSignIns;
 use crate::prefs::{self, Prefs};
-use crate::workspace::McpSignIns;
 
 pub(super) use tern_conversation_view::mcp_servers::text;
 
