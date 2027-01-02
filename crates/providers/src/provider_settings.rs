@@ -44,6 +44,12 @@ impl Service {
         }
     }
 
+    /// The service whose agent `driver` runs. Any other agent has no mark of its own.
+    pub fn of_driver(driver: &str) -> Option<Self> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|service| service.driver() == driver)
+    }
+
     /// The instance the server keeps for its driver without being asked,
     /// named after the driver as upstream's `defaultInstanceIdForDriver`.
     pub fn default_instance(self) -> &'static str {

@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::usage_pace;
 use tern_protocol::usage_limits::UsageWindow;
+use tern_providers::provider_settings::Service;
 use tern_providers::usage_limits::{self, Status};
 use tern_ui::live_tooltip::LiveTooltip as _;
 
@@ -40,20 +41,20 @@ pub(crate) fn codex_icon(size: f32, cx: &App) -> Icon {
 /// neutral glyph.
 pub fn provider_icon(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (svg, color): (&[u8], Hsla) = match driver {
-        Some("codex") => return codex_icon(size, cx).into_any_element(),
-        Some("claudeAgent") => (
+    let (svg, color): (&[u8], Hsla) = match driver.and_then(Service::of_driver) {
+        Some(Service::Codex) => return codex_icon(size, cx).into_any_element(),
+        Some(Service::Claude) => (
             include_bytes!("../assets/providers/claude.svg"),
             tern_ui::theme::claude_mark(),
         ),
-        Some("antigravity") => {
+        Some(Service::Google) => {
             return img(antigravity_image())
                 .size(px(size))
                 .flex_none()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element();
         }
-        _ => {
+        None => {
             return Icon::new(IconName::Bot)
                 .size(px(size))
                 .text_color(theme.muted_foreground)
