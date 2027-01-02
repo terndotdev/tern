@@ -323,6 +323,10 @@ class Rules(unittest.TestCase):
                      "scripts/check-tailnet.sh", "scripts/tailnet-env.sh"):
             with self.subTest(path=path):
                 self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-tailnet"])
+        self.assertEqual(
+            ci_changes.job_names(ci_changes.select(["scripts/go-licenses.py"], fake_graph)),
+            ["common-lint", "common-tailnet"],
+        )
         self.assertTrue(ci_changes.everything(fake_graph)["tailnet"])
 
     def test_web_packaging_changes_select_the_bundle_smoke(self):
