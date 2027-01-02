@@ -1,18 +1,19 @@
 //! The images a sent message carries, above its bubble, as upstream's
 //! standalone media. The thread view fetches them and keeps them in its
-//! [`SentImages`]; this draws them from there, and a click opens the viewer
-//! through the view's [`ImageHost`].
+//! [`SentImages`](crate::images::SentImages); this draws them from there, and a click
+//! asks for the viewer ([`Images::asks`]).
 
 use std::io::Cursor;
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{Lucide, Spinner};
 use tern_ui::pictures::cover;
 
-use crate::images::{self, ImageHost, SentImage, SentImageRef, SentImages};
+use crate::images::{self, ImageAsk, Images, SentImage, SentImageRef};
 
 /// How tall a message's lone image shows, and a two-image collage,
 /// upstream's `h-48`.
@@ -50,18 +51,20 @@ fn round<E: Styled + FluentBuilder>(element: E, corners: Corners) -> E {
 /// One sent image, filling its cell, at most `most` big: the image, a spinner
 /// while it loads, or a mark when it could not. GPUI clips to a rectangle, so
 /// the cell and its image round the shape's corners themselves.
-fn sent_cell<V: ImageHost>(
+fn sent_cell(
     id: SharedString,
     image: &SentImageRef,
     state: SentImage,
     most: gpui_kit::Size<Pixels>,
     corners: Corners,
-    open: Option<(&images::Items, usize, &WeakEntity<V>)>,
+    open: Option<(&images::Items, usize, &Sends<ImageAsk>)>,
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
+    let selector = id.clone();
     let cell = div()
         .id(id)
+        .debug_selector(move || selector.to_string())
         .relative()
         .overflow_hidden()
         .bg(theme.background)
@@ -81,7 +84,7 @@ fn sent_cell<V: ImageHost>(
             );
             let cell = cell.child(picture).live_tooltip(tooltip);
             match open {
-                Some((items, index, view)) => images::viewable(cell, items, index, view),
+                Some((items, index, asks)) => images::viewable(cell, items, index, asks),
                 None => cell,
             }
         }
@@ -95,16 +98,15 @@ fn sent_cell<V: ImageHost>(
 /// as a collage in one rounded shape split by hairlines. Each is as tall
 /// while it loads as once it shows, so the row keeps its height. With text
 /// under them, the corner by the bubble tightens as upstream's does.
-pub fn sent_images<V: ImageHost>(
+pub fn sent_images(
     row: &SharedString,
     refs: &[SentImageRef],
-    cache: &SentImages,
+    images: &Images,
     above_text: bool,
-    view: &WeakEntity<V>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let cache = cache.borrow();
+    let cache = images.sent.borrow();
     let state = |image: &SentImageRef| cache.get(&image.id).cloned().unwrap_or(SentImage::Loading);
     // The viewer steps through the message's images, less those that did
     // not load, as upstream's.
@@ -122,7 +124,7 @@ pub fn sent_images<V: ImageHost>(
         let open = viewable
             .iter()
             .position(|&shown| shown == index)
-            .map(|at| (&gallery, at, view));
+            .map(|at| (&gallery, at, &images.asks));
         sent_cell(
             SharedString::from(format!("sent-image-{row}-{index}")),
             image,

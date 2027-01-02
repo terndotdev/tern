@@ -1,9 +1,9 @@
 //! The conversation of the open thread.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
@@ -32,13 +32,13 @@ use crate::workspace::{McpSignIns, shown_title};
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 pub use tern_composer_view::catalog::CommandCatalog;
 use tern_conversation_view::blank::{self, Blank};
 use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::conversation::{self, Conversation, finding};
-use tern_conversation_view::images;
+use tern_conversation_view::images::{self, ImageAsk, ImageHost, Images};
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
 pub(crate) use tern_conversation_view::rows::{GUTTER, in_lane};
@@ -53,7 +53,6 @@ mod attach;
 mod composer;
 pub mod controls;
 mod find;
-mod image_host;
 mod limit_recovery;
 mod menus;
 mod pages;
@@ -81,7 +80,7 @@ pub struct ThreadView {
     /// What the user types and attaches.
     composer: Entity<Composer>,
     /// The images sent messages carry, as fetched.
-    sent_images: attach::SentImages,
+    images: Images,
     /// The pages agents show in the conversation.
     pages: Pages,
     /// Whether the thread's provider can rewind a conversation.
@@ -110,19 +109,16 @@ pub struct ThreadView {
     controls: controls::Given,
     /// Redraws the MCP notices when a sign-in moves on.
     _mcp_sign_ins: Subscription,
-    /// The image viewer open over the window, with the focus to give back
-    /// when it closes.
-    viewer: Option<(
-        Entity<viewer::ImageViewer<ThreadView>>,
-        Subscription,
-        Option<FocusHandle>,
-    )>,
-    /// The right-click menu open over the conversation, where it opened.
-    menu: Option<(
-        Entity<gpui_kit::component::menu::PopupMenu>,
-        Point<Pixels>,
-        Subscription,
-    )>,
+    /// Has the window open something over it.
+    opens: Sends<Opens>,
+}
+
+/// What a conversation has the window open over itself.
+pub enum Opens {
+    /// What the user asks of an image.
+    Image(ImageAsk),
+    /// The menu of a message, at this position.
+    Menu(Entity<PopupMenu>, Point<Pixels>),
 }
 
 /// The widest the conversation and the composer grow, as the chat width
@@ -199,7 +195,8 @@ impl ThreadView {
         field.focus_handle(cx).focus(window, cx);
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `opens` hears what it has the window open over it.
+    pub fn new(opens: Sends<Opens>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = text::locale(cx);
         let conversation = Conversation::new(locale, prefs::get(cx).muted_mcp_notices, cx);
         let pages = Pages::new(conversation.scroller().clone());
@@ -250,7 +247,10 @@ impl ThreadView {
             offers_no_project: false,
             conversation,
             composer: composer::new(window, cx),
-            sent_images: attach::SentImages::default(),
+            images: Images {
+                asks: opens.with(Opens::Image),
+                sent: attach::SentImages::default(),
+            },
             pages,
             question_focus: cx.focus_handle(),
             _scrolling: scrolling,
@@ -261,8 +261,7 @@ impl ThreadView {
             _prefs: prefs_changes,
             controls: controls::Given::default(),
             _mcp_sign_ins: mcp_sign_ins,
-            viewer: None,
-            menu: None,
+            opens,
         }
     }
 
@@ -394,7 +393,7 @@ impl ThreadView {
         // Find belongs to the thread it was opened in.
         self.conversation.drop_find();
         self.open = thread;
-        self.leave_sent_images(cx);
+        self.leave_sent_images();
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
         // the one before.
@@ -408,7 +407,7 @@ impl ThreadView {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.conversation.scroller().read(cx).cancel_drag();
         self.conversation.reset();
-        self.retry_sent_images(cx);
+        self.retry_sent_images();
         self.set_rows(cx);
         cx.notify();
     }
@@ -578,12 +577,10 @@ impl Render for ThreadView {
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
             .children(rail)
-            .children(self.render_viewer())
             .children(
                 self.pages
                     .viewer()
                     .map(|viewer| deferred(viewer).with_priority(viewer::PRIORITY)),
             )
-            .children(self.render_menu())
     }
 }

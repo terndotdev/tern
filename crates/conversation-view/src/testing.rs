@@ -3,7 +3,6 @@
 //! images and chips, a question and a queue, with no thread behind them, for
 //! tests and the examples. Behind the `testing` feature.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
@@ -561,7 +560,7 @@ pub fn sent_images() -> SentImages {
     for image in images("images-loading", 2) {
         fetched.insert(image.id, SentImage::Loading);
     }
-    SentImages::new(RefCell::new(fetched))
+    SentImages::new(fetched)
 }
 
 /// Text long enough to fold, as a pasted log is.

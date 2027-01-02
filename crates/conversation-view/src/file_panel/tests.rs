@@ -1,5 +1,4 @@
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::input::{self, EditorState, Position, RopeExt as _};
 use gpui_kit::{
@@ -8,8 +7,11 @@ use gpui_kit::{
     size,
 };
 use tern_conversation::file_save::SaveTarget;
+use tern_ui::Sends;
 
 // Not a glob: gpui's own `test` would stand in for the standard one.
+use crate::images::ImageAsk;
+
 use super::{FileMenu, FilePanel, FileSource, Origin, Saver};
 
 pub(super) const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
@@ -20,17 +22,25 @@ pub(super) struct Shown {
     /// Whether the user has the minimap on.
     pub minimap: bool,
     /// The images opened in the viewer, by name.
-    pub opened: Arc<Mutex<Vec<SharedString>>>,
+    pub opened: Vec<SharedString>,
 }
 
 impl Render for Shown {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let opened = self.opened.clone();
         let menu = FileMenu {
             minimap: self.minimap,
-            open_viewer: Some(Arc::new(move |item, _, _| {
-                opened.lock().unwrap().push(item.name)
-            })),
+            open_viewer: Some(Sends::new(
+                cx.weak_entity(),
+                window.window_handle(),
+                |ask| ask,
+                |this: &mut Self, ask, _, _| {
+                    let ImageAsk::View { items, .. } = ask else {
+                        panic!("a diagram has no menu there");
+                    };
+                    this.opened
+                        .extend(items.iter().map(|item| item.name.clone()));
+                },
+            )),
             ..FileMenu::default()
         };
         self.file.render(menu, &self.focus, window, cx)
@@ -55,7 +65,7 @@ pub(super) fn window<'a>(
         file,
         focus: cx.focus_handle(),
         minimap: true,
-        opened: Arc::default(),
+        opened: Vec::new(),
     });
     cx.simulate_resize(size(px(600.), px(400.)));
     draw(cx);
@@ -211,7 +221,7 @@ fn a_click_on_a_diagram_of_rendered_markdown_opens_it(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(cx);
-    let opened = shown.read_with(cx, |shown, _| shown.opened.clone());
+    let opened = |cx: &mut VisualTestContext| shown.read_with(cx, |shown, _| shown.opened.clone());
     // The other is not one that can be drawn, and shows as its code.
     let (text, diagram) = (
         cx.debug_bounds("file-markdown-text").unwrap(),
@@ -220,9 +230,9 @@ fn a_click_on_a_diagram_of_rendered_markdown_opens_it(cx: &mut TestAppContext) {
     let under = point(text.left() + px(60.), diagram.bottom() + px(80.));
     assert!(text.contains(&under));
     cx.simulate_click(under, Modifiers::none());
-    assert!(opened.lock().unwrap().is_empty());
+    assert!(opened(cx).is_empty());
     cx.simulate_click(diagram.center(), Modifiers::none());
-    assert_eq!(*opened.lock().unwrap(), ["Mermaid diagram"]);
+    assert_eq!(opened(cx), ["Mermaid diagram"]);
 }
 
 #[gpui_kit::test]

@@ -472,7 +472,7 @@ pub fn body<V: Host + rows::Host + older::Host>(
             scroller: conversation.scroller.clone(),
             expanded: conversation.expanded.clone(),
             heights: conversation.heights.clone(),
-            images: view.sent_images().clone(),
+            images: view.images().clone(),
             find: conversation.find.as_ref().and_then(|find| find.paint(cx)),
             width,
         },

@@ -14,7 +14,7 @@ fn thread<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::new);
+    let (view, cx) = cx.add_window_view(ThreadView::alone);
     cx.simulate_resize(size(px(900.), px(750.)));
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());

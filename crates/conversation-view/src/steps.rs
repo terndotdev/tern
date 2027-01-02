@@ -480,7 +480,10 @@ fn render_images<V: Host>(
     view: &WeakEntity<V>,
     cx: &App,
 ) -> AnyElement {
-    let folder = view.upgrade().and_then(|view| view.read(cx).folder());
+    let Some(view) = view.upgrade().map(|view| view.read(cx)) else {
+        return div().into_any_element();
+    };
+    let (folder, asks) = (view.folder(), &view.images().asks);
     let gallery: images::Items = images
         .iter()
         .filter_map(|path| image_path(path, folder.as_deref()))
@@ -497,7 +500,7 @@ fn render_images<V: Host>(
         .children(gallery.iter().enumerate().filter_map(|(index, item)| {
             let id = SharedString::from(format!("step-image-{row}-{index}"));
             let thumbnail = images::thumbnail(id, item, most, cx)?;
-            Some(images::viewable(thumbnail, &gallery, index, view))
+            Some(images::viewable(thumbnail, &gallery, index, asks))
         }))
         .into_any_element()
 }

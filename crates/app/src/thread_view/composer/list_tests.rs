@@ -53,7 +53,7 @@ impl Sent {
 fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContext, Sent) {
     cx.update(gpui_kit::component::init);
     cx.update(crate::keymap::apply);
-    let (view, cx) = cx.add_window_view(ThreadView::new);
+    let (view, cx) = cx.add_window_view(ThreadView::alone);
     view.update(cx, |view, cx| {
         view.open = Some(ThreadId("list-thread".into()));
         cx.notify();

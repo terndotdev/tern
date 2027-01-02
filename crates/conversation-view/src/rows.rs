@@ -21,7 +21,7 @@ use tern_ui::scroller::{HeightAt, Scroller, ScrollerState};
 use crate::chip_text::ChipText;
 use crate::find::{Drawn, FindPaint};
 use crate::find_marks::RowMarks;
-use crate::images::{SentImageRef, SentImages};
+use crate::images::{Images, SentImageRef};
 use crate::steps::Group;
 use crate::{
     answers, approvals, changes, chip_text, message_menu, sent_images, steps, turns, user_messages,
@@ -242,7 +242,7 @@ pub struct List {
     /// How tall each user message's text is, unfolded, by row.
     pub heights: Rc<RefCell<HashMap<SharedString, f32>>>,
     /// The images the messages carry, as fetched.
-    pub images: SentImages,
+    pub images: Images,
     /// What find marks, while it has a query.
     pub find: Option<Rc<FindPaint>>,
     /// The widest a row grows, or `None` for the whole width.
@@ -399,7 +399,7 @@ struct RowDraw<'a, V> {
     expanded: &'a HashSet<SharedString>,
     heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
     view: &'a WeakEntity<V>,
-    images: &'a SentImages,
+    images: &'a Images,
 }
 
 fn render_row<V: Host>(
@@ -481,7 +481,7 @@ fn render_row<V: Host>(
                         }),
                         images: (!sent.is_empty()).then(|| {
                             Box::new(move |has_bubble, cx: &App| {
-                                sent_images::sent_images(id, sent, images, has_bubble, view, cx)
+                                sent_images::sent_images(id, sent, images, has_bubble, cx)
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),

@@ -1,7 +1,8 @@
 //! The conversation's views, with the state of the open thread's
 //! conversation (`conversation`): what shows in its place while it has none
 //! (`blank`), the images it shows and their menu, the images a sent message
-//! carries, a sent message's text with its chips, the image viewer, code blocks,
+//! carries, a sent message's text with its chips, the image viewer, what is open
+//! over a conversation (`over`), code blocks,
 //! Mermaid diagrams, find with its bar and the marks it leaves in the text,
 //! the file panel, the notice that a file could not open, the MCP servers
 //! settings section, the steps the agent took, the lines a turn opens with,
@@ -39,6 +40,7 @@ pub mod message_chips;
 pub mod message_menu;
 pub mod notice;
 pub mod older;
+pub mod over;
 pub mod question_banner;
 pub mod queue;
 pub mod rewind_dialog;

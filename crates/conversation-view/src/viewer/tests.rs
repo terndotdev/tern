@@ -11,9 +11,10 @@ use gpui_kit::{
 };
 use tempfile::TempDir;
 use tern_conversation::image_viewer::Extent;
+use tern_ui::Sends;
 
 use super::{Close, ImageViewer, Load};
-use crate::images::{self, ImageHost, Items, SentImages, ViewerItem};
+use crate::images::{self, ImageAsk, ImageHost, Images, Items, SentImages, ViewerItem};
 
 mod diagrams;
 mod zoom;
@@ -23,11 +24,11 @@ type Under = Box<dyn Fn(&App) -> AnyElement>;
 /// A conversation that shows its viewer, and what is under it.
 struct View {
     under: Option<Under>,
-    viewer: Option<(Entity<ImageViewer<View>>, Subscription)>,
-    images: SentImages,
+    viewer: Option<(Entity<ImageViewer>, Subscription)>,
+    images: Images,
 }
 
-impl ImageHost for View {
+impl View {
     fn open_viewer(
         &mut self,
         items: Items,
@@ -35,8 +36,7 @@ impl ImageHost for View {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (sent, view) = (self.images.clone(), cx.weak_entity());
-        let viewer = cx.new(|cx| ImageViewer::new(items, index, sent, view, cx));
+        let viewer = cx.new(|cx| ImageViewer::new(items, index, self.images.clone(), cx));
         viewer.read(cx).focus_handle().focus(window, cx);
         let closed = cx.subscribe(&viewer, |this, _, _: &Close, cx| {
             this.viewer = None;
@@ -45,19 +45,10 @@ impl ImageHost for View {
         self.viewer = Some((viewer, closed));
         cx.notify();
     }
+}
 
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
+impl ImageHost for View {
+    fn images(&self) -> &Images {
         &self.images
     }
 }
@@ -75,10 +66,18 @@ fn window(cx: &mut TestAppContext) -> (Entity<View>, &mut VisualTestContext) {
         gpui_kit::component::init(cx);
         super::init(cx);
     });
-    cx.add_window_view(|_, _| View {
+    let take = |view: &mut View, ask, window: &mut Window, cx: &mut Context<View>| {
+        if let ImageAsk::View { items, index } = ask {
+            view.open_viewer(items, index, window, cx);
+        }
+    };
+    cx.add_window_view(|window, cx| View {
         under: None,
         viewer: None,
-        images: SentImages::default(),
+        images: Images {
+            asks: Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take),
+            sent: SentImages::default(),
+        },
     })
 }
 
@@ -305,11 +304,12 @@ fn point_at_picture<'a>(
         Theme::global_mut(cx).tokens.popover = Hsla::from(rgb(TOOLTIP)).into();
         images::preload(&items[0], cx);
     });
-    let (shown, opener) = (items.clone(), view.downgrade());
+    let shown = items.clone();
+    let asks = view.read_with(cx, |view, _| view.images.asks.clone());
     let picture = move |cx: &App| {
         let most = Extent::new(480., 480.);
         let cell = images::thumbnail("image".into(), &shown[0], most, cx)
-            .map(|cell| images::viewable(cell, &shown, 0, &opener));
+            .map(|cell| images::viewable(cell, &shown, 0, &asks));
         div().children(cell).into_any_element()
     };
     draw(&view, picture, cx);

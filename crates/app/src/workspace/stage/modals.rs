@@ -2,10 +2,13 @@
 
 use std::rc::Weak;
 
-use gpui_kit::WeakEntity;
+use gpui_kit::{App, AppContext as _, Entity, WeakEntity};
 use tern_connections::servers::ServerKey;
+use tern_conversation_view::over::Over;
 use tern_core::panel::owners::Owner;
 use tern_search_view::palette::{CommandPalette, FilePicker};
+
+use crate::state::Pane;
 
 pub(in crate::workspace) struct Modals {
     /// The question whether to install the Claude Agent SDK, for as long as it is open:
@@ -15,6 +18,8 @@ pub(in crate::workspace) struct Modals {
     pub(in crate::workspace) palette: WeakEntity<CommandPalette>,
     /// The file picker that opened last.
     pub(in crate::workspace) files: Option<Files>,
+    /// What each conversation has open over the window, the main one's first.
+    over: [Entity<Over>; 2],
 }
 
 /// A file picker with what it was opened for, where the user may be no longer by the time
@@ -33,11 +38,21 @@ pub(in crate::workspace) struct Files {
 }
 
 impl Modals {
-    pub(in crate::workspace) fn new() -> Self {
+    pub(in crate::workspace) fn new(cx: &mut App) -> Self {
         Self {
             sdk_question: Weak::new(),
             palette: WeakEntity::new_invalid(),
             files: None,
+            over: [(); 2].map(|()| cx.new(|_| Over::default())),
+        }
+    }
+
+    /// What the conversation in `pane` has open over the window.
+    pub(in crate::workspace) fn over(&self, pane: Pane) -> &Entity<Over> {
+        let [main, beside] = &self.over;
+        match pane {
+            Pane::Main => main,
+            Pane::Beside => beside,
         }
     }
 }

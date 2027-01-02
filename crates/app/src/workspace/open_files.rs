@@ -5,12 +5,13 @@
 //! could not open leaves.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use tern_conversation::file_links::{FileLink, OpenHtmlWith};
 use tern_conversation::file_open::{self, Opening, ReadError, Refused, Why};
 use tern_conversation_view::file_panel::FilePanel;
-use tern_conversation_view::images::{ImageHost as _, Items, ViewerItem};
+use tern_conversation_view::images::{
+    ImageAsk, ImageHost as _, SentImage, ViewerItem, server_file_key,
+};
 use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::panel::owners::Owner;
@@ -19,6 +20,7 @@ use tern_protocol::project::{ReadFileError, ReadFileResult};
 
 use super::*;
 use crate::state::{FileAsked, FileChange};
+use crate::thread_view::Opens;
 
 #[cfg(test)]
 mod tests;
@@ -112,11 +114,9 @@ impl Workspace {
     ) {
         match opening {
             Opening::ViewerHere => {
-                let items: Items = Rc::from([ViewerItem::file(PathBuf::from(&file.path))]);
-                self.stage
-                    .conversations
-                    .main
-                    .update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
+                let image = ViewerItem::file(PathBuf::from(&file.path));
+                let opens = Opens::Image(ImageAsk::view(image));
+                self.open_over((Pane::Main, opens), window, cx);
             }
             Opening::ViewerFromServer => {
                 let (Some(backend), Some(thread)) =
@@ -125,9 +125,13 @@ impl Workspace {
                     return;
                 };
                 backend.load_media(thread, file.path.clone());
-                self.stage.conversations.main.update(cx, |view, cx| {
-                    view.open_server_image(&file.path, window, cx)
-                });
+                // Read again each time, as the file may have changed. It loads until its
+                // bytes come ([`Self::media_bytes`]).
+                let images = self.stage.conversations.main.read(cx).images();
+                let key = server_file_key(&file.path);
+                images.sent.borrow_mut().insert(key, SentImage::Loading);
+                let opens = Opens::Image(ImageAsk::view(ViewerItem::server_file(&file.path)));
+                self.open_over((Pane::Main, opens), window, cx);
             }
             Opening::DefaultApp => cx.open_with_system(std::path::Path::new(&file.path)),
             Opening::BrowserFromServer => {
@@ -357,10 +361,11 @@ impl Workspace {
         if let Err(error) = &result {
             self.show_file_notice(path.clone(), error.clone(), cx);
         }
+        let key = server_file_key(&path).to_string();
         self.stage
             .conversations
             .main
-            .update(cx, |view, cx| view.server_image_bytes(&path, result, cx));
+            .update(cx, |view, cx| view.attachment_bytes(key, result, cx));
     }
 
     /// The server signed a URL for media the browser opens, or said why it

@@ -29,8 +29,9 @@ use gpui_kit::*;
 use tern_conversation::Author;
 use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::questions::{self, ActiveQuestion, Draft};
-use tern_conversation_view::images::{ImageHost, Items, SentImages};
+use tern_conversation_view::images::{ImageAsk, ImageHost, Images};
 use tern_conversation_view::message_menu::{self, MessageTarget};
+use tern_conversation_view::over::Over;
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rewind_dialog::{self, Rewind};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
@@ -39,7 +40,7 @@ use tern_conversation_view::{answers, older, queue};
 use tern_conversation_view::{chip_text, sent_images};
 use tern_l10n::Locale;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// Where the older rows stand, which the pill over the top shows.
 #[derive(Clone, Copy, PartialEq)]
@@ -62,9 +63,9 @@ struct Example {
     queue_open: HashSet<RunId>,
     show_all: bool,
     editing: Option<RunId>,
-    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    over: Entity<Over>,
     older: Older,
-    sent_images: SentImages,
+    images: Images,
     question: ActiveQuestion,
     folded: bool,
     draft: Option<Draft>,
@@ -72,7 +73,16 @@ struct Example {
 }
 
 impl Example {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let asks = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            |_, ask, _, _| match ask {
+                ImageAsk::View { index, .. } => println!("Open the viewer at image {index}"),
+                ImageAsk::Menu { index, .. } => println!("Open the menu of image {index}"),
+            },
+        );
         Self {
             messages: testing::user_messages(),
             expanded: HashSet::new(),
@@ -81,9 +91,12 @@ impl Example {
             queue_open: HashSet::new(),
             show_all: false,
             editing: None,
-            menu: None,
+            over: cx.new(|_| Over::default()),
             older: Older::Loading,
-            sent_images: testing::sent_images(),
+            images: Images {
+                asks,
+                sent: testing::sent_images(),
+            },
             question: testing::question(false),
             folded: false,
             draft: None,
@@ -201,24 +214,8 @@ impl rewind_dialog::Host for Example {
 }
 
 impl ImageHost for Example {
-    fn open_viewer(&mut self, _: Items, index: usize, _: &mut Window, _: &mut Context<Self>) {
-        println!("Open the viewer at image {index}");
-    }
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        index: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        println!("Open the menu of image {index}");
-    }
-
-    fn sent_images(&self) -> &SentImages {
-        &self.sent_images
+    fn images(&self) -> &Images {
+        &self.images
     }
 }
 
@@ -269,7 +266,6 @@ impl answers::Host for Example {
 }
 
 impl message_menu::Host for Example {
-    /// Holds the menu as the thread view does, until it is dismissed.
     fn open_message_menu(
         &mut self,
         target: MessageTarget,
@@ -283,13 +279,8 @@ impl message_menu::Host for Example {
         let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             message_menu::menu(menu, &target, link.as_ref(), &selected, &view, cx)
         });
-        menu.focus_handle(cx).focus(window, cx);
-        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.menu = None;
-            cx.notify();
-        });
-        self.menu = Some((menu, position, dismissed));
-        cx.notify();
+        let over = self.over.clone();
+        over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
     }
 
     /// What a link offers with no workspace to open it in.
@@ -393,8 +384,8 @@ struct Page {
 }
 
 impl Page {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let host = cx.new(Example::new);
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let host = cx.new(|cx| Example::new(window, cx));
         let observe = cx.observe(&host, |_, _, cx| cx.notify());
         Self {
             host,
@@ -431,7 +422,7 @@ impl Render for Page {
                                     &message.id,
                                     chips,
                                     &message.images,
-                                    &example.sent_images,
+                                    &example.images,
                                     &view,
                                     None,
                                     cx,
@@ -443,9 +434,8 @@ impl Render for Page {
                                 sent_images::sent_images(
                                     &message.id,
                                     &message.images,
-                                    &example.sent_images,
+                                    &example.images,
                                     has_bubble,
-                                    &view,
                                     cx,
                                 )
                             })
@@ -493,14 +483,7 @@ impl Render for Page {
             &view,
             cx,
         );
-        let menu = example.menu.as_ref().map(|(menu, position, _)| {
-            deferred(
-                anchored()
-                    .position(*position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu.clone()),
-            )
-        });
+        let over = example.over.clone();
         let banner = question_banner::banner(
             &example.question,
             example.folded,
@@ -562,7 +545,7 @@ impl Render for Page {
                     .child(banner),
             )
             .children(older)
-            .children(menu)
+            .child(over)
     }
 }
 
@@ -585,7 +568,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(Page::new)
+                cx.new(|cx| Page::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

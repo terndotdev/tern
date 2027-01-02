@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_conversation::mcp::NoticeState;
-use tern_conversation_view::images::{ImageHost, Items, SentImages};
+use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::steps::{self, Group, Need};
 use tern_conversation_view::testing;
 use tern_protocol::ids::RunId;
@@ -31,7 +31,7 @@ impl Global for Hidden {}
 struct Example {
     groups: Vec<Group>,
     expanded: HashSet<SharedString>,
-    sent: SentImages,
+    images: Images,
 }
 
 impl Example {
@@ -39,28 +39,14 @@ impl Example {
         Self {
             groups: testing::groups(),
             expanded: testing::expanded(),
-            sent: SentImages::default(),
+            images: Images::alone(SentImages::default()),
         }
     }
 }
 
-/// The example's steps open no images, so there is no viewer to open.
 impl ImageHost for Example {
-    fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
-        &self.sent
+    fn images(&self) -> &Images {
+        &self.images
     }
 }
 

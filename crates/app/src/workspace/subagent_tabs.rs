@@ -72,7 +72,7 @@ impl Workspace {
             child: child.clone(),
             summary: self.subagent_summary(child, cx),
             mark: provider_icon,
-            conversation: self.stage.conversations.beside.clone().into_any_element(),
+            conversation: self.render_beside(),
             asks: Asks::new(
                 self.on_click(
                     |this, StopSubagent(command), _, cx| {

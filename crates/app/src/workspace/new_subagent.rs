@@ -42,7 +42,7 @@ impl Workspace {
             driver: self.tab_driver(&PanelTab::NewSubagent, cx),
             parent,
             mark: tern_providers_view::usage::provider_icon,
-            conversation: self.stage.conversations.beside.clone().into_any_element(),
+            conversation: self.render_beside(),
             close: self.closes_subagent(cx),
         };
         subagent_tab::new_tab(tab, cx)

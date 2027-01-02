@@ -20,7 +20,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_conversation::facts::Silence;
-use tern_conversation_view::images::{ImageHost, Items, SentImages};
+use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::message_actions::MESSAGE_GROUP;
 use tern_conversation_view::testing::{self, Approval, TurnLine};
 use tern_conversation_view::{answers, approvals, changes, turns};
@@ -37,7 +37,7 @@ struct Example {
     since: SharedString,
     stopping: bool,
     silence: Option<Silence>,
-    sent: SentImages,
+    images: Images,
     approvals: Vec<Approval>,
     responding: HashSet<RuntimeRequestId>,
 }
@@ -49,30 +49,16 @@ impl Example {
             since: testing::working_since(),
             stopping: false,
             silence: None,
-            sent: SentImages::default(),
+            images: Images::alone(SentImages::default()),
             approvals: testing::approvals(),
             responding: HashSet::new(),
         }
     }
 }
 
-/// The example's answers show no images, so there is no viewer to open.
 impl ImageHost for Example {
-    fn open_viewer(&mut self, _: Items, _: usize, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn open_image_menu(
-        &mut self,
-        _: Items,
-        _: usize,
-        _: bool,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-    }
-
-    fn sent_images(&self) -> &SentImages {
-        &self.sent
+    fn images(&self) -> &Images {
+        &self.images
     }
 }
 
