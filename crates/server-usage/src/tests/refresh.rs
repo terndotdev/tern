@@ -315,23 +315,25 @@ mod replacement {
                         text.into_bytes()
                     }
                 };
-                let (original, replacement) = (bytes(10), bytes(11));
+                // Neither number is anywhere else in the text, so the archives
+                // compress to one size too.
+                let (original, replacement) = (bytes(37), bytes(38));
                 assert_eq!(original.len(), replacement.len());
                 fs::write(&path, original).unwrap();
                 let warm = tempfile::tempdir().unwrap();
                 let disk = tempfile::tempdir().unwrap();
                 let new = || Usage::new("host".into());
                 let usage = new();
-                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 10);
-                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 10);
+                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 37);
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 37);
                 replace(&path, &replacement);
-                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 11);
-                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 11);
+                assert_eq!(current(&usage, format, root.path(), warm.path()).await, 38);
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 38);
 
                 // An unchanged hit after restart leaves the cache entry in place.
                 let entry = super::super::scan::cache_files(disk.path()).pop().unwrap();
                 let held = fs::File::open(&entry).unwrap();
-                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 11);
+                assert_eq!(current(&new(), format, root.path(), disk.path()).await, 38);
                 assert_eq!(
                     held.metadata().unwrap().ino(),
                     entry.metadata().unwrap().ino()
