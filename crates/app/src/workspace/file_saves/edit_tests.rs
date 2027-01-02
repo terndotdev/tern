@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Global, IntoElement, Modifiers, Render, TestAppContext,
+    AppContext as _, Context, Entity, Global, IntoElement, Modifiers, Render, TestAppContext,
     VisualTestContext, Window, point, px, size,
 };
 use serde_json::json;
@@ -21,7 +21,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{READ_FILE, WRITE_FILE};
 use tern_ui::number_setting::NumberSetting;
 
-use super::{Links, QUIT_WAIT, Workspace, close_when_saved, finish_file_saves, leave_when_saved};
+use super::{Links, QUIT_WAIT, Workspace, close_when_saved, finish_file_saves, restart_when_saved};
 use crate::prefs;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::open_file::{
@@ -596,20 +596,35 @@ fn asked_in_scratch(cx: &mut TestAppContext) {
     server.idle(cx);
 }
 
-/// That tern would have ended.
-struct Left;
+/// How often tern would have ended.
+#[derive(Default)]
+struct Left(usize);
 
 impl Global for Left {}
 
-fn leave(cx: &mut App) {
-    cx.set_global(Left);
+/// Has tern end to open again, which a test hears of.
+fn leave(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        if !cx.has_global::<Left>() {
+            cx.set_global(Left::default());
+            cx.on_app_restart(|cx| cx.global_mut::<Left>().0 += 1)
+                .detach();
+        }
+        restart_when_saved(cx);
+    });
 }
 
-/// Whether tern ended, `time` after it was asked for or last looked at.
-fn left(time: Duration, cx: &mut VisualTestContext) -> bool {
+/// How often tern ended in the `time` after it was asked for or last looked at.
+fn times_left(time: Duration, cx: &mut VisualTestContext) -> usize {
     pass(time, cx);
-    cx.update(|_, cx| cx.has_global::<Left>().then(|| cx.remove_global::<Left>()))
-        .is_some()
+    cx.update(|_, cx| std::mem::take(cx.default_global::<Left>()).0)
+}
+
+/// Whether it did.
+fn left(time: Duration, cx: &mut VisualTestContext) -> bool {
+    let times = times_left(time, cx);
+    assert!(times < 2);
+    times == 1
 }
 
 #[test]
@@ -625,7 +640,7 @@ fn quit_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert!(close_when_saved(cx)));
 
     edit(&workspace, "a", cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     // At once, without the pause.
     let write = server.call(WRITE_FILE, cx);
     assert_eq!(text_of(&write), "a");
@@ -638,7 +653,7 @@ fn quit_in_scratch(cx: &mut TestAppContext) {
     pause(cx);
     let write = server.call(WRITE_FILE, cx);
     edit(&workspace, "c", cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     accept(write, cx);
     assert!(!left(LOOK, cx));
     assert_eq!(server.writes(cx), "c");
@@ -648,18 +663,40 @@ fn quit_in_scratch(cx: &mut TestAppContext) {
     edit(&workspace, "d", cx);
     pause(cx);
     refuse(&mut server, cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     assert!(!left(LOOK, cx));
     refuse(&mut server, cx);
     assert!(left(LOOK, cx));
 
     // Nor does a server that never answers.
     edit(&workspace, "e", cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     let _unanswered = server.call(WRITE_FILE, cx);
     assert!(!left(LOOK, cx));
     std::thread::sleep(QUIT_WAIT);
     assert!(left(LOOK, cx));
+}
+
+#[test]
+fn tern_ends_as_often_as_it_is_asked_to() {
+    run("twice_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn twice_in_scratch(cx: &mut TestAppContext) {
+    const LOOK: Duration = Duration::from_millis(50);
+    let (workspace, mut server, cx) = open_window(cx);
+    edit(&workspace, "a", cx);
+    leave(cx);
+    let write = server.call(WRITE_FILE, cx);
+    // The one before does not stand for the next, which can end tern for another reason.
+    leave(cx);
+    cx.update(|_, cx| assert!(!close_when_saved(cx)));
+    assert!(!left(LOOK, cx));
+    accept(write, cx);
+    assert_eq!(times_left(LOOK, cx), 2);
+    cx.update(|_, cx| assert!(close_when_saved(cx)));
 }
 
 /// A row of the settings whose server takes a while.
@@ -701,7 +738,7 @@ fn tern_ends_once_a_number_stepped_to_in_the_settings_is_saved() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn number_in_scratch(cx: &mut TestAppContext) {
     const LOOK: Duration = Duration::from_millis(50);
-    let (_workspace, _server, _) = open_window(cx);
+    let (workspace, mut server, _) = open_window(cx);
     let (_, cx) = cx.add_window_view(|window, cx| {
         let number = cx.new(|_| Number);
         Root::new(number, window, cx)
@@ -712,9 +749,18 @@ fn number_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     cx.simulate_keystrokes("up");
     cx.update(|_, cx| assert!(!close_when_saved(cx)));
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     assert!(!left(LOOK, cx));
     assert!(left(Number::SAVES_IN, cx));
+
+    // With a file on its way too, tern waits for both.
+    edit(&workspace, "a", cx);
+    cx.simulate_keystrokes("up");
+    leave(cx);
+    let write = server.call(WRITE_FILE, cx);
+    assert!(!left(Number::SAVES_IN, cx));
+    accept(write, cx);
+    assert!(left(LOOK, cx));
 }
 
 #[test]
@@ -729,7 +775,7 @@ fn quit_asks_in_scratch(cx: &mut TestAppContext) {
     let (workspace, mut server, cx) = open_window(cx);
     turn_auto_save_off(cx);
     edit(&workspace, "a", cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     draw(cx);
     server.idle(cx);
     click("unsaved-save", cx);
@@ -744,7 +790,7 @@ fn quit_asks_in_scratch(cx: &mut TestAppContext) {
     assert!(left(LOOK, cx));
 
     edit(&workspace, "b", cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     draw(cx);
     click("unsaved-discard", cx);
     assert!(left(LOOK, cx));
@@ -1159,7 +1205,7 @@ fn removed_then_quit_in_scratch(cx: &mut TestAppContext) {
     edit(&workspace, "a", cx);
     remove(&workspace, SERVER, cx);
     let write = server.call(WRITE_FILE, cx);
-    cx.update(|_, cx| leave_when_saved(leave, cx));
+    leave(cx);
     assert!(!left(LOOK, cx));
     accept(write, cx);
     assert!(left(LOOK, cx));
