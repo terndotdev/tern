@@ -1,14 +1,13 @@
 // Measures the desktop's rules in the browser that opens it, page by page, and sends what it
 // found to web/measure-state.ts, which also serves it (docs/web.md, "Measuring").
 
+import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import type { shell$ShellStreamItem as ShellItem } from "../protocol/generated";
-import { ReconnectingRpc } from "../rpc";
-import { fullShell, shellMethod } from "../shell";
-import { Desk, load } from "./desk";
+import { fullShell, ReconnectingRpc, shellMethod } from "../rpc";
+import { Desk, load, sidebarWords } from "./desk";
 import { beginning, type Change, changed, changes, fakeServer } from "./fake";
 import { ThreadList } from "./list";
-import { words } from "./words";
 import "../styles.css";
 
 type Result = Record<string, string | number>;
@@ -44,11 +43,36 @@ function timed(times: number, work: (turn: number) => void) {
 	return round((performance.now() - start) / times);
 }
 
+/** A page with a session, and nothing to answer it. */
+function open() {
+	const opening = { origin: "ws://server.example", korean: false, folded: [] };
+	const nothing = () => {};
+	const carries = { call: nothing, pair: nothing, fold: nothing };
+	const desk = new Desk(opening, { ...carries, again: nothing });
+	desk.ask({ kind: "signedIn" });
+	return desk;
+}
+
+function List({ desk }: { desk: Desk }) {
+	const { rows } = useSyncExternalStore(desk.subscribe, desk.view);
+	return (
+		<div className="flex h-dvh flex-col">
+			<ThreadList
+				rows={rows}
+				desk={desk}
+				text={sidebarWords(false)}
+				searching={false}
+				picked={() => {}}
+			/>
+		</div>
+	);
+}
+
 function show(desk: Desk) {
 	const element = document.getElementById("list");
 	if (!element) throw new Error("the page has no place for the list");
 	const root = createRoot(element);
-	root.render(<ThreadList desk={desk} text={words.en} />);
+	root.render(<List desk={desk} />);
 	return root;
 }
 
@@ -88,7 +112,7 @@ async function firstList(): Promise<Result> {
 	const asked = performance.now();
 	const { memory } = await load();
 	const loaded = performance.now();
-	const desk = new Desk(() => {});
+	const desk = open();
 	show(desk);
 	const { synchronized } = follow(desk);
 	await synchronized;
@@ -104,7 +128,7 @@ async function firstList(): Promise<Result> {
 		"module downloaded, ms": module ? round(module.duration) : "unknown",
 		"module on the wire, bytes": module?.encodedBodySize ?? "unknown",
 		"first list shown, ms after opening": round(shown),
-		rows: desk.rows().length,
+		rows: desk.view().rows.length,
 		"module's memory, MB": round(memory.buffer.byteLength / 1e6),
 	};
 }
@@ -138,7 +162,7 @@ async function inputs(): Promise<Result> {
 	results["snapshot, bytes"] = JSON.stringify(snapshot).length;
 	const snapshots = [];
 	for (let turn = 0; turn < 10; turn++) {
-		const desk = new Desk(() => {});
+		const desk = open();
 		desk.ask({ kind: "connected" });
 		const start = performance.now();
 		desk.shell(snapshot);
@@ -148,7 +172,7 @@ async function inputs(): Promise<Result> {
 	note("apply a snapshot, ms", summary(snapshots));
 	// Of that, what it costs to hand over: the same text as an item no rule reads.
 	const unread = { ...snapshot, kind: "of a newer server" } as ShellItem;
-	const idle = new Desk(() => {});
+	const idle = open();
 	results["hand a snapshot over unread, ms"] = timed(10, () =>
 		idle.shell(unread),
 	);
@@ -157,14 +181,14 @@ async function inputs(): Promise<Result> {
 	);
 	idle.close();
 
-	for (const open of [false, true]) {
-		const desk = new Desk(() => {});
+	for (const settled of [false, true]) {
+		const desk = open();
 		desk.ask({ kind: "connected" });
 		desk.shell(snapshot);
 		desk.shell(end);
-		if (open) desk.ask({ kind: "unfold", shelf: "settled" });
+		if (settled) desk.ask({ kind: "unfold", shelf: "settled" });
 		desk.ask({ kind: "sight", start: 0, end: rowsInSight });
-		const list = `${desk.rows().length} rows`;
+		const list = `${desk.view().rows.length} rows`;
 		const rows = new Map(server.threads.map((row) => [row.id, row]));
 		let sequence = 1;
 		// A thread that is not on a shelf, so its place follows what the user wrote.
@@ -192,10 +216,10 @@ async function inputs(): Promise<Result> {
 			desk.ask({ kind: "woke" }),
 		);
 		results[`${list}: an input that changes nothing, ms`] = timed(1000, () =>
-			desk.answer({ number: 0, method: "none", input: null }),
+			desk.ask({ kind: "sight", start: 0, end: rowsInSight }),
 		);
 		results[`${list}: other rows come in sight, ms`] = timed(200, (turn) => {
-			const start = (turn * rowsInSight) % desk.rows().length;
+			const start = (turn * rowsInSight) % desk.view().rows.length;
 			desk.ask({ kind: "sight", start, end: start + rowsInSight });
 		});
 
@@ -282,7 +306,7 @@ async function engine(): Promise<Result> {
 /** What is held after following a server for some minutes. */
 async function memory(minutes: number, step: (text: string) => void) {
 	const { memory } = await load();
-	const desk = new Desk(() => {});
+	const desk = open();
 	show(desk);
 	const { synchronized, items, stop } = follow(desk);
 	await synchronized;

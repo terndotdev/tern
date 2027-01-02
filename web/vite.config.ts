@@ -161,7 +161,13 @@ export default defineConfig(({ mode }) => ({
 	},
 	server: {
 		host: "127.0.0.1",
-		fs: { allow: [".", "../assets/icons"] },
+		fs: {
+			allow: [
+				".",
+				"../assets/icons",
+				"../crates/providers-view/assets/providers",
+			],
+		},
 		proxy: {
 			"^/\\.well-known/tern/environment$": "http://127.0.0.1:4319",
 			"^/oauth/token$": "http://127.0.0.1:4319",

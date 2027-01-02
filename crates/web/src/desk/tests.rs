@@ -3,7 +3,7 @@ use tern_core::testing::thread;
 use tern_protocol::shell::{SettledOverride, ShellThreadStatus, ThreadLocation, ThreadShell};
 
 use super::*;
-use crate::wire::{Badge, Placed, Splice};
+use crate::wire::{Badge, Opened, Placed, Said, Splice, Status};
 
 const TIME: Timestamp = Timestamp::UNIX_EPOCH;
 const ASKED: &str = "1970-01-01T00:00:00Z";
@@ -20,10 +20,19 @@ struct Page {
 impl Page {
     /// One that follows a server with a project and these threads.
     fn with(threads: Vec<ThreadShell>) -> Self {
+        let mut page = Self::signed_out(false);
+        page.ask(Ask::SignedIn);
+        page.ask(Ask::Connected);
+        page.list(threads);
+        page
+    }
+
+    fn signed_out(korean: bool) -> Self {
         let now = Duration::from_secs(5);
         let opening = Opening {
             origin: "ws://server.example".into(),
-            korean: false,
+            korean,
+            folded: Vec::new(),
         };
         let desk = Desk::new(opening, Clock { now, time: TIME });
         let mut page = Self {
@@ -34,7 +43,19 @@ impl Page {
             sequence: 1,
         };
         page.ask(Ask::Sight { start: 0, end: 4 });
-        page.ask(Ask::Connected);
+        page
+    }
+
+    /// The badge of the group that the list starts with.
+    fn group_badge(&self) -> Badge {
+        match &self.rows[0] {
+            Row::Group { badge, .. } => badge.clone(),
+            row => panic!("{row:?}"),
+        }
+    }
+
+    /// The server sends its project with these threads.
+    fn list(&mut self, threads: Vec<ThreadShell>) -> Turn {
         let project = json!({
             "id": "project", "title": "Harbor", "workspaceRoot": "/harbor",
             "createdAt": ASKED, "updatedAt": ASKED,
@@ -45,12 +66,11 @@ impl Page {
             projects: vec![serde_json::from_value(project).unwrap()],
             threads,
         };
-        page.shell(ShellStreamItem::Snapshot {
+        self.shell(ShellStreamItem::Snapshot {
             snapshot,
             resolved_repository_identity_roots: None,
         });
-        page.shell(ShellStreamItem::Synchronized);
-        page
+        self.shell(ShellStreamItem::Synchronized)
     }
 
     fn clock(&self) -> Clock {
@@ -70,6 +90,13 @@ impl Page {
     fn ask(&mut self, ask: Ask) -> Turn {
         let turn = self.desk.apply(ask, self.clock());
         self.show(turn)
+    }
+
+    fn search(&mut self, query: &str) -> Turn {
+        self.ask(Ask::Search {
+            query: query.into(),
+            composing: false,
+        })
     }
 
     fn shell(&mut self, item: ShellStreamItem) -> Turn {
@@ -159,6 +186,92 @@ fn commands(turn: &Turn) -> usize {
 }
 
 #[test]
+fn a_code_is_exchanged_once_and_the_form_says_how_that_goes() {
+    let mut page = Page::signed_out(false);
+    let pair = |typed: &str| Ask::Pair {
+        typed: typed.into(),
+    };
+    assert_eq!(page.ask(pair(" ")).pair, None);
+    let turn = page.ask(pair("https://server.example/pair#token=CODE"));
+    assert_eq!(turn.pair.as_deref(), Some("CODE"));
+    assert!(turn.form.unwrap().pairing);
+    assert_eq!(page.ask(pair("CODE")).pair, None, "one is under way");
+
+    let problem = Some("It expired.".to_owned());
+    let refused = Ask::NotPaired {
+        problem: problem.clone(),
+    };
+    let form = page.ask(refused).form.unwrap();
+    assert_eq!((form.pairing, form.problem), (false, problem));
+    assert!(page.ask(pair("CODE")).pair.is_some());
+    let form = page.ask(Ask::SignedIn).form.unwrap();
+    assert_eq!((form.pairing, form.problem), (false, None));
+}
+
+#[test]
+fn signing_out_leaves_nothing_of_the_server() {
+    let mut page = Page::with(vec![row("a", 1)]);
+    page.ask(Ask::Open { thread: "a".into() });
+    page.search("a");
+    let turn = page.ask(Ask::SignedOut);
+    assert_eq!(turn.place.unwrap().thread, None);
+    assert!(page.rows.is_empty() && page.desk.cards.is_empty());
+
+    // As it is for another session, which the connection of the first says nothing of.
+    let turn = page.ask(Ask::SignedIn);
+    assert_eq!(turn.link, Some(Link::Connecting));
+    assert_eq!(page.ask(Ask::Connected).link, Some(Link::Loading));
+    assert_eq!(page.list(vec![row("b", 1)]).link, Some(Link::Connected));
+    assert_eq!(page.threads(), ["b"]);
+}
+
+#[test]
+fn the_top_bar_names_the_thread_of_the_address_once_it_is_listed() {
+    let mut page = Page::signed_out(true);
+    page.ask(Ask::SignedIn);
+    page.ask(Ask::Connected);
+    let go = |thread: &str| Ask::Go {
+        thread: Some(thread.into()),
+    };
+    let place = page.ask(go("a")).place.unwrap();
+    assert_eq!((place.thread.as_deref(), place.open), (Some("a"), None));
+    let failed = ThreadShell {
+        status: ShellThreadStatus::Failed,
+        ..row("a", 1)
+    };
+    page.list(vec![failed]);
+    let opened = Opened {
+        title: "a".into(),
+        project: "Harbor".into(),
+        badge: page.group_badge(),
+        status: Some(Said {
+            status: Status::Failed,
+            words: "실패".into(),
+        }),
+    };
+    assert_eq!(page.desk.place.open, Some(opened));
+    // One the server does not list is left at the next word of its threads.
+    page.ask(go("gone"));
+    page.updated(row("a", 2));
+    assert_eq!(page.desk.place.thread, None);
+}
+
+#[test]
+fn the_server_hears_which_thread_the_user_sees() {
+    let unread = ThreadShell {
+        last_visited_at: Some(None),
+        ..row("a", 1)
+    };
+    let mut page = Page::with(vec![unread]);
+    page.ask(Ask::Active { active: false });
+    assert_eq!(commands(&page.ask(Ask::Open { thread: "a".into() })), 0);
+    let turn = page.ask(Ask::Active { active: true });
+    let visit = called(&turn, DISPATCH_COMMAND);
+    assert_eq!(visit.input["type"], "thread.visit");
+    assert_eq!(visit.input["threadId"], "a");
+}
+
+#[test]
 fn a_thread_that_moves_to_the_top_sends_itself_alone() {
     let mut page = Page::with(vec![row("a", 3), row("b", 2), row("c", 1)]);
     assert_eq!(page.threads(), ["a", "b", "c"]);
@@ -238,9 +351,7 @@ fn the_settled_thread_on_screen_gives_way_to_the_next_once_the_server_settled_it
 #[test]
 fn a_search_lists_what_the_server_finds_in_the_messages_too() {
     let mut page = Page::with(vec![row("harbor", 2), row("b", 1)]);
-    page.ask(Ask::Search {
-        query: "harb".into(),
-    });
+    page.search("harb");
     page.now += Duration::from_secs(1);
     let turn = page.ask(Ask::Woke);
     let call = called(&turn, SEARCH_THREADS);
@@ -280,11 +391,10 @@ fn folds_and_a_search_change_what_is_listed() {
         group: group.clone(),
     });
     assert_eq!(page.threads(), ["old"]);
-    page.ask(Ask::Search { query: "a".into() });
+    page.search("a");
     assert_eq!(page.threads(), ["a"], "a search opens what is folded");
-    page.ask(Ask::Search {
-        query: String::new(),
-    });
+    assert_eq!(page.search("nowhere").none_match, Some(true));
+    page.search("");
     page.ask(Ask::Fold { group });
     assert_eq!(page.threads(), ["a", "b", "old"]);
 }
@@ -308,18 +418,14 @@ fn it_wakes_each_second_only_while_a_thread_works() {
 #[test]
 fn a_group_has_another_badge_once_the_server_says_which_is_its_no_project() {
     let mut page = Page::with(vec![row("a", 1)]);
-    let badge = |page: &Page| match &page.rows[0] {
-        Row::Group { badge, .. } => badge.clone(),
-        row => panic!("{row:?}"),
-    };
-    assert_ne!(badge(&page), Badge::NoProject);
+    assert_ne!(page.group_badge(), Badge::NoProject);
     let config = json!({ "scratchWorkspaceRoot": "/harbor", "providers": [] });
     let event = ConfigStreamEvent::Snapshot {
         config: serde_json::from_value(config).unwrap(),
     };
     let turn = page.desk.config(event, page.clock());
     page.show(turn);
-    assert_eq!(badge(&page), Badge::NoProject);
+    assert_eq!(page.group_badge(), Badge::NoProject);
 }
 
 #[test]

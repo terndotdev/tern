@@ -22,6 +22,12 @@ extern "C" {
     fn error(message: &str);
 }
 
+/// Gives the `Words` of the sidebar.
+#[wasm_bindgen]
+pub fn words(korean: bool) -> Result<String, JsError> {
+    write(&crate::words(korean))
+}
+
 /// What a page holds of `tern_web::Desk`. `now` is `performance.now()` and `time` is
 /// `Date.now()`, both of the moment of the call.
 #[wasm_bindgen]

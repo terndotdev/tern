@@ -12,6 +12,23 @@ pub struct Opening {
     /// The address of the server whose page this is.
     pub origin: String,
     pub korean: bool,
+    /// The keys of the groups that the user folded in this browser.
+    pub folded: Vec<String>,
+}
+
+/// The words of the sidebar that the page puts where they go. What a row says comes with the
+/// row.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Words {
+    pub threads: String,
+    pub toggle_sidebar: String,
+    pub search: String,
+    pub no_match: String,
+    pub pinned: String,
+    pub snoozed: String,
+    pub settled: String,
+    pub in_messages: String,
 }
 
 /// What the user or the connection did. What a server streams comes by a call of its
@@ -19,14 +36,36 @@ pub struct Opening {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Ask {
+    /// The user has the browser pair with this code or link, which a link can also have
+    /// brought along. It is exchanged only as [`Turn::pair`] says.
+    Pair {
+        typed: String,
+    },
+    /// The exchange is over, or the server ended the session. The form says why, if there is
+    /// something to say.
+    NotPaired {
+        problem: Option<String>,
+    },
+    /// The browser has a session with the server.
+    SignedIn,
+    /// It has none any more, and nothing of what it saw stays.
+    SignedOut,
     Connecting,
     Connected,
     Disconnected {
         reason: String,
     },
+    /// Whether the page is what the user works in now.
+    Active {
+        active: bool,
+    },
     /// The user clicks a thread.
     Open {
         thread: String,
+    },
+    /// The address of the page leads to this thread now, or to none.
+    Go {
+        thread: Option<String>,
     },
     Pin {
         thread: String,
@@ -48,9 +87,10 @@ pub enum Ask {
     Unfold {
         shelf: Shelf,
     },
-    /// What is typed in the search.
+    /// What is typed in the search, where an input method may still compose some of it.
     Search {
         query: String,
+        composing: bool,
     },
     /// These rows are in sight now, from `start` on and up to `end`. Only they get cards.
     Sight {
@@ -65,8 +105,16 @@ pub enum Ask {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
-    /// `None` where the list stays as it is.
+    /// Each part of the page is `None` where it stays as it is.
+    pub form: Option<Form>,
+    pub link: Option<Link>,
+    pub place: Option<Place>,
+    pub folded: Option<Vec<String>>,
     pub list: Option<Splice>,
+    /// Whether the search leaves no thread.
+    pub none_match: Option<bool>,
+    /// The code to pair with now.
+    pub pair: Option<String>,
     /// The cards in sight that are not as the page has them.
     pub cards: Vec<Card>,
     pub calls: Vec<Call>,
@@ -75,6 +123,47 @@ pub struct Turn {
     /// What else the state asked for that this page does not carry out yet, by name. So
     /// nothing is left out unseen.
     pub left: Vec<String>,
+}
+
+/// The form that pairs the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Form {
+    pub pairing: bool,
+    pub problem: Option<String>,
+}
+
+/// How the connection to the server is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Link {
+    Connecting,
+    /// It is there, and the threads are not all.
+    Loading,
+    Connected,
+    /// With the reason that the page gave.
+    Disconnected {
+        reason: String,
+    },
+}
+
+/// Where the user is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub thread: Option<String>,
+    /// What the top bar says of it, once the server lists it.
+    pub open: Option<Opened>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub title: String,
+    pub project: String,
+    pub badge: Badge,
+    /// Nothing for a thread at rest.
+    pub status: Option<Said>,
 }
 
 /// What to ask the server. What it says to that, or that it does not, goes to
@@ -176,26 +265,26 @@ pub enum Item {
         name: String,
     },
     Branch {
-        branch: Branch,
+        name: String,
     },
     PullRequests {
         label: String,
     },
-    /// The mark of the agent that runs the thread, by its driver.
+    /// The mark of the agent that runs the thread.
     Agent {
-        driver: Option<String>,
+        mark: Mark,
     },
     Status {
-        status: Status,
-        elapsed: Option<Elapsed>,
+        said: Said,
     },
+    /// How long ago the thread was active.
     Ago {
-        ago: Ago,
+        words: String,
     },
     Spacer,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Badge {
     /// A monogram, and its color in a light and in a dark page.
@@ -207,18 +296,25 @@ pub enum Badge {
     NoProject,
 }
 
-/// The branch of a thread's folder, or what is known of it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Branch {
-    CheckedOut(String),
-    Detached,
-    Reading,
-    Unavailable,
-    Recorded(String),
+pub enum Mark {
+    Codex,
+    Claude,
+    Google,
+    /// That of an agent with none of its own.
+    Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+/// How a thread is doing, and the words for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Said {
+    pub status: Status,
+    pub words: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Approval,
@@ -229,21 +325,4 @@ pub enum Status {
     Limited,
     Failed,
     Done,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Elapsed {
-    Seconds(i64),
-    Minutes(i64),
-    HoursMinutes(i64, i64),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Ago {
-    Now,
-    Minutes(i64),
-    Hours(i64),
-    Days(i64),
 }

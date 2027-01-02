@@ -4,9 +4,6 @@ import type {
 	shell$ThreadShell as Thread,
 } from "./protocol/generated";
 
-export const shellMethod = "orchestration.subscribeShell";
-export const fullShell = { requestCompletionMarker: true };
-
 export class Shell {
 	private sequence = -1;
 	private projects = new Map<string, Project>();

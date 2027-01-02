@@ -1,44 +1,241 @@
-import { afterEach, expect, it, vi } from "vitest";
-import type { wire$Call as Call, wire$Turn as Turn } from "./generated";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Carries } from "./desk";
+import type {
+	wire$Ask as Ask,
+	wire$Call as Call,
+	wire$Row as Row,
+	wire$Turn as Turn,
+} from "./generated";
 
-const call: Call = {
-	number: 1,
-	method: "orchestration.searchThreads",
-	input: null,
+const nothing: Turn = {
+	form: null,
+	link: null,
+	place: null,
+	folded: null,
+	list: null,
+	noneMatch: null,
+	pair: null,
+	cards: [],
+	calls: [],
+	wake: 1e9,
+	left: [],
 };
-const turn: Turn = { list: null, cards: [], calls: [call], wake: 0, left: [] };
-const inputs: string[] = [];
+/** What each state of the module was told, in their order. */
+const told: string[][] = [];
+/** The next of these inputs is the last that the state takes. */
+let breaksAt = "";
+let breaksFor = 0;
 
-// Stands in for the module, which takes nothing once it is free.
-vi.mock("./pkg/tern_web.js", () => {
-	let free = false;
-	const input = (name: string) => () => {
-		if (free) throw new Error("null pointer passed to rust");
-		inputs.push(name);
-		return JSON.stringify(name === "apply" ? turn : { ...turn, calls: [] });
-	};
-	class Desk {
-		apply = input("apply");
-		answer = input("answer");
-		free = () => {
-			free = true;
-		};
+const thread = (id: string): Row => ({
+	kind: "thread",
+	thread: id,
+	grouped: false,
+	working: false,
+	lines: 1,
+});
+const asks: Call = { number: 1, method: "asks", input: null };
+
+/** What a real state says to these. */
+function turnOf(input: Ask | { kind: "shell" | "answer" }): Partial<Turn> {
+	switch (input.kind) {
+		case "connected":
+			return { link: { kind: "loading" } };
+		case "disconnected":
+			return { link: { kind: "disconnected", reason: input.reason } };
+		case "go":
+			return { place: { thread: input.thread ?? null, open: null } };
+		case "search":
+			return input.query ? { calls: [asks] } : {};
+		case "shell":
+			return {
+				link: { kind: "connected" },
+				place: {
+					thread: "a",
+					open: {
+						title: "A",
+						project: "Harbor",
+						badge: { kind: "noProject" },
+						status: null,
+					},
+				},
+				list: { start: 0, removed: 0, rows: [thread("a")] },
+			};
+		default:
+			return {};
 	}
-	return { default: vi.fn(), Desk };
+}
+
+// Stands in for the module, whose states take nothing once they are free or broke.
+vi.mock("./pkg/tern_web.js", () => {
+	class Desk {
+		private gone = false;
+		private readonly inputs: string[] = [];
+		constructor() {
+			told.push(this.inputs);
+		}
+		private input(name: string, turn: Partial<Turn>) {
+			if (this.gone) throw new Error("null pointer passed to rust");
+			this.inputs.push(name);
+			if (name === breaksAt && breaksFor-- > 0) {
+				this.gone = true;
+				throw new WebAssembly.RuntimeError("unreachable");
+			}
+			return JSON.stringify({ ...nothing, ...turn });
+		}
+		apply(ask: string) {
+			const input: Ask = JSON.parse(ask);
+			return this.input(input.kind, turnOf(input));
+		}
+		shell(item: string) {
+			if (item === '"unreadable"') throw new Error("missing field");
+			return this.input("shell", turnOf({ kind: "shell" }));
+		}
+		answer = () => this.input("answer", {});
+		free() {
+			this.gone = true;
+		}
+	}
+	return { default: vi.fn(), Desk, words: vi.fn() };
 });
 
-afterEach(() => vi.unstubAllGlobals());
+const item = (name: string) => name as never;
+
+async function desk(carries: Partial<Carries> = {}) {
+	const { Desk } = await import("./desk");
+	const none = () => {};
+	const opening = { origin: "ws://server.example", korean: false, folded: [] };
+	return new Desk(opening, {
+		call: none,
+		pair: none,
+		fold: none,
+		again: none,
+		...carries,
+	});
+}
+
+beforeEach(() => {
+	told.length = 0;
+	breaksFor = 0;
+	vi.spyOn(console, "error").mockImplementation(() => {});
+});
 
 it("takes nothing once it is closed, as an answer that comes late", async () => {
-	vi.stubGlobal("window", { location: { origin: "http://server.example" } });
-	const { Desk } = await import("./desk");
-	const asked: Call[] = [];
-	const desk = new Desk((call) => asked.push(call));
-	desk.ask({ kind: "connected" });
-	desk.answer(asked[0], { matches: [] });
-	expect(inputs).toEqual(["apply", "answer"]);
-	desk.close();
-	desk.answer(asked[0]);
-	desk.ask({ kind: "disconnected", reason: "closed" });
-	expect(inputs).toHaveLength(2);
+	const answers: ((said?: unknown) => void)[] = [];
+	const page = await desk({ call: (_, answer) => answers.push(answer) });
+	page.ask({ kind: "search", query: "a", composing: false });
+	answers[0]({ matches: [] });
+	expect(told).toEqual([["search", "answer"]]);
+	page.close();
+	answers[0]();
+	page.ask({ kind: "connected" });
+	expect(told[0]).toHaveLength(2);
+});
+
+it("skips what it cannot read and goes on", async () => {
+	const page = await desk();
+	page.shell(item("unreadable"));
+	page.shell(item("read"));
+	expect(told).toEqual([["shell"]]);
+	expect(page.view().rows).toHaveLength(1);
+});
+
+/** One that shows a thread and a search, whose state breaks as it wakes. */
+async function atWork(carries: Partial<Carries> = {}) {
+	const page = await desk(carries);
+	page.ask({ kind: "signedIn" });
+	page.ask({ kind: "connected" });
+	page.ask({ kind: "search", query: "a", composing: false });
+	page.shell(item("all"));
+	return page;
+}
+
+it("puts another state in the place of one that broke, and shows all as before meanwhile", async () => {
+	const again = vi.fn();
+	const answers: ((said?: unknown) => void)[] = [];
+	const page = await atWork({
+		again,
+		call: (_, answer) => answers.push(answer),
+	});
+	const before = page.view();
+	breaksAt = "woke";
+	breaksFor = 1;
+	page.ask({ kind: "woke" });
+	expect(told[1]).toEqual([
+		"active",
+		"signedIn",
+		"go",
+		"search",
+		"sight",
+		"connected",
+	]);
+	expect(again).toHaveBeenCalledOnce();
+	expect(page.view()).toEqual(before);
+	// What the first had asked for is not the second's.
+	answers[0]({ matches: [] });
+	expect(told[1]).not.toContain("answer");
+
+	page.shell(item("all"));
+	expect(page.view()).toEqual(before);
+	page.ask({ kind: "disconnected", reason: "offline" });
+	expect(page.view().link).toEqual({ kind: "disconnected", reason: "offline" });
+});
+
+it("leaves out the search that broke the state, and searches on", async () => {
+	const calls: Call[] = [];
+	const page = await atWork({ call: (call) => calls.push(call) });
+	breaksAt = "search";
+	breaksFor = 1;
+	page.ask({ kind: "search", query: "bad", composing: false });
+	page.shell(item("all"));
+	expect(page.view().link).toEqual({ kind: "connected" });
+	expect(told).toHaveLength(2);
+	const before = calls.length;
+	page.ask({ kind: "search", query: "good", composing: false });
+	expect(calls).toHaveLength(before + 1);
+});
+
+it("says so once the next one breaks too, and tries again as the user asks", async () => {
+	const again = vi.fn();
+	const page = await atWork({ again });
+	const { rows } = page.view();
+	breaksAt = "shell";
+	breaksFor = 2;
+	page.shell(item("bad"));
+	page.shell(item("bad"));
+	expect(told).toHaveLength(2);
+	expect(page.view()).toMatchObject({
+		rows,
+		link: { kind: "disconnected", reason: "broken" },
+	});
+	page.shell(item("ignored"));
+	page.revive();
+	expect(told).toHaveLength(3);
+	expect(again).toHaveBeenCalledTimes(2);
+	page.shell(item("all"));
+	expect(page.view()).toMatchObject({ rows, link: { kind: "connected" } });
+});
+
+it("begins with the form alone where the user signed out of what could not be brought back", async () => {
+	const again = vi.fn();
+	const page = await atWork({ again });
+	breaksAt = "shell";
+	breaksFor = 2;
+	page.shell(item("bad"));
+	page.shell(item("bad"));
+	page.ask({ kind: "signedOut" });
+	page.revive();
+	expect(told[2]).toEqual(["active"]);
+	expect(again).toHaveBeenCalledOnce();
+	expect(page.view().rows).toEqual([]);
+});
+
+it("does not begin anew forever where each state breaks by itself a little later", async () => {
+	const page = await atWork();
+	breaksAt = "woke";
+	breaksFor = 9;
+	page.ask({ kind: "woke" });
+	page.shell(item("all"));
+	page.ask({ kind: "woke" });
+	expect(told).toHaveLength(2);
+	expect(page.view().link).toEqual({ kind: "disconnected", reason: "broken" });
 });

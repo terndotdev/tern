@@ -4,6 +4,9 @@ declare module "*/pkg/tern_web.js" {
 	/** Loads and starts the module. */
 	export default function init(): Promise<{ memory: WebAssembly.Memory }>;
 
+	/** Gives a `wire$Words`. */
+	export function words(korean: boolean): string;
+
 	/** Every call takes `performance.now()` and `Date.now()` of its moment. */
 	export class Desk {
 		/** Takes a `wire$Opening`. */

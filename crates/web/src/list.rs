@@ -5,24 +5,30 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use tern_connections::servers::ServerKey;
-use tern_core::{is_settled, timestamps};
+use tern_core::is_settled;
+use tern_l10n::Locale;
 use tern_protocol::ids::ThreadId;
+use tern_providers::provider_settings::Service;
 use tern_sidebar::badge::{self, SHADES};
-use tern_sidebar::hover_card;
 use tern_sidebar::row_layout::Item;
 use tern_sidebar::rows;
 use tern_sidebar::shown::{ShownThread, When};
-use tern_sidebar::{Entry, Heading, status};
+use tern_sidebar::status;
+use tern_sidebar::text::{Text, text};
+use tern_sidebar::{Entry, Heading};
 use tern_state::{Server, State};
 
 use crate::wire::{
-    self, Ago, Badge, Branch, Card, Elapsed, Line, Placed, Row, Shelf, Splice, Status,
+    self, Badge, Card, Line, Mark, Opened, Placed, Row, Said, Shelf, Splice, Status, Words,
 };
 
-/// The rows of `list`. The page follows one server, so no row names it.
-pub fn rows(list: &rows::List<ServerKey>, state: &State) -> Vec<Row> {
+/// The rows of `list`, and whether the search left no thread among them. The page follows one
+/// server, so no row names it.
+pub fn rows(list: &rows::List<ServerKey>, state: &State) -> (Vec<Row>, bool) {
     let server = state.servers().active();
-    let rows = list.rows().into_iter().filter_map(|row| match row {
+    let rows = list.rows();
+    let none_match = rows::none_match(&rows, state.sidebar_query());
+    let rows = rows.into_iter().filter_map(|row| match row {
         rows::Row::Server(_) | rows::Row::ServerNote(_) => None,
         rows::Row::FoundHeading => Some(Row::Found),
         rows::Row::Found { id, lines } => Some(thread(id, false, false, lines)),
@@ -39,7 +45,7 @@ pub fn rows(list: &rows::List<ServerKey>, state: &State) -> Vec<Row> {
             },
         }),
     });
-    rows.collect()
+    (rows.collect(), none_match)
 }
 
 fn thread(id: ThreadId, grouped: bool, working: bool, lines: usize) -> Row {
@@ -96,12 +102,13 @@ pub fn card(state: &State, row: &Row, now: Timestamp) -> Option<Card> {
     let servers = state.servers();
     let (key, server) = servers.active_key().zip(servers.active())?;
     let shown = state.sidebar_card(key, &id, *grouped)?;
+    let t = text(state.locale());
     let lines = shown.lines.iter().map(|line| Line {
         pin: line.pin,
         items: line
             .items
             .iter()
-            .filter_map(|item| piece(*item, &shown, now))
+            .filter_map(|item| piece(*item, &shown, now, t))
             .collect(),
     });
     Some(Card {
@@ -114,8 +121,20 @@ pub fn card(state: &State, row: &Row, now: Timestamp) -> Option<Card> {
     })
 }
 
+/// What the top bar says of the thread on screen at `now`, once the server lists it.
+pub fn opened(state: &State, now: Timestamp) -> Option<Opened> {
+    let key = state.servers().active_key()?;
+    let shown = state.sidebar_card(key, state.selected()?, false)?;
+    Some(Opened {
+        status: said(shown.when, now, text(state.locale())),
+        badge: drawn_badge(shown.badge()),
+        title: shown.title,
+        project: shown.project,
+    })
+}
+
 /// `None` where a card has nothing to show for it.
-fn piece(item: Item, shown: &ShownThread, now: Timestamp) -> Option<wire::Item> {
+fn piece(item: Item, shown: &ShownThread, now: Timestamp, t: &Text) -> Option<wire::Item> {
     Some(match item {
         Item::Title => wire::Item::Title,
         Item::ProjectIcon => wire::Item::ProjectIcon {
@@ -129,52 +148,36 @@ fn piece(item: Item, shown: &ShownThread, now: Timestamp) -> Option<wire::Item> 
             name: shown.machine.clone(),
         },
         Item::Branch => wire::Item::Branch {
-            branch: match shown.branch.clone()? {
-                hover_card::Branch::CheckedOut(name) => Branch::CheckedOut(name),
-                hover_card::Branch::Detached => Branch::Detached,
-                hover_card::Branch::Reading => Branch::Reading,
-                hover_card::Branch::Unavailable => Branch::Unavailable,
-                hover_card::Branch::Recorded(name) => Branch::Recorded(name),
-            },
+            name: shown.branch.as_ref()?.words(t),
         },
         Item::PullRequest => wire::Item::PullRequests {
             label: shown.pull_request.clone()?,
         },
         Item::Agents => wire::Item::Agent {
-            driver: shown.driver.clone(),
+            mark: match shown.driver.as_deref().and_then(Service::of_driver) {
+                Some(Service::Codex) => Mark::Codex,
+                Some(Service::Claude) => Mark::Claude,
+                Some(Service::Google) => Mark::Google,
+                None => Mark::Other,
+            },
         },
-        Item::Time => time(shown.when, now),
+        Item::Time => match said(shown.when, now, t) {
+            Some(said) => wire::Item::Status { said },
+            None => wire::Item::Ago {
+                words: shown.when.words(now, t),
+            },
+        },
         Item::Spacer => wire::Item::Spacer,
     })
 }
 
-fn time(when: When, now: Timestamp) -> wire::Item {
-    let status = match when {
-        When::Active(at) => {
-            let ago = at.map_or(timestamps::Ago::Now, |at| timestamps::Ago::between(at, now));
-            return wire::Item::Ago {
-                ago: match ago {
-                    timestamps::Ago::Now => Ago::Now,
-                    timestamps::Ago::Minutes(minutes) => Ago::Minutes(minutes),
-                    timestamps::Ago::Hours(hours) => Ago::Hours(hours),
-                    timestamps::Ago::Days(days) => Ago::Days(days),
-                },
-            };
-        }
-        When::Status(status) => status,
+/// The status of a thread that has one.
+fn said(when: When, now: Timestamp, t: &Text) -> Option<Said> {
+    let When::Status(status) = when else {
+        return None;
     };
-    let mut elapsed = None;
     let status = match status {
-        status::Status::Working(since) => {
-            elapsed = since.map(|since| match timestamps::Elapsed::between(since, now) {
-                timestamps::Elapsed::Seconds(seconds) => Elapsed::Seconds(seconds),
-                timestamps::Elapsed::Minutes(minutes) => Elapsed::Minutes(minutes),
-                timestamps::Elapsed::HoursMinutes(hours, minutes) => {
-                    Elapsed::HoursMinutes(hours, minutes)
-                }
-            });
-            Status::Working
-        }
+        status::Status::Working(_) => Status::Working,
         status::Status::Approval => Status::Approval,
         status::Status::Input => Status::Input,
         status::Status::SettingUp => Status::SettingUp,
@@ -183,7 +186,25 @@ fn time(when: When, now: Timestamp) -> wire::Item {
         status::Status::Failed => Status::Failed,
         status::Status::Done => Status::Done,
     };
-    wire::Item::Status { status, elapsed }
+    Some(Said {
+        status,
+        words: when.words(now, t),
+    })
+}
+
+/// The words of the sidebar that do not go with a row.
+pub fn words(locale: Locale) -> Words {
+    let t = text(locale);
+    Words {
+        threads: t.threads.into(),
+        toggle_sidebar: t.toggle_sidebar.into(),
+        search: t.search_placeholder.into(),
+        no_match: t.no_thread_matches.into(),
+        pinned: t.pinned.into(),
+        snoozed: t.snoozed.into(),
+        settled: t.settled.into(),
+        in_messages: t.in_messages.into(),
+    }
 }
 
 /// What makes `old` into `new`, if they differ. A row that only has another place goes
