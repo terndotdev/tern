@@ -16,6 +16,7 @@ part = "logic"
 serde.workspace = true
 serde_json.workspace = true
 tern-core.workspace = true
+tern-l10n.workspace = true
 tern-protocol.workspace = true
 thiserror.workspace = true
 url.workspace = true

@@ -9223,6 +9223,7 @@ dependencies = [
  "serde_json",
  "tern-backend",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "thiserror 2.0.31",
  "tokio",
