@@ -1,4 +1,7 @@
-import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
+import {
+	ORCHESTRATION_PROTOCOL_VERSION,
+	type thread$ThreadHistoryPage,
+} from "./protocol/generated";
 import { isServer } from "./status";
 
 export type ConnectionIssue =
@@ -148,4 +151,25 @@ export async function socketUrl(token: string, signal: AbortSignal) {
 	);
 	url.searchParams.set("wsTicket", data.ticket);
 	return url;
+}
+
+/** Fetches the rows of a conversation that are before those the page has. */
+export async function earlierRows(
+	thread: string,
+	cursor: string,
+	token: string,
+	signal: AbortSignal,
+): Promise<thread$ThreadHistoryPage> {
+	const response = await browserFetch(
+		`/api/orchestration/threads/${encodeURIComponent(thread)}/history?cursor=${encodeURIComponent(cursor)}`,
+		signal,
+		{
+			headers: {
+				Authorization: `Bearer ${token}`,
+				"x-tern-orchestration-protocol": String(ORCHESTRATION_PROTOCOL_VERSION),
+			},
+		},
+	);
+	if (!response.ok) throw new Error(`The server answered ${response.status}.`);
+	return response.json();
 }

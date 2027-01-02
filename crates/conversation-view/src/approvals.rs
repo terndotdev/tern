@@ -13,7 +13,7 @@ use tern_ui::look::Lucide;
 
 use crate::conversation::Ask;
 use crate::rows::{RowAsk, RowContext};
-use crate::text::{self, t};
+use crate::text::t;
 
 /// The icon of an approval's kind, as upstream's `APPROVAL_PRESENTATION`.
 fn approval_icon(kind: RuntimeRequestKind) -> Lucide {
@@ -46,7 +46,7 @@ pub fn approval_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let t = t(cx);
-    let (label, _) = approval_labels(kind, t);
+    let (label, _) = t.approval(kind);
     let disabled = context.responding.contains(request) || !can_respond;
     let respond = |decision: ApprovalDecision| {
         let (asks, request) = (context.asks.clone(), request.clone());
@@ -203,16 +203,4 @@ pub fn approval_row(
                 .child(actions),
         )
         .into_any_element()
-}
-
-/// What an approval of each kind is called, and what its prompt names.
-fn approval_labels(kind: RuntimeRequestKind, t: &text::Text) -> (&'static str, &'static str) {
-    match kind {
-        RuntimeRequestKind::Command => t.command_approval,
-        RuntimeRequestKind::FileChange => t.file_change_approval,
-        RuntimeRequestKind::FileRead => t.file_read_approval,
-        RuntimeRequestKind::Permission => t.permission_approval,
-        RuntimeRequestKind::McpElicitation => t.app_access_approval,
-        _ => t.other_approval,
-    }
 }

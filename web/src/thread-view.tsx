@@ -18,18 +18,16 @@ import {
 	useState,
 } from "react";
 import { Virtuoso } from "react-virtuoso";
-import { browserFetch } from "./auth";
+import { earlierRows } from "./auth";
 import { Button, IconButton, InlineAction } from "./controls/button";
 import { cx } from "./controls/classes";
 import { Empty } from "./controls/empty";
 import { Menu } from "./controls/overlays";
 import { Problem } from "./controls/problem";
 import { useFollow } from "./follow";
-import {
-	type command$Command,
-	ORCHESTRATION_PROTOCOL_VERSION,
-	type thread$ApprovalDecision,
-	type thread$ThreadHistoryPage,
+import type {
+	command$Command,
+	thread$ApprovalDecision,
 } from "./protocol/generated";
 import { type RpcConnection, RpcError } from "./rpc";
 import type { messages } from "./status";
@@ -356,20 +354,7 @@ export function ThreadView({
 		setLoading(true);
 		setHistoryError(false);
 		try {
-			const response = await browserFetch(
-				`/api/orchestration/threads/${encodeURIComponent(id)}/history?cursor=${encodeURIComponent(cursor)}`,
-				request.signal,
-				{
-					headers: {
-						Authorization: `Bearer ${token}`,
-						"x-tern-orchestration-protocol": String(
-							ORCHESTRATION_PROTOCOL_VERSION,
-						),
-					},
-				},
-			);
-			if (!response.ok) throw new Error("history");
-			const page: thread$ThreadHistoryPage = await response.json();
+			const page = await earlierRows(id, cursor, token, request.signal);
 			if (
 				!request.signal.aborted &&
 				projection.prepend(cursor, view.revision, page)

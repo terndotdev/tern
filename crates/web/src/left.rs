@@ -1,18 +1,32 @@
 //! The names of what the state asks for that the page does not carry out yet. Each is
 //! listed, so a new one is thought of here as it comes.
 
-use tern_state::{Effect, Request};
+use tern_state::{Effect, GitRequest, LimitsRequest, Request, Watch};
 
 /// `None` for what the page does.
 pub fn request(request: &Request) -> Option<&'static str> {
     Some(match request {
-        Request::Dispatch { .. } | Request::SearchMessages { .. } => return None,
+        // Which thread the page follows goes by what the state has on screen.
+        Request::Dispatch { .. }
+        | Request::SearchMessages { .. }
+        | Request::FollowConversation { .. }
+        | Request::Watch {
+            watch: Watch::Pressure,
+            ..
+        }
+        | Request::Limits {
+            request: LimitsRequest::Refresh,
+            ..
+        }
+        | Request::Git {
+            request: GitRequest::ReadStatus { .. },
+            ..
+        } => return None,
         Request::ChangeProject { .. } => "changeProject",
         Request::MakeNoProject { .. } => "makeNoProject",
         Request::CheckProvider { .. } => "checkProvider",
         Request::CheckProviders { .. } => "checkProviders",
         Request::FollowSetup { .. } => "followSetup",
-        Request::FollowConversation { .. } => "followConversation",
         Request::FollowBeside { .. } => "followBeside",
         Request::CloseTerminal { .. } => "closeTerminal",
         Request::Watch { .. } => "watch",

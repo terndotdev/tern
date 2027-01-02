@@ -24,6 +24,10 @@ declare module "*/pkg/tern_web.js" {
 			now: number,
 			time: number,
 		): string;
+		/** Takes an item of the stream of this number, one of `wire$Turn.streams`. */
+		streamed(number: number, item: string, now: number, time: number): string;
+		/** Takes that the server ended that stream. */
+		ended(number: number, now: number, time: number): string;
 		free(): void;
 	}
 }
