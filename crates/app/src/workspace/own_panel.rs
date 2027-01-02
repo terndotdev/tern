@@ -170,7 +170,7 @@ impl Workspace {
     pub(super) fn let_go_of_unused(&mut self, cx: &mut Context<Self>) {
         let mut panels = self.state.panels();
         let mac_app = panels.any(|(_, panel)| panel.tabs().contains(&PanelTab::MacApp))
-            || self.floating.players.floats_anywhere(&Source::MacApp)
+            || self.floating.screens.cards.floats_anywhere(&Source::MacApp)
             || self.in_window(&Source::MacApp);
         #[cfg(target_os = "macos")]
         if !mac_app && self.stage.devices.mac_app.take().is_some() {

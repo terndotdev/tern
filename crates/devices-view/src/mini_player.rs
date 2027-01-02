@@ -12,19 +12,15 @@
 //! [`Host`]: what the player reads of it and what it asks of it.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_core::Unique;
 use tern_devices::DeviceKey;
-use tern_devices::mini_player::{self, Card, Edge, Players, Source};
-use tern_devices::seat::Seat;
-use tern_protocol::device::DeviceServiceState;
-use tern_protocol::ids::ThreadId;
+use tern_devices::apart::{Screens, WindowId};
+use tern_devices::mini_player::{self, Card, Edge, Left, Player, Source};
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::DragUntilRelease as _;
 
@@ -60,10 +56,10 @@ pub const RELEASE_DELAY: std::time::Duration = std::time::Duration::from_millis(
 
 /// What the workspace gives the player and what the player asks of it.
 ///
-/// The player keeps its own state in [`Floating`], which the host holds.
-/// The rest is the host's: which thread and screens are on screen, what
-/// the panel shows, where the composer is, and what putting a player back
-/// in the panel or away means for its tabs.
+/// What shows on the cards and in the window, and what draws them, is in [`Floating`], which
+/// the host holds. The rest is the host's: which thread and screens are on screen, what the
+/// panel shows, where the composer is, and what putting a player back in the panel or away
+/// means for its tabs.
 pub trait Host: Sized + 'static {
     /// Names a thread, among every server's.
     type Thread: Clone + Eq + Hash + 'static;
@@ -98,12 +94,22 @@ pub trait Host: Sized + 'static {
     /// Shows `source` in a window of its own, or closes that window when it
     /// is open.
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>);
-    /// The user closed the separate window `closed`.
-    fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>);
+    /// The user closed the separate window `closed` itself, or it could not open.
+    fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>);
 
     /// Where a window that was at `place` opens again, as the display it was
     /// on may be gone since.
     fn place_again(place: WindowPlace, cx: &App) -> WindowPlace;
+
+    /// The player of the thread on screen, if it has one.
+    fn card(&self) -> Option<&Player> {
+        self.floating().screens.cards.get(&self.thread_key()?)
+    }
+
+    /// Whether `source` shows in a window of its own.
+    fn in_window(&self, source: &Source) -> bool {
+        self.floating().screens.in_window(source)
+    }
 
     /// What draws `source`, while the thread has it.
     fn screen_of(&self, source: &Source) -> Option<Screen> {
@@ -120,33 +126,63 @@ pub trait Host: Sized + 'static {
         }
     }
 
-    /// Whether `source` shows in a window of its own.
-    fn in_window(&self, source: &Source) -> bool {
-        self.floating()
-            .window
-            .as_ref()
-            .is_some_and(|open| &open.source == source)
+    /// Has the separate window be as [`Floating::screens`] says: opens it or closes it, and
+    /// keeps the place of one that is to open again. A drag on a player that is gone ends.
+    fn follow_screens(&mut self, cx: &mut Context<Self>) {
+        self.keep_window(cx);
+        self.sync_window_label(cx);
+        self.end_drag_of_gone(cx);
+        cx.notify();
     }
 
-    /// Shows `source` in a window of its own, in place of any other.
-    fn open_window(&mut self, source: Source, cx: &mut Context<Self>) {
-        let display = self.floating().display;
-        if let Some(screen) = self.screen_of(&source) {
-            let bounds = Bounds::centered(display, screen.window_size(cx), cx);
-            self.open_window_at(source, screen, WindowPlace { bounds, display }, cx);
+    fn keep_window(&mut self, cx: &mut Context<Self>) {
+        let floating = self.floating_mut();
+        let wanted = floating.screens.window().cloned();
+        let wanted = wanted.as_ref();
+        let same = |id: WindowId| wanted.filter(|wanted| wanted.id == id);
+        let closes = |open: &SeparateWindow| same(open.id).is_none_or(|same| !same.is_open);
+        if let Some(open) = floating.window.take_if(|open| closes(open)) {
+            floating.left_at = same(open.id).and_then(|_| {
+                let place = open.window.update(cx, |_, window, cx| WindowPlace {
+                    bounds: Bounds::new(window.bounds().origin, window.viewport_size()),
+                    display: window.display(cx).map(|display| display.id()),
+                });
+                Some((open.id, place.ok()?))
+            });
+            open.release(cx);
         }
+        floating.left_at.take_if(|(id, _)| same(*id).is_none());
+        let Some(wanted) = wanted.filter(|wanted| wanted.is_open) else {
+            return;
+        };
+        let Some(screen) = self.screen_of(&wanted.source) else {
+            return;
+        };
+        if let Some(open) = &self.floating().window {
+            // An emulator that restarted with another id has a new panel.
+            let view = open.view.clone();
+            view.update(cx, |view, cx| view.show(screen, cx));
+            return;
+        }
+        let place = match self.floating_mut().left_at.take() {
+            Some((_, place)) => Self::place_again(place, cx),
+            None => {
+                let display = self.floating().display;
+                let bounds = Bounds::centered(display, screen.window_size(cx), cx);
+                WindowPlace { bounds, display }
+            }
+        };
+        self.open_window_at(wanted.id, screen, place, cx);
     }
 
-    /// Shows `screen`, which draws `source`, in a window of its own at a
-    /// place on a display.
+    /// Shows `screen` in a window of its own at a place on a display.
     fn open_window_at(
         &mut self,
-        source: Source,
+        id: WindowId,
         screen: Screen,
         place: WindowPlace,
         cx: &mut Context<Self>,
     ) {
-        self.close_window(cx);
         let title = screen.window_title(cx);
         let workspace = cx.weak_entity();
         let options = WindowOptions {
@@ -172,9 +208,13 @@ pub trait Host: Sized + 'static {
             let _ = linux::stay_shown(window);
             #[cfg(windows)]
             windows::stay_shown(window);
-            window.on_window_should_close(cx, move |window, cx| {
-                let closed = window.window_handle();
-                let _ = workspace.update(cx, |this, cx| this.window_closed(closed, cx));
+            window.on_window_should_close(cx, move |_, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    // It goes by itself. Tern may have let go of it already, and shows the
+                    // screen elsewhere or in a window opened since.
+                    this.floating_mut().window.take_if(|open| open.id == id);
+                    this.window_closed(id, cx);
+                });
                 true
             });
             // Light or dark as tern is, following the setting.
@@ -194,61 +234,11 @@ pub trait Host: Sized + 'static {
                 view
             })
         });
-        let Ok((window, view)) = opened else {
-            return;
-        };
-        self.floating_mut().window = Some(SeparateWindow {
-            source,
-            seat: Seat::default(),
-            window,
-            view,
-        });
-        self.sync_window_label(cx);
-        cx.notify();
-    }
-
-    /// Closes the separate window, if one is open. Tern forgets it at once,
-    /// so what shows where stays as the user asked, and the window goes a
-    /// moment later ([`SeparateWindow::release`]).
-    fn close_window(&mut self, cx: &mut Context<Self>) {
-        self.floating_mut().aside = None;
-        if let Some(open) = self.floating_mut().window.take() {
-            open.release(cx);
-            self.sync_window_label(cx);
-        }
-    }
-
-    /// Closes the window of a device that is not there, and forgets where it
-    /// was and a gesture under way, as another thread comes on screen.
-    fn leave_thread(&mut self, cx: &mut Context<Self>) {
-        self.floating_mut().gesture = None;
-        self.floating_mut().aside = None;
-        if (self.floating().window.as_ref()).is_some_and(|open| !open.seat.is_open()) {
-            self.close_window(cx);
-        }
-    }
-
-    /// Closes the separate window of a device that did not come back, and
-    /// keeps its place, or opens it there again for one that did.
-    fn settle_window(&mut self, cx: &mut Context<Self>) {
-        let floating = self.floating_mut();
-        if let Some(open) = floating.window.take_if(|open| !open.seat.shows()) {
-            // Without a place to go back to, it opens as a new window does.
-            let place = open.window.update(cx, |_, window, cx| WindowPlace {
-                bounds: Bounds::new(window.bounds().origin, window.viewport_size()),
-                display: window.display(cx).map(|display| display.id()),
-            });
-            self.floating_mut().aside = place.ok().map(|place| Aside {
-                source: open.source.clone(),
-                seat: open.seat.clone(),
-                place,
-            });
-            open.release(cx);
-        } else if let Some(aside) = floating.aside.take_if(|aside| aside.seat.is_open())
-            && let Some(screen) = self.screen_of(&aside.source)
-        {
-            let place = Self::place_again(aside.place, cx);
-            self.open_window_at(aside.source, screen, place, cx);
+        match opened {
+            Ok((window, view)) => {
+                self.floating_mut().window = Some(SeparateWindow { id, window, view });
+            }
+            Err(_) => self.window_closed(id, cx),
         }
     }
 
@@ -268,27 +258,35 @@ pub trait Host: Sized + 'static {
 
     /// Whether the thread on screen floats `source` already.
     fn floats_now(&self, source: &Source) -> bool {
-        self.thread_key()
-            .is_some_and(|thread| self.floating().players.floats(&thread, source))
+        self.card().is_some_and(|card| card.source == *source)
     }
 
-    /// Closes the separate window when the thread on screen does not have
-    /// its screen, as when another thread shows, and forgets a gesture on a
-    /// player that is gone.
-    fn sync_player(&mut self, cx: &mut Context<Self>) {
-        self.settle_window(cx);
-        if let Some(open) = &self.floating().window {
-            let view = open.view.clone();
-            match self.screen_of(&open.source) {
-                // An emulator that restarted with another id has a new panel.
-                Some(screen) => view.update(cx, |view, cx| view.show(screen, cx)),
-                None => self.close_window(cx),
-            }
-        }
-        self.sync_window_label(cx);
+    /// The player on screen as it is drawn, where a drag has it by now.
+    fn drawn_player(&self) -> Option<Player> {
+        let mut player = self.card()?.clone();
         let gesture = self.floating().gesture.as_ref();
-        if gesture.is_some_and(|gesture| !self.floats_now(&gesture.source)) {
-            self.floating_mut().gesture = None;
+        if let Some(left) = gesture.and_then(|gesture| gesture.left) {
+            player.place(left);
+        }
+        Some(player)
+    }
+
+    /// Ends a drag on a player that is gone, or that shows another screen by now, which has
+    /// the place the drag had it at.
+    fn end_drag_of_gone(&mut self, cx: &mut Context<Self>) {
+        let Some(gesture) = &self.floating().gesture else {
+            return;
+        };
+        let stays = self.thread_key().as_ref() == Some(&gesture.thread);
+        if stays && self.floats_now(&gesture.source) {
+            return;
+        }
+        if let Some(gesture) = self.floating_mut().gesture.take()
+            && let Some(left) = gesture.left
+        {
+            let cards = &mut self.floating_mut().screens.cards;
+            cards.place(&gesture.thread, left);
+            cx.notify();
         }
     }
 
@@ -296,7 +294,6 @@ pub trait Host: Sized + 'static {
     /// once the pointer moved past the slop.
     fn drag_player(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let area = player_area(self, cx);
-        let thread = self.thread_key();
         let Some(gesture) = &mut self.floating_mut().gesture else {
             return;
         };
@@ -304,59 +301,38 @@ pub trait Host: Sized + 'static {
             x: f32::from(position.x - gesture.pointer.x),
             y: f32::from(position.y - gesture.pointer.y),
         };
-        if !gesture.moved && !mini_player::past_slop(delta) {
+        if gesture.left.is_none() && !mini_player::past_slop(delta) {
             return;
         }
-        gesture.moved = true;
-        let frame = match gesture.edge {
-            None => None,
-            Some(edge) => Some(mini_player::resize(
-                gesture.frame,
-                edge,
-                delta,
-                gesture.aspect,
-                area,
-            )),
-        };
-        let position = mini_player::drag(gesture.frame, delta, area);
-        let source = gesture.source.clone();
-        let players = &mut self.floating_mut().players;
-        match (frame, &thread) {
-            (None, Some(thread)) => players.move_to(thread, &source, position),
-            (Some(frame), Some(thread)) => players.resize(thread, &source, frame),
-            (_, None) => {}
-        }
+        let (frame, aspect) = (gesture.frame, gesture.aspect);
+        gesture.left = Some(match gesture.edge {
+            None => Left::At(mini_player::drag(frame, delta, area)),
+            Some(edge) => Left::Resized(mini_player::resize(frame, edge, delta, aspect, area)),
+        });
         cx.notify();
     }
 
     /// Ends a drag on the player. A resize the screen turned under takes
     /// the screen's new shape, the edges across from the handle kept.
     fn end_player_drag(&mut self, cx: &mut Context<Self>) {
+        let player = self.drawn_player();
         let Some(gesture) = self.floating_mut().gesture.take() else {
             return;
         };
         cx.notify();
-        let Some(edge) = gesture.edge else {
-            return;
-        };
-        let Some(thread) = self.thread_key() else {
-            return;
-        };
-        let Some(player) = self.floating().players.get(&thread).cloned() else {
-            return;
-        };
-        let Some(aspect) = self
-            .screen_of(&gesture.source)
-            .and_then(|screen| screen.aspect(cx))
-        else {
-            return;
-        };
-        let area = player_area(self, cx);
-        let frame = mini_player::layout(&player, gesture.aspect, area);
-        if let Some(settled) = mini_player::settle(frame, edge, gesture.aspect, aspect, area) {
-            self.floating_mut()
-                .players
-                .resize(&thread, &gesture.source, settled);
+        let mut left = gesture.left;
+        let screen = self.screen_of(&gesture.source);
+        if let (Some(edge), Some(player)) = (gesture.edge, player)
+            && let Some(aspect) = screen.and_then(|screen| screen.aspect(cx))
+        {
+            let area = player_area(self, cx);
+            let frame = mini_player::layout(&player, gesture.aspect, area);
+            let settled = mini_player::settle(frame, edge, gesture.aspect, aspect, area);
+            left = settled.map(Left::Resized).or(left);
+        }
+        if let Some(left) = left {
+            let cards = &mut self.floating_mut().screens.cards;
+            cards.place(&gesture.thread, left);
         }
     }
 
@@ -364,10 +340,7 @@ pub trait Host: Sized + 'static {
     fn with_player(&mut self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let player = render_player(self, cx);
         let floating = self.floating();
-        let has_player = player.is_some()
-            || self
-                .thread_key()
-                .is_some_and(|thread| floating.players.get(&thread).is_some());
+        let has_player = player.is_some() || self.card().is_some();
         let (area, seen) = (floating.area.clone(), floating.composer.clone());
         let composer = self.composer(cx);
         let workspace = cx.entity_id();
@@ -401,10 +374,10 @@ pub trait Host: Sized + 'static {
     }
 }
 
-/// The players of the threads and what draws them. `T` names a thread, and
-/// `S` a server.
+/// What shows on the cards of the threads and in the separate window, and what draws it.
+/// `T` names a thread, and `S` a server.
 pub struct Floating<T, S> {
-    pub players: Players<T>,
+    pub screens: Screens<T, S>,
     /// What draws the player's screen, its own view so that the screen's
     /// frames redraw it alone.
     view: Option<Entity<ScreenView>>,
@@ -413,30 +386,25 @@ pub struct Floating<T, S> {
     area: Rc<Cell<Bounds<Pixels>>>,
     /// The composer's place the player was last laid out around.
     composer: Rc<Cell<Bounds<Pixels>>>,
-    gesture: Option<Gesture>,
+    gesture: Option<Gesture<T>>,
     /// The screen shown in a window of its own.
     window: Option<SeparateWindow>,
-    /// Where that window was, once its device did not come back in time.
-    aside: Option<Aside>,
-    /// Each server's device sessions as last seen, by thread and device, to
-    /// tell the ones opened since. A server is missing until its first
-    /// snapshot.
-    pub sessions: HashMap<S, HashSet<(ThreadId, DeviceKey)>>,
+    /// Where that window was as it closed, if it is to open there again.
+    left_at: Option<(WindowId, WindowPlace)>,
     /// The display the main window is on, where a separate window opens.
     pub display: Option<DisplayId>,
 }
 
-impl<T, S> Default for Floating<T, S> {
+impl<T: Eq + Hash, S: Eq + Hash> Default for Floating<T, S> {
     fn default() -> Self {
         Self {
-            players: Players::default(),
+            screens: Screens::none(),
             view: None,
             area: Rc::default(),
             composer: Rc::default(),
             gesture: None,
             window: None,
-            aside: None,
-            sessions: HashMap::new(),
+            left_at: None,
             display: None,
         }
     }
@@ -447,127 +415,6 @@ impl<T, S> Floating<T, S> {
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.window.as_ref().map(|open| open.window)
     }
-
-    /// The device in the separate window, also while it may restart, or the
-    /// one that is back since its window closed.
-    pub fn window_device(&self) -> Option<&DeviceKey> {
-        let open = self.window.as_ref().filter(|open| open.seat.shows());
-        let open = open.map(|open| &open.source);
-        let back = || {
-            self.aside
-                .as_ref()
-                .filter(|aside| aside.seat.is_open())
-                .map(|aside| &aside.source)
-        };
-        match open.or_else(back)? {
-            Source::Device(device) => Some(device),
-            Source::MacApp => None,
-        }
-    }
-
-    /// Whether the separate window shows something, waits for a device that
-    /// starts, or opens again for one that is back.
-    pub fn window_is_taken(&self) -> bool {
-        match (&self.window, &self.aside) {
-            (Some(open), _) => open.seat.is_taken(),
-            (None, Some(aside)) => aside.seat.is_open(),
-            (None, None) => false,
-        }
-    }
-
-    /// Whether `source` floats or shows in the window as the last of a
-    /// device that closed and may restart.
-    pub fn is_waiting(&self, thread: &T, device: &DeviceKey) -> bool
-    where
-        T: Eq + Hash,
-    {
-        let source = Source::Device(device.clone());
-        let card = self
-            .players
-            .get(thread)
-            .is_some_and(|player| player.source == source && player.is_waiting());
-        let window = self
-            .window
-            .as_ref()
-            .is_some_and(|open| open.source == source && open.seat.is_waiting());
-        card || window
-    }
-
-    /// Notes that the user closed `device` on `thread`, the one on screen, as
-    /// [`Players::put_away`] does.
-    pub fn put_away(&mut self, thread: T, device: DeviceKey, closing: bool)
-    where
-        T: Eq + Hash,
-    {
-        let window = self.window.as_ref();
-        let seat = window
-            .filter(|open| open.source == Source::Device(device.clone()))
-            .map(|open| open.seat.clone());
-        self.players.put_away(thread, device, seat, closing);
-    }
-
-    /// Takes in what the server says of the device in the separate window, on
-    /// `thread`, as [`Players::follow`] does for the cards.
-    pub fn follow_window(
-        &mut self,
-        thread: &ThreadId,
-        state: &DeviceServiceState,
-    ) -> Option<Unique> {
-        let (source, seat) = match (&mut self.window, &mut self.aside) {
-            (Some(open), _) => (&mut open.source, &mut open.seat),
-            (None, Some(aside)) => (&mut aside.source, &mut aside.seat),
-            (None, None) => return None,
-        };
-        match source {
-            Source::Device(device) => seat.follow(device, thread, state),
-            Source::MacApp => None,
-        }
-    }
-
-    /// Ends `wait`, and says whether the card or the window of a device
-    /// waited for it.
-    pub fn give_up(&mut self, wait: Unique) -> bool
-    where
-        T: Eq + Hash,
-    {
-        let window = self
-            .window
-            .as_mut()
-            .is_some_and(|open| open.seat.give_up(wait));
-        self.players.give_up(wait) || window
-    }
-
-    /// Forgets the separate window the user closed, unless tern let go of
-    /// it already and shows the screen elsewhere, or in a window opened
-    /// since. Says whether it was the one open.
-    pub fn forget_window(&mut self, closed: AnyWindowHandle) -> bool {
-        if self
-            .window
-            .as_ref()
-            .is_none_or(|open| open.window != closed)
-        {
-            return false;
-        }
-        self.window = None;
-        true
-    }
-}
-
-/// Where a screen shows apart from the panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Apart {
-    /// Over the conversation.
-    Card,
-    /// In a window of its own.
-    Window,
-}
-
-/// The place of a separate window whose device did not come back, for when
-/// it does.
-struct Aside {
-    source: Source,
-    seat: Seat,
-    place: WindowPlace,
 }
 
 /// Where a window is: its content's size and its top left corner, from that of
@@ -580,9 +427,7 @@ pub struct WindowPlace {
 
 /// A screen in a window of its own.
 struct SeparateWindow {
-    source: Source,
-    /// Whether its device is there.
-    seat: Seat,
+    id: WindowId,
     window: AnyWindowHandle,
     /// What the window draws.
     view: Entity<ScreenView>,
@@ -618,7 +463,8 @@ impl SeparateWindow {
 }
 
 /// A move or resize under way: on what, from where.
-struct Gesture {
+struct Gesture<T> {
+    thread: T,
     source: Source,
     /// None moves the player.
     edge: Option<Edge>,
@@ -626,8 +472,9 @@ struct Gesture {
     frame: mini_player::Frame,
     /// The picture's shape as the gesture began, kept until it ends.
     aspect: f32,
-    /// Whether the pointer moved past the slop, so it drags.
-    moved: bool,
+    /// Where it has the player by now, once the pointer moved past the slop, so that it
+    /// drags.
+    left: Option<Left>,
 }
 
 /// A screen the player can show: the panel tab that draws it, whose
@@ -728,8 +575,7 @@ fn player_area<H: Host>(host: &H, cx: &App) -> mini_player::Area {
 }
 
 fn render_player<H: Host>(host: &mut H, cx: &mut Context<H>) -> Option<AnyElement> {
-    let thread = host.thread_key()?;
-    let player = host.floating().players.get(&thread)?.clone();
+    let player = host.drawn_player()?;
     if !mini_player::shows(Some(&player.source), host.panel_source().as_ref()) {
         return None;
     }
@@ -741,7 +587,7 @@ fn render_player<H: Host>(host: &mut H, cx: &mut Context<H>) -> Option<AnyElemen
 /// and resize handles.
 fn render_player_card<H: Host>(
     host: &mut H,
-    player: mini_player::Player,
+    player: Player,
     screen: Screen,
     cx: &mut Context<H>,
 ) -> Option<AnyElement> {
@@ -860,14 +706,7 @@ fn render_pill<H: Host>(
             cx.listener(move |this: &mut H, event: &MouseDownEvent, _, cx| {
                 // Not a touch on the screen under the pill.
                 cx.stop_propagation();
-                this.floating_mut().gesture = Some(Gesture {
-                    source: started.clone(),
-                    edge: None,
-                    pointer: event.position,
-                    frame,
-                    aspect,
-                    moved: false,
-                });
+                begin_gesture(this, started.clone(), None, event.position, frame, aspect);
             }),
         )
         .drag_until_release(PlayerDrag)
@@ -917,6 +756,29 @@ fn render_pill<H: Host>(
         .child(mark)
         .child(pill)
         .into_any_element()
+}
+
+/// Notes that the user pressed the player of the thread on screen at `pointer`, to move it
+/// or to resize it from `edge`.
+fn begin_gesture<H: Host>(
+    host: &mut H,
+    source: Source,
+    edge: Option<Edge>,
+    pointer: Point<Pixels>,
+    frame: mini_player::Frame,
+    aspect: f32,
+) {
+    if let Some(thread) = host.thread_key() {
+        host.floating_mut().gesture = Some(Gesture {
+            thread,
+            source,
+            edge,
+            pointer,
+            frame,
+            aspect,
+            left: None,
+        });
+    }
 }
 
 /// A handle along `edge` of the player that resizes it from there.
@@ -984,14 +846,8 @@ fn render_handle<H: Host>(
             MouseButton::Left,
             cx.listener(move |this: &mut H, event: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                this.floating_mut().gesture = Some(Gesture {
-                    source: started.clone(),
-                    edge: Some(edge),
-                    pointer: event.position,
-                    frame,
-                    aspect,
-                    moved: false,
-                });
+                let (at, edge) = (event.position, Some(edge));
+                begin_gesture(this, started.clone(), edge, at, frame, aspect);
             }),
         )
         .drag_until_release(PlayerDrag)

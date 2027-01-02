@@ -35,6 +35,7 @@ use crate::state::{
 mod scratch;
 
 pub(super) use scratch::{here, run_in_scratch};
+pub(super) mod cards;
 pub(super) mod open_file;
 
 pub(super) const SERVER: &str = "wss://fake.invalid";

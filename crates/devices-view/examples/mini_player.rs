@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_devices::DeviceKey;
+use tern_devices::apart::WindowId;
 use tern_devices::mini_player::Source;
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
@@ -75,24 +76,26 @@ impl Host for Example {
 
     fn close_player(&mut self, source: &Source, cx: &mut Context<Self>) {
         if self.in_window(source) {
-            self.close_window(cx);
+            self.floating.screens.close_window();
         }
-        self.floating.players.close(&THREAD);
-        cx.notify();
+        self.floating.screens.cards.close(&THREAD);
+        self.follow_screens(cx);
     }
 
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.in_window(&source) {
-            self.close_window(cx);
+            self.floating.screens.close_window();
         } else {
-            self.open_window(source, cx);
+            self.floating.screens.open_window(source);
         }
+        self.follow_screens(cx);
     }
 
-    fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.floating.forget_window(closed) {
-            self.sync_window_label(cx);
-            cx.notify();
+    fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
+        let screens = &mut self.floating.screens;
+        if screens.window().is_some_and(|open| open.id == closed) {
+            screens.close_window();
+            self.follow_screens(cx);
         }
     }
 }
@@ -170,7 +173,7 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| {
                     let mut floating = Floating::default();
-                    floating.players = tern_devices::testing::players(THREAD);
+                    floating.screens = tern_devices::testing::screens(THREAD);
                     let device = state
                         .devices
                         .iter()

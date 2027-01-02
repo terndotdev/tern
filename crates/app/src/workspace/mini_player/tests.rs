@@ -1,6 +1,6 @@
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
 use tern_devices::device::ScreenConfig;
-use tern_devices::mini_player::{self, Source};
+use tern_devices::mini_player::{self, Left, Source};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
 use tern_protocol::ids::ThreadId;
 
@@ -113,19 +113,18 @@ fn closing_a_window_let_go_of_keeps_the_new_one() {
 fn close_released_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let first = phone_in_window(&workspace, cx);
-    cx.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            this.toggle_window(phone(), cx);
-            this.toggle_window(phone(), cx);
-            let second = separate(this).unwrap();
-            // The user closes the first window before tern removes it.
-            this.window_closed(first, cx);
-            assert_eq!(separate(this), Some(second));
-            // Closing the screen's own window forgets it.
-            this.window_closed(second, cx);
-            assert!(separate(this).is_none());
-        })
+    workspace.update(cx, |this, cx| {
+        this.toggle_window(phone(), cx);
+        this.toggle_window(phone(), cx);
     });
+    let now = |cx: &mut VisualTestContext| workspace.read_with(cx, |this, _| separate(this));
+    let second = now(cx).unwrap();
+    // The user closes the first window before tern removes it.
+    assert!(VisualTestContext::from_window(first, cx).simulate_close());
+    assert_eq!(now(cx), Some(second));
+    // Closing the screen's own window forgets it.
+    assert!(VisualTestContext::from_window(second, cx).simulate_close());
+    assert_eq!(now(cx), None);
 }
 
 #[test]
@@ -158,7 +157,10 @@ fn buttons_in_scratch(cx: &mut TestAppContext) {
             panel.update(cx, |panel, cx| panel.set_screen(screen, cx));
             let thread = this.thread_key().unwrap();
             let least = mini_player::Frame::default();
-            this.floating.players.resize(&thread, &phone(), least);
+            this.floating
+                .screens
+                .cards
+                .place(&thread, Left::Resized(least));
             cx.notify();
         });
         cx.run_until_parked();

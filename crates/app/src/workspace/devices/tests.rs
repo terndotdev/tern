@@ -7,13 +7,14 @@ use tern_connections::servers::ServerThread;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
+use tern_devices::apart::Apart;
 use tern_devices::device_tabs::LIST;
-use tern_devices::mini_player::{Frame, Point, Source};
+use tern_devices::mini_player::{Frame, Left, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
 use tern_devices::server::DeviceEvent;
 use tern_devices_view::device_list::DeviceListEvent;
 use tern_devices_view::device_panel::ShowDevices;
-use tern_devices_view::mini_player::{Apart, Host as _};
+use tern_devices_view::mini_player::Host as _;
 use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
@@ -26,6 +27,7 @@ use crate::workspace::test_support::{
 use crate::workspace::{ServerKey, Workspace};
 
 mod server;
+mod stays;
 
 impl Workspace {
     /// The user opened `device` on `thread` from the list.
@@ -35,6 +37,13 @@ impl Workspace {
             device: device(name),
         };
         self.take(Input::Devices(opened), cx);
+    }
+
+    /// Closes the window of a screen, if there is one.
+    fn close_screen_window(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if let Some(id) = self.floating.screens.window().map(|window| window.id) {
+            self.window_closed(id, cx);
+        }
     }
 }
 
@@ -59,8 +68,8 @@ struct Places {
 fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Places {
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        let card = this.floating.players.get(&this.thread_key().unwrap());
-        let window = this.floating.window_device().cloned();
+        let card = this.card();
+        let window = this.floating.screens.window_device().cloned();
         Places {
             card: card.and_then(|card| match &card.source {
                 Source::Device(device) => Some((device.clone(), card.position, card.width)),
@@ -123,7 +132,7 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
     set_auto_float(case.auto_float, cx);
     workspace.update(cx, |this, cx| {
         // The one of the case before, whose device this thread opens too.
-        this.close_window(cx);
+        this.close_screen_window(cx);
         this.change_shell(|shell| shell.threads.push(thread(id)), cx);
     });
     select(workspace, id, cx);
@@ -147,7 +156,10 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
                         height: 400.,
                     };
                     let thread = this.thread_key().unwrap();
-                    this.floating.players.resize(&thread, &phone, at);
+                    this.floating
+                        .screens
+                        .cards
+                        .place(&thread, Left::Resized(at));
                 }
                 Apart::Window => {
                     this.toggle_window(phone, cx);
@@ -228,7 +240,7 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
             draw(cx);
             workspace.read_with(cx, |this, _| {
                 let thread = this.thread_key().unwrap();
-                this.floating.is_waiting(&thread, &device("phone"))
+                this.floating.screens.is_waiting(&thread, &device("phone"))
                     && this.device_panel(&device("phone")).is_some()
             })
         };

@@ -125,12 +125,9 @@ impl Workspace {
     /// last, else the one that floats over the conversation, which comes into
     /// the panel. Without one it shows the list.
     pub(super) fn show_devices(&mut self, cx: &mut Context<Self>) {
-        let floating = || {
-            let card = self.floating.players.get(&self.thread_key()?)?;
-            match &card.source {
-                Source::Device(device) => Some(device.clone()),
-                Source::MacApp => None,
-            }
+        let floating = || match &self.card()?.source {
+            Source::Device(device) => Some(device.clone()),
+            Source::MacApp => None,
         };
         match self.last_device().or_else(floating) {
             Some(device) => self.show_device(&device, cx),
@@ -145,7 +142,7 @@ impl Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let players = &mut self.floating.players;
+        let players = &mut self.floating.screens.cards;
         let source = Source::Device(device.clone());
         let card = players.get(&thread).filter(|card| card.source == source);
         let restarting = card.filter(|card| card.is_waiting()).cloned();
@@ -261,7 +258,7 @@ impl Workspace {
     /// takes.
     fn user_picked(&mut self, thread: &ThreadId, device: &DeviceKey, cx: &mut Context<Self>) {
         if let Some(server) = self.servers().active_key().cloned() {
-            let players = &mut self.floating.players;
+            let players = &mut self.floating.screens.cards;
             let thread = ServerThread::new(server, thread.clone());
             players.bring_back(&thread, device);
             // It may float, also since the state with its session came first.
@@ -353,14 +350,16 @@ impl Workspace {
         thread: &ServerThread,
         panel: Option<&state::Panel>,
     ) -> Vec<DeviceKey> {
-        let players = &self.floating.players;
+        let players = &self.floating.screens.cards;
         let open: Vec<DeviceKey> = devices::open_on(self.device_state(), &thread.id)
             .map(DeviceKey::of_session)
             .collect();
         let in_tabs = panel.into_iter();
         let in_tabs = in_tabs.flat_map(|panel| device_tabs::in_tabs(panel.tabs()));
         let waiting: Vec<_> = in_tabs
-            .filter(|device| !open.contains(device) && self.floating.is_waiting(thread, device))
+            .filter(|device| {
+                !open.contains(device) && self.floating.screens.is_waiting(thread, device)
+            })
             .collect();
         let keeps = |device: &DeviceKey| {
             panel.is_some_and(|panel| {
@@ -387,10 +386,10 @@ impl Workspace {
         let devices = self.tab_devices_of(thread, Some(panel));
         // The window has what the thread on screen shows.
         let in_window =
-            self.thread_key().as_ref() == Some(thread) && self.floating.window_is_taken();
+            self.thread_key().as_ref() == Some(thread) && self.floating.screens.window_is_taken();
         let follow = DeviceChange::Follow {
             open: devices,
-            may_show_panel: !in_window && !self.floating.players.is_taken(thread),
+            may_show_panel: !in_window && !self.floating.screens.cards.is_taken(thread),
         };
         self.change_devices(slot, follow, cx);
         self.match_device_list(slot, cx);
@@ -441,14 +440,14 @@ impl Workspace {
         let mut apart = Vec::new();
         if let Some(thread) = &thread {
             self.follow_device_tabs(self.panel().slot(), thread, cx);
-            let card = match self.floating.players.get(thread).map(|card| &card.source) {
+            let card = match self.card().map(|card| &card.source) {
                 Some(Source::Device(device)) => Some(device),
                 Some(Source::MacApp) | None => None,
             };
             // The window belongs to the thread that was on screen as it opened,
             // so on another one it counts only for a device that one has too.
-            let window = self.floating.window_device().filter(|device| {
-                self.floating.is_waiting(thread, device)
+            let window = self.floating.screens.window_device().filter(|device| {
+                self.floating.screens.is_waiting(thread, device)
                     || devices::open_on(self.device_state(), &thread.id)
                         .any(|session| DeviceKey::of_session(session) == **device)
             });
@@ -458,7 +457,7 @@ impl Workspace {
         for shown in &self.stage.devices.shown {
             let waiting = thread
                 .as_ref()
-                .is_some_and(|thread| self.floating.is_waiting(thread, &shown.device));
+                .is_some_and(|thread| self.floating.screens.is_waiting(thread, &shown.device));
             shown.panel.update(cx, |panel, cx| {
                 panel.set_waiting(waiting, cx);
                 // The backend can reconnect while the device stays open.
@@ -466,8 +465,14 @@ impl Workspace {
             });
         }
         self.sync_devices(cx);
-        self.sync_player(cx);
-        cx.notify();
+        let devices = self.stage.devices.shown.iter();
+        let mut drawn: Vec<Source> = devices
+            .map(|shown| Source::Device(shown.device.clone()))
+            .collect();
+        drawn.extend(self.screen_of(&Source::MacApp).map(|_| Source::MacApp));
+        let screens = &mut self.floating.screens;
+        screens.settle_window(|source| drawn.contains(source));
+        self.follow_screens(cx);
     }
 
     /// Keeps what draws each of `open`, the devices of the thread on screen, and nothing
@@ -583,7 +588,7 @@ impl Workspace {
             devices::open_on(said, &thread.id)
                 .any(|session| DeviceKey::of_session(session) == *device)
         });
-        let players = &mut self.floating.players;
+        let players = &mut self.floating.screens.cards;
         if still_open {
             players.put_away(thread.clone(), device.clone(), None, true);
         } else {
@@ -623,7 +628,9 @@ impl Workspace {
         else {
             return;
         };
-        self.floating.put_away(thread, device.clone(), on_server);
+        self.floating
+            .screens
+            .put_away(thread, device.clone(), on_server);
         if was_users {
             self.close_window_of(device, cx);
         }
@@ -636,7 +643,8 @@ impl Workspace {
             return;
         };
         self.floating
-            .players
+            .screens
+            .cards
             .unfloat(device, |thread| thread.server == server);
         self.close_window_of(device, cx);
         self.follow_devices(cx);
@@ -645,7 +653,8 @@ impl Workspace {
     /// Has nothing wait for `device` on `thread`, which the user turned off.
     fn forget_device(&mut self, thread: &ServerThread, device: &DeviceKey, cx: &mut Context<Self>) {
         self.floating
-            .players
+            .screens
+            .cards
             .unfloat(device, |floated| floated == thread);
         if self.thread_key().as_ref() == Some(thread) {
             self.close_window_of(device, cx);
@@ -653,8 +662,9 @@ impl Workspace {
     }
 
     fn close_window_of(&mut self, device: &DeviceKey, cx: &mut Context<Self>) {
-        if self.floating.window_device() == Some(device) {
-            self.close_window(cx);
+        if self.floating.screens.window_device() == Some(device) {
+            self.floating.screens.close_window();
+            self.follow_screens(cx);
         }
     }
 }

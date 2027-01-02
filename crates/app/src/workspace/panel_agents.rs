@@ -15,8 +15,8 @@ use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::paths;
 use tern_devices::DeviceKey;
+use tern_devices::apart::Apart;
 use tern_devices::mini_player::Source;
-use tern_devices_view::mini_player::Apart;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::{
     READ_FILE, ReadFileError, ReadFileFailure, ReadFileInput, ReadFileResult,
@@ -165,7 +165,12 @@ impl Workspace {
     /// shows, and where the panel has another device to show.
     fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
         let key = ServerThread::new(self.servers().active_key()?.clone(), thread.clone());
-        let card = self.floating.players.get(&key).map(|card| &card.source);
+        let card = self
+            .floating
+            .screens
+            .cards
+            .get(&key)
+            .map(|card| &card.source);
         let panel = self.state.panel_of(&Owner::Thread(thread.clone()));
         let (tab, source) = match surface {
             Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
@@ -173,7 +178,7 @@ impl Workspace {
                 let device = match card {
                     Some(Source::Device(device)) => device,
                     // The window has what the thread on screen shows.
-                    _ if self.is_on_screen(thread) => self.floating.window_device()?,
+                    _ if self.is_on_screen(thread) => self.floating.screens.window_device()?,
                     _ => return None,
                 };
                 let own = self.agents_device(&key, panel);
@@ -228,7 +233,7 @@ impl Workspace {
         let server = self.servers().active_key().cloned();
         server.zip(device).is_some_and(|(server, device)| {
             let thread = ServerThread::new(server, thread.clone());
-            self.floating.players.floats(&thread, &device)
+            self.floating.screens.cards.floats(&thread, &device)
         })
     }
 

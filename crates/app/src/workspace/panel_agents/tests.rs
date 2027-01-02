@@ -208,7 +208,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
                 assert!(opened.note.unwrap().contains("over the conversation"));
                 assert_eq!(opened.visible, thread == "a");
                 let key = ServerThread::new(server.clone(), id(thread));
-                assert!(this.floating.players.floats(&key, &phone), "{thread}");
+                assert!(this.floating.screens.cards.floats(&key, &phone), "{thread}");
                 let panel = this.state.panel_of(&Owner::Thread(id(thread)));
                 assert!(
                     panel.is_none_or(|panel| panel.tabs().is_empty()),
@@ -219,7 +219,10 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
             this.player_to_panel(&phone, cx);
             this.toggle_window(phone.clone(), cx);
             this.toggle_right_panel(window, cx);
-            this.floating.players.close(&this.thread_key().unwrap());
+            this.floating
+                .screens
+                .cards
+                .close(&this.thread_key().unwrap());
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert!(opened.note.unwrap().contains("window of its own"));
             assert!(this.in_window(&phone));
@@ -262,7 +265,7 @@ fn mac_app_apart_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         let thread = this.thread_key().unwrap();
-        this.floating.players.open(thread, Source::MacApp);
+        this.floating.screens.cards.open(thread, Source::MacApp);
     });
     // An agent's device does not take its card.
     tell_devices(&workspace, devices(&[], &["phone"]), cx);

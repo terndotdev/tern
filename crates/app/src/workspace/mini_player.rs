@@ -10,8 +10,8 @@ use tern_connections::servers::ServerThread;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_devices::DeviceKey;
+use tern_devices::apart::WindowId;
 use tern_devices::mini_player::{self, Source};
-use tern_devices::seat::RESTART_WAIT;
 pub(super) use tern_devices_view::mini_player::PlayerDrag;
 use tern_devices_view::mini_player::{Host, WindowPlace};
 
@@ -90,11 +90,10 @@ impl Host for Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let shown = self.floating.players.get(&thread);
-        match shown.map(|player| player.source.clone()) {
+        match self.card().map(|card| card.source.clone()) {
             Some(Source::Device(device)) => self.show_device(&device, cx),
             Some(Source::MacApp) => {
-                self.floating.players.close(&thread);
+                self.floating.screens.cards.close(&thread);
                 self.open_tab(self.panel().slot(), PanelTab::MacApp, cx);
             }
             None => {}
@@ -106,8 +105,7 @@ impl Host for Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let shown = self.floating.players.get(&thread);
-        match shown.map(|player| player.source.clone()) {
+        match self.card().map(|card| card.source.clone()) {
             // A panel put away with the device's tab lets go of that too.
             Some(Source::Device(device)) if self.panel().tabs().contains(&device.tab()) => {
                 self.let_go(&device.tab(), cx);
@@ -117,7 +115,7 @@ impl Host for Workspace {
                 self.follow_devices(cx);
             }
             Some(Source::MacApp) => {
-                self.floating.players.close(&thread);
+                self.floating.screens.cards.close(&thread);
                 self.let_go(&PanelTab::MacApp, cx);
             }
             None => {}
@@ -129,25 +127,20 @@ impl Host for Workspace {
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.in_window(&source) {
             self.put_away_waiting_window();
-            self.close_window(cx);
-        } else {
-            self.open_window(source, cx);
+            self.floating.screens.close_window();
+        } else if self.screen_of(&source).is_some() {
+            self.floating.screens.open_window(source);
         }
         self.follow_devices(cx);
     }
 
-    /// Forgets the separate window the user closed, unless tern let go of
-    /// it already and shows the screen elsewhere, or in a window opened
-    /// since.
-    fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>) {
-        if self.floating.window() == Some(closed) {
+    fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
+        let open = self.floating.screens.window();
+        if open.is_some_and(|open| open.id == closed) {
             self.put_away_waiting_window();
+            self.floating.screens.close_window();
+            self.follow_devices(cx);
         }
-        if !self.floating.forget_window(closed) {
-            return;
-        }
-        self.sync_window_label(cx);
-        self.follow_devices(cx);
     }
 }
 
@@ -168,10 +161,10 @@ impl Workspace {
                 self.change_tabs(slot, TabChange::Close(PanelTab::MacApp), cx);
             }
             // One that may restart is not there to float.
-            Source::Device(device) if self.floating.is_waiting(&thread, device) => return,
+            Source::Device(device) if self.floating.screens.is_waiting(&thread, device) => return,
             Source::Device(device) => {
                 self.change_devices(slot, DeviceChange::Forget(device.clone()), cx);
-                let change = match self.floating.players.get(&thread).map(|card| &card.source) {
+                let change = match self.card().map(|card| &card.source) {
                     Some(Source::Device(before)) if before != device => TabChange::Replace {
                         old: device.tab(),
                         new: before.tab(),
@@ -181,7 +174,7 @@ impl Workspace {
                 self.change_tabs(slot, change, cx);
             }
         }
-        self.floating.players.open(thread, source);
+        self.floating.screens.cards.open(thread, source);
         self.follow_devices(cx);
     }
 
@@ -192,11 +185,11 @@ impl Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        if let Some(device) = self.floating.window_device().cloned()
-            && self.floating.is_waiting(&thread, &device)
+        if let Some(device) = self.floating.screens.window_device().cloned()
+            && self.floating.screens.is_waiting(&thread, &device)
             && !self.floats_now(&Source::Device(device.clone()))
         {
-            self.floating.put_away(thread, device, false);
+            self.floating.screens.put_away(thread, device, false);
         }
     }
 
@@ -240,7 +233,7 @@ impl Workspace {
         {
             let keep = DeviceChange::Keep(device.clone());
             self.change_devices(self.panel().slot(), keep, cx);
-            self.floating.players.offer(thread, device);
+            self.floating.screens.cards.offer(thread, device);
         }
     }
 
@@ -255,20 +248,14 @@ impl Workspace {
         let Some(devices) = said.and_then(state::Server::devices).cloned() else {
             return;
         };
-        let now: std::collections::HashSet<(ThreadId, DeviceKey)> = devices
-            .sessions
-            .iter()
-            .map(|session| (session.thread_id.clone(), DeviceKey::of_session(session)))
-            .collect();
-        let opened = mini_player::opened(self.floating.sessions.get(server), &now);
         let on_screen = self.thread_key().filter(|thread| &thread.server == server);
-        let floating = &mut self.floating;
-        let mut waits = floating.players.follow(&devices, |thread: &ServerThread| {
-            (&thread.server == server).then_some(&thread.id)
-        });
-        if let Some(thread) = &on_screen {
-            waits.extend(floating.follow_window(&thread.id, &devices));
-        }
+        let opened = self.floating.screens.follow(
+            server.clone(),
+            &devices,
+            |thread| (&thread.server == server).then_some(&thread.id),
+            on_screen.as_ref().map(|thread| &thread.id),
+            cx.background_executor().now(),
+        );
         let active = self.servers().is_active(server);
         for (thread, device) in opened {
             // One the user opened or brought back to the panel shows there,
@@ -282,24 +269,35 @@ impl Workspace {
                 in_panel |= panel.is_some_and(|panel| panel.device_tabs().is_wanted(&device));
             }
             let thread = ServerThread::new(server.clone(), thread);
-            let in_window = on_screen.as_ref() == Some(&thread) && self.floating.window_is_taken();
+            let in_window =
+                on_screen.as_ref() == Some(&thread) && self.floating.screens.window_is_taken();
             if prefs::get(cx).auto_float && !in_panel && !in_window {
-                self.floating.players.offer(thread, device);
+                self.floating.screens.cards.offer(thread, device);
             }
         }
-        self.floating.sessions.insert(server.clone(), now);
-        for wait in waits {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(RESTART_WAIT).await;
-                // Once the window is gone nothing waits.
-                let _ = this.update(cx, |this, cx| {
-                    if this.floating.give_up(wait) {
-                        this.follow_devices(cx);
-                    }
-                });
-            })
-            .detach();
-        }
+        self.end_waits_in_time(cx);
+    }
+
+    /// Has the place of a device that closed show it no longer once its wait is over.
+    fn end_waits_in_time(&self, cx: &mut Context<Self>) {
+        let Some(until) = self.floating.screens.waits_until() else {
+            return;
+        };
+        let wait = until.saturating_duration_since(cx.background_executor().now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            // Once the window is gone nothing waits.
+            let _ = this.update(cx, |this, cx| {
+                let now = cx.background_executor().now();
+                if this.floating.screens.end_waits(now) {
+                    this.follow_devices(cx);
+                }
+                if this.floating.screens.waits_until() != Some(until) {
+                    this.end_waits_in_time(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Puts away the players of `server`'s threads that are not in
@@ -312,7 +310,7 @@ impl Workspace {
     ) {
         let unlisted = self.state.unlisted_title().is_some().then_some(());
         let unlisted = unlisted.and(self.state.selected());
-        self.floating.players.forget_threads(|thread| {
+        self.floating.screens.cards.forget_threads(|thread| {
             &thread.server == server
                 && !present.contains(&thread.id)
                 && unlisted != Some(&thread.id)

@@ -78,9 +78,9 @@ impl Workspace {
             && let Some(thread) = self.thread_key()
         {
             let source = Source::Device(device.clone());
-            let players = &self.floating.players;
+            let players = &self.floating.screens.cards;
             let free = !players.is_taken(&thread) || players.floats(&thread, &source);
-            if free && !self.floating.is_waiting(&thread, &device) {
+            if free && !self.floating.screens.is_waiting(&thread, &device) {
                 self.float(source, cx);
                 return;
             }
