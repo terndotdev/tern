@@ -955,25 +955,15 @@ fn resolve_entity(entity: &str, epub: bool) -> Option<&'static str> {
     }
 }
 
-fn decode_attrs(
-    e: &BytesStart<'_>,
-    decoder: quick_xml::Decoder,
-    epub: bool,
-) -> Result<Vec<(String, String)>, ExtractError> {
+fn decode_attrs(e: &BytesStart<'_>, epub: bool) -> Result<Vec<(String, String)>, ExtractError> {
     let mut raw_attrs = Vec::new();
     for attr in e.attributes() {
         let attr = attr.map_err(|err| ExtractError::Message(err.to_string()))?;
-        let key = decoder
-            .decode(attr.key.as_ref())
-            .map_err(|err| ExtractError::Message(err.to_string()))?
-            .into_owned();
+        let key = attr.key.into_inner().to_owned();
         let value = attr
-            .decoded_and_normalized_value_with(
-                quick_xml::XmlVersion::Implicit1_0,
-                decoder,
-                0,
-                |ent| resolve_entity(ent, epub),
-            )
+            .normalized_value_with(quick_xml::XmlVersion::Implicit1_0, 0, |ent| {
+                resolve_entity(ent, epub)
+            })
             .map_err(|err| ExtractError::Message(err.to_string()))?
             .into_owned();
         if let Some((_, existing)) = raw_attrs.iter_mut().find(|(k, _)| *k == key) {
@@ -1661,12 +1651,8 @@ pub fn parse_xml(
         }
         match reader.read_event() {
             Ok(Event::Start(e)) => {
-                let decoder = reader.decoder();
-                let raw_name = decoder
-                    .decode(e.name().as_ref())
-                    .map_err(|err| ExtractError::Message(err.to_string()))?
-                    .into_owned();
-                let raw_attrs = decode_attrs(&e, decoder, epub)?;
+                let raw_name = e.name().into_inner().to_owned();
+                let raw_attrs = decode_attrs(&e, epub)?;
                 handle_open(
                     raw_name,
                     raw_attrs,
@@ -1680,12 +1666,8 @@ pub fn parse_xml(
                 )?;
             }
             Ok(Event::Empty(e)) => {
-                let decoder = reader.decoder();
-                let raw_name = decoder
-                    .decode(e.name().as_ref())
-                    .map_err(|err| ExtractError::Message(err.to_string()))?
-                    .into_owned();
-                let raw_attrs = decode_attrs(&e, decoder, epub)?;
+                let raw_name = e.name().into_inner().to_owned();
+                let raw_attrs = decode_attrs(&e, epub)?;
                 handle_open(
                     raw_name,
                     raw_attrs,
@@ -1717,10 +1699,7 @@ pub fn parse_xml(
                 )?;
             }
             Ok(Event::Text(e)) => {
-                let text = e
-                    .xml10_content()
-                    .map_err(|err| ExtractError::Message(err.to_string()))?;
-                push_text(&mut stack, &text, true);
+                push_text(&mut stack, &e.xml10_content(), true);
             }
             Ok(Event::GeneralRef(e)) => {
                 if let Some(ch) = e
@@ -1730,20 +1709,15 @@ pub fn parse_xml(
                     let mut buf = [0u8; 4];
                     push_text(&mut stack, ch.encode_utf8(&mut buf), true);
                 } else {
-                    let name = e
-                        .decode()
-                        .map_err(|err| ExtractError::Message(err.to_string()))?;
-                    let resolved = resolve_entity(&name, epub).ok_or_else(|| {
+                    let name: &str = &e;
+                    let resolved = resolve_entity(name, epub).ok_or_else(|| {
                         ExtractError::Message(format!("Undefined entity: &{name};"))
                     })?;
                     push_text(&mut stack, resolved, true);
                 }
             }
             Ok(Event::CData(e)) => {
-                let text = e
-                    .xml10_content()
-                    .map_err(|err| ExtractError::Message(err.to_string()))?;
-                push_text(&mut stack, &text, false);
+                push_text(&mut stack, &e.xml10_content(), false);
             }
             Ok(Event::Eof) => break,
             Ok(_) => {}

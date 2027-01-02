@@ -29,7 +29,7 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 # Ed25519, SHA-256 and the SHA-1 of an OpenPGP fingerprint for the updater.
 # rustls already builds it for ureq, so it adds nothing to the build.
 ring = "0.17"
-quick-xml = { version = "0.41", features = ["escape-html"] }
+quick-xml = { version = "0.43", features = ["escape-html"] }
 serde = { version = "1", features = ["derive"] }
 # One feature set for every crate, client and server alike, so `-p tern` and
 # `--workspace` builds see the same `serde_json::Map` (see docs/crates.md).
