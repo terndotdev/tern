@@ -1722,6 +1722,22 @@ mod tests {
         emit_epub_table(root.child_nodes().next().unwrap(), &mut sink).unwrap();
         assert_eq!(sink.finish(false).unwrap(), "A\nB");
     }
+
+    #[test]
+    fn named_letters_in_an_epub_read_as_the_letters_html_names() {
+        // quick-xml 0.41 read `&alpha;` as `;`, so a book's formulas lost their letters.
+        let root = parse_xml(
+            "<p>&alpha; &Aopf; &scaron;</p>",
+            ".epub",
+            None,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut sink = Sink::new(".epub");
+        emit_paragraphs(&root, &mut sink).unwrap();
+        assert_eq!(sink.finish(false).unwrap(), "α 𝔸 š");
+    }
 }
 
 #[cfg(test)]

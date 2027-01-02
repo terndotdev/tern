@@ -1,11 +1,6 @@
 //! Drives a `Connection` against an in-process WebSocket server that plays
 //! the server's side of the RPC envelope.
 
-#![expect(
-    clippy::result_large_err,
-    reason = "tungstenite's handshake callback fixes the error type"
-)]
-
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};

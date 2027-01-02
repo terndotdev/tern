@@ -236,7 +236,8 @@ fn parse_download(bytes: &[u8]) -> Option<(Saved, Entry)> {
 
 async fn fetch() -> Option<(Saved, Entry)> {
     let transport = HttpsConnectorBuilder::new()
-        .with_webpki_roots()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .ok()?
         .https_only()
         .enable_http1()
         .build();

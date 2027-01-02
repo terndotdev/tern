@@ -34,8 +34,13 @@ pub(crate) fn client() -> ClientTransport {
     let mut tcp = HttpConnector::new();
     tcp.enforce_http(false);
     tcp.set_connect_timeout(Some(Duration::from_secs(10)));
+    #[expect(
+        clippy::expect_used,
+        reason = "ring's provider has cipher suites for both of rustls's default TLS versions"
+    )]
     let transport = HttpsConnectorBuilder::new()
-        .with_webpki_roots()
+        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+        .expect("ring supports the default TLS versions")
         .https_or_http()
         .enable_http1()
         .wrap_connector(tcp);
