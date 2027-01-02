@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{Entity, Pixels, Point, SharedString};
 use tern_conversation::facts::Silence;
+use tern_conversation::timeline::Need;
 use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
 use tern_ui::Sends;
 
@@ -17,7 +18,6 @@ use crate::conversation::Ask;
 use crate::images::Images;
 use crate::message_menu::MessageTarget;
 use crate::rewind_dialog::Rewind;
-use crate::steps::Need;
 
 /// The parsed texts of the answers and plans in the rows, by row, each with the text that it
 /// was given. The rows on screen see what becomes of them, so none is copied as an answer
@@ -42,7 +42,7 @@ pub struct RowContext {
     pub folder: Option<SharedString>,
     pub texts: Kept,
     /// The steps and messages opened, by their ids.
-    pub expanded: Rc<HashSet<SharedString>>,
+    pub expanded: Rc<HashSet<String>>,
     /// The text size the user chose, in pixels.
     pub text_size: f32,
     /// Whether a Mermaid fence shows as its diagram before its code.

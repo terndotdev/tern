@@ -394,10 +394,10 @@ pub fn groups() -> Vec<Group> {
 }
 
 /// The steps of [`groups`] that start open to their detail.
-pub fn expanded() -> HashSet<SharedString> {
+pub fn expanded() -> HashSet<String> {
     ["summary-test", "summary-lint", "edit-diff", "tool-search"]
         .into_iter()
-        .map(SharedString::from)
+        .map(str::to_owned)
         .collect()
 }
 

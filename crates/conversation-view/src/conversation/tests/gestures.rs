@@ -320,6 +320,7 @@ fn a_gesture_waits_with_the_card_for_a_page_that_is_late(cx: &mut TestAppContext
     assert_eq!(reading(&view, cx), ("q10".into(), px(0.)));
     assert!(shows(10, cx));
     assert!(read(&view, cx, |this, _| this
+        .reading
         .thread
         .older_error()
         .is_some()));

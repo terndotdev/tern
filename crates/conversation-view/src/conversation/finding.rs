@@ -7,8 +7,6 @@
 //! and loads the older pages while a query is typed, so the count grows to
 //! the whole thread.
 
-use std::rc::Rc;
-
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_conversation::find::Hit;
@@ -47,8 +45,8 @@ impl Conversation {
     /// the window off it.
     pub fn find_bar(&self, clear: impl IntoElement, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
-        let loading =
-            (self.thread.projection.is_none() && self.closed.is_none()) || self.older_to_come();
+        let loading = (self.reading.thread.projection.is_none() && self.closed.is_none())
+            || self.reading.older_to_come();
         Some(find::bar(find, loading, clear, cx))
     }
 
@@ -68,7 +66,7 @@ impl Conversation {
 
     /// The row of the message `message`, if it is loaded.
     fn row_of_message(&self, message: &MessageId) -> Option<SharedString> {
-        let projection = self.thread.projection.as_ref()?;
+        let projection = self.reading.thread.projection.as_ref()?;
         projection
             .visible_turn_items
             .iter()
@@ -148,7 +146,8 @@ impl Conversation {
     }
 
     fn find_query_changed(&mut self, cx: &mut Context<Self>) {
-        let waiting_for_start = self.thread.projection.is_none() || self.older_to_come();
+        let waiting_for_start =
+            self.reading.thread.projection.is_none() || self.reading.older_to_come();
         let start = self.find.as_ref().and_then(Find::start);
         let (start, resolved) = match start {
             Some(message) => match self.row_of_message(message) {
@@ -193,7 +192,7 @@ impl Conversation {
     /// counts the whole thread.
     fn load_searched(&mut self, cx: &mut Context<Self>) {
         let searching = self.find.as_ref().is_some_and(|find| find.has_query(cx));
-        if searching && self.older_to_come() {
+        if searching && self.reading.older_to_come() {
             self.load_older(cx);
         }
     }
@@ -206,7 +205,7 @@ impl Conversation {
             return;
         };
         if let Some(turn) = turn.cloned()
-            && self.open_turns.insert(turn)
+            && self.reading.open_turn(turn)
         {
             self.set_rows(cx);
         }
@@ -220,9 +219,8 @@ impl Conversation {
                 ..
             }
         ) {
-            let expanded = Rc::make_mut(&mut self.expanded);
-            let opened = expanded.insert(id.clone())
-                | expanded.insert(SharedString::from(format!("full-{id}")));
+            let opened =
+                self.reading.expand(id.to_string()) | self.reading.expand(format!("full-{id}"));
             if opened {
                 self.remeasure_row(index, cx);
             }

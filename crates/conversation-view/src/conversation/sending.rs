@@ -73,7 +73,7 @@ impl Conversation {
 
     /// Whether the thread works, or a message just sent is about to make it.
     pub fn is_working(&self) -> bool {
-        self.thread.is_working() || self.shown.sending.shown().next().is_some()
+        self.reading.is_working(&self.shown.sending)
     }
 
     /// Whether a message is on its way. It shows at once, before the thread has loaded or, for
@@ -120,7 +120,7 @@ impl Conversation {
     /// Lets the server's copies of sent messages take their place, and their
     /// stored images show the local previews until their own bytes load.
     pub(super) fn settle_sent(&mut self, cx: &mut Context<Self>) {
-        let settled = self.shown.sending.settle(&self.thread);
+        let settled = self.shown.sending.settle(&self.reading.thread);
         if settled.is_empty() {
             return;
         }
@@ -132,7 +132,7 @@ impl Conversation {
     /// Asks for the images of the rows and the queue that are not fetched
     /// yet, and reads the images steps opened.
     pub(super) fn load_images(&mut self, cx: &mut Context<Self>) {
-        let queued = self.thread.queued_messages();
+        let queued = self.reading.thread.queued_messages();
         for id in unfetched(&self.rows, &queued, &self.images.sent) {
             self.asks.send(Ask::Fetch(Fetch::Image(id)), cx);
         }

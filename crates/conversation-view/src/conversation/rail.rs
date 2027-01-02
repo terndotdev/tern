@@ -730,7 +730,7 @@ impl Conversation {
         }
         // The rail consumes the wheel before it reaches the list. Fetch at
         // the boundary, keeping the same question until the next wheel step.
-        if index == 0 && self.older_to_come() {
+        if index == 0 && self.reading.older_to_come() {
             self.load_older(cx);
         }
         cx.notify();
@@ -752,7 +752,7 @@ impl Conversation {
         if current != index {
             self.go_to_question(index, cx);
         }
-        if steps < 0 && index < first + AHEAD && self.older_to_come() {
+        if steps < 0 && index < first + AHEAD && self.reading.older_to_come() {
             self.load_older(cx);
         }
         cx.notify();
@@ -793,7 +793,7 @@ impl Conversation {
             return;
         };
         let question = self.rail.by_id.get(id).copied();
-        if self.thread.older_error().is_some() {
+        if self.reading.thread.older_error().is_some() {
             self.rail.wanted = None;
             self.scroller
                 .update(cx, |state, cx| state.scroll_to_item(0, cx));
@@ -838,7 +838,7 @@ fn excerpt(text: &str) -> SharedString {
 pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<SharedString>) {
     let next = c.rail.row(question + 1).unwrap_or(c.rows.len());
     let Some(row) = c.rail.row(question) else {
-        let Some(asked) = c.thread.older_questions().get(question) else {
+        let Some(asked) = c.reading.thread.older_questions().get(question) else {
             return (SharedString::default(), None);
         };
         // The end of its turn can be loaded, with more of its answer by now. A
@@ -852,7 +852,7 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
             .or(asked.answer.as_deref())
             .or_else(|| plan(loaded));
         return (
-            older_question(asked, question, c.locale),
+            older_question(asked, question, c.reading.locale),
             answer.and_then(answer_excerpt),
         );
     };

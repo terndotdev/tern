@@ -66,7 +66,7 @@ impl PaneView {
     ) -> impl IntoElement + use<> {
         let controls = self.controls.draw(cx);
         let conversation = self.conversation.read(cx);
-        let (locale, finds) = (conversation.locale, conversation.find_open());
+        let (locale, finds) = (conversation.reading.locale, conversation.find_open());
         let question = self.question().map(|shown| QuestionWords {
             placeholder: question_banner::placeholder(&shown.active, locale),
             previous: t(cx).previous_question,

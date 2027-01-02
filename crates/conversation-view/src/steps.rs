@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_command_output::{CommandOutput, Pen};
 use tern_conversation::mcp::NoticeState;
-use tern_conversation::timeline::{Tone, WorkStatus};
+use tern_conversation::timeline::{Need, Tone, WorkStatus};
 use tern_conversation::work_log::Action;
 use tern_protocol::ids::RunId;
 use tern_protocol::mcp::McpSignInStartInput;
@@ -101,15 +101,8 @@ impl Step {
 
     /// What opening it asks of the server.
     pub fn need(&self) -> Need {
-        if self.fetch {
-            Need::Fetch
-        } else if self.status == WorkStatus::InProgress
-            && matches!(self.detail, Some(StepDetail::Command { .. }))
-        {
-            Need::Follow
-        } else {
-            Need::Nothing
-        }
+        let command = matches!(self.detail, Some(StepDetail::Command { .. }));
+        Need::of(self.fetch, self.status, command)
     }
 }
 
@@ -252,16 +245,6 @@ fn alike(one: (&str, &[(usize, Pen)]), other: (&str, &[(usize, Pen)])) -> usize 
         }
     }
     text.min(styled)
-}
-
-/// What opening a step asks of the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Need {
-    Nothing,
-    /// The item whole, for what the stream left out.
-    Fetch,
-    /// The output of the running command, as it streams.
-    Follow,
 }
 
 /// The icon of a kind of step, as upstream's `toolGroupSummaryIconName`.
@@ -473,7 +456,7 @@ fn render_step(
     context: &RowContext,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let expanded = context.expanded.contains(&step.id);
+    let expanded = context.expanded.contains(step.id.as_ref());
     let (asks, uses) = (&context.asks, &context.uses);
     let theme = cx.theme();
     // Upstream's work row: the status, then the label in muted text that

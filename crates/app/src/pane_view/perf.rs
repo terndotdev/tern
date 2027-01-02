@@ -73,7 +73,7 @@ impl PaneView {
     }
 
     pub(crate) fn older<'a>(&self, cx: &'a App) -> Older<'a> {
-        let thread = &self.conversation.read(cx).thread;
+        let thread = &self.conversation.read(cx).reading.thread;
         match thread.older_error() {
             _ if thread.loading_older() => Older::Coming,
             Some(error) => Older::Failed(error),
@@ -126,7 +126,7 @@ impl PaneView {
     /// Whether all that is loaded shows as it will stay, and nothing more of it
     /// is on its way.
     pub(crate) fn is_whole(&self, cx: &App) -> bool {
-        !self.conversation.read(cx).thread.loading_older()
+        !self.conversation.read(cx).reading.thread.loading_older()
             && self.pages.read(cx).are_pictured(cx)
             && (self.conversation.read(cx).rows().iter()).all(|row| self.row_is_whole(row, cx))
     }
@@ -217,7 +217,7 @@ impl PaneView {
             "scale": window.scale_factor(),
             "refresh": refresh.map(|refresh| refresh.as_secs_f64() * 1000.),
             "count": rows.len(),
-            "older": self.conversation.read(cx).thread.has_older(),
+            "older": self.conversation.read(cx).reading.thread.has_older(),
             "items": (rows.iter().flat_map(items))
                 .map(|(id, end)| json!({ "id": id.as_ref(), "end": end }))
                 .collect::<Vec<_>>(),

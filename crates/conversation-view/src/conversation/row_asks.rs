@@ -56,7 +56,7 @@ impl Conversation {
         let Some(thread) = self.open.clone() else {
             return;
         };
-        if self.begin_retry(run.clone()) {
+        if self.reading.begin_retry(run.clone()) {
             let command = command::continue_restarted_run(thread, run);
             self.asks.send(Ask::Send(Box::new(command)), cx);
             self.set_rows(cx);
@@ -70,12 +70,12 @@ impl Conversation {
         if self.open.as_ref() != Some(&rewind.thread) {
             return;
         }
-        if self.thread.is_working() {
+        if self.reading.thread.is_working() {
             let why = t(cx).stop_before_rewinding.to_owned();
             self.asks.send(Ask::Fail(why), cx);
             return;
         }
-        let Some(projection) = &self.thread.projection else {
+        let Some(projection) = &self.reading.thread.projection else {
             return;
         };
         let files = rewind::can_restore_files(projection, rewind.turn_count);
@@ -97,7 +97,7 @@ impl Conversation {
         } = chosen;
         // The checkpoints of another thread are not those the user was asked about.
         let is_open = self.open.as_ref() == Some(&thread);
-        let projection = self.thread.projection.as_ref();
+        let projection = self.reading.thread.projection.as_ref();
         let Some(projection) = projection.filter(|_| is_open) else {
             return;
         };
@@ -126,7 +126,7 @@ impl Conversation {
             attachments: sent.sent_attachments(),
         });
         let queue = queue::Queue {
-            queued: self.thread.queued_messages(),
+            queued: self.reading.thread.queued_messages(),
             sending: sending.collect(),
             show_all: self.queue_show_all,
             editing: self.shown.editing.clone(),
