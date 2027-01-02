@@ -316,6 +316,7 @@ impl PreviewPanel {
                 window,
                 Self::reload_after_site_clear,
             ),
+            cx.observe_global::<crate::prefs::Prefs>(Self::follow_idle_time),
             #[cfg(target_os = "linux")]
             cx.observe_global_in::<crate::host::linux::reset::ReleaseViews>(
                 window,

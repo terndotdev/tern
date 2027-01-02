@@ -39,6 +39,8 @@ fn fixture(
 
 /// How long a test waits for what must come, which only stops one that hangs.
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
+/// How long a hidden tab keeps its page until the user sets another time.
+pub(super) const IDLE: Duration = Duration::from_secs(60);
 
 /// A deadline no agent's action meets. It only stops one that hangs.
 pub(super) fn deadline() -> Instant {
@@ -232,7 +234,7 @@ fn a_signed_pages_relative_link_or_anchor_keeps_its_browser(cx: &mut TestAppCont
             );
         });
         cx.run_until_parked();
-        cx.executor().advance_clock(super::idle::IDLE);
+        cx.executor().advance_clock(IDLE);
         cx.run_until_parked();
         assert_eq!(std::rc::Rc::strong_count(&calls), 2);
     }
@@ -257,7 +259,7 @@ fn only_the_user_picks_the_files_a_page_asks_for(cx: &mut TestAppContext) {
     assert!(pin!(script).poll(&mut poll).is_ready());
 
     // The tab keeps its page behind the others while the system's panel shows.
-    cx.executor().advance_clock(super::idle::IDLE * 2);
+    cx.executor().advance_clock(IDLE * 2);
     cx.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&calls), 2);
     assert!(heard.borrow().is_empty());
@@ -269,7 +271,7 @@ fn only_the_user_picks_the_files_a_page_asks_for(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(heard.take(), [picked]);
-    cx.executor().advance_clock(super::idle::IDLE);
+    cx.executor().advance_clock(IDLE);
     cx.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&calls), 1);
 }
@@ -285,12 +287,12 @@ fn covering_the_selected_page_does_not_start_its_idle_period(cx: &mut TestAppCon
         assert!(!panel.shown);
     });
     cx.run_until_parked();
-    cx.executor().advance_clock(super::idle::IDLE * 2);
+    cx.executor().advance_clock(IDLE * 2);
     cx.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&calls), 2);
     panel.update_in(cx, |panel, _, cx| panel.set_shown(false, cx));
     cx.run_until_parked();
-    cx.executor().advance_clock(super::idle::IDLE);
+    cx.executor().advance_clock(IDLE);
     cx.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&calls), 1);
 }
@@ -299,7 +301,7 @@ fn covering_the_selected_page_does_not_start_its_idle_period(cx: &mut TestAppCon
 fn hidden_tab_waits_for_every_agent_and_a_full_idle_period(cx: &mut TestAppContext) {
     init(cx);
     let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
-    let idle = super::idle::IDLE;
+    let idle = IDLE;
     let (one, two) = panel.update_in(cx, |panel, window, cx| {
         panel.open(target(), window, cx);
         panel.set_shown(true, cx);
@@ -332,6 +334,76 @@ fn hidden_tab_waits_for_every_agent_and_a_full_idle_period(cx: &mut TestAppConte
     });
 }
 
+/// After how many minutes a tab that does not show is unloaded, `None` for never.
+fn unload_after(minutes: Option<u32>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.set_global(crate::prefs::Prefs {
+            unload_after_minutes: minutes,
+            save_unload_after: |_, _| {},
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Each step sets a time, or leaves it, and waits. The tab then has its page, or not.
+#[gpui_kit::test]
+fn a_time_set_while_a_tab_is_hidden_counts_what_it_waited_already(cx: &mut TestAppContext) {
+    init(cx);
+    let minutes = |minutes: f64| Duration::from_secs_f64(minutes * 60.);
+    type Step = (Option<Option<u32>>, f64, bool);
+    let shorter: &[Step] = &[
+        (Some(Some(30)), 10., true),
+        (Some(Some(15)), 4.9, true),
+        (None, 0.2, false),
+    ];
+    let long_over: &[Step] = &[(Some(Some(30)), 10., true), (Some(Some(1)), 0.1, false)];
+    let longer: &[Step] = &[
+        (Some(Some(2)), 1., true),
+        (Some(Some(5)), 3.9, true),
+        (None, 0.2, false),
+    ];
+    let off_and_on: &[Step] = &[
+        (Some(None), 600., true),
+        (Some(Some(700)), 99., true),
+        (None, 2., false),
+    ];
+    for steps in [shorter, long_over, longer, off_and_on] {
+        let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+        // Shown, so that nothing waits before the first time is set.
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open(target(), window, cx);
+            panel.set_shown(true, cx);
+        });
+        let (first, _, _) = steps[0];
+        unload_after(first.unwrap(), cx);
+        panel.update_in(cx, |panel, _, cx| panel.set_shown(false, cx));
+        for &(set, wait, has_page) in steps {
+            if let Some(set) = set {
+                unload_after(set, cx);
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(minutes(wait));
+            cx.run_until_parked();
+            let owners = if has_page { 2 } else { 1 };
+            assert_eq!(std::rc::Rc::strong_count(&calls), owners, "{set:?}, {wait}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_time_set_while_a_tab_shows_leaves_its_page(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.set_shown(true, cx);
+    });
+    unload_after(Some(3), cx);
+    cx.executor().advance_clock(IDLE * 10);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+}
+
 #[gpui_kit::test]
 fn a_tab_that_never_showed_releases_the_view_but_keeps_its_page(cx: &mut TestAppContext) {
     init(cx);
@@ -350,7 +422,7 @@ fn a_tab_that_never_showed_releases_the_view_but_keeps_its_page(cx: &mut TestApp
         panel.receive(HostEvent::Committed, window, cx);
     });
     cx.run_until_parked();
-    cx.executor().advance_clock(super::idle::IDLE);
+    cx.executor().advance_clock(IDLE);
     cx.run_until_parked();
     assert_eq!(std::rc::Rc::strong_count(&calls), 1);
     panel.update_in(cx, |panel, _, _| {
@@ -383,7 +455,7 @@ fn keep_edits_until_the_page_reports_a_clean_form(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     for owners in [2, 2, 1] {
-        cx.executor().advance_clock(super::idle::IDLE);
+        cx.executor().advance_clock(IDLE);
         cx.run_until_parked();
         assert_eq!(std::rc::Rc::strong_count(&calls), owners);
     }
@@ -404,7 +476,7 @@ fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppCont
         panel
     });
     cx.run_until_parked();
-    cx.executor().advance_clock(super::idle::IDLE);
+    cx.executor().advance_clock(IDLE);
     cx.run_until_parked();
     assert!(old.is_closed());
     let scripts = Calls::default();

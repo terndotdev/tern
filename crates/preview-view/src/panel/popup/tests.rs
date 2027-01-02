@@ -20,8 +20,9 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::{ABOVE, BAR, BLANK, EMPTY, LEAST, MOST, SIZE, UNDER, place_on};
 use crate::host::{Host, Opened};
+use crate::panel::tests::IDLE;
 use crate::panel::tests::deadline;
-use crate::panel::{PreviewPanel, PreviewPanelEvent, idle};
+use crate::panel::{PreviewPanel, PreviewPanelEvent};
 
 const APP: &str = "https://app.example/";
 const SIGN_IN: &str = "https://accounts.example/login?next=1";
@@ -211,7 +212,7 @@ fn a_window_that_never_answers_leaves_its_page_usable(cx: &mut TestAppContext) {
     // its window: the page that came back would not hear it.
     tab.panel()
         .update(cx, |panel, cx| panel.set_shown(false, cx));
-    wait(cx, idle::IDLE * 5);
+    wait(cx, IDLE * 5);
     assert!(window.lives());
 
     tab.panel().update_in(cx, |panel, window, cx| {

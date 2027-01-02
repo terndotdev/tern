@@ -1,5 +1,7 @@
 //! Where web links open and what the browser tabs keep.
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
@@ -7,9 +9,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::links::OpenLinksWith;
 use tern_preview::profiles::{LIMIT, Profile};
+use tern_protocol::limits::{HIDDEN_TAB_MINUTES, Limit};
 use tern_ui::look;
+use tern_ui::number_setting::NumberSetting;
 use tern_ui::rename_dialog::{self, Words};
 
+use crate::prefs::Prefs;
 use crate::profiles::{self, Book, Life};
 use crate::text::t;
 use crate::{data, host};
@@ -43,6 +48,35 @@ pub fn row(current: OpenLinksWith, choose: fn(OpenLinksWith, &mut App), cx: &App
         choose,
     );
     look::setting_row(label, Some(look::with_code(help, cx)), control, cx)
+}
+
+/// The label of [`unload_row`], what it does, and words it is also found by.
+pub fn unload_texts(cx: &App) -> [&'static str; 3] {
+    t(cx).setting_unload
+}
+
+/// After how long a tab that does not show is unloaded, which can be never.
+pub fn unload_row(cx: &App) -> AnyElement {
+    let prefs = cx.global::<Prefs>();
+    let save = prefs.save_unload_after;
+    let [label, help, _] = unload_texts(cx);
+    let Limit { range, default } = HIDDEN_TAB_MINUTES;
+    NumberSetting {
+        id: "unload-hidden-tabs".into(),
+        label,
+        help,
+        value: prefs.unload_after_minutes,
+        range,
+        default,
+        step: 1,
+        unit: Some(t(cx).minutes),
+        can_be_off: true,
+        save: Rc::new(move |minutes, cx| {
+            save(minutes, cx);
+            Task::ready(Ok(()))
+        }),
+    }
+    .into_any_element()
 }
 
 /// The browser data row and its search terms.
@@ -145,6 +179,8 @@ pub fn data_row(cx: &App) -> AnyElement {
         .child(add);
     v_flex()
         .w_full()
+        // As far under the line of the row above as a setting's row.
+        .pt_2()
         .gap_2()
         .text_sm()
         .child(header)

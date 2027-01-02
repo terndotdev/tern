@@ -1,7 +1,7 @@
 //! The tab outlives its browser. A short trip to another thread costs no
 //! reload. A tab opened behind the others also starts out hidden.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tern_preview::automation::World;
 use tern_preview::session::Progress;
@@ -9,13 +9,17 @@ use tern_protocol::attachments::CreateAssetUrlInput;
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::prefs;
 
-pub(super) const IDLE: Duration = Duration::from_secs(60);
 const CHECK_PAGE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(super) struct Idle {
+    /// There while the tab waits to be discarded, also while the user has that
+    /// turned off.
     timer: Option<Task<()>>,
+    /// Since when it waits.
+    since: Option<Instant>,
     pub(super) selected: bool,
     users: usize,
     scroll: Option<(f64, f64)>,
@@ -82,8 +86,36 @@ impl PreviewPanel {
         if self.idle.timer.is_some() || !self.can_discard() {
             return;
         }
+        let now = cx.background_executor().now();
+        self.idle.since = Some(now);
+        self.wait_to_discard(now, cx);
+    }
+
+    /// Waits for as long as the user set now, which also holds for a tab hidden by
+    /// then. What it waited already counts.
+    pub(super) fn follow_idle_time(&mut self, cx: &mut Context<Self>) {
+        let Some(since) = self.idle.since.filter(|_| self.idle.timer.is_some()) else {
+            return;
+        };
+        self.idle.timer = None;
+        if self.can_discard() {
+            self.wait_to_discard(since, cx);
+        }
+    }
+
+    fn wait_to_discard(&mut self, since: Instant, cx: &mut Context<Self>) {
+        let Some(idle) = prefs::unload_after(cx) else {
+            self.idle.timer = Some(Task::ready(()));
+            return;
+        };
+        let waited = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(since);
         self.idle.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(IDLE).await;
+            cx.background_executor()
+                .timer(idle.saturating_sub(waited))
+                .await;
             let Ok((target, check)) = this.update(cx, |this, _| {
                 let mut session = this.session.borrow_mut();
                 let target = this.restorable(&session);

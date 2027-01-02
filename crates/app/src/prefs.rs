@@ -28,6 +28,7 @@ use tern_panel_view::placement::PanelLayouts;
 use tern_panel_view::placement::sizes::{PanelSizes, SizedBy};
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::device::DeviceKeyboard;
+use tern_protocol::limits::HIDDEN_TAB_MINUTES;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
 use tern_providers::accounts::order::DisplayOrders;
@@ -49,6 +50,9 @@ pub struct Prefs {
     pub open_html_files_with: OpenHtmlWith,
     /// Where web links in the conversation open.
     pub open_links_with: OpenLinksWith,
+    /// After how many minutes a browser tab that does not show is unloaded,
+    /// `None` for never.
+    pub unload_hidden_tabs_after: Option<u32>,
     /// Which project the Pull Requests and Issues pages open on.
     pub listings_open_on: OpenOn,
     /// Light or dark.
@@ -159,6 +163,7 @@ impl Default for Prefs {
             open_files_with: OpenWith::default(),
             open_html_files_with: OpenHtmlWith::default(),
             open_links_with: OpenLinksWith::default(),
+            unload_hidden_tabs_after: Some(HIDDEN_TAB_MINUTES.default),
             listings_open_on: OpenOn::default(),
             appearance: Appearance::default(),
             themes: Arc::default(),
@@ -340,6 +345,13 @@ fn parse(text: &str) -> Prefs {
         open_links_with: key("openLinksWith")
             .and_then(OpenLinksWith::from_key)
             .unwrap_or_default(),
+        unload_hidden_tabs_after: match value.get("unloadHiddenTabsAfterMinutes") {
+            Some(serde_json::Value::Null) => None,
+            written => {
+                let minutes = written.and_then(serde_json::Value::as_f64);
+                Some(HIDDEN_TAB_MINUTES.nearest(minutes))
+            }
+        },
         listings_open_on: key("listingsOpenOn")
             .and_then(OpenOn::from_key)
             .unwrap_or_default(),
@@ -500,6 +512,10 @@ fn written(prefs: &Prefs) -> String {
         ("openFilesWith", json!(prefs.open_files_with.key())),
         ("openHtmlFilesWith", json!(prefs.open_html_files_with.key())),
         ("openLinksWith", json!(prefs.open_links_with.key())),
+        (
+            "unloadHiddenTabsAfterMinutes",
+            json!(prefs.unload_hidden_tabs_after),
+        ),
         ("listingsOpenOn", json!(prefs.listings_open_on.key())),
         ("appearance", json!(prefs.appearance.key())),
         ("themes", prefs.themes.to_json()),
@@ -646,6 +662,12 @@ pub fn set_open_html_files_with(choice: OpenHtmlWith, cx: &mut App) {
 /// Sets where web links open, and keeps it for the next launch.
 pub fn set_open_links_with(choice: OpenLinksWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_links_with = choice);
+}
+
+/// Sets after how many minutes a browser tab that does not show is unloaded,
+/// `None` for never, and keeps it for the next launch.
+pub fn set_unload_hidden_tabs_after(minutes: Option<u32>, cx: &mut App) {
+    update(cx, |prefs| prefs.unload_hidden_tabs_after = minutes);
 }
 
 /// Sets which project the Pull Requests and Issues pages open on, and keeps
@@ -1077,6 +1099,10 @@ pub fn install(prefs: Prefs, cx: &mut App) {
         docker_cli: prefs.docker_cli.clone(),
         save_docker_cli: set_docker_cli,
     });
+    cx.set_global(tern_preview_view::prefs::Prefs {
+        unload_after_minutes: prefs.unload_hidden_tabs_after,
+        save_unload_after: set_unload_hidden_tabs_after,
+    });
     cx.set_global(tern_git_view::prefs::Prefs {
         git_cli: prefs.git_cli.clone(),
         save_git_cli: set_git_cli,
@@ -1181,6 +1207,31 @@ mod tests {
             ..Prefs::default()
         };
         assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
+    fn a_hidden_tab_is_unloaded_after_a_minute_until_the_user_sets_another_time_or_none() {
+        let of = |written: &str| {
+            let file = format!(r#"{{ "unloadHiddenTabsAfterMinutes": {written} }}"#);
+            parse(&file).unload_hidden_tabs_after
+        };
+        assert_eq!(parse("{}").unload_hidden_tabs_after, Some(1));
+        for (written, minutes) in [
+            ("30", Some(30)),
+            ("null", None),
+            ("600", Some(240)),
+            ("0", Some(1)),
+            ("\"never\"", Some(1)),
+        ] {
+            assert_eq!(of(written), minutes, "{written}");
+        }
+        for minutes in [None, Some(240)] {
+            let prefs = Prefs {
+                unload_hidden_tabs_after: minutes,
+                ..Prefs::default()
+            };
+            assert_eq!(parse(&written(&prefs)), prefs);
+        }
     }
 
     #[test]

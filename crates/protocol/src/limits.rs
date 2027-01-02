@@ -1,6 +1,6 @@
-//! The numbers the user can set in a server's settings: what each may be, and
-//! what it is until they set another. The server and the settings page go by
-//! the same ones.
+//! The numbers the user can set: what each may be, and what it is until they set
+//! another. All but [`HIDDEN_TAB_MINUTES`] are a server's settings, and the
+//! server and the settings page go by the same ones.
 
 use std::ops::RangeInclusive;
 
@@ -86,6 +86,14 @@ pub const WATCH_COMMENT_WAKES: Limit = Limit {
 pub const TERMINAL_LINES: Limit = Limit {
     range: 1_000..=50_000,
     default: 10_000,
+};
+
+/// After how many minutes the window unloads a browser tab that does not show
+/// (`unloadHiddenTabsAfterMinutes` in its own settings), which can be turned
+/// off.
+pub const HIDDEN_TAB_MINUTES: Limit = Limit {
+    range: 1..=240,
+    default: 1,
 };
 
 pub const MINUTE_MILLIS: u32 = 60_000;

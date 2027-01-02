@@ -160,6 +160,11 @@ pub struct Text {
     pub clear_cache_failed: &'static str,
     pub clear_waiting: &'static str,
     pub clear_retry: &'static str,
+    /// The label of when a tab that does not show is unloaded, what it does,
+    /// and words it is also found by.
+    pub setting_unload: [&'static str; 3],
+    /// What it counts, for one and for more.
+    pub minutes: [&'static str; 2],
     pub setting_data: &'static str,
     pub setting_data_help: &'static str,
     pub setting_data_keywords: &'static str,
@@ -387,6 +392,12 @@ static EN: Text = Text {
     clear_cache_failed: "Couldn’t clear the browser cache",
     clear_waiting: "The browser hasn’t finished yet. If it doesn’t respond, restart tern and try again.",
     clear_retry: "Restart tern and try again.",
+    setting_unload: [
+        "Unload inactive tabs",
+        "Takes tabs you can’t see out of memory. Going back to one loads its page again. 1 by default, up to 240.",
+        "browser preview hidden discard sleep background battery reload minutes",
+    ],
+    minutes: ["minute", "minutes"],
     setting_data: "Browser data",
     setting_data_help: "Clearing cookies also removes site data for the selected profile. Clearing the cache keeps you signed in.",
     setting_data_keywords: "browser profiles incognito private clear cookies cache certificates sign out storage localStorage IndexedDB service workers",
@@ -540,6 +551,12 @@ static KO: Text = Text {
     clear_cache_failed: "브라우저 캐시를 지우지 못했어요",
     clear_waiting: "브라우저가 아직 처리를 끝내지 못했어요. 계속 응답이 없으면 tern을 다시 시작하고 다시 시도하세요.",
     clear_retry: "tern을 다시 시작한 뒤 다시 시도하세요.",
+    setting_unload: [
+        "비활성 탭 메모리 해제",
+        "보이지 않는 탭을 메모리에서 내려요. 다시 열면 페이지를 새로 불러와요. 기본 1분, 최대 240분이에요.",
+        "브라우저 미리보기 숨은 탭 내리기 절전 언로드 배터리 새로고침 unload discard",
+    ],
+    minutes: ["분", "분"],
     setting_data: "브라우저 데이터",
     setting_data_help: "쿠키를 지우면 사이트 데이터도 지워져요. 캐시만 지우면 로그인은 유지돼요.",
     setting_data_keywords: "브라우저 프로필 시크릿 쿠키 지우기 캐시 지우기 인증서 로그아웃 저장소 cookies cache localStorage IndexedDB 서비스 워커",
