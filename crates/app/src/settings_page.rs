@@ -29,7 +29,7 @@ use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use limits::ServerItem;
-pub(crate) use limits::agent_minutes;
+use limits::agent_minutes;
 use search::Searchable;
 use tern_backup_view::t as backup_text;
 use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
@@ -710,7 +710,7 @@ impl SettingsPage {
         let shortcuts = shortcuts::view(focus_handle.clone(), window, cx);
         let git_cli = cx.new(|cx| GitCliSetting::new(window, cx));
         let scroll = ScrollHandle::new();
-        let providers = cx.new(|cx| ProvidersView::new(content.clone(), window, cx));
+        let providers = cx.new(|cx| ProvidersView::new(content.clone(), agent_minutes, window, cx));
         let account_page = cx.subscribe(&providers, |this, _, _: &AccountPageChanged, cx| {
             this.provider_detail_scroll
                 .set_offset(point(px(0.), px(0.)));

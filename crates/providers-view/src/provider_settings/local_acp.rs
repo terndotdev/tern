@@ -55,11 +55,9 @@ pub(super) fn agent(
             let (id, target) = (id.to_owned(), target.clone());
             move |_, _, cx| {
                 if target.current(cx).is_some() {
-                    host::refresh_provider(
-                        id.clone(),
-                        RefreshProvidersInput::status(Some(id.clone())),
-                        cx,
-                    );
+                    let (instance, input) =
+                        (id.clone(), RefreshProvidersInput::status(Some(id.clone())));
+                    target.asks.send(ServerAsk::Check { instance, input }, cx);
                 }
             }
         });

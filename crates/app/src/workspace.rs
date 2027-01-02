@@ -186,7 +186,6 @@ pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub(crate) use node_lock::{NodeLock, is_locked};
-pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
@@ -223,7 +222,8 @@ impl Workspace {
         let door = Door::new(window, cx);
         let asks = |pane| door.sending(move |ask| (pane, ask), Self::take_ask, cx);
         let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
-        let providers = cx.new(|_| ProvidersContent::default());
+        let provider_asks = providers::asks(&door, cx);
+        let providers = cx.new(|_| ProvidersContent::new(provider_asks));
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();

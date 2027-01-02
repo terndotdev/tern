@@ -1,25 +1,23 @@
 //! What the providers views read from the app and ask of it: the active
 //! server's providers and their setup, the Claude accounts and adding one.
-//! The app keeps the first in a [`Content`] and puts its functions in
-//! [`Host`].
+//! The app keeps it in a [`Content`], with where what the user asks goes.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, Entity, Global, WeakEntity, Window};
+use gpui_kit::{AnyView, App, Entity, WeakEntity};
 use tern_backend::SetupCall;
 use tern_core::Unique;
 use tern_protocol::provider_setup::{AuthMethod, AuthSelectAccountInput, SavedAccount};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
-use tern_providers::claude_add::Choice;
-use tern_providers::claude_shown::ShownAdding;
+use tern_providers::claude_shown::{AccountAsk, ShownAdding};
 pub use tern_providers::setup::SetupState;
 use tern_providers::shell::Shell;
+use tern_ui::Sends;
 use tokio::sync::oneshot;
 
 use crate::content::Content;
-use crate::minutes_setting;
 
 /// The active server's providers, as the AI services settings show them.
 #[derive(Debug, Clone, Default)]
@@ -51,9 +49,18 @@ pub struct ProvidersState {
     pub claude_install_command: String,
     /// What a command the user is told to run is written for.
     pub shell: Shell,
+    /// What the user asks of this server.
+    pub asks: Sends<ServerAsk>,
 }
 
 impl ProvidersState {
+    /// Takes a step of setting a provider up on the server.
+    pub(crate) fn set_up(&self, call: SetupCall, cx: &mut App) -> SetupAnswer {
+        let (reply, answer) = oneshot::channel();
+        self.asks.send(ServerAsk::Setup(call, reply), cx);
+        answer
+    }
+
     pub fn removes_google_profile(&self, instance: &str) -> bool {
         let mode = self
             .providers
@@ -147,6 +154,8 @@ fn driver<'a>(state: &'a ProvidersState, id: &str) -> Option<&'a Option<String>>
 #[derive(Clone)]
 pub struct AccountServer {
     content: WeakEntity<Content>,
+    /// What the user asks of it, also once another is on screen.
+    pub(crate) asks: Sends<ServerAsk>,
     local_only: bool,
     connection: Rc<()>,
     row: Option<(String, Option<Rc<()>>)>,
@@ -158,6 +167,7 @@ impl AccountServer {
     pub(crate) fn new(state: &ProvidersState, instance: Option<&str>) -> Self {
         Self {
             content: state.scope.content.clone(),
+            asks: state.asks.clone(),
             local_only: false,
             connection: state.scope.connection.clone(),
             method: None,
@@ -254,7 +264,10 @@ impl AccountServer {
         if !self.permits(&action, cx) {
             return None;
         }
-        (host(cx)?.account_request)(self.clone(), action, cx)
+        let (reply, answer) = oneshot::channel();
+        let ask = ServerAsk::Account(Box::new((self.clone(), action)), reply);
+        self.asks.send(ask, cx);
+        Some(answer)
     }
 }
 
@@ -282,177 +295,50 @@ pub struct InstallShown {
     pub terminal: Option<AnyView>,
 }
 
-/// The server's answer to a setup step: done, or why it failed.
+/// The server's answer to a setup step: done, or why it failed. It ends without one when
+/// the step could not go out.
 pub type SetupAnswer = oneshot::Receiver<Result<(), String>>;
 
-/// How the providers views reach the active server and the Claude
-/// accounts, which the app puts in place.
-#[derive(Clone, Copy)]
-pub struct Host {
-    /// Saves one provider instance's settings, whole, on the active server.
-    pub save_provider_instance: fn(&str, serde_json::Value, &App),
-    pub account_request: fn(AccountServer, AccountRequest, &mut App) -> Option<SetupAnswer>,
-    /// Takes a step of setting a provider up on the active server. `None`
-    /// when there is no server to send it to.
-    pub provider_setup: fn(SetupCall, &App) -> Option<SetupAnswer>,
-    /// Asks the active server to check a provider instance again, as its
-    /// card's refresh asks, and notes it in [`ProvidersState::refreshing`]
-    /// until the server answers.
-    pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
-    /// Checks the limits of every Claude account not in use, each once, and
-    /// notes it in
-    /// [`ShownAccounts::checks`](tern_providers::claude_shown::ShownAccounts::checks).
-    pub check_claude_accounts: fn(&mut App),
-    /// Switches Claude to an account.
-    pub switch_claude_account: fn(String, &mut App),
-    /// Adds a Claude account from the app.
-    pub add_claude_account: fn(&mut App),
-    /// Stops adding a Claude account.
-    pub cancel_adding_claude: fn(&mut App),
-    /// Ends adding a Claude account with the user's answer.
-    pub finish_adding_claude: fn(Choice, &mut App),
-    /// Moves an account to a slot in the user's order
-    /// ([`tern_providers::claude_switch::move_account`]).
-    pub move_claude_account: fn(String, usize, &mut App),
-    /// Names an account.
-    pub rename_claude_account: fn(String, String, &mut App),
-    /// Forgets an account.
-    pub remove_claude_account: fn(String, &mut App),
-    /// Shows the Claude accounts in the settings.
-    pub open_claude_accounts: fn(&mut Window, &mut App),
-    /// Signs in again to an account kept as signed out, in a new folder.
-    pub sign_in_claude_again: fn(String, &mut App),
-    /// Runs Anthropic's installer for Claude Code in a terminal on the
-    /// active server, or again after it found nothing.
-    pub install_claude_code: fn(&mut App),
-    /// Asks the server to look for the installed Claude Code again.
-    pub check_claude_install: fn(&mut App),
-    /// Stops installing Claude Code and closes its terminal.
-    pub cancel_claude_install: fn(&mut App),
-    /// What the active server says of one of its agents' times.
-    pub agent_minutes: fn(minutes_setting::Item, &App) -> minutes_setting::Shown,
+/// Where that answer goes.
+pub type SetupReply = oneshot::Sender<Result<(), String>>;
+
+/// What the user asks of the window, whichever server is on screen.
+#[derive(Clone, Default)]
+pub struct Asks {
+    pub accounts: Sends<AccountAsk>,
+    /// To show the Claude accounts in the settings.
+    pub show_accounts: Sends<()>,
 }
 
-impl Global for Host {}
-
-fn host(cx: &App) -> Option<Host> {
-    cx.try_global::<Host>().copied()
+/// What the user asks of the server whose providers are shown.
+pub enum ServerAsk {
+    /// To save one provider instance's settings, whole.
+    SaveInstance {
+        instance: String,
+        settings: serde_json::Value,
+    },
+    /// To take a step of setting a provider up.
+    Setup(SetupCall, SetupReply),
+    /// To change an account over the connection that its dialog was opened on, and over no
+    /// other.
+    Account(Box<(AccountServer, AccountRequest)>, SetupReply),
+    /// To check a provider instance again, which is in [`ProvidersState::refreshing`] until
+    /// the server answers.
+    Check {
+        instance: String,
+        input: RefreshProvidersInput,
+    },
+    InstallClaude(InstallAsk),
 }
 
-/// What the active server says of `item`.
-pub fn agent_minutes(item: minutes_setting::Item, cx: &App) -> Option<minutes_setting::Shown> {
-    Some((host(cx)?.agent_minutes)(item, cx))
-}
-
-/// Saves one provider instance's settings, whole, on the active server.
-pub fn save_provider_instance(instance: &str, settings: serde_json::Value, cx: &App) {
-    if let Some(host) = host(cx) {
-        (host.save_provider_instance)(instance, settings, cx);
-    }
-}
-
-/// Takes a step of setting a provider up on the active server. `None` when
-/// there is no server to send it to.
-pub fn provider_setup(call: SetupCall, cx: &App) -> Option<SetupAnswer> {
-    (host(cx)?.provider_setup)(call, cx)
-}
-
-/// Asks the active server to check provider instance `instance` again with
-/// `input`, as its card's refresh asks.
-pub fn refresh_provider(instance: String, input: RefreshProvidersInput, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.refresh_provider)(instance, input, cx);
-    }
-}
-
-/// Checks the limits of every Claude account not in use.
-pub fn check_claude_accounts(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.check_claude_accounts)(cx);
-    }
-}
-
-/// Signs the Claude Code CLI in to account `id`.
-pub fn switch_claude_account(id: String, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.switch_claude_account)(id, cx);
-    }
-}
-
-/// Adds a Claude account from the app.
-pub fn add_claude_account(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.add_claude_account)(cx);
-    }
-}
-
-/// Stops adding a Claude account.
-pub fn cancel_adding_claude(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.cancel_adding_claude)(cx);
-    }
-}
-
-/// Ends adding a Claude account with the user's answer.
-pub fn finish_adding_claude(choice: Choice, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.finish_adding_claude)(choice, cx);
-    }
-}
-
-/// Moves account `id` to `slot` in the user's order, the gap before the
-/// account at that index.
-pub fn move_claude_account(id: String, slot: usize, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.move_claude_account)(id, slot, cx);
-    }
-}
-
-/// Names account `id`.
-pub fn rename_claude_account(id: String, label: String, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.rename_claude_account)(id, label, cx);
-    }
-}
-
-/// Forgets account `id`.
-pub fn remove_claude_account(id: String, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.remove_claude_account)(id, cx);
-    }
-}
-
-/// Shows the Claude accounts in the settings.
-pub fn open_claude_accounts(window: &mut Window, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.open_claude_accounts)(window, cx);
-    }
-}
-
-/// Signs in again to account `id`, kept as signed out, in a new folder.
-pub fn sign_in_claude_again(id: String, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.sign_in_claude_again)(id, cx);
-    }
-}
-
-/// Installs Claude Code on the active server.
-pub fn install_claude_code(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.install_claude_code)(cx);
-    }
-}
-
-/// Looks for the installed Claude Code again.
-pub fn check_claude_install(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.check_claude_install)(cx);
-    }
-}
-
-/// Stops installing Claude Code.
-pub fn cancel_claude_install(cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.cancel_claude_install)(cx);
-    }
+/// What the user asks of installing Claude Code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallAsk {
+    /// To run Anthropic's installer in a terminal on the server, or again after it found
+    /// nothing.
+    Start,
+    /// To have the server look for the installed Claude Code again.
+    LookAgain,
+    /// To stop, which closes the terminal.
+    Stop,
 }

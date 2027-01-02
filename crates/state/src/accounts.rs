@@ -13,7 +13,6 @@ use tern_core::{Answer, Asked, Instant, Ticket};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{Account, AccountError, Accounts, Identity, ShownName};
-use tern_providers::claude_add::Choice;
 use tern_providers::claude_auto_switch::{Rules, Why};
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
@@ -33,6 +32,7 @@ pub use steps::{AccountStep, StepEnd, Stepped};
 use steps::{UnderWay, Waiting};
 pub use switching::AccountPrefs;
 use switching::Switching;
+pub use tern_providers::claude_shown::AccountAsk;
 
 /// What becomes of the accounts.
 pub enum AccountChange {
@@ -75,30 +75,6 @@ pub struct Looked {
     pub default: Option<Option<Identity>>,
     /// Whether Claude signed in or out there since the look before.
     pub changed: bool,
-}
-
-/// What the user asks of them.
-pub enum AccountAsk {
-    /// To read the limits of those not in use.
-    Check,
-    /// To have Claude run with this one.
-    Switch(String),
-    Add,
-    /// To sign in to one that is signed out, which keeps its place.
-    SignInAgain(String),
-    CancelAdding,
-    FinishAdding(Choice),
-    /// To move one to this gap in the order.
-    Move {
-        account: String,
-        slot: usize,
-    },
-    Rename {
-        account: String,
-        label: String,
-    },
-    /// To forget one.
-    Remove(String),
 }
 
 /// The limits of an account not in use, or why they were not read.

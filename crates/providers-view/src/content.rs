@@ -5,12 +5,13 @@ use gpui_kit::{App, Context, Entity, EventEmitter, Subscription};
 use tern_protocol::server::ServerProvider;
 use tern_providers::claude_shown::ShownAccounts;
 
-use crate::host::{AddShown, InstallShown, ProvidersState};
+use crate::host::{AddShown, Asks, InstallShown, ProvidersState};
 
 /// The app keeps one for as long as the window is there. So the dialogs, which can outlast the
 /// settings they were opened from, read here what is so by now.
 #[derive(Default)]
 pub struct Content {
+    asks: Asks,
     providers: Option<ProvidersState>,
     accounts: ShownAccounts,
     adding: Option<AddShown>,
@@ -49,6 +50,18 @@ pub fn on_providers<V: 'static>(
 }
 
 impl Content {
+    /// Nothing yet, whose views ask by `asks`.
+    pub fn new(asks: Asks) -> Self {
+        Self {
+            asks,
+            ..Self::default()
+        }
+    }
+
+    pub fn asks(&self) -> &Asks {
+        &self.asks
+    }
+
     /// Shows the providers of the server on screen, or that there is none. What was opened
     /// about one of them goes on only while that is the same one, over the same connection.
     pub fn show_providers(&mut self, providers: Option<ProvidersState>, cx: &mut Context<Self>) {

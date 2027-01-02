@@ -7,19 +7,15 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
-use tern_providers::claude_shown::ShownAccounts;
+use tern_providers::claude_shown::{AccountAsk, ShownAccounts};
 use tern_providers::claude_switch as switching;
 use tern_providers::testing;
 use tern_providers_view::content::Content;
-use tern_providers_view::host::{Host, ProvidersState, SetupState};
+use tern_providers_view::host::{Asks, ProvidersState, SetupState};
+use tern_providers_view::minutes_setting;
 use tern_providers_view::prefs::Prefs;
 use tern_providers_view::provider_settings::ProvidersView;
-use tern_ui::text;
-
-/// What the section shows, for the functions that the example gives it.
-struct OnScreen(Entity<Content>);
-
-impl Global for OnScreen {}
+use tern_ui::{Sends, text};
 
 /// The window's content: the section, as the settings page shows it, in a
 /// page that scrolls.
@@ -39,6 +35,24 @@ impl Render for Example {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.section.clone())
+    }
+}
+
+/// An account dragged to another place moves there, and nothing else happens.
+fn asks(content: WeakEntity<Content>) -> Asks {
+    let accounts = Sends::heard_by(move |ask, cx| {
+        let AccountAsk::Move { account, slot } = ask else {
+            return;
+        };
+        let _ = content.update(cx, |content, cx| {
+            let mut shown = content.accounts().clone();
+            switching::move_account(&mut shown.accounts, &account, slot);
+            content.show_accounts(shown, cx);
+        });
+    });
+    Asks {
+        accounts,
+        ..Asks::default()
     }
 }
 
@@ -106,38 +120,10 @@ fn main() {
                 local: true,
                 ..ShownAccounts::default()
             };
-            let content = cx.new(|_| Content::default());
+            let content = cx.new(|cx| Content::new(asks(cx.weak_entity())));
             content.update(cx, |content, cx| {
                 content.show_providers(Some(state), cx);
                 content.show_accounts(shown, cx);
-            });
-            cx.set_global(OnScreen(content.clone()));
-            cx.set_global(Host {
-                save_provider_instance: |_, _, _| {},
-                account_request: |_, _, _| None,
-                provider_setup: |_, _| None,
-                refresh_provider: |_, _, _| {},
-                check_claude_accounts: |_| {},
-                switch_claude_account: |_, _| {},
-                add_claude_account: |_| {},
-                cancel_adding_claude: |_| {},
-                finish_adding_claude: |_, _| {},
-                move_claude_account: |id, slot, cx| {
-                    let OnScreen(content) = cx.global::<OnScreen>();
-                    content.clone().update(cx, |content, cx| {
-                        let mut shown = content.accounts().clone();
-                        switching::move_account(&mut shown.accounts, &id, slot);
-                        content.show_accounts(shown, cx);
-                    });
-                },
-                rename_claude_account: |_, _, _| {},
-                remove_claude_account: |_, _| {},
-                open_claude_accounts: |_, _| {},
-                sign_in_claude_again: |_, _| {},
-                install_claude_code: |_| {},
-                check_claude_install: |_| {},
-                cancel_claude_install: |_| {},
-                agent_minutes: tern_providers_view::minutes_setting::example,
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -152,7 +138,9 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 let scroll = ScrollHandle::new();
                 cx.new(|cx| Example {
-                    section: cx.new(|cx| ProvidersView::new(content, window, cx)),
+                    section: cx.new(|cx| {
+                        ProvidersView::new(content, minutes_setting::example, window, cx)
+                    }),
                     scroll,
                 })
             })

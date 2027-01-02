@@ -3,21 +3,22 @@
 
 use super::*;
 use tern_backend::SetupCall;
-use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::shell::Shell;
-use tern_providers_view::host::{AccountRequest, AccountServer, Host, ProvidersState};
-use tokio::sync::oneshot;
+use tern_providers_view::host::{
+    AccountRequest, AccountServer, Asks, ProvidersState, ServerAsk, SetupReply,
+};
+use tern_ui::Sends;
 
 impl Workspace {
     /// Shows the active server's providers on the settings page.
     pub(super) fn show_providers(&self, cx: &mut Context<Self>) {
-        let shown = self.providers_shown();
+        let shown = self.providers_shown(cx);
         let content = &self.stage.pages.providers;
         content.update(cx, |content, cx| content.show_providers(shown, cx));
     }
 
     /// `None` without a server.
-    fn providers_shown(&self) -> Option<ProvidersState> {
+    fn providers_shown(&self, cx: &Context<Self>) -> Option<ProvidersState> {
         let (Some(key), Some(server), Some(run)) = (
             self.servers().active_key(),
             self.servers().active(),
@@ -53,154 +54,158 @@ impl Workspace {
             )
             .to_owned(),
             shell: Shell::of(config.and_then(|config| config.environment.as_ref())),
+            asks: self.asks_of_provider(server.id(), cx),
         })
     }
 
-    fn active_backend_clone(&self) -> Option<Backend> {
-        self.backend().cloned()
+    /// What the user asks of `server` in the providers views.
+    fn asks_of_provider(&self, server: ServerId, cx: &Context<Self>) -> Sends<ServerAsk> {
+        let named = move |ask| (server, ask);
+        self.door.telling(named, Self::take_server_ask, cx)
     }
 
-    /// Asks the active server to check `instance` with `input`, as its card's
-    /// refresh does, and shows the card checking until the server answers.
-    fn refresh_card(
+    fn take_server_ask(&mut self, (server, ask): (ServerId, ServerAsk), cx: &mut Context<Self>) {
+        let on_screen = self.servers().active().map(state::Server::id) == Some(server);
+        match ask {
+            ServerAsk::SaveInstance { instance, settings } => {
+                if let Some(backend) = self.runs.backend(server) {
+                    backend.save_provider_instance(&instance, settings);
+                }
+            }
+            ServerAsk::Setup(call, reply) => {
+                let Some(backend) = self.runs.backend(server) else {
+                    return;
+                };
+                let answer = backend.provider_setup(call);
+                cx.background_spawn(async move {
+                    if let Ok(answer) = answer.await {
+                        let _ = reply.send(answer);
+                    }
+                })
+                .detach();
+            }
+            ServerAsk::Account(change, reply) => {
+                let (target, request) = *change;
+                self.change_account(target, request, reply, cx);
+            }
+            // These are of the server on screen, so once it is another the card was left.
+            ServerAsk::Check { .. } | ServerAsk::InstallClaude(_) if !on_screen => {}
+            ServerAsk::Check { instance, input } => {
+                self.take(Input::CheckProvider { instance, input }, cx);
+            }
+            ServerAsk::InstallClaude(ask) => self.ask_claude_install(ask, cx),
+        }
+    }
+
+    /// Whether what goes to the server at `key` still goes over `session`.
+    fn goes_over(&self, key: &ServerKey, session: &tern_backend::Session) -> bool {
+        self.run(key)
+            .and_then(|run| run.backend.session())
+            .is_some_and(|now| now.same_connection(session))
+    }
+
+    /// The ordinary backend queue follows reconnects. A confirmation must
+    /// reach only the socket that supplied the dialog's settings.
+    fn change_account(
         &mut self,
-        instance: String,
-        input: RefreshProvidersInput,
+        target: AccountServer,
+        request: AccountRequest,
+        reply: SetupReply,
         cx: &mut Context<Self>,
     ) {
-        self.take(Input::CheckProvider { instance, input }, cx);
-    }
-}
-
-/// Puts the workspace's functions where the providers views reach them.
-pub fn install_providers(cx: &mut App) {
-    cx.set_global(Host {
-        save_provider_instance,
-        account_request,
-        provider_setup,
-        refresh_provider,
-        check_claude_accounts: super::accounts::check_claude_accounts,
-        switch_claude_account: super::accounts::switch_claude_account,
-        add_claude_account: super::accounts::add_claude_account,
-        cancel_adding_claude: super::accounts::cancel_adding_claude,
-        finish_adding_claude: super::accounts::finish_adding_claude,
-        move_claude_account: super::accounts::move_claude_account,
-        rename_claude_account: super::accounts::rename_claude_account,
-        remove_claude_account: super::accounts::remove_claude_account,
-        open_claude_accounts: super::accounts::open_claude_accounts,
-        sign_in_claude_again: super::accounts::sign_in_claude_again,
-        install_claude_code: super::claude_install::install_claude_code,
-        check_claude_install: super::claude_install::check_claude_install,
-        cancel_claude_install: super::claude_install::cancel_claude_install,
-        agent_minutes: crate::settings_page::agent_minutes,
-    });
-}
-
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
-}
-
-fn backend(cx: &App) -> Option<Backend> {
-    workspace(cx)?.read(cx).active_backend_clone()
-}
-
-/// Saves one provider instance's settings, whole, on the active server.
-fn save_provider_instance(instance: &str, settings: serde_json::Value, cx: &App) {
-    if let Some(backend) = backend(cx) {
-        backend.save_provider_instance(instance, settings);
-    }
-}
-
-/// The ordinary backend queue follows reconnects. A confirmation must
-/// reach only the socket that supplied the dialog's settings.
-fn account_request(
-    target: AccountServer,
-    request: AccountRequest,
-    cx: &mut App,
-) -> Option<tern_providers_view::host::SetupAnswer> {
-    use tern_protocol::server::{GET_SETTINGS, ServerSettings};
-    let shown = target.current(cx)?;
-    let session = shown.session.clone()?;
-    let key = ServerKey(shown.origin.clone());
-    let workspace = workspace(cx)?;
-    let server = workspace.read(cx).servers().get(&key)?;
-    let run = workspace.read(cx).runs.of(server)?;
-    if !run.backend.session()?.same_connection(&session) {
-        return None;
-    }
-    let instance = match &request {
-        AccountRequest::Add(id, _) | AccountRequest::Update(id, _) | AccountRequest::Remove(id) => {
-            id.as_str()
-        }
-        AccountRequest::Setup(call) => call.instance(),
-        AccountRequest::Select(input, _) => &input.instance_id,
-    }
-    .to_owned();
-    let expected = shown.saved.get(&instance).cloned();
-    let remove_profile = shown.removes_google_profile(&instance);
-    let settings_change = matches!(
-        request,
-        AccountRequest::Add(..) | AccountRequest::Update(..) | AccountRequest::Remove(_)
-    );
-    let (reply, answer) = oneshot::channel();
-    cx.spawn(async move |cx| {
-        let saved: Result<ServerSettings, _> =
-            session.call(GET_SETTINGS, serde_json::json!({})).await;
-        let before = workspace.read_with(cx, |workspace, _| workspace.settings_revision(&key));
-        let result = match saved {
-            Ok(settings)
-                if settings.provider_instances.get(&instance) == expected.as_ref()
-                    && cx.update(|cx| target.permits(&request, cx)) =>
-            {
-                send_account_request(&session, request, expected, remove_profile).await
-            }
-            Ok(_) => Err(tern_core::RpcError::Interrupted),
-            Err(error) => Err(error),
+        use tern_protocol::server::{GET_SETTINGS, ServerSettings};
+        let Some(shown) = target.current(cx) else {
+            return;
         };
-        workspace.update(cx, |workspace, cx| {
-            if !workspace
-                .run(&key)
-                .and_then(|run| run.backend.session())
-                .is_some_and(|s| s.same_connection(&session))
-            {
+        let Some(session) = shown.session.clone() else {
+            return;
+        };
+        let key = ServerKey(shown.origin.clone());
+        if !self.goes_over(&key, &session) {
+            return;
+        }
+        let instance = match &request {
+            AccountRequest::Add(id, _)
+            | AccountRequest::Update(id, _)
+            | AccountRequest::Remove(id) => id.as_str(),
+            AccountRequest::Setup(call) => call.instance(),
+            AccountRequest::Select(input, _) => &input.instance_id,
+        }
+        .to_owned();
+        let expected = shown.saved.get(&instance).cloned();
+        let remove_profile = shown.removes_google_profile(&instance);
+        let settings_change = matches!(
+            request,
+            AccountRequest::Add(..) | AccountRequest::Update(..) | AccountRequest::Remove(_)
+        );
+        cx.spawn(async move |this, cx| {
+            let saved: Result<ServerSettings, _> =
+                session.call(GET_SETTINGS, serde_json::json!({})).await;
+            let before = this.read_with(cx, |this, _| this.settings_revision(&key));
+            let Ok(before) = before else {
                 return;
-            }
-            match result {
-                Ok(event) => {
-                    if (settings_change && before == workspace.settings_revision(&key))
-                        || (!settings_change && target.current(cx).is_some())
-                    {
-                        workspace.receive(&key, event, cx);
-                    }
-                    let _ = reply.send(Ok(()));
+            };
+            let result = match saved {
+                Ok(settings)
+                    if settings.provider_instances.get(&instance) == expected.as_ref()
+                        && cx.update(|cx| target.permits(&request, cx)) =>
+                {
+                    send_account_request(&session, request, expected, remove_profile).await
                 }
-                Err(error) => {
-                    if settings_change && target.current(cx).is_some() {
-                        workspace.receive(
-                            &key,
-                            Event::CommandFailed(
-                                Refused::request(Attempt::Change, None),
-                                error.to_string(),
-                            ),
-                            cx,
-                        );
-                    }
-                    let detail = match &error {
-                        tern_core::RpcError::Failed(value) => value
-                            .get("detail")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty()),
-                        _ => None,
-                    };
-                    let _ =
-                        reply.send(Err(detail.map_or_else(|| error.to_string(), str::to_owned)));
+                Ok(_) => Err(tern_core::RpcError::Interrupted),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if !this.goes_over(&key, &session) {
+                    return;
                 }
-            }
-        });
-    })
-    .detach();
-    Some(answer)
+                match result {
+                    Ok(event) => {
+                        if (settings_change && before == this.settings_revision(&key))
+                            || (!settings_change && target.current(cx).is_some())
+                        {
+                            this.receive(&key, event, cx);
+                        }
+                        let _ = reply.send(Ok(()));
+                    }
+                    Err(error) => {
+                        if settings_change && target.current(cx).is_some() {
+                            this.receive(
+                                &key,
+                                Event::CommandFailed(
+                                    Refused::request(Attempt::Change, None),
+                                    error.to_string(),
+                                ),
+                                cx,
+                            );
+                        }
+                        let detail = match &error {
+                            tern_core::RpcError::Failed(value) => value
+                                .get("detail")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.trim().is_empty()),
+                            _ => None,
+                        };
+                        let _ = reply
+                            .send(Err(detail.map_or_else(|| error.to_string(), str::to_owned)));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// What the user asks in the providers views, whichever server is on screen.
+pub(super) fn asks(door: &Door, cx: &Context<Workspace>) -> Asks {
+    Asks {
+        accounts: door.telling(|ask| ask, Workspace::ask_accounts, cx),
+        show_accounts: door.sending(
+            |()| (),
+            |this, (), window, cx| this.open_claude_accounts(window, cx),
+            cx,
+        ),
+    }
 }
 
 async fn send_account_request(
@@ -267,27 +272,16 @@ async fn send_account_request(
         .map(Event::Settings)
 }
 
-/// Takes a step of setting a provider up on the active server. `None` when
-/// there is no server to send it to.
-fn provider_setup(call: SetupCall, cx: &App) -> Option<oneshot::Receiver<Result<(), String>>> {
-    Some(backend(cx)?.provider_setup(call))
-}
-
-/// Asks the active server to check a provider instance again, as its card's
-/// refresh does.
-fn refresh_provider(instance: String, input: RefreshProvidersInput, cx: &mut App) {
-    if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |this, cx| this.refresh_card(instance, input, cx));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::{App, TestAppContext};
 
     // Not all of it, as GPUI's `test` would take the place of Rust's.
-    use super::RefreshProvidersInput;
-    use crate::workspace::test_support;
+    use crate::workspace::{ServerKey, test_support};
+    use tern_backend::{Backend, Recorded};
+    use tern_core::Shell;
+    use tern_protocol::usage_limits::RefreshProvidersInput;
+    use tern_providers_view::host::ServerAsk;
 
     #[test]
     fn a_card_shows_its_check_until_the_server_can_answer_no_more() {
@@ -305,7 +299,10 @@ mod tests {
         };
         cx.update(|_, cx| {
             let input = RefreshProvidersInput::default();
-            workspace.update(cx, |this, cx| this.refresh_card("codex".into(), input, cx));
+            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            let asks = content.providers().unwrap().asks.clone();
+            let instance = "codex".into();
+            asks.send(ServerAsk::Check { instance, input }, cx);
         });
         // The views hear of it as that update ends, before the server can answer.
         cx.update(|_, cx| assert_eq!(checked(cx), ["codex"]));
@@ -315,5 +312,50 @@ mod tests {
             assert_eq!(checked(cx), Vec::<String>::new());
             assert!(workspace.read(cx).state.failure().is_none());
         });
+    }
+
+    #[test]
+    fn what_is_saved_goes_to_the_server_it_was_drawn_for() {
+        test_support::run_in_scratch(&format!("{}::saved_in_scratch", module_path!()));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn saved_in_scratch(cx: &mut TestAppContext) {
+        let (workspace, cx) = test_support::open_window(cx);
+        let [(one, mut of_one), (two, mut of_two)] = [3775, 3776].map(|port| {
+            let key = ServerKey(format!("ws://127.0.0.1:{port}"));
+            let (backend, requests) = Backend::record_requests();
+            workspace.update(cx, |this, cx| {
+                this.add_server(&key, backend, Shell::default(), cx);
+            });
+            (key, requests)
+        });
+        let refreshing = |cx: &App| {
+            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            content.providers().unwrap().refreshing.len()
+        };
+        workspace.update(cx, |this, cx| this.switch_to(&one, cx));
+        let asks = workspace.read_with(cx, |this, cx| {
+            let content = this.stage.pages.providers.read(cx);
+            content.providers().unwrap().asks.clone()
+        });
+        workspace.update(cx, |this, cx| this.switch_to(&two, cx));
+        let _ = (of_one(), of_two());
+
+        let (instance, settings) = ("codex".to_owned(), serde_json::json!({}));
+        cx.update(|_, cx| {
+            let check = ServerAsk::Check {
+                instance: instance.clone(),
+                input: RefreshProvidersInput::default(),
+            };
+            asks.send(check, cx);
+            asks.send(ServerAsk::SaveInstance { instance, settings }, cx);
+        });
+        // What a card shows is of the server on screen, so the other's is not checked.
+        cx.update(|_, cx| assert_eq!(refreshing(cx), 0));
+        cx.run_until_parked();
+        assert!(matches!(of_one()[..], [Recorded::Settings(_)]));
+        assert!(of_two().is_empty());
     }
 }

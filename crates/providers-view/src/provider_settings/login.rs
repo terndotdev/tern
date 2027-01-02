@@ -10,8 +10,8 @@ use tern_core::{cli, dirs};
 use tokio::process::Command;
 
 use super::{
-    AccountAction, AccountServer, CodexMode, Context, ProvidersState, ProvidersView,
-    ServerProvider, Service, SharedString, host, pt, settings,
+    AccountAction, AccountAsk, AccountServer, CodexMode, Context, ProvidersState, ProvidersView,
+    ServerAsk, ServerProvider, Service, SharedString, pt, settings,
 };
 
 pub(super) fn offered(
@@ -70,7 +70,8 @@ impl ProvidersView {
             return;
         }
         if service == Service::Claude {
-            host::add_claude_account(cx);
+            let accounts = self.content.read(cx).asks().accounts.clone();
+            accounts.send(AccountAsk::Add, cx);
             return;
         }
         let Some(terminal) = self.launcher.clone() else {
@@ -118,7 +119,8 @@ impl ProvidersView {
                 cx.notify();
                 if launched {
                     this.logins.remove(&id);
-                    host::refresh_provider(id.clone(), settings::card_refresh(service, id), cx);
+                    let (instance, input) = (id.clone(), settings::card_refresh(service, id));
+                    server.asks.send(ServerAsk::Check { instance, input }, cx);
                 } else {
                     let words = pt(cx);
                     let hint = (words.sign_in_with_cli)(&manual);

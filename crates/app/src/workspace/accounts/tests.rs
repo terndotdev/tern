@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::Root;
-use gpui_kit::{AppContext as _, Context, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tern_backend::{Backend, Recorded};
 use tern_connections::servers::ServerKey;
@@ -20,17 +20,23 @@ use tern_providers::claude_usage::CheckFailure;
 use tokio::sync::oneshot;
 
 use tern_providers::claude_accounts::{self as logic, Accounts, Home};
-use tern_providers::claude_add::{self as add, Phase};
+use tern_providers::claude_add::{self as add, Choice, Phase};
 
-use super::{
-    AccountChange, AccountError, Choice, add_claude_account, check_claude_accounts,
-    finish_adding_claude, input, profiles, store, switch_claude_account,
-};
+use super::{AccountAsk, AccountChange, AccountError, input, profiles, store};
 use crate::prefs;
 use crate::state::Looked;
 use crate::workspace::{Links, Workspace};
 
 mod window;
+
+/// Asks this of the accounts, as a view does.
+fn ask(workspace: &Entity<Workspace>, ask: AccountAsk, cx: &mut VisualTestContext) {
+    let content = workspace.read_with(cx, |this, _| this.stage.pages.providers.clone());
+    cx.update(|_, cx| {
+        let accounts = content.read(cx).asks().accounts.clone();
+        accounts.send(ask, cx);
+    });
+}
 
 /// The driver of Claude Code providers.
 const CLAUDE: &str = "claudeAgent";
@@ -292,7 +298,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         ("before", AccountError::AlreadyActive),
         ("missing", AccountError::NeedsSignIn),
     ] {
-        cx.update(|_, cx| switch_claude_account(target.into(), cx));
+        ask(&workspace, AccountAsk::Switch(target.into()), cx);
         cx.run_until_parked();
         cx.update(|_, cx| {
             let this = workspace.read(cx);
@@ -301,8 +307,8 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
         assert!(homes_saved(&local_requests()).is_empty());
     }
 
+    ask(&workspace, AccountAsk::Switch("after".into()), cx);
     cx.update(|_, cx| {
-        switch_claude_account("after".into(), cx);
         workspace.update(cx, |this, cx| {
             assert!(this.state.shown_accounts().busy);
             let stopped = thread("during-switch", CLAUDE, "failed", limit);
@@ -549,9 +555,9 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     assert!(checks_asked(requests()).is_empty(), "only a press asks");
 
     let mut press = |cx: &mut gpui_kit::VisualTestContext| {
-        cx.update(|_, cx| check_claude_accounts(cx));
+        ask(&workspace, AccountAsk::Check, cx);
         // A second press while the first runs asks nothing more.
-        cx.update(|_, cx| check_claude_accounts(cx));
+        ask(&workspace, AccountAsk::Check, cx);
         cx.run_until_parked();
         let mut asked = checks_asked(requests());
         assert!(asked.iter().all(|(input, _)| input.instance_id == CLAUDE));
@@ -673,7 +679,6 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
             },
             cx,
         );
-        crate::workspace::install_providers(cx);
     });
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -700,7 +705,7 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     draw(cx);
-    cx.update(|_, cx| add_claude_account(cx));
+    ask(&workspace, AccountAsk::Add, cx);
     draw(cx);
     let (folder, terminal, id) = cx.update(|_, cx| {
         let this = workspace.read(cx);
@@ -745,7 +750,7 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
         let added = "first".into();
         assert_eq!(adding.phase, Phase::Finished { added });
     });
-    cx.update(|_, cx| finish_adding_claude(Choice::Switch, cx));
+    ask(&workspace, AccountAsk::FinishAdding(Choice::Switch), cx);
     draw(cx);
     cx.update(|_, cx| {
         let state = &workspace.read(cx).state;

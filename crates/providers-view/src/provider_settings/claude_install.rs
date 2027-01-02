@@ -13,7 +13,7 @@ use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look;
 
 use super::{help_text, pt, row};
-use crate::host::{self, InstallShown, ProvidersState};
+use crate::host::{InstallAsk, InstallShown, ProvidersState, ServerAsk};
 use crate::text::t;
 
 /// The row that stands in for the sign-in row of a Claude Code the server
@@ -46,7 +46,7 @@ pub(super) fn account_row(
                     .small()
                     .label(pt.install)
                     .disabled(!state.connected)
-                    .on_click(|_, _, cx| host::install_claude_code(cx)),
+                    .on_click(ask(state, InstallAsk::Start)),
             );
         return row(
             super::name(Service::Claude),
@@ -66,13 +66,13 @@ pub(super) fn account_row(
                         .outline()
                         .small()
                         .label(pt.check_again)
-                        .on_click(|_, _, cx| host::check_claude_install(cx)),
+                        .on_click(ask(state, InstallAsk::LookAgain)),
                 )
-                .child(cancel_button(cx)),
+                .child(cancel_button(state, cx)),
         ),
         Phase::Checking => (
             help_text(pt.claude_code_looking, cx),
-            h_flex().gap_1p5().child(cancel_button(cx)),
+            h_flex().gap_1p5().child(cancel_button(state, cx)),
         ),
         Phase::NotFound => (
             div()
@@ -87,9 +87,9 @@ pub(super) fn account_row(
                         .outline()
                         .small()
                         .label(pt.retry_install)
-                        .on_click(|_, _, cx| host::install_claude_code(cx)),
+                        .on_click(ask(state, InstallAsk::Start)),
                 )
-                .child(cancel_button(cx)),
+                .child(cancel_button(state, cx)),
         ),
     };
     row(
@@ -101,12 +101,21 @@ pub(super) fn account_row(
     )
 }
 
-fn cancel_button(cx: &App) -> Button {
+/// Asks this of the server that `state` is of, on a click.
+fn ask(
+    state: &ProvidersState,
+    ask: InstallAsk,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+    let asks = state.asks.clone();
+    move |_, _, cx| asks.send(ServerAsk::InstallClaude(ask), cx)
+}
+
+fn cancel_button(state: &ProvidersState, cx: &App) -> Button {
     Button::new("claude-code-install-cancel")
         .ghost()
         .small()
         .label(t(cx).cancel)
-        .on_click(|_, _, cx| host::cancel_claude_install(cx))
+        .on_click(ask(state, InstallAsk::Stop))
 }
 
 /// The installer's terminal in a bordered box.

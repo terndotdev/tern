@@ -151,7 +151,7 @@ fn why_not(said: Said, cx: &App) -> &'static str {
 }
 
 /// How long the active server waits on its agents for `item`.
-pub(crate) fn agent_minutes(item: Minutes, cx: &App) -> Shown {
+pub(super) fn agent_minutes(item: Minutes, cx: &App) -> Shown {
     let (id, said, save) = shown(ServerItem::Agents(item), cx);
     let minutes = match said {
         Said::Number(minutes) => Ok(minutes),

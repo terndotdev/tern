@@ -1,6 +1,6 @@
 //! Installing Claude Code from its card, by what the card shows of it.
 
-use gpui_kit::{App, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use tern_backend::{Backend, Event};
 use tern_connections::servers::ServerKey;
@@ -10,9 +10,9 @@ use tern_protocol::terminal::AttachEvent;
 use tern_providers::claude_add::TERMINAL_THREAD;
 use tern_providers::claude_install::Phase;
 use tern_providers_interface::provider_status::CLAUDE_CLI_MISSING;
+use tern_providers_view::host::{InstallAsk, ServerAsk};
 
-use super::{cancel_claude_install, check_claude_install, install_claude_code};
-use crate::workspace::{Links, Workspace, test_support};
+use crate::workspace::{Workspace, test_support};
 
 const OTHER: &str = "ws://127.0.0.1:3775";
 
@@ -65,11 +65,16 @@ fn install_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = test_support::open_window(cx);
     let here = ServerKey(test_support::SERVER.into());
     let other = ServerKey(OTHER.into());
-    let act = |act: fn(&mut App), cx: &mut VisualTestContext| cx.update(|_, cx| act(cx));
+    let ask = |ask, cx: &mut VisualTestContext| {
+        let content = workspace.read_with(cx, |this, _| this.stage.pages.providers.clone());
+        cx.update(|_, cx| {
+            let asks = content.read(cx).providers().unwrap().asks.clone();
+            asks.send(ServerAsk::InstallClaude(ask), cx);
+        });
+    };
     let receive = |found: bool, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| this.receive(&here, config(found), cx));
     };
-    cx.update(|_, cx| cx.set_global(Links(workspace.downgrade())));
     workspace.update(cx, |this, cx| {
         let (backend, _) = Backend::record_requests();
         this.add_server(&other, backend, Shell::default(), cx);
@@ -77,10 +82,10 @@ fn install_in_scratch(cx: &mut TestAppContext) {
     receive(false, cx);
     assert_eq!(phase(&workspace, cx), None);
 
-    act(install_claude_code, cx);
+    ask(InstallAsk::Start, cx);
     assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     let first = workspace.read_with(cx, |this, _| terminal(this));
-    act(install_claude_code, cx);
+    ask(InstallAsk::Start, cx);
     assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     assert_eq!(workspace.read_with(cx, |this, _| terminal(this)), first);
     // The server looks as the shell ends. The fake one drops the question, as a connection
@@ -95,17 +100,17 @@ fn install_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(phase(&workspace, cx), Some(Phase::NotFound));
 
     // It starts over in another terminal, and ends however Claude Code got there.
-    act(install_claude_code, cx);
+    ask(InstallAsk::Start, cx);
     assert_eq!(phase(&workspace, cx), Some(Phase::Running));
-    act(check_claude_install, cx);
+    ask(InstallAsk::LookAgain, cx);
     assert_eq!(phase(&workspace, cx), Some(Phase::NotFound));
     receive(true, cx);
     assert_eq!(phase(&workspace, cx), None);
 
     receive(false, cx);
-    act(install_claude_code, cx);
+    ask(InstallAsk::Start, cx);
     assert_eq!(phase(&workspace, cx), Some(Phase::Running));
-    act(cancel_claude_install, cx);
+    ask(InstallAsk::Stop, cx);
     assert_eq!(phase(&workspace, cx), None);
     assert!(workspace.read_with(cx, |this, _| this.state.failure().is_none()));
 }
