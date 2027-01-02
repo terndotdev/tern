@@ -15,8 +15,8 @@ FIXED = "pub fn claude_mark() -> Hsla {\n    rgb(0xd97757).into()\n}\n"
 def themes(light, dark, surfaces=({"message": "#eeeeee"}, {"message": "#111111"})):
     return json.dumps({
         "themes": [
-            {"name": "Light", "mode": "light", "colors": light, "surfaces": surfaces[0]},
-            {"name": "Dark", "mode": "dark", "colors": dark, "surfaces": surfaces[1]},
+            {"name": "Light", "mode": "light", "colors": light, "surfaces": surfaces[0], "terminal": {"bright_red": "#a40e26"}},
+            {"name": "Dark", "mode": "dark", "colors": dark, "surfaces": surfaces[1], "terminal": {"bright_red": "#ff938a"}},
         ]
     })
 
@@ -31,6 +31,7 @@ class WebTheme(unittest.TestCase):
         self.assertIn("\t--color-popover-foreground: light-dark(#18181b, #f5f5f5);\n", css)
         self.assertIn("\t--color-tab-bar-segmented: light-dark(#f4f4f5, #ffffff0a);\n", css)
         self.assertIn("\t--color-surface-message: light-dark(#eeeeee, #111111);\n", css)
+        self.assertIn("\t--color-terminal-bright-red: light-dark(#a40e26, #ff938a);\n", css)
 
     def test_no_color_of_tailwinds_own_is_left(self):
         css = web_theme.render(themes({"ring": "#a1a1a1"}, {"ring": "#737373"}), FIXED)

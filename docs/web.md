@@ -78,7 +78,8 @@ inline. It needs Safari 16.4, Chrome 111 or Firefox 128.
   `crates/ui/themes/tern.json` as `@theme` tokens, and [CI](ci.md#jobs) fails while the two
   differ. A color of the desktop is a class by its own name: `sidebar.accent.background` is
   `bg-sidebar-accent`, `ring` is `border-ring`, and `muted.foreground` is
-  `text-muted-foreground`. Each holds its light and its dark color. Tailwind's own palette
+  `text-muted-foreground`. The 16 colors of a terminal are `terminal-red` and the like.
+  Each holds its light and its dark color. Tailwind's own palette
   is taken out, so `bg-red-500` gives nothing.
 - **`web/src/styles.css`** has the rest that all screens share: the sizes of
   [the UI rules](ui.md#look), the variants, such as `phone:` and `touch:`, and the looks of
@@ -169,7 +170,8 @@ Each thing is tested once, where it shows best:
 checks each screen for WCAG A and AA at 1440, 820 and 390 px in light and dark.
 Two things are left out, each with its reason beside it: the hidden buttons with
 which Base UI keeps the focus in a dialog in Safari, and the themes' red button.
-`web/e2e/gallery/` is a page of every control for these tests. No release has it.
+`web/e2e/gallery/` has a page of every control and one of [a terminal](#terminal) for these
+tests. No release has them.
 
 No browser in these tests has a phone's keyboard, so try a change to the composer,
 the top bar or `useRoomOverKeyboard` in an iOS Simulator too, which opens a server on
@@ -178,6 +180,56 @@ Safari tab and in the client installed on the Home Screen, upright and on its si
 composer stays above the keyboard, the top bar stays in sight while there is room, and
 all is as before once the keyboard is gone. Safari of each iOS version moves the page in
 its own way, so try the oldest and the newest you have.
+
+## Terminal
+
+`web/src/terminal/` shows a shell of the server. No screen has it yet: the right panel of
+[#1904](https://github.com/terndotdev/tern/issues/1904) puts it on one, and hands it a `Session`
+(`session.ts`) that follows the shell's stream. `web/e2e/gallery/terminal.html` has it with a
+made-up shell.
+
+**The emulator** is [xterm.js](https://xtermjs.org) with its `fit` addon, both under the MIT
+license. The desktop's, `alacritty_terminal`, does not build for a browser. These were compared
+at the end of 2026, each size in gzip:
+
+| | Size | Under the policy | On a phone | Else |
+| --- | --- | --- | --- | --- |
+| `@xterm/xterm` 6.0.0 | 86 KB | Its styles are refused, and go in by another way from `policy.ts` | It knows no finger, and gets Korean from iOS wrong. `touch.ts` and `typing.ts` do both | The one VS Code uses, and so the most tried |
+| `@wterm/dom` 0.6.2 | 97 KB with its module | Each colored run has a `style` attribute in its markup, so it would take a changed copy | The best: the page's own scrolling and selection, and it knows the keyboards | From April 2026, with a parser of its own |
+| `ghostty-web` 0.4.0 | 184 KB with its module | It loads its module from a `data:` address, which the policy refuses | It draws on a canvas, where a finger and a screen reader find no text | Ghostty's own parser |
+| A fork of `alacritty_terminal` | not built | Nothing to refuse | All of the drawing, keys and scrolling would be tern's to write | The desktop's own, and a fork to keep up |
+
+The WebGL addon of xterm.js draws faster, but takes another 36 KB, and a browser gives a page
+only a few such canvases and may take them back. The elements of the page that xterm.js draws
+with by itself do for what a person reads.
+
+- **It comes when a terminal shows.** `terminal.tsx` has the component and the row of keys, and
+  loads `emulator.ts` with xterm.js by `import()`. Import nothing else from that file but types.
+  A client that keeps its files for offline use gets it too, after the page is there.
+- **The policy stays as it is.** What xterm.js writes as `<style>` and as `style` attributes goes
+  through the CSSOM instead, which the policy leaves to scripts. `policy.ts` reaches into parts
+  of xterm.js that are not its public interface for that, so **its version is exact**. After an
+  update, `npm run test:browser` says whether all of it still holds.
+- **Colors** are the desktop's ([Terminal](ui.md#terminal)), and change with the system's.
+  Text is as large as code is, in rows of 1.25 times that.
+- **Keys** go to the shell as on the desktop, but for those the browser keeps, such as Ctrl
+  and -, which zooms. Tab goes too, so Shift+F6 leaves the terminal for a keyboard, which its
+  name says to a screen reader. A selection is copied by the browser's own command. Where that
+  is Ctrl+C, the shell gets it.
+- **On a phone** a row above the keyboard has Esc, Tab, Ctrl and the arrows, which go on while
+  they are held. Ctrl holds for the next key. On a Korean keyboard it counts the letter that is
+  on the same key, so Ctrl and ㅊ stop a program.
+- **Korean on iOS** comes as a syllable taken away and a longer one put there, without the events
+  of an input method, and Android rewrites whole words. `typing.ts` sends the shell the
+  Backspaces and the letters that make the same of its line. After a key of the row it gives the
+  field the focus anew, as iOS goes on with its last syllable otherwise.
+
+Text cannot be selected with a finger yet, nor searched, and links are not opened. That comes
+with the panel.
+
+To try a change to `typing.ts` or `touch.ts` on a phone, run
+`npx vite build -c e2e/gallery/vite.config.ts` and `PORT=4320 node e2e/server.ts` in `web/`, and
+open `http://localhost:4320/gallery/terminal.html` in an iOS Simulator.
 
 ## Served by tern-server
 
@@ -376,7 +428,8 @@ changed, and draws those in sight.
   on it, not even one at a loopback address, and there are no Claude accounts.
 - **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
   comes worded with the row, and the few words that stand by themselves as `Words`. What only
-  the web client says, such as how to install it, is in `web/src/status.ts`.
+  the web client says, such as how to install it, is in `web/src/status.ts`, and the words of
+  a terminal are in `web/src/terminal/text.ts`.
 
 ### When the module panics
 

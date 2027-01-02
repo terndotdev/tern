@@ -17,6 +17,8 @@ import { Problem } from "../../src/controls/problem";
 import { Count, pickable } from "../../src/controls/rows";
 import { Tabs } from "../../src/controls/tabs";
 import { Toasts, useToast } from "../../src/controls/toasts";
+import { KeyBar } from "../../src/terminal/key-bar";
+import { terminalText } from "../../src/terminal/text";
 import "./gallery.css";
 
 const group = cx("flex flex-wrap items-center gap-3");
@@ -28,6 +30,7 @@ function Gallery() {
 	const [confirm, openConfirm] = useState(false);
 	const [done, say] = useState("nothing");
 	const [query, find] = useState("harbor");
+	const [control, holdControl] = useState(false);
 	const toast = useToast();
 	return (
 		<main className="grid max-w-[40rem] gap-6 p-6">
@@ -132,6 +135,17 @@ function Gallery() {
 					<button type="button" className={cx(pickable, "flex w-full p-2")}>
 						Another row <Count>{2}</Count>
 					</button>
+				</div>
+			</section>
+			<section className={group}>
+				<h2 className={name}>Keys for a terminal</h2>
+				<div className="w-full">
+					<KeyBar
+						text={terminalText.en}
+						control={control}
+						holdControl={holdControl}
+						press={say}
+					/>
 				</div>
 			</section>
 			<section className={group}>
