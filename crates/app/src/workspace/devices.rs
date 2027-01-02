@@ -338,7 +338,7 @@ impl Workspace {
     /// tab, as upstream's "Power off device". A failure shows in the panel.
     fn power_off_device(&mut self, panel: Entity<DevicePanel>, cx: &mut Context<Self>) {
         let device = panel.read(cx).device();
-        let (Some(backend), Some(thread)) = (self.backend(), self.thread_key()) else {
+        let (Some(backend), Some(thread)) = (self.backend(), self.state.thread_key()) else {
             return;
         };
         let input = DeviceCloseInput {

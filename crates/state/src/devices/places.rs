@@ -5,6 +5,7 @@ use tern_connections::servers::ServerThread;
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_devices::DeviceKey;
+use tern_devices::apart::CardAct;
 use tern_devices::device_tabs::{self, Known, LIST};
 use tern_devices::mini_player::{self, Source};
 use tern_protocol::device::DeviceCloseInput;
@@ -189,6 +190,41 @@ impl State {
             }
             self.show_device_list(out);
         }
+    }
+
+    /// Does what the user asks by a button on the card of `thread`, the one on screen, which
+    /// shows `source`.
+    pub(super) fn act_on_card(
+        &mut self,
+        thread: &ServerThread,
+        source: Source,
+        act: CardAct,
+        out: &mut Out,
+    ) {
+        match (act, source) {
+            (CardAct::ToPanel, Source::Device(device)) => self.show_device(&device, out),
+            (CardAct::ToPanel, Source::MacApp) => {
+                self.window.screens_mut().cards.close(thread);
+                self.change_tab_here(TabChange::Open(PanelTab::MacApp));
+            }
+            (CardAct::ToggleWindow, source) => self.toggle_window(source),
+            (CardAct::Close, Source::Device(device)) => self.close_device(&device, out),
+            (CardAct::Close, Source::MacApp) => {
+                self.window.screens_mut().cards.close(thread);
+                self.close_everywhere(&PanelTab::MacApp);
+            }
+        }
+    }
+
+    /// Shows `source` in a window of its own, or closes that where it is there.
+    pub(super) fn toggle_window(&mut self, source: Source) {
+        if self.in_window(&source) {
+            self.close_waiting_device();
+            self.window.screens_mut().close_window();
+        } else if self.is_drawn(&source) {
+            self.window.screens_mut().open_window(source);
+        }
+        self.follow_devices();
     }
 
     pub(super) fn show_for_agent(&mut self, thread: &ThreadId, slot: Slot, out: &mut Out) {

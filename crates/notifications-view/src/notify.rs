@@ -88,6 +88,11 @@ pub fn unseen(key: &str, cx: &App) -> bool {
         .is_some_and(|alerts| alerts.0.contains(key))
 }
 
+/// What has an alert that the user has not seen.
+pub fn all_unseen(cx: &App) -> Badge {
+    (cx.try_global::<Unseen>()).map_or_else(Badge::default, |alerts| alerts.0.clone())
+}
+
 /// A system notification the user clicked.
 pub struct Click {
     /// Names what it is about, as [`show`] did.

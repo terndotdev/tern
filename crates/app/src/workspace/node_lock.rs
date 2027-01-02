@@ -43,7 +43,7 @@ impl Workspace {
             self.take(Input::Locked(lock), cx);
         }
         if changed {
-            self.app_menu = None;
+            self.stage.chrome.app_menu = None;
             if locked {
                 self.return_to_start(cx);
             }

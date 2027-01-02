@@ -90,8 +90,6 @@ pub struct Card<'a> {
     pub working: bool,
     /// How many lines the card shows, which sets its height.
     pub lines: usize,
-    /// Whether the user has not seen yet what it notified of.
-    pub unseen: bool,
 }
 
 /// A thread's card: the lines its row layout gives, as a shelf card when
@@ -104,7 +102,6 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
         grouped,
         working,
         lines,
-        unseen,
     } = card;
     let ShownThread {
         title,
@@ -123,6 +120,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
         when,
         pressure,
         selected,
+        unseen,
     } = shown;
     let theme = cx.theme();
     let locale = text::locale(cx);
@@ -215,7 +213,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
                 .gap_1p5()
                 .items_center()
                 // Independent of the configured items and the status chip.
-                .when(index == 0 && unseen, |this| this.child(dot(theme.info)))
+                .when(index == 0 && *unseen, |this| this.child(dot(theme.info)))
                 .when(line.pin, |this| {
                     this.child(
                         Icon::empty()

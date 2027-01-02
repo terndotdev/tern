@@ -350,7 +350,12 @@ fn visits_in_scratch(cx: &mut TestAppContext) {
     const ELSEWHERE: &str = "wss://other.invalid#b";
     const OTHER_NEED: &str = "wss://other.invalid#workflow#run-1#question:another";
     const OTHER_RUN: &str = "wss://other.invalid#workflow#run-10#question:another";
-    let unseen = |key, cx: &mut VisualTestContext| cx.update(|_, cx| notify::unseen(key, cx));
+    let unseen = |key, cx: &mut VisualTestContext| {
+        // The sidebar shows it by the state, which hears of each.
+        let marks = workspace.read_with(cx, |this, _| this.state.unseen_alerts().contains(key));
+        assert_eq!(marks, cx.update(|_, cx| notify::unseen(key, cx)), "{key}");
+        marks
+    };
     cx.deactivate_window();
     draw(cx);
     cx.update(|_, cx| {

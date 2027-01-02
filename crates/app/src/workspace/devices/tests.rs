@@ -7,14 +7,13 @@ use tern_connections::servers::ServerThread;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
-use tern_devices::apart::Apart;
+use tern_devices::apart::{Apart, CardAct};
 use tern_devices::device_tabs::LIST;
 use tern_devices::mini_player::{Frame, Left, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
 use tern_devices::server::DeviceEvent;
 use tern_devices_view::device_list::DeviceListEvent;
 use tern_devices_view::device_panel::ShowDevices;
-use tern_devices_view::mini_player::Host as _;
 use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
@@ -79,11 +78,11 @@ impl Workspace {
             // It can float in its place.
             self.close_panel_tab(&device(name).tab(), cx);
         }
-        if self.floats_now(&source) {
-            self.close_player(&source, cx);
+        if self.state.floats(&source) {
+            self.press_card(CardAct::Close, cx);
         }
-        if self.in_window(&source) {
-            self.toggle_window(source, cx);
+        if self.state.in_window(&source) {
+            self.change_devices(DevicesChange::ToggleWindow(source), cx);
         }
     }
 }
@@ -120,7 +119,7 @@ fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Places {
                 Source::Device(device) => Some((device.clone(), card.position, card.width)),
                 Source::MacApp => None,
             }),
-            window: window.zip(this.stage.devices.floating.window()),
+            window: window.zip(this.stage.devices.player.window()),
             tabs: this.panel().tabs().tabs().to_vec(),
             active: this.panel().tabs().active().cloned(),
         }
@@ -198,12 +197,12 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
                         width: 200.,
                         height: 400.,
                     };
-                    let thread = this.thread_key().unwrap();
+                    let thread = this.state.thread_key().unwrap();
                     let left = Left::Resized(at);
                     this.change_devices(DevicesChange::Dragged { thread, left }, cx);
                 }
                 Apart::Window => {
-                    this.toggle_window(phone, cx);
+                    this.change_devices(DevicesChange::ToggleWindow(phone), cx);
                     if this.panel().tabs().is_shown() {
                         this.toggle_right_panel(window, cx);
                     }
@@ -417,7 +416,7 @@ fn user_moves_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, devices(&both, &[]), cx);
 
     // Back to the panel, which had the tablet.
-    workspace.update(cx, |this, cx| this.player_to_panel(&phone, cx));
+    workspace.update(cx, |this, cx| this.press_card(CardAct::ToPanel, cx));
     let in_panel = places(&workspace, cx);
     assert_eq!(in_panel.card, None);
     assert_eq!(in_panel.active, Some(device("phone").tab()));
@@ -558,8 +557,8 @@ fn add_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, both, cx);
     let phone = Source::Device(device("phone"));
     workspace.update(cx, |this, cx| {
-        assert!(this.floats_now(&phone));
-        this.player_to_panel(&phone, cx);
+        assert!(this.state.floats(&phone));
+        this.press_card(CardAct::ToPanel, cx);
     });
     add(&workspace, cx);
     emit(&workspace, DeviceListEvent::Shown(a, device("phone")), cx);
@@ -673,9 +672,7 @@ fn restarting_card_in_scratch(cx: &mut TestAppContext) {
         }
         tell_devices(&workspace, devices(&[], &[off]), cx);
         assert!(places(&workspace, cx).card.is_some(), "{before}");
-        workspace.update(cx, |this, cx| {
-            this.player_to_panel(&Source::Device(device(before)), cx)
-        });
+        workspace.update(cx, |this, cx| this.press_card(CardAct::ToPanel, cx));
         let waiting = places(&workspace, cx);
         assert_eq!((waiting.card, waiting.active), (None, Some(LIST)));
         tell_devices(&workspace, running(after), cx);
@@ -890,7 +887,8 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
             if by_user {
                 this.user_opens(thread, "emulator-5554", cx);
             } else {
-                this.change_devices(DevicesChange::ToPanel(Source::Device(emulator)), cx);
+                assert!(this.state.floats(&Source::Device(emulator)));
+                this.press_card(CardAct::ToPanel, cx);
             }
         });
         tell_devices(&workspace, running(thread, "emulator-5554"), cx);
@@ -953,7 +951,9 @@ fn drawn_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(drawn(&workspace, cx), ["phone"]);
     // In a window of its own it is drawn whatever the panel shows.
     let tablet = Source::Device(device("tablet"));
-    workspace.update(cx, |this, cx| this.toggle_window(tablet, cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::ToggleWindow(tablet), cx)
+    });
     assert_eq!(drawn(&workspace, cx), ["phone", "tablet"]);
 }
 

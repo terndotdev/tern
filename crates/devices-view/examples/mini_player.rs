@@ -10,11 +10,12 @@ use std::rc::Rc;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_devices::DeviceKey;
-use tern_devices::apart::{Screens, WindowId};
-use tern_devices::mini_player::{Left, Player, Source};
+use tern_devices::apart::{CardAct, Screens};
+use tern_devices::mini_player::{Player, Source};
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
-use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
+use tern_devices_view::mini_player::{Ask, CardShown, MiniPlayer, Opening, PlayerDrag, Screen};
 use tern_protocol::device::{DeviceKeyboard, HostKind};
+use tern_ui::Sends;
 use tern_ui::resize::on_release;
 use tern_ui::text;
 
@@ -24,106 +25,96 @@ const THREAD: &str = "example";
 /// A window that holds the player as the workspace does.
 struct Example {
     screens: Screens<&'static str, ()>,
-    floating: Floating<&'static str>,
+    player: MiniPlayer<&'static str>,
     device: Option<(DeviceKey, Entity<DevicePanel>)>,
     /// Where the stand-in composer was last laid out.
     composer: Rc<Cell<Bounds<Pixels>>>,
 }
 
-impl Host for Example {
-    type Thread = &'static str;
-
-    #[cfg(target_os = "linux")]
-    const LINUX_APP_ID: &'static str = "io.github.terndotdev.tern";
-
-    fn floating(&self) -> &Floating<&'static str> {
-        &self.floating
-    }
-
-    fn floating_mut(&mut self) -> &mut Floating<&'static str> {
-        &mut self.floating
-    }
-
-    fn thread_key(&self) -> Option<&'static str> {
-        Some(THREAD)
-    }
-
+impl Example {
     fn card(&self) -> Option<&Player> {
         self.screens.cards.get(&THREAD)
     }
 
-    fn in_window(&self, source: &Source) -> bool {
-        self.screens.in_window(source)
+    fn screen_of(&self, source: &Source) -> Option<Screen> {
+        let (device, panel) = self.device.as_ref()?;
+        (*source == Source::Device(device.clone())).then(|| Screen::Device(panel.clone()))
     }
 
-    fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)> {
-        self.device.iter().cloned().collect()
+    fn asks(window: &Window, cx: &Context<Self>) -> Sends<Ask<&'static str>> {
+        Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            Self::take,
+        )
     }
 
-    #[cfg(target_os = "macos")]
-    fn mac_app(&self) -> Option<&Entity<tern_devices_view::mac_app_panel::MacAppPanel>> {
-        None
-    }
-
-    fn panel_source(&self) -> Option<Source> {
-        None
-    }
-
-    fn composer(&self, _: &App) -> Rc<Cell<Bounds<Pixels>>> {
-        self.composer.clone()
-    }
-
-    fn place_again(place: WindowPlace, _: &App) -> WindowPlace {
-        place
-    }
-
-    /// There is no panel here, so going back to it puts the card away.
-    fn player_to_panel(&mut self, source: &Source, cx: &mut Context<Self>) {
-        self.close_player(source, cx);
-    }
-
-    fn close_player(&mut self, source: &Source, cx: &mut Context<Self>) {
-        if self.in_window(source) {
-            self.screens.close_window();
+    fn take(&mut self, ask: Ask<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            Ask::Drag(press) => self.player.press(press),
+            // There is no panel here, so going back to it puts the card away.
+            Ask::OfCard {
+                act: CardAct::ToPanel | CardAct::Close,
+                ..
+            } => {
+                self.screens.close_window();
+                self.screens.cards.close(&THREAD);
+            }
+            Ask::OfCard { source, .. } if self.screens.in_window(&source) => {
+                self.screens.close_window();
+            }
+            Ask::OfCard { source, .. } => self.screens.open_window(source),
+            Ask::WindowClosed(id) => {
+                self.player.window_closed(id);
+                if self.screens.window().is_some_and(|open| open.id == id) {
+                    self.screens.close_window();
+                }
+            }
         }
-        self.screens.cards.close(&THREAD);
-        self.follow_screens(cx);
+        self.keep_window(window, cx);
+        cx.notify();
     }
 
-    fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>) {
-        if self.in_window(&source) {
-            self.screens.close_window();
-        } else {
-            self.screens.open_window(source);
+    /// Has the window of the screen be as [`Self::screens`] says.
+    fn keep_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let wanted = self.screens.window().cloned();
+        let source = wanted.as_ref().map(|wanted| &wanted.source);
+        let screen = source.and_then(|source| self.screen_of(source));
+        let opens = self
+            .player
+            .keep_window(wanted.as_ref(), screen.as_ref(), cx);
+        if let Some((device, panel)) = &self.device {
+            let in_window = self.screens.in_window(&Source::Device(device.clone()));
+            Screen::Device(panel.clone()).set_in_window(in_window, cx);
         }
-        self.follow_screens(cx);
-    }
-
-    fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>) {
-        if self.screens.window().is_some_and(|open| open.id == closed) {
-            self.screens.close_window();
-            self.follow_screens(cx);
+        if let (true, Some(wanted), Some(screen)) = (opens, wanted, screen) {
+            let opening = Opening {
+                id: wanted.id,
+                screen,
+                place_again: |place, _| place,
+                #[cfg(target_os = "linux")]
+                app_id: "io.github.terndotdev.tern",
+            };
+            if !(self.player).open_window(opening, Self::asks(window, cx), cx) {
+                self.screens.close_window();
+            }
         }
     }
 
-    fn player_dragged(&mut self, thread: &'static str, left: Left, _: &mut Context<Self>) {
-        self.screens.cards.place(&thread, left);
-    }
-}
-
-impl Example {
-    /// Has the window and what is drawn be as [`Self::screens`] says.
-    fn follow_screens(&mut self, cx: &mut Context<Self>) {
-        let window = self.screens.window().cloned();
-        self.keep_window(window.as_ref(), cx);
-        self.sync_window_label(cx);
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let card = self.screens.cards.get(&THREAD);
+        let screen = card.and_then(|card| self.screen_of(&card.source));
+        if let Some((thread, left)) = self.player.end_drag(card, screen.as_ref(), cx) {
+            self.screens.cards.place(&thread, left);
+        }
         cx.notify();
     }
 }
 
 impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.floating.display = window.display(cx).map(|display| display.id());
+        self.player.display = window.display(cx).map(|display| display.id());
         let theme = cx.theme();
         let composer = self.composer.clone();
         let conversation = v_flex()
@@ -148,17 +139,29 @@ impl Render for Example {
                     ),
             )
             .into_any_element();
-        let main = self.with_player(conversation, cx);
+        let shown = self.card().and_then(|card| {
+            Some(CardShown {
+                thread: THREAD,
+                player: card.clone(),
+                screen: self.screen_of(&card.source)?,
+                in_window: self.screens.in_window(&card.source),
+            })
+        });
+        let (asks, has_card) = (Self::asks(window, cx), shown.is_some());
+        let redraws = cx.entity_id();
+        let main = (self.player).draw(conversation, shown, has_card, &asks, redraws, cx);
         div()
             .size_full()
             .flex()
             .bg(cx.theme().background)
-            .child(on_release(cx.listener(|this, _: &PlayerDrag, _, cx| {
-                this.end_player_drag(cx)
-            })))
+            .child(on_release(
+                cx.listener(|this, _: &PlayerDrag, _, cx| this.end_drag(cx)),
+            ))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<PlayerDrag>, _, cx| {
-                    this.drag_player(event.event.position, cx)
+                    if this.player.drag(event.event.position) {
+                        cx.notify();
+                    }
                 }),
             )
             .child(main)
@@ -211,11 +214,12 @@ fn main() {
                             let panel = cx.new(|cx| DevicePanel::new(shown, None, cx));
                             (DeviceKey::of(device), panel)
                         });
+                    let composer: Rc<Cell<Bounds<Pixels>>> = Rc::default();
                     Example {
                         screens: tern_devices::testing::screens(THREAD),
-                        floating: Floating::default(),
+                        player: MiniPlayer::new(composer.clone()),
                         device,
-                        composer: Rc::default(),
+                        composer,
                     }
                 })
             })

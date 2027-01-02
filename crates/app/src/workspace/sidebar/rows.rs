@@ -114,10 +114,8 @@ impl Workspace {
         let Some(shown) = self.state.sidebar_card(server, &thread, grouped) else {
             return ShownRow::Gone { lines };
         };
-        let alert = ServerThread::new(server.clone(), thread.clone()).key();
         let row = ThreadRow {
             agent: provider_icon(shown.driver.as_deref(), AGENT_MARK, cx),
-            unseen: notify::unseen(&alert, cx),
             on_screen: self.servers().is_active(server),
             at,
             thread,

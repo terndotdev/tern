@@ -135,8 +135,6 @@ pub struct ThreadRow<S> {
     pub shown: ShownThread,
     /// The mark of the agent that runs it.
     pub agent: AnyElement,
-    /// Whether the user has not seen yet what it notified of.
-    pub unseen: bool,
     /// How many lines the card has, which sets its height.
     pub lines: usize,
     /// Whether the card sits in a project group, under the group's name.
@@ -595,7 +593,6 @@ fn thread_row<S: Clone + PartialEq + 'static>(
         thread,
         shown,
         agent,
-        unseen,
         lines,
         grouped,
         working,
@@ -610,7 +607,6 @@ fn thread_row<S: Clone + PartialEq + 'static>(
             grouped,
             working,
             lines,
-            unseen,
         },
         cx,
     );

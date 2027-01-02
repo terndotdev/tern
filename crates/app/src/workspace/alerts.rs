@@ -31,12 +31,15 @@ impl Workspace {
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
         if self.state.is_open(Layer::Usage) {
             // A desktop action can arrive while Usage covers the window.
-            let (window, workspace, selected) =
-                (self.door.window(), cx.weak_entity(), self.thread_key());
+            let (window, workspace, selected) = (
+                self.door.window(),
+                cx.weak_entity(),
+                self.state.thread_key(),
+            );
             cx.defer(move |cx| {
                 let _ = window.update(cx, |_, window, cx| {
                     workspace.update(cx, |this, cx| {
-                        if this.thread_key() == selected {
+                        if this.state.thread_key() == selected {
                             this.close_usage(window, cx);
                             dismiss(&this.state.alerts_on_screen(), cx);
                         }

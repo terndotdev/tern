@@ -16,7 +16,6 @@ use tern_core::Shell;
 use tern_core::panel::PanelTab;
 use tern_devices::mini_player::Source;
 use tern_devices::server::DeviceEvent;
-use tern_devices_view::mini_player::Host as _;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
@@ -24,7 +23,7 @@ use tern_updater_view::updater::testing::{found, tried_to_download};
 
 use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
-use crate::state::{Input, Layer};
+use crate::state::{DevicesChange, Input, Layer};
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{self, FOLDER, SERVER, cards, device, devices};
 use crate::workspace::{Links, Workspace};
@@ -449,7 +448,7 @@ fn dragged_card_in_scratch(cx: &mut TestAppContext) {
             let said = Incoming::Device(DeviceEvent::State(said));
             this.take_in(this.id_of(&here()), said, cx);
         }
-        this.toggle_window(phone.clone(), cx);
+        this.change_devices(DevicesChange::ToggleWindow(phone.clone()), cx);
     });
     draw(cx);
     draw(cx);
@@ -465,7 +464,7 @@ fn dragged_card_in_scratch(cx: &mut TestAppContext) {
     cards::go_on(at, cx);
     assert_eq!(cards::corner(cx), before + by);
     // Its window is over the start screen no longer, and does not come back by itself.
-    workspace.read_with(cx, |this, _| assert!(!this.in_window(&phone)));
+    workspace.read_with(cx, |this, _| assert!(!this.state.in_window(&phone)));
 }
 
 #[test]

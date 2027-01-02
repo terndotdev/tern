@@ -748,12 +748,12 @@ fn a_press_on_a_dialog_in_scratch(cx: &mut TestAppContext) {
     let [chat, _] = panes(&workspace, Dock::Right, cx);
     assert!(chat.contains(&dialog.center()));
     for pane in [TextPane::Main, TextPane::Tools] {
-        workspace.read_with(cx, |this, _| this.text_panes.active.set(pane));
+        workspace.read_with(cx, |this, _| this.stage.chrome.text_panes.active.set(pane));
         draw(cx);
         cx.simulate_click(dialog.center(), Modifiers::default());
         assert_eq!(presses.take(), 1);
         // The pane under the dialog was not pressed.
-        let active = workspace.read_with(cx, |this, _| this.text_panes.active.get());
+        let active = workspace.read_with(cx, |this, _| this.stage.chrome.text_panes.active.get());
         assert!(active == pane);
     }
 }
@@ -773,7 +773,7 @@ fn nothing_over_a_pane_in_scratch(cx: &mut TestAppContext) {
     let [chat, file] = panes(&workspace, Dock::Right, cx);
     let bare = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
-            let areas = this.text_panes.areas.borrow();
+            let areas = this.stage.chrome.text_panes.areas.borrow();
             let areas = areas.iter().map(|area| area.as_ref().unwrap());
             areas.map(|area| area.over.is_none()).collect::<Vec<_>>()
         })

@@ -8,7 +8,7 @@ use tern_core::panel::PanelTab;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::owners::Owner;
 use tern_devices::DeviceKey;
-use tern_devices::apart::Apart;
+use tern_devices::apart::{Apart, CardAct};
 use tern_devices::device_tabs::LIST;
 use tern_devices::mini_player::{Left, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
@@ -105,6 +105,17 @@ impl Window {
         drawn
             .map(|DrawnDevice { device, waits }| (device, waits))
             .collect()
+    }
+
+    /// The user presses a button on the card of the thread on screen, which was drawn with
+    /// `source`.
+    fn presses_card(&mut self, source: Source, act: CardAct) -> Out {
+        let thread = self.state.thread_key().unwrap();
+        self.change_devices(DevicesChange::OfCard {
+            thread,
+            source,
+            act,
+        })
     }
 
     fn card(&self) -> Option<Source> {
@@ -281,7 +292,7 @@ fn an_agents_device_floats_where_the_user_would_not_see_it() {
         assert_eq!(card_of(&window, server, thread), Some(screen(name)));
     }
     // One that the user had brought to the panel shows there.
-    window.change_devices(DevicesChange::ToPanel(screen("phone")));
+    window.presses_card(screen("phone"), CardAct::ToPanel);
     window.devices(server, &[("b", "phone")]);
     window.devices(server, &[("a", "phone"), ("b", "phone")]);
     assert_eq!(window.card(), None);
@@ -291,6 +302,33 @@ fn an_agents_device_floats_where_the_user_would_not_see_it() {
     window.devices(server, &[("a", "phone"), ("a", "tablet")]);
     assert_eq!(window.card(), None);
     assert_eq!(window.tabs_now(), tabs(&["phone", "tablet"]));
+}
+
+#[test]
+fn a_press_is_for_the_card_that_was_drawn() {
+    let (mut window, server) = window();
+    window.devices(server, &[]);
+    window.devices(server, &[("a", "phone"), ("a", "tablet"), ("b", "phone")]);
+    window.change_devices(DevicesChange::Float(screen("tablet")));
+    window.change_devices(DevicesChange::Float(screen("phone")));
+    let acts = [CardAct::ToggleWindow, CardAct::ToPanel, CardAct::Close];
+    for act in acts {
+        // Another device took the card, or another thread came with a card of the same.
+        window.presses_card(screen("tablet"), act);
+        let thread = ServerThread::new(key(HOME), id("b"));
+        window.change_devices(DevicesChange::OfCard {
+            thread,
+            source: screen("phone"),
+            act,
+        });
+        assert_eq!(window.card(), Some(screen("phone")), "{act:?}");
+        assert_eq!(window.tabs_now(), tabs(&["tablet"]), "{act:?}");
+        assert_eq!(window.state.open().screen_window, None, "{act:?}");
+    }
+    window.presses_card(screen("phone"), CardAct::ToggleWindow);
+    assert!(window.state.in_window(&screen("phone")));
+    window.presses_card(screen("phone"), CardAct::Close);
+    assert_eq!(window.card(), None);
 }
 
 #[test]
@@ -376,7 +414,7 @@ fn another_mac_app_is_mirrored_while_something_shows_it() {
     assert_eq!(apart, Some(Apart::Window));
 
     window.take(select("a"));
-    window.change_devices(DevicesChange::ToPanel(Source::MacApp));
+    window.presses_card(Source::MacApp, CardAct::ToPanel);
     assert_eq!(
         (window.card(), window.tabs_now()),
         (None, &[PanelTab::MacApp][..])
@@ -392,7 +430,7 @@ fn another_mac_app_is_mirrored_while_something_shows_it() {
 
     open(&mut window);
     window.change_devices(DevicesChange::Float(Source::MacApp));
-    window.change_devices(DevicesChange::CloseCard);
+    window.presses_card(Source::MacApp, CardAct::Close);
     assert!(!mirrors(&window) && window.card().is_none());
 }
 
@@ -409,7 +447,7 @@ fn closes_mac_app(window: &mut Window, way: usize) {
     assert!(window.state.in_window(&Source::MacApp));
     match way {
         0 => window.take(Input::Panel(PanelChange::CloseEverywhere(PanelTab::MacApp))),
-        1 => window.change_devices(DevicesChange::CloseCard),
+        1 => window.presses_card(Source::MacApp, CardAct::Close),
         _ => {
             // On another thread than it was opened on.
             window.take(select("b"));

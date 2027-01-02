@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
+use tern_connections::servers::ServerThread;
 use tern_git::status_reads::Reread;
+use tern_notifications::badge::Badge;
 use tern_protocol::performance::Pressure;
 use tern_protocol::shell::{SettledOverride, ShellThreadStatus};
 use tern_sidebar::Entry;
@@ -56,6 +58,7 @@ pub(super) fn card_from_nothing(
         picked.contains(&thread.id)
     };
     let pressure = state.pressure().filter(|_| on_screen);
+    let alert = ServerThread::new(server.clone(), thread.id.clone()).key();
     let around = AroundThread {
         thread,
         project,
@@ -67,6 +70,7 @@ pub(super) fn card_from_nothing(
         driver: config.and_then(|config| hover_card::driver(thread, &config.providers)),
         pressure: pressure.and_then(|pressure| weighing_on(pressure, &thread.id)),
         selected: on_screen && selected && state.lock_reason().is_none(),
+        unseen: state.unseen_alerts().contains(&alert),
     };
     around.shown()
 }
@@ -242,6 +246,16 @@ fn what_comes_from_elsewhere_is_seen_on_the_cards_it_is_about() {
         assert_eq!(cards.others(), ["t0002"]);
         weigh(&mut cards.list.window, None);
         assert_eq!(cards.others(), ["t0002"]);
+
+        // Ids repeat across servers, and not all alerts are of a thread.
+        let alert = |server, thread: &str| ServerThread::new(key(server), id(thread)).key();
+        let mut unseen = Badge::default();
+        unseen.notified(&alert(HOME, "t0001"));
+        unseen.notified("elsewhere");
+        cards.become_others(&["t0001"], Input::Unseen(unseen.clone()));
+        unseen.notified(&alert(AWAY, "t0001"));
+        cards.become_others(&["away t0001"], Input::Unseen(unseen));
+        cards.become_others(&["away t0001", "t0001"], Input::Unseen(Badge::default()));
 
         // Another branch in the folder that two of them have.
         for thread in ["t0000", "t0002"] {

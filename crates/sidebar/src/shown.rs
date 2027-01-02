@@ -33,6 +33,8 @@ pub struct ShownThread {
     /// What it costs its computer, while that is a lot.
     pub pressure: Option<String>,
     pub selected: bool,
+    /// Whether the user has not seen yet what it notified of.
+    pub unseen: bool,
 }
 
 impl ShownThread {
@@ -68,6 +70,7 @@ pub struct AroundThread<'a> {
     pub driver: Option<&'a str>,
     pub pressure: Option<String>,
     pub selected: bool,
+    pub unseen: bool,
 }
 
 impl AroundThread<'_> {
@@ -83,6 +86,7 @@ impl AroundThread<'_> {
             driver,
             pressure,
             selected,
+            unseen,
         } = self;
         let branch = Branch::of(thread, checkout).map(Branch::owned);
         let pinned = thread.pinned_at.is_some();
@@ -105,6 +109,7 @@ impl AroundThread<'_> {
             when,
             pressure,
             selected,
+            unseen,
         }
     }
 }

@@ -13,6 +13,7 @@ use tern_connections::servers::ServerKey;
 use tern_core::Instant;
 use tern_core::panel::{PanelMode, ToolLayout};
 use tern_l10n::Locale;
+use tern_notifications::badge::Badge;
 use tern_notifications::mutes::Mutes;
 use tern_protocol::command::{DISPATCH_COMMAND, DispatchResult};
 use tern_protocol::ids::{CommandId, ThreadId};
@@ -99,6 +100,7 @@ impl Desk {
                 own_server: String::new(),
             },
             muted: Mutes::default(),
+            unseen: Badge::default(),
             sidebar: SidebarPrefs::default(),
             // A page shows no devices.
             auto_float: false,
