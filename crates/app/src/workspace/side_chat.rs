@@ -83,7 +83,7 @@ impl Workspace {
     }
 
     /// The conversation that shows `thread`, if one does.
-    pub(super) fn view_of(&self, thread: &ThreadId) -> Option<Entity<ThreadView>> {
+    pub(super) fn view_of(&self, thread: &ThreadId) -> Option<Entity<PaneView>> {
         let pane = self.state.pane_of(thread)?;
         Some(self.stage.conversations.of(pane).clone())
     }

@@ -16,7 +16,7 @@ use tern_protocol::thread::ApprovalDecision;
 use tern_ui::Sends;
 
 use super::*;
-use crate::state::AnswerAsk;
+use crate::state::{AnswerAsk, ShownTalk};
 
 /// What a composer sent: the text, how it goes and how many files.
 #[derive(Clone, Default)]
@@ -35,7 +35,7 @@ impl Said {
 }
 
 /// What the user does in the composer.
-impl ThreadView {
+impl PaneView {
     pub(crate) fn field(&self, cx: &App) -> Entity<TextareaState> {
         self.composer.read(cx).field().clone()
     }
@@ -195,37 +195,37 @@ impl ThreadView {
 }
 
 /// Has `view` show these messages as on their way to its thread.
-pub(super) fn show_sent(view: &mut ThreadView, sent: Vec<Sent>, cx: &mut Context<ThreadView>) {
-    let shown = state::ShownTalk {
+pub(super) fn show_sent(view: &mut PaneView, sent: Vec<Sent>, cx: &mut Context<PaneView>) {
+    let shown = ShownTalk {
         sending: Outbox::new(sent.into_iter().map(Arc::new)),
-        ..state::ShownTalk::nothing()
+        ..ShownTalk::nothing()
     };
     view.show_talk(shown, Vec::new(), cx);
 }
 
 /// Has the composer of `view` go by a run that is under way, as the state says.
-pub(super) fn show_run(view: &mut ThreadView, cx: &mut Context<ThreadView>) {
+pub(super) fn show_run(view: &mut PaneView, cx: &mut Context<PaneView>) {
     let composer = Shown {
         working: true,
         under_way: Some(UnderWay { can_steer: true }),
         ..Shown::nothing()
     };
-    let shown = state::ShownTalk {
+    let shown = ShownTalk {
         composer,
-        ..state::ShownTalk::nothing()
+        ..ShownTalk::nothing()
     };
     view.show_talk(shown, Vec::new(), cx);
 }
 
 /// Has the composer of `view` be on a thread, and takes what it sends, as the window does: it
 /// is empty after each.
-pub(super) fn record(view: &Entity<ThreadView>, cx: &mut gpui_kit::VisualTestContext) -> Said {
+pub(super) fn record(view: &Entity<PaneView>, cx: &mut gpui_kit::VisualTestContext) -> Said {
     let said = Said::default();
     let sent = said.clone();
-    let take = |view: &mut ThreadView,
+    let take = |view: &mut PaneView,
                 (sent, ask): (Said, Ask),
                 window: &mut Window,
-                cx: &mut Context<ThreadView>| {
+                cx: &mut Context<PaneView>| {
         let Ask::Send { alternate, .. } = ask else {
             return;
         };

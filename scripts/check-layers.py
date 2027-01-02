@@ -80,14 +80,15 @@ SHARED = ("tern-protocol", "tern-process-memory")
 # The window's state, and what it may use besides the features' logic crates.
 STATE = "tern-state"
 STATE_USES = ("tern-core", "tern-l10n", "tern-protocol")
-# The structs that hold window state still to move there, and the file of each.
+# The structs that held window state or still do, and the file of each. Those with none left get
+# none.
 OLD_STRUCTS = {
     "Workspace": "crates/app/src/workspace.rs",
-    "ThreadView": "crates/app/src/thread_view.rs",
+    "PaneView": "crates/app/src/pane_view.rs",
     "SettingsPage": "crates/app/src/settings_page.rs",
 }
 # Those whose last field moved, which the base branch's list can still name.
-MOVED_STRUCTS = ("Server",)
+MOVED_STRUCTS = ("Server", "ThreadView")
 # The fields of OLD_STRUCTS that stay in the app: what Workspace is made of once it is Desk,
 # and what the settings page needs GPUI for.
 APP_FIELDS = {
@@ -102,9 +103,18 @@ APP_FIELDS = {
         "asks",
         "door",
     },
-    # What the state gives it to draw, until it is drawn from a value alone, the entities of its
-    # composer, of its conversation and of its pages, and whom it asks.
-    "ThreadView": {"talk", "controls", "composer", "conversation", "pages", "asks"},
+    # What the state gives it to draw, the entities of its composer, of its conversation and of
+    # its pages, the focus and the room that the window lays out, and whom it asks.
+    "PaneView": {
+        "talk",
+        "controls",
+        "composer",
+        "conversation",
+        "pages",
+        "question_focus",
+        "room",
+        "asks",
+    },
     "SettingsPage": {
         "focus_handle",
         "search",

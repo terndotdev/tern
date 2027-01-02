@@ -36,7 +36,7 @@ struct Example {
 
 impl Example {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The working line counts up each second, as the thread view's
+        // The working line counts up each second, as the window's
         // clock repaints it.
         cx.spawn(async |this, cx| {
             loop {

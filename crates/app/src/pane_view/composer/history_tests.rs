@@ -7,18 +7,18 @@ use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
 use super::super::testing::{record, show_sent};
-use super::ThreadView;
+use super::PaneView;
 
 fn thread<'a>(
     messages: &[&str],
     cx: &'a mut TestAppContext,
-) -> (Entity<ThreadView>, &'a mut VisualTestContext) {
+) -> (Entity<PaneView>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
+    let (view, cx) = cx.add_window_view(PaneView::alone);
     cx.simulate_resize(size(px(900.), px(750.)));
     view.update(cx, |view, cx| {
         let thread = ThreadId("history".into());
-        view.open = Some(thread.clone());
+        view.go(Some(thread.clone()), cx);
         let sent = messages.iter().enumerate().map(|(index, message)| {
             Sent::new(
                 thread.clone(),
@@ -36,7 +36,7 @@ fn thread<'a>(
     (view, cx)
 }
 
-fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, caret: usize) {
+fn input(view: &Entity<PaneView>, cx: &mut VisualTestContext, text: &str, caret: usize) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.field(cx).update(cx, |composer, cx| {
@@ -54,11 +54,11 @@ fn input(view: &Entity<ThreadView>, cx: &mut VisualTestContext, text: &str, care
     cx.run_until_parked();
 }
 
-fn value(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+fn value(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.field(cx).read(cx).value().to_string())
 }
 
-fn caret(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> usize {
+fn caret(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> usize {
     view.read_with(cx, |view, cx| view.field(cx).read(cx).cursor())
 }
 

@@ -9,6 +9,13 @@ use super::answers::{Answers, Carried, QuestionKey};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamId(Unique);
 
+impl StreamId {
+    /// Another than any before.
+    pub fn fresh() -> Self {
+        Self(Unique::fresh())
+    }
+}
+
 /// What lasts until a conversation is of something else or its stream starts over.
 pub(super) struct OnStream {
     id: StreamId,
@@ -22,7 +29,7 @@ pub(super) struct OnStream {
 impl OnStream {
     pub(super) fn new() -> Self {
         Self {
-            id: StreamId(Unique::fresh()),
+            id: StreamId::fresh(),
             facts: Facts::none(),
             stopping: None,
             answers: Answers::none(),

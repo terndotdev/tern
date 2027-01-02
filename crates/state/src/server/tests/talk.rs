@@ -317,7 +317,13 @@ fn an_empty_conversation_says_what_its_first_message_starts_as_that_is_now() {
     assert_eq!(starts(&window), Some(Starts::WithoutProject));
     for (sequence, title) in [(2, "Parser"), (3, "Compiler")] {
         window.shell(server, titled(sequence, title));
-        assert_eq!(starts(&window), Some(Starts::InProject(title.into())));
+        assert_eq!(
+            starts(&window),
+            Some(Starts::InProject {
+                title: title.into(),
+                or_none: true,
+            })
+        );
     }
 
     // A new subagent is named after its thread.

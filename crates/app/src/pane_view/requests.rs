@@ -9,7 +9,7 @@ use tern_conversation_view::question_banner::QuestionAsk;
 use super::*;
 use crate::state::{AnswerAsk, ShownQuestion};
 
-impl ThreadView {
+impl PaneView {
     /// The question that waits for its answer in the composer.
     pub(super) fn question(&self) -> Option<&ShownQuestion> {
         self.talk.question()

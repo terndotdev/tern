@@ -8,7 +8,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl ThreadView {
+impl PaneView {
     /// Sets the thread's folder, which step labels show paths relative to
     /// and the images steps opened are found in.
     pub fn set_folder(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
@@ -26,7 +26,7 @@ impl ThreadView {
         result: Result<ThreadHistoryPage, String>,
         cx: &mut Context<Self>,
     ) -> Option<TalkChange> {
-        if self.open.as_ref() != Some(thread) {
+        if self.talk.thread() != Some(thread) {
             return None;
         }
         let _span = crate::perf::span("older page");
@@ -45,7 +45,7 @@ impl ThreadView {
         frame: &CommandOutputFrame,
         cx: &mut Context<Self>,
     ) {
-        if self.open.as_ref() == Some(thread) {
+        if self.talk.thread() == Some(thread) {
             self.conversation.update(cx, |conversation, cx| {
                 conversation.command_output(item, frame, cx);
             });
@@ -54,7 +54,7 @@ impl ThreadView {
 
     /// Keeps an item fetched whole and shows what it adds.
     pub fn fetched(&mut self, thread: &ThreadId, item: TurnItem, cx: &mut Context<Self>) {
-        if self.open.as_ref() == Some(thread) {
+        if self.talk.thread() == Some(thread) {
             self.conversation
                 .update(cx, |conversation, cx| conversation.fetched(item, cx));
         }

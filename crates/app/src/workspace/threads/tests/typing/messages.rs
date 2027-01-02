@@ -15,7 +15,7 @@ use crate::state::ClaudeSetupChange;
 use crate::state::TalkChange;
 
 /// A composer the user sends from.
-type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<ThreadView>);
+type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<PaneView>);
 
 const THREAD: Place = ("a thread", |desk| {
     desk.update(|this, cx| this.select(Some(id("a")), cx));
@@ -184,7 +184,7 @@ fn a_press_that_comes_twice_sends_once_whatever_the_composer_holds() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn twice_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk_of_two(cx);
-    let twice = |desk: &mut Desk<'_>, view: &Entity<ThreadView>, alternate: bool| {
+    let twice = |desk: &mut Desk<'_>, view: &Entity<PaneView>, alternate: bool| {
         let modifiers = primary(alternate);
         desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {

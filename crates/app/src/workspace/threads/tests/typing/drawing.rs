@@ -128,9 +128,11 @@ fn shown_in_scratch(cx: &mut TestAppContext) {
             "text": "Done", "createdBy": "agent", "senderThreadId": "b",
         },
     }]);
-    desk.hears("a", [told]);
     let main = desk.main();
     let drawn = draws(&main, desk.cx);
+    desk.changes_thread("b", |row| row.title = "Before".into());
+    assert_eq!(drawn.get(), 0, "a thread that it does not name yet");
+    desk.hears("a", [told]);
     for (name, change) in CHANGES {
         drawn.set(0);
         change(&mut desk);

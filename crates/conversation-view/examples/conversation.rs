@@ -1,7 +1,7 @@
 //! A whole conversation, with find over it and no server behind it:
 //! `cargo run -p tern-conversation-view --example conversation`.
 //!
-//! It runs on the same state as the thread view, over a snapshot it holds: a
+//! It is the entity that the app shows a thread with, over a snapshot it holds: a
 //! finished turn folded under its line with the card of what it changed, a
 //! message whose text holds a thread's chip, a plan, a long message, a page,
 //! the steps of the turn under way and an approval. A click opens a turn, a

@@ -10,16 +10,16 @@ use tern_protocol::ids::ThreadId;
 use tokio::sync::oneshot;
 
 use super::Pictures;
+use crate::pane_view::PaneView;
 use crate::state::Pane;
-use crate::thread_view::ThreadView;
 use crate::workspace::composers::At;
 
 pub(in crate::workspace) struct Conversations {
     /// That of the thread or the new thread on screen.
-    pub(in crate::workspace) main: Entity<ThreadView>,
+    pub(in crate::workspace) main: Entity<PaneView>,
     /// That in the panel beside it: of a side chat, a subagent or a new subagent, as
     /// the tab there says.
-    pub(in crate::workspace) beside: Entity<ThreadView>,
+    pub(in crate::workspace) beside: Entity<PaneView>,
     /// The agents that wait for a side chat on its way, by the side chat. Each hears once
     /// whether it opened, or that the window is on another server as this is dropped.
     pub(in crate::workspace) askers: HashMap<ThreadId, oneshot::Sender<Result<(), String>>>,
@@ -30,13 +30,14 @@ pub(in crate::workspace) struct Conversations {
     /// Where that and the pinned card beside it were last laid out, in window coordinates,
     /// to tell whether the card fits.
     pub(in crate::workspace) area: Rc<Cell<Bounds<Pixels>>>,
-    /// Keeps the tabs of the changes and the files on what its turns did, until the panel
-    /// is in the state.
+    /// Has the tabs of the changes and the files follow what its turns did. They read again
+    /// also where a thread that came anew says the same as before, so this hears of each time
+    /// and no value is compared.
     pub(in crate::workspace) _main_changes: Subscription,
 }
 
 impl Conversations {
-    pub(in crate::workspace) fn of(&self, pane: Pane) -> &Entity<ThreadView> {
+    pub(in crate::workspace) fn of(&self, pane: Pane) -> &Entity<PaneView> {
         match pane {
             Pane::Main => &self.main,
             Pane::Beside => &self.beside,
@@ -53,7 +54,7 @@ impl Conversations {
     }
 
     /// Both, in the order the state names them.
-    pub(in crate::workspace) fn views(&self) -> [Entity<ThreadView>; 2] {
+    pub(in crate::workspace) fn views(&self) -> [Entity<PaneView>; 2] {
         [self.main.clone(), self.beside.clone()]
     }
 }

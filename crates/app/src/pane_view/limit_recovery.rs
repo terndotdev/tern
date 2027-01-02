@@ -9,7 +9,7 @@ use tern_conversation_view::limit_banner;
 
 use super::*;
 
-impl ThreadView {
+impl PaneView {
     /// The notice, as a banner attached above the composer, while a usage
     /// limit holds the open thread's run, drawn by
     /// `tern_conversation_view::limit_banner`.

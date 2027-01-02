@@ -11,6 +11,9 @@ use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkFailure};
 
 pub(super) struct Given {
     shown: ShownTalk,
+    /// The thread that the conversation is of, if any. What the server sends of any other is
+    /// not for it.
+    thread: Option<ThreadId>,
     /// The stream the view follows, once the state gave it one.
     stream: Option<StreamId>,
     /// What the state last heard of that stream.
@@ -21,6 +24,7 @@ impl Given {
     pub(super) fn nothing() -> Self {
         Self {
             shown: ShownTalk::nothing(),
+            thread: None,
             stream: None,
             told: Facts::none(),
         }
@@ -85,12 +89,25 @@ impl Given {
         self.shown.starts.as_ref()
     }
 
+    pub(super) fn thread(&self) -> Option<&ThreadId> {
+        self.thread.as_ref()
+    }
+
+    /// Is of `thread` from now on. Tells whether that is another.
+    pub(super) fn go(&mut self, thread: Option<&ThreadId>) -> bool {
+        let goes = self.thread() != thread;
+        if goes {
+            self.thread = thread.cloned();
+        }
+        goes
+    }
+
     pub(super) fn stream(&self) -> Option<StreamId> {
         self.stream
     }
 }
 
-impl ThreadView {
+impl PaneView {
     /// Goes on with what the state has of the conversation now. `previews` are those of the
     /// images on their way.
     pub fn show_talk(
@@ -107,6 +124,7 @@ impl ThreadView {
             responding: Rc::new(std::mem::take(&mut shown.responding)),
             editing: composer.editing.clone(),
             asks: shown.question.is_some(),
+            can_rewind: shown.can_rewind,
         };
         self.talk.shown = shown;
         self.composer.update(cx, |this, cx| this.show(composer, cx));
@@ -116,9 +134,9 @@ impl ThreadView {
     }
 
     /// Starts over where the state says that the thread is sent anew. It goes to another
-    /// thread by [`ThreadView::open`] alone, which keeps the draft of the one before first.
+    /// thread by [`PaneView::open`] alone, which keeps the draft of the one before first.
     pub fn follow_stream(&mut self, talk: &OpenTalk, cx: &mut Context<Self>) {
-        if self.open == talk.thread && self.talk.stream != Some(talk.stream) {
+        if self.talk.thread == talk.thread && self.talk.stream != Some(talk.stream) {
             self.follow(talk.stream, cx);
             self.reset(cx);
         }

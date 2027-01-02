@@ -14,7 +14,7 @@ use tern_protocol::ids::{MessageId, ProjectId, RunId, RuntimeRequestId};
 use tern_protocol::thread::ApprovalDecision;
 
 use super::*;
-use crate::thread_view::ThreadView;
+use crate::pane_view::PaneView;
 
 mod answers;
 mod composing;
@@ -113,12 +113,12 @@ impl Desk<'_> {
         self.cx.run_until_parked();
     }
 
-    fn main(&mut self) -> Entity<ThreadView> {
+    fn main(&mut self) -> Entity<PaneView> {
         self.workspace
             .read_with(self.cx, |this, _| this.stage.conversations.main.clone())
     }
 
-    fn beside(&mut self) -> Entity<ThreadView> {
+    fn beside(&mut self) -> Entity<PaneView> {
         self.workspace
             .read_with(self.cx, |this, _| this.stage.conversations.beside.clone())
     }
@@ -155,7 +155,7 @@ impl Desk<'_> {
     }
 
     /// Has the composer of `view` hold `text`, as the user types it.
-    fn type_in(&mut self, view: &Entity<ThreadView>, text: &str) {
+    fn type_in(&mut self, view: &Entity<PaneView>, text: &str) {
         self.draw();
         self.cx.update(|window, cx| {
             let field = view.read(cx).field(cx);
@@ -168,7 +168,7 @@ impl Desk<'_> {
     }
 
     /// Attaches a file whose bytes are read, with a preview if it is a picture.
-    fn attach(&mut self, view: &Entity<ThreadView>, name: &str) {
+    fn attach(&mut self, view: &Entity<PaneView>, name: &str) {
         let bytes = if name.ends_with(".png") {
             png()
         } else {
@@ -184,7 +184,7 @@ impl Desk<'_> {
     }
 
     /// Attaches a file that is still read, and gives its id.
-    fn begin_file(&mut self, view: &Entity<ThreadView>, name: &str) -> String {
+    fn begin_file(&mut self, view: &Entity<PaneView>, name: &str) -> String {
         let begun = view.update(self.cx, |view, cx| {
             view.with_files(cx, |files| files.begin(name, false).id.clone())
         });
@@ -193,7 +193,7 @@ impl Desk<'_> {
     }
 
     /// Presses the send button of `view`, `alternate` with the key that sends the other way.
-    fn press(&mut self, view: &Entity<ThreadView>, alternate: bool) {
+    fn press(&mut self, view: &Entity<PaneView>, alternate: bool) {
         self.draw();
         let modifiers = primary(alternate);
         view.update(self.cx, |view, cx| view.send_clicked(modifiers, cx));
@@ -202,7 +202,7 @@ impl Desk<'_> {
 
     /// What the composer of `view` holds: its text and the names of its files, with whether
     /// each has a preview.
-    fn holds(&mut self, view: &Entity<ThreadView>) -> (String, Vec<(String, bool)>) {
+    fn holds(&mut self, view: &Entity<PaneView>) -> (String, Vec<(String, bool)>) {
         view.update(self.cx, |view, cx| {
             let files = view.composer().read(cx).attachments().items().iter();
             let files = files.map(|file| (file.name.clone(), file.preview.is_some()));
@@ -212,7 +212,7 @@ impl Desk<'_> {
     }
 
     /// The same, of one that was drawn since.
-    fn shows(&mut self, view: &Entity<ThreadView>) -> (String, Vec<(String, bool)>) {
+    fn shows(&mut self, view: &Entity<PaneView>) -> (String, Vec<(String, bool)>) {
         self.draw();
         let holds = self.holds(view);
         let shown = self
@@ -232,14 +232,14 @@ impl Desk<'_> {
         })
     }
 
-    fn failure(&mut self, view: &Entity<ThreadView>) -> Option<String> {
+    fn failure(&mut self, view: &Entity<PaneView>) -> Option<String> {
         view.read_with(self.cx, |view, cx| {
             view.failure(cx).map(|(_, reason)| reason)
         })
     }
 
     /// What the composer says about its files above its card.
-    fn attach_error(&mut self, view: &Entity<ThreadView>) -> Option<String> {
+    fn attach_error(&mut self, view: &Entity<PaneView>) -> Option<String> {
         view.read_with(self.cx, |view, cx| view.attach_error(cx))
     }
 
@@ -422,7 +422,7 @@ fn queue(queued: &[(&'static str, &'static str)]) -> Told {
 }
 
 /// Has the composer of `view` hold the queued message that starts `run`, to edit it.
-fn begin_edit(desk: &mut Desk<'_>, view: &Entity<ThreadView>, run: &str) {
+fn begin_edit(desk: &mut Desk<'_>, view: &Entity<PaneView>, run: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| {

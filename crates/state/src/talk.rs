@@ -173,8 +173,11 @@ pub enum TalkAsk {
 /// What the first message of an empty conversation starts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Starts {
-    /// A thread in the project of this title.
-    InProject(String),
+    /// A thread in the project of this title. Whether it can start without one says `or_none`.
+    InProject {
+        title: String,
+        or_none: bool,
+    },
     WithoutProject,
     /// A subagent of this thread, while the server lists it.
     Subagent(Option<Box<ThreadShell>>),
@@ -203,6 +206,8 @@ pub struct ShownTalk {
     /// While a usage limit holds its thread, when the notice of it reads differently, and
     /// another number each half minute, as the day that the notice names can be over.
     pub limit: Option<(Option<Instant>, u64)>,
+    /// Whether the user can go back to an earlier message.
+    pub can_rewind: bool,
     /// The messages on their way that show in it.
     pub sending: Outbox,
     /// The previews of their images, by the ids they have there.
@@ -223,6 +228,7 @@ impl ShownTalk {
             starts: None,
             seconds: None,
             limit: None,
+            can_rewind: true,
             sending: Outbox::default(),
             previews: Vec::new(),
         }
@@ -584,7 +590,10 @@ impl State {
                 Some(if server.is_no_project(row) {
                     Starts::WithoutProject
                 } else {
-                    Starts::InProject(row.title.clone())
+                    Starts::InProject {
+                        title: row.title.clone(),
+                        or_none: server.offers_no_project(),
+                    }
                 })
             }
             Of::NewSubagent(parent) => {
@@ -670,6 +679,7 @@ impl State {
                 queue_notice: talk.queue_notice,
                 starts: self.starts(talk.of()),
                 seconds: self.is_working(pane).then(|| clock.seconds()),
+                can_rewind: self.can_rewind(pane),
                 limit: limit.map(|_| (talk.limit.changes, clock.half_minutes())),
                 sending: self.window.sending().shown(pane, talk.shows()),
                 previews: self.window.sending().previews(pane, talk.shows()),

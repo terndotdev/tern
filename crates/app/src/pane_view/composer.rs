@@ -15,7 +15,7 @@ mod history_tests;
 mod list_tests;
 
 /// The composer of the conversation that `cx` is of.
-pub(super) fn new(window: &mut Window, cx: &mut Context<ThreadView>) -> Entity<Composer> {
+pub(super) fn new(window: &mut Window, cx: &mut Context<PaneView>) -> Entity<Composer> {
     let uses = Uses {
         settings,
         open_link: crate::workspace::open_link,
@@ -31,7 +31,7 @@ pub(super) fn new(window: &mut Window, cx: &mut Context<ThreadView>) -> Entity<C
             let view = view.upgrade();
             let view = view.as_ref().map(|view| view.read(cx));
             // A conversation of no thread has none.
-            let view = view.filter(|view| view.open.is_some());
+            let view = view.filter(|view| view.talk.thread().is_some());
             view.map_or_else(Vec::new, |view| {
                 sent_prompts(view.conversation.read(cx).rows())
             })
@@ -54,7 +54,7 @@ fn settings(cx: &App) -> Settings {
     }
 }
 
-impl ThreadView {
+impl PaneView {
     pub fn composer(&self) -> &Entity<Composer> {
         &self.composer
     }

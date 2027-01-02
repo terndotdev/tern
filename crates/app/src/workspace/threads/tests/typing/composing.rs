@@ -11,7 +11,7 @@ use crate::state::TalkChange;
 /// Does what an input method asks of the field of `view`.
 fn field<R>(
     desk: &mut Desk<'_>,
-    view: &Entity<ThreadView>,
+    view: &Entity<PaneView>,
     ask: impl FnOnce(&mut TextareaState, &mut Window, &mut Context<TextareaState>) -> R,
 ) -> R {
     let asked = desk.cx.update(|window, cx| {
@@ -23,7 +23,7 @@ fn field<R>(
 }
 
 /// Has an input method compose `text` after what `view` holds.
-pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str) {
+pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<PaneView>, text: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
         let field = view.read(cx).field(cx);
@@ -38,7 +38,7 @@ pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<ThreadView>, text: &str
 }
 
 /// Whether anything is marked in `view` as being composed.
-pub(super) fn composes(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> bool {
+pub(super) fn composes(desk: &mut Desk<'_>, view: &Entity<PaneView>) -> bool {
     field(desk, view, |field, window, cx| {
         field.marked_text_range(window, cx).is_some()
     })
@@ -154,7 +154,7 @@ fn aside_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Where the caret of `view` is, in the text that it shows, and what is marked there.
-fn caret(desk: &mut Desk<'_>, view: &Entity<ThreadView>) -> (String, usize, Option<String>) {
+fn caret(desk: &mut Desk<'_>, view: &Entity<PaneView>) -> (String, usize, Option<String>) {
     let text = desk.shows(view).0;
     field(desk, view, |field, window, cx| {
         let marked = field.marked_text_range(window, cx);
@@ -312,7 +312,7 @@ fn undo_in_scratch(cx: &mut TestAppContext) {
 
 /// Has the user go to `thread` and, before anything is drawn there, the input method end what
 /// it composed.
-fn goes_as_it_ends(desk: &mut Desk<'_>, view: &Entity<ThreadView>, thread: &str) {
+fn goes_as_it_ends(desk: &mut Desk<'_>, view: &Entity<PaneView>, thread: &str) {
     let workspace = desk.workspace.clone();
     desk.cx.update(|window, cx| {
         workspace.update(cx, |this, cx| this.select(Some(id(thread)), cx));

@@ -17,8 +17,8 @@ use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::project::{ReadFileError, ReadFileResult};
 
 use super::*;
+use crate::pane_view::PaneAsk;
 use crate::state::{FileAsked, FileChange};
-use crate::thread_view::PaneAsk;
 
 #[cfg(test)]
 mod tests;

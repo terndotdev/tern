@@ -9,11 +9,11 @@ use serde_json::json;
 use tern_protocol::ids::ThreadId;
 
 use super::super::testing::{Said, record};
-use super::super::{CommandCatalog, ThreadView};
+use super::super::{CommandCatalog, PaneView};
 use crate::prefs::Prefs;
 
 fn set_draft(
-    view: &Entity<ThreadView>,
+    view: &Entity<PaneView>,
     text: &str,
     selection: Range<usize>,
     cx: &mut VisualTestContext,
@@ -30,7 +30,7 @@ fn set_draft(
     cx.run_until_parked();
 }
 
-fn draft(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+fn draft(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |view, cx| view.field(cx).read(cx).value().to_string())
 }
 
@@ -50,12 +50,12 @@ impl Sent {
     }
 }
 
-fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContext, Sent) {
+fn thread(cx: &mut TestAppContext) -> (Entity<PaneView>, &mut VisualTestContext, Sent) {
     cx.update(gpui_kit::component::init);
     cx.update(crate::keymap::apply);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
+    let (view, cx) = cx.add_window_view(PaneView::alone);
     view.update(cx, |view, cx| {
-        view.open = Some(ThreadId("list-thread".into()));
+        view.go(Some(ThreadId("list-thread".into())), cx);
         cx.notify();
     });
     let sent = Sent(record(&view, cx));
@@ -63,7 +63,7 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
 }
 
 /// Marks `text` in the composer, as an input method composing it does.
-fn compose(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+fn compose(view: &Entity<PaneView>, text: &str, cx: &mut VisualTestContext) {
     let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| {
         field.replace_and_mark_text_in_range(None, text, None, window, cx);
@@ -73,14 +73,14 @@ fn compose(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
 
 /// Puts `text` in the place of the marked text, as an input method
 /// committing it does.
-fn commit(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+fn commit(view: &Entity<PaneView>, text: &str, cx: &mut VisualTestContext) {
     let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| {
         field.replace_text_in_range(None, text, window, cx);
     });
 }
 
-fn marked(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<Range<usize>> {
+fn marked(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> Option<Range<usize>> {
     let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| field.marked_text_range(window, cx))
 }
@@ -342,7 +342,7 @@ fn pasting_and_ordinary_newlines_keep_the_textarea_behavior(cx: &mut TestAppCont
     assert_eq!(draft(&view, cx), "1. first\n");
 }
 
-fn selection(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Range<usize> {
+fn selection(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> Range<usize> {
     view.read_with(cx, |view, cx| view.field(cx).read(cx).selected_range())
 }
 
@@ -421,7 +421,7 @@ fn pasted_code_keeps_its_source_and_link_through_both_send_keys(cx: &mut TestApp
     }
 }
 
-fn hidden(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
+fn hidden(view: &Entity<PaneView>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
     view.read_with(cx, |view, cx| {
         view.field(cx)
             .read(cx)

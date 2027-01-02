@@ -10,7 +10,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl ThreadView {
+impl PaneView {
     /// What one of its images goes by in the viewer and in its menu.
     pub fn within(&self, cx: &App) -> Within {
         let conversation = self.conversation.read(cx);

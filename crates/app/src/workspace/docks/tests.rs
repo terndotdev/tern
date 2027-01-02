@@ -668,7 +668,8 @@ fn pinned_card_in_scratch(cx: &mut TestAppContext) {
             .conversations
             .main
             .read(cx)
-            .card_room
+            .room
+            .card
     };
     let with_card = cx.update(|_, cx| card_room(cx));
     assert!(with_card > px(0.));

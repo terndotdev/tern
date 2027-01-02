@@ -29,7 +29,7 @@ fn window() -> (Window, ServerId) {
 
 impl Window {
     fn rewinds(&self) -> bool {
-        self.state.shown().conversation.can_rewind
+        self.state.shown().talks[0].can_rewind
     }
 
     fn models(&self) -> Vec<&str> {

@@ -1,16 +1,16 @@
 //! Find over the open thread (Cmd-F), which
 //! `tern_conversation_view::conversation` keeps, searches and moves through.
-//! The thread view opens it over a thread and keeps toasts off its bar.
+//! The pane opens it over a thread and keeps toasts off its bar.
 
 use tern_notifications_view::toast;
 use tern_protocol::ids::MessageId;
 
 use super::*;
 
-impl ThreadView {
+impl PaneView {
     /// Opens find over the conversation, or brings the open one forward.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_some() {
+        if self.talk.thread().is_some() {
             self.conversation
                 .update(cx, |conversation, cx| conversation.open_find(window, cx));
         }
@@ -25,7 +25,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open.is_some() {
+        if self.talk.thread().is_some() {
             self.conversation.update(cx, |conversation, cx| {
                 conversation.open_find_at(query, message, window, cx);
             });

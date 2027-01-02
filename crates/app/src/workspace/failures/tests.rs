@@ -15,9 +15,9 @@ use tern_protocol::ids::{MessageId, ProjectId, RuntimeRequestId, ThreadId};
 use tern_protocol::thread::ApprovalDecision;
 use tern_sidebar_view::footer::Page;
 
+use crate::pane_view::PaneView;
 use crate::prefs;
 use crate::state::{AnswerAsk, Input, Pane, TalkAsk, TalkChange, TalkFailure};
-use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
@@ -203,7 +203,7 @@ fn send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) -
 
 /// As [`send`], from `view`.
 fn send_from(
-    view: &Entity<ThreadView>,
+    view: &Entity<PaneView>,
     workspace: &Entity<Workspace>,
     text: &str,
     cx: &mut VisualTestContext,
@@ -220,7 +220,7 @@ fn send_from(
 }
 
 /// Types `text` in `view`'s composer and presses its send button.
-fn write(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+fn write(view: &Entity<PaneView>, text: &str, cx: &mut VisualTestContext) {
     fill(view, text, cx);
     draw(cx);
     view.update(cx, |view, cx| view.send_clicked(Modifiers::default(), cx));
@@ -228,7 +228,7 @@ fn write(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
 }
 
 /// Has `view`'s composer hold `text` alone.
-fn fill(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+fn fill(view: &Entity<PaneView>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.fill_draft(text, window, cx));
     });

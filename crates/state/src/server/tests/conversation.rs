@@ -121,12 +121,10 @@ fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
     window.take(Input::Select(Some(id("a"))));
     // Whether its composer offers a side chat, and a new thread to start without a project.
     let offers = |window: &Window| {
-        let shown = window.state.shown();
-        let [main, _] = shown.talks;
-        (
-            main.composer.side_chats,
-            shown.conversation.offers_no_project,
-        )
+        let [main, _] = window.state.shown().talks;
+        let server = window.state.servers().active();
+        let or_none = server.is_some_and(Server::offers_no_project);
+        (main.composer.side_chats, or_none)
     };
     assert_eq!(window.row_shown().map(|row| row.id), Some(id("a")));
     assert_eq!(offers(&window), (false, false));

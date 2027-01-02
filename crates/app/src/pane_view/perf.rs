@@ -34,7 +34,7 @@ pub(crate) enum Older<'a> {
     Failed(&'a str),
 }
 
-impl ThreadView {
+impl PaneView {
     /// Opens every turn, group of steps and step of the loaded conversation,
     /// as a press on each does.
     pub(crate) fn unfold(&mut self, cx: &mut Context<Self>) {
@@ -187,7 +187,7 @@ impl ThreadView {
         let view = self.conversation.read(cx).scroller().read(cx).viewport();
         let gutter = self.conversation.read(cx).gutter();
         let gutters = gutter.to_pixels(window.rem_size()) * 2.;
-        let room = view.size.width - self.card_room;
+        let room = view.size.width - self.room.card;
         let lane = column_width(cx).map_or(room, |width| width.min(room - gutters));
         point(
             view.left() + (room + lane.min(room - gutters)) / 2. + BESIDE,

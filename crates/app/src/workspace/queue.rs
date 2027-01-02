@@ -637,7 +637,6 @@ impl Workspace {
             let Shown {
                 half_minutes,
                 toolbar,
-                conversation,
                 context,
                 talks,
                 controls,
@@ -662,12 +661,6 @@ impl Workspace {
             }
             if *toolbar != self.shown.toolbar {
                 self.show_toolbar(toolbar.clone(), cx);
-            }
-            if *conversation != self.shown.conversation {
-                self.stage
-                    .conversations
-                    .main
-                    .update(cx, |view, cx| view.show(conversation, cx));
             }
             if *context != self.shown.context && self.thread_panel_shows() {
                 // The window draws the panel itself.

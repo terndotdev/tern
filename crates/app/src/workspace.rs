@@ -52,6 +52,7 @@ use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
+use crate::pane_view::{CommandCatalog, GUTTER, PaneView, column_width, in_lane};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
@@ -60,7 +61,6 @@ use crate::state::{
     SendAsk, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
     TalkChange, TalkFailure, Target,
 };
-use crate::thread_view::{CommandCatalog, GUTTER, ThreadView, column_width, in_lane};
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
     NewThreadWithoutProject, NextThread, OpenIssues, OpenPullRequestInNewThread, OpenPullRequests,
@@ -222,7 +222,7 @@ impl Workspace {
         let door = Door::new(window, cx);
         let asks = |pane| door.sending(move |ask| (pane, ask), Self::take_ask, cx);
         let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
-        let thread_view = cx.new(|cx| ThreadView::new(asks, window, cx));
+        let pane_view = cx.new(|cx| PaneView::new(asks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -283,11 +283,11 @@ impl Workspace {
         });
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
-            let mut view = ThreadView::new(beside_asks, window, cx);
+            let mut view = PaneView::new(beside_asks, window, cx);
             view.set_side_pane(cx);
             view
         });
-        let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {
+        let main_changes = cx.observe(&pane_view, |this, _, cx| {
             this.sync_changes(cx);
             this.sync_files_changes(cx);
         });
@@ -302,18 +302,7 @@ impl Workspace {
             let muted = mutes::all(cx);
             this.take(Input::Muted(muted), cx);
         });
-        let update_ends = cx.observe_self(|this, cx| {
-            this.show(cx);
-            // The conversation is drawn from its cache unless it changed, so a
-            // device's frames, a terminal's output or any other view drawing
-            // again does not lay its rows out again. It also shows some things
-            // that only the window hears of, such as the title of another
-            // thread, so it draws again whenever the workspace does.
-            this.stage
-                .conversations
-                .main
-                .update(cx, |_, cx| cx.notify());
-        });
+        let update_ends = cx.observe_self(Self::show);
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             let was_active = this.state.window_active();
             this.take(Input::Activated(window.is_window_active()), cx);
@@ -359,7 +348,7 @@ impl Workspace {
             sidebar: sidebar::prefs_now(cx),
             auto_float: prefs::get(cx).auto_float,
         };
-        let player = mini_player::Player::new(thread_view.read(cx).composer().read(cx).bounds());
+        let player = mini_player::Player::new(pane_view.read(cx).composer().read(cx).bounds());
         let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
@@ -389,13 +378,13 @@ impl Workspace {
                     _update_ends: update_ends,
                 },
                 conversations: Conversations {
-                    main: thread_view,
+                    main: pane_view,
                     beside: side_view,
                     askers: Default::default(),
                     at: [None, None],
                     pictures: stage::Pictures::none(),
                     area: Default::default(),
-                    _main_changes: thread_view_changes,
+                    _main_changes: main_changes,
                 },
                 pages: stage::Pages::new(cx),
                 pickers: Pickers {
@@ -998,10 +987,10 @@ impl Workspace {
     }
 
     /// The thread's conversation, with what it has open over the window. It is
-    /// drawn again only when it or the workspace changed, or its place did. A
-    /// device's frames notify only the device's panel, and drawing every row's
-    /// Markdown again for each made the whole window slow while a device showed.
-    fn render_thread_view(&self) -> impl IntoElement + use<> {
+    /// drawn from its cache unless something that it shows changed, or its place
+    /// did, so nothing that moves beside it has its rows laid out again. What of
+    /// it only the window hears of, [`Self::show`] tells it.
+    fn render_main_pane(&self) -> impl IntoElement + use<> {
         let view = self.stage.conversations.main.clone();
         div()
             .flex_1()
@@ -1030,7 +1019,7 @@ impl Workspace {
         }) {
             let _ = project;
             return main
-                .child(self.render_thread_view())
+                .child(self.render_main_pane())
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
         if self.selected_thread().is_some() || self.state.unlisted_title().is_some() {
@@ -1043,8 +1032,8 @@ impl Workspace {
             self.stage
                 .conversations
                 .main
-                .update(cx, |view, _| view.above = px(above));
-            return main.children(step_bar).child(self.render_thread_view());
+                .update(cx, |view, _| view.room.above = px(above));
+            return main.children(step_bar).child(self.render_main_pane());
         }
         let t = t(cx);
         let shell = self.shell();
@@ -1119,7 +1108,7 @@ impl Render for Workspace {
             self.stage
                 .conversations
                 .main
-                .update(cx, |view, _| view.card_room = card_room);
+                .update(cx, |view, _| view.room.card = card_room);
             let (area, workspace) = (self.stage.conversations.area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()

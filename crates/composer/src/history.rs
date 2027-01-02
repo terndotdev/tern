@@ -1,6 +1,6 @@
 //! Browsing the user's sent prompts in the composer without losing their
 //! draft: the text a sent prompt comes back as, and the draft's attachments
-//! kept with it. The thread view keeps where the browsing is.
+//! kept with it. The composer's view keeps where the browsing is.
 
 use tern_conversation_interface::context_references;
 

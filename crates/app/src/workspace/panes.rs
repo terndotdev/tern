@@ -2,8 +2,8 @@
 //! and the menu of an image or of a message. That is drawn where the conversation is.
 
 use super::*;
+use crate::pane_view::PaneAsk;
 use crate::state::{AnswerAsk, StreamId, TalkAsk};
-use crate::thread_view::PaneAsk;
 use tern_composer::command;
 use tern_conversation_view::conversation::{self, Fetch};
 use tern_core::command::Attempt;
