@@ -7,18 +7,18 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_providers::claude_accounts::Offer;
+use tern_providers::claude_shown::AccountAsk;
 use tern_providers::usage_limits;
 use tern_ui::look::{self, Lucide};
 
 use crate::content::Content;
 use crate::email;
-use crate::host::{open_claude_accounts, switch_claude_account};
 use crate::text::t;
 
 /// The menu a switch opens: the other accounts, the first with room before
 /// the rest, each with its known use, then the way to the settings.
 fn switch_menu(menu: PopupMenu, content: &Entity<Content>, cx: &App) -> PopupMenu {
-    let shown = content.read(cx).accounts();
+    let (shown, asks) = (content.read(cx).accounts(), content.read(cx).asks());
     let at = &t(cx).accounts;
     let now = Timestamp::now();
     let menu = shown.others().into_iter().fold(menu, |menu, account| {
@@ -27,7 +27,7 @@ fn switch_menu(menu: PopupMenu, content: &Entity<Content>, cx: &App) -> PopupMen
         let used = account
             .used(now)
             .map(|used| format!(" ({}%)", usage_limits::percent(used)));
-        let id = account.id.clone();
+        let (id, accounts) = (account.id.clone(), asks.accounts.clone());
         menu.item(
             PopupMenuItem::element(move |_, _| {
                 h_flex()
@@ -35,12 +35,12 @@ fn switch_menu(menu: PopupMenu, content: &Entity<Content>, cx: &App) -> PopupMen
                     .children(used.clone())
             })
             .disabled(shown.busy)
-            .on_click(move |_, _, cx| switch_claude_account(id.clone(), cx)),
+            .on_click(move |_, _, cx| accounts.send(AccountAsk::Switch(id.clone()), cx)),
         )
     });
-    menu.separator().item(
-        PopupMenuItem::new(at.manage).on_click(|_, window, cx| open_claude_accounts(window, cx)),
-    )
+    let manage = asks.show_accounts.clone();
+    menu.separator()
+        .item(PopupMenuItem::new(at.manage).on_click(move |_, _, cx| manage.send((), cx)))
 }
 
 /// What a Claude limit offers about accounts: "Switch Account", a menu of
@@ -70,14 +70,14 @@ pub fn switch_control(
     };
     match shown.offer() {
         Offer::Remote => None,
-        Offer::Add => Some(
-            button(Lucide::UserPlus, at.add_account)
-                .on_click(|_, window, cx| {
-                    cx.stop_propagation();
-                    open_claude_accounts(window, cx);
-                })
-                .into_any_element(),
-        ),
+        Offer::Add => {
+            let show = content.read(cx).asks().show_accounts.clone();
+            let add = button(Lucide::UserPlus, at.add_account).on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                show.send((), cx);
+            });
+            Some(add.into_any_element())
+        }
         Offer::Switch => Some(
             button(Lucide::ArrowLeftRight, at.switch_account)
                 .loading(shown.busy)

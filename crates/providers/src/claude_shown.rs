@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use tern_protocol::ids::RunId;
 
 use crate::claude_accounts::{self as logic, Account, AccountError, Accounts, Offer, ShownName};
-use crate::claude_add::Phase;
+use crate::claude_add::{Choice, Phase};
 use crate::claude_switch as switching;
 use crate::claude_usage::Checks;
 
@@ -55,6 +55,30 @@ impl ShownAccounts {
     pub fn others(&self) -> Vec<&Account> {
         switching::others(&self.accounts, self.signed_in.as_deref(), Timestamp::now())
     }
+}
+
+/// What the user asks of the accounts.
+pub enum AccountAsk {
+    /// To read the limits of those not in use.
+    Check,
+    /// To have Claude run with this one.
+    Switch(String),
+    Add,
+    /// To sign in to one that is signed out, which keeps its place.
+    SignInAgain(String),
+    CancelAdding,
+    FinishAdding(Choice),
+    /// To move one to this gap in the order.
+    Move {
+        account: String,
+        slot: usize,
+    },
+    Rename {
+        account: String,
+        label: String,
+    },
+    /// To forget one.
+    Remove(String),
 }
 
 /// How far adding an account is.

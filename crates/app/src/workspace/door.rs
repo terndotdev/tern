@@ -70,12 +70,33 @@ impl Door {
         take: fn(&mut Workspace, I, &mut Window, &mut Context<Workspace>),
         cx: &Context<Workspace>,
     ) -> Sends<T> {
+        Sends::new(Self::workspace(cx), self.window, wrap, take)
+    }
+
+    /// The same for a view whose tasks ask too. What it sends needs no window, so it is not
+    /// lost while that is busy.
+    pub(super) fn telling<T: 'static, I: 'static>(
+        &self,
+        wrap: impl Fn(T) -> I + Send + Sync + 'static,
+        take: fn(&mut Workspace, I, &mut Context<Workspace>),
+        cx: &Context<Workspace>,
+    ) -> Sends<T> {
+        let workspace = Self::workspace(cx);
+        Sends::heard_by(move |ask, cx| {
+            let (asked, workspace) = (wrap(ask), workspace.clone());
+            cx.defer(move |cx| {
+                // It may have gone in the meantime.
+                let _ = workspace.update(cx, |this, cx| take(this, asked, cx));
+            });
+        })
+    }
+
+    fn workspace(cx: &Context<Workspace>) -> WeakEntity<Workspace> {
         #[expect(
             clippy::disallowed_methods,
             reason = "it is used once the update that sends is over"
         )]
-        let workspace = cx.weak_entity();
-        Sends::new(workspace, self.window, wrap, take)
+        cx.weak_entity()
     }
 
     /// Runs `take` on the workspace once the window is free. `None` once it is

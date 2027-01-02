@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use gpui_kit::{AnyWindowHandle, App, Context, WeakEntity, Window};
@@ -11,6 +12,19 @@ type Take<T> = dyn Fn(T, &mut App) + Send + Sync;
 impl<T> Clone for Sends<T> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
+    }
+}
+
+/// What nobody hears, for a value that is not given its own yet.
+impl<T: 'static> Default for Sends<T> {
+    fn default() -> Self {
+        Self::unheard()
+    }
+}
+
+impl<T> fmt::Debug for Sends<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Sends")
     }
 }
 

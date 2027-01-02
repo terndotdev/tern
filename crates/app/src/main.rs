@@ -660,7 +660,6 @@ fn main() -> std::process::ExitCode {
             workspace::install_scheduled(cx);
             workspace::install_listings(cx);
             workspace::install_usage(cx);
-            workspace::install_providers(cx);
             keymap::apply(cx);
             tern_notifications_view::mutes::load(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));

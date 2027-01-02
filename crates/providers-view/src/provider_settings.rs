@@ -39,18 +39,22 @@ use tern_protocol::provider_setup::{
 };
 use tern_protocol::server::ServerProvider;
 use tern_providers::accounts as provider_accounts;
+use tern_providers::claude_shown::AccountAsk;
 use tern_providers::provider_settings::{
     self as settings, AccountAction, AccountLine, AuthMethodLabel, CodexMode, GoogleMode,
     GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
 };
 
 use crate::content::{Changed, Content};
-use crate::host::{self, AccountRequest, AccountServer, ProvidersState, SetupState};
-use crate::minutes_setting::Item as Minutes;
+use crate::host::{
+    AccountRequest, AccountServer, ProvidersState, ServerAsk, SetupAnswer, SetupState,
+};
+use crate::minutes_setting::{self, Item as Minutes};
 use crate::prefs::Prefs;
 use crate::text::{ProviderStrings, t};
 use crate::usage::{codex_icon, provider_icon};
 use tern_backend::SetupCall;
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 
 fn pt(cx: &App) -> &'static ProviderStrings {
@@ -83,9 +87,13 @@ fn maker(service: Service, cx: &App) -> &'static str {
     }
 }
 
+/// What the server on screen says of one of its agents' times.
+pub type AgentMinutes = fn(Minutes, &App) -> minutes_setting::Shown;
+
 /// The providers, as the settings page shows them.
 pub struct ProvidersView {
     content: Entity<Content>,
+    minutes: AgentMinutes,
     /// Each service's binary path, as typed.
     paths: [Entity<InputState>; 3],
     /// The saved path each field was last filled from, so a path saved
@@ -117,7 +125,12 @@ pub struct ProvidersView {
 }
 
 impl ProvidersView {
-    pub fn new(content: Entity<Content>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        content: Entity<Content>,
+        minutes: AgentMinutes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let automatic = t(cx).automatic;
         let paths =
             Service::ALL.map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(automatic)));
@@ -181,6 +194,7 @@ impl ProvidersView {
         let accounts = cx.new(|cx| accounts(content.clone(), window, cx));
         let mut view = Self {
             content,
+            minutes,
             launcher: None,
             logins: HashMap::new(),
             paths,
@@ -250,7 +264,7 @@ impl ProvidersView {
             &driver_of(&state, &instance, service),
             path.as_deref(),
         );
-        host::save_provider_instance(&instance, value, cx);
+        save(&state.asks, &instance, value, cx);
     }
 
     /// Lets the user pick the service's binary, and saves it.
@@ -288,7 +302,7 @@ impl ProvidersView {
         let instance = call.instance().to_owned();
         let answer = match server {
             Some(server) => server.send(AccountRequest::Setup(call), cx),
-            None => host::provider_setup(call, cx),
+            None => self.shown(cx).map(|state| state.set_up(call, cx)),
         };
         self.follow_step(server.cloned(), instance, answer, cx);
     }
@@ -297,7 +311,7 @@ impl ProvidersView {
         &mut self,
         server: Option<AccountServer>,
         instance: String,
-        answer: Option<host::SetupAnswer>,
+        answer: Option<SetupAnswer>,
         cx: &mut Context<Self>,
     ) {
         let Some(answer) = answer else {
@@ -797,7 +811,7 @@ impl ProvidersView {
                     settings::install(service, provider, setup.install.as_ref(), custom, enabled);
                 settings::claude_sdk_removal_in_header(&install)
             });
-        let switch_saved = saved.cloned();
+        let (switch_saved, switch_asks) = (saved.cloned(), state.asks.clone());
         let switch_id = id.clone();
         let switch_driver = driver.clone();
         // The accounts' folders are on this Mac, so only a server here reads
@@ -904,12 +918,14 @@ impl ProvidersView {
                         .loading(refreshing)
                         .disabled(!state.connected || refreshing)
                         .on_click({
-                            let id = id.clone();
+                            let (id, asks) = (id.clone(), state.asks.clone());
+                            let accounts = self.content.read(cx).asks().accounts.clone();
                             move |_, _, cx| {
                                 let input = settings::card_refresh(service, id.clone());
-                                host::refresh_provider(id.clone(), input, cx);
+                                let instance = id.clone();
+                                asks.send(ServerAsk::Check { instance, input }, cx);
                                 if checks_accounts {
-                                    host::check_claude_accounts(cx);
+                                    accounts.send(AccountAsk::Check, cx);
                                 }
                             }
                         }),
@@ -985,7 +1001,7 @@ impl ProvidersView {
                                         &switch_driver,
                                         *on,
                                     );
-                                    host::save_provider_instance(&switch_id, value, cx);
+                                    save(&switch_asks, &switch_id, value, cx);
                                 }),
                         )
                     }),
@@ -1017,14 +1033,14 @@ impl ProvidersView {
         } else if let Some(provider) = provider {
             let codex_mode = settings::codex_mode(saved);
             if service == Service::Codex && primary {
-                rows.push(self.codex_mode_row(&id, saved, codex_mode, busy, cx));
+                rows.push(self.codex_mode_row(&id, state, codex_mode, busy, cx));
             }
             if service == Service::Google
                 && primary
                 && state.local
                 && instance.via == Some(GoogleVia::Antigravity)
             {
-                rows.push(self.google_mode_row(&id, saved, google_mode, busy, cx));
+                rows.push(self.google_mode_row(&id, state, google_mode, busy, cx));
             }
             if settings::shows_runtime(service, codex_mode, google_mode, provider) {
                 rows.extend(
@@ -1066,7 +1082,7 @@ impl ProvidersView {
         }
         rows.extend(accounts);
         if primary {
-            rows.extend(stop_row(service, &instance, state, cx));
+            rows.extend(stop_row(service, &instance, state, self.minutes, cx));
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
@@ -1270,7 +1286,7 @@ impl ProvidersView {
     fn codex_mode_row(
         &self,
         instance: &str,
-        saved: Option<&Value>,
+        state: &ProvidersState,
         mode: CodexMode,
         busy: bool,
         cx: &App,
@@ -1290,7 +1306,8 @@ impl ProvidersView {
             .bg(theme.background.opacity(0.5))
             .children(options.into_iter().map(|(value, label)| {
                 let chosen = value == mode;
-                let (instance, saved) = (instance.to_owned(), saved.cloned());
+                let saved = state.saved.get(instance).cloned();
+                let (instance, asks) = (instance.to_owned(), state.asks.clone());
                 div()
                     .id(SharedString::from(format!("codex-mode-{value:?}")))
                     .px_2p5()
@@ -1311,7 +1328,7 @@ impl ProvidersView {
                     .when(!chosen && !busy, |this| {
                         this.on_click(move |_, _, cx| {
                             let value = settings::with_codex_mode(saved.as_ref(), value);
-                            host::save_provider_instance(&instance, value, cx);
+                            save(&asks, &instance, value, cx);
                         })
                     })
                     .child(label)
@@ -1328,7 +1345,7 @@ impl ProvidersView {
     fn google_mode_row(
         &self,
         instance: &str,
-        saved: Option<&Value>,
+        state: &ProvidersState,
         mode: GoogleMode,
         busy: bool,
         cx: &App,
@@ -1348,7 +1365,8 @@ impl ProvidersView {
             .bg(theme.background.opacity(0.5))
             .children(options.into_iter().map(|(value, label)| {
                 let chosen = value == mode;
-                let (instance, saved) = (instance.to_owned(), saved.cloned());
+                let saved = state.saved.get(instance).cloned();
+                let (instance, asks) = (instance.to_owned(), state.asks.clone());
                 div()
                     .id(SharedString::from(format!("google-mode-{value:?}")))
                     .px_2p5()
@@ -1369,7 +1387,7 @@ impl ProvidersView {
                     .when(!chosen && !busy, |this| {
                         this.on_click(move |_, _, cx| {
                             let value = settings::with_google_mode(saved.as_ref(), value);
-                            host::save_provider_instance(&instance, value, cx);
+                            save(&asks, &instance, value, cx);
                         })
                     })
                     .child(label)
@@ -2219,6 +2237,12 @@ impl Render for AccountPicker {
     }
 }
 
+/// Saves one provider instance's settings, whole, on the server that `asks` is of.
+fn save(asks: &Sends<ServerAsk>, instance: &str, settings: Value, cx: &mut App) {
+    let instance = instance.to_owned();
+    asks.send(ServerAsk::SaveInstance { instance, settings }, cx);
+}
+
 /// The instance `service`'s card shows.
 fn card_instance(state: &ProvidersState, service: Service) -> Option<String> {
     let providers = state.providers.as_deref().unwrap_or_default();
@@ -2372,6 +2396,7 @@ fn stop_row(
     service: Service,
     instance: &settings::Instance,
     state: &ProvidersState,
+    minutes: AgentMinutes,
     cx: &App,
 ) -> Option<AnyElement> {
     let item = match service {
@@ -2384,7 +2409,7 @@ fn stop_row(
     let providers = state.providers.as_deref().unwrap_or_default();
     let instances = provider_accounts::instances(service, providers, &state.saved);
     let shared = (instances.len() > 1).then(|| help_text(t(cx).holds_for_every_account, cx));
-    let shown = host::agent_minutes(item, cx)?;
+    let shown = minutes(item, cx);
     Some(match shown.minutes {
         Ok(minutes) => item
             .setting(shown, minutes, cx)

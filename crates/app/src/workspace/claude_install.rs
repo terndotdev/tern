@@ -11,7 +11,7 @@ use super::*;
 use crate::state::{ClaudeSetupChange, SetupTerminalId};
 use tern_providers::claude_install::Phase;
 use tern_providers::provider_settings::{self, Service};
-use tern_providers_view::host::InstallShown;
+use tern_providers_view::host::{InstallAsk, InstallShown};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +38,19 @@ impl Workspace {
             Some(Input::ClaudeSetup(looked))
         };
         self.run_job(Job(Box::pin(looked)), cx);
+    }
+
+    /// Has the state do what the user asks on the card.
+    pub(super) fn ask_claude_install(&mut self, ask: InstallAsk, cx: &mut Context<Self>) {
+        let change = match ask {
+            InstallAsk::Start => ClaudeSetupChange::Install {
+                instead: instead_of_installer(),
+                time: Timestamp::now(),
+            },
+            InstallAsk::LookAgain => ClaudeSetupChange::LookAgain,
+            InstallAsk::Stop => ClaudeSetupChange::StopInstall,
+        };
+        self.take(Input::ClaudeSetup(change), cx);
     }
 
     /// Puts the install where Claude Code's card reads it.
@@ -67,32 +80,4 @@ fn instead_of_installer() -> Option<String> {
     }
     let command = std::env::var("TERN_CLAUDE_INSTALL_COMMAND").ok();
     command.filter(|command| !command.trim().is_empty())
-}
-
-fn change(change: ClaudeSetupChange, cx: &mut App) {
-    let workspace = cx
-        .try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade());
-    if let Some(workspace) = workspace {
-        workspace.update(cx, |this, cx| this.take(Input::ClaudeSetup(change), cx));
-    }
-}
-
-/// Installs Claude Code on the active server.
-pub fn install_claude_code(cx: &mut App) {
-    let install = ClaudeSetupChange::Install {
-        instead: instead_of_installer(),
-        time: Timestamp::now(),
-    };
-    change(install, cx);
-}
-
-/// Looks for the installed Claude Code again.
-pub fn check_claude_install(cx: &mut App) {
-    change(ClaudeSetupChange::LookAgain, cx);
-}
-
-/// Stops installing Claude Code and closes its terminal.
-pub fn cancel_claude_install(cx: &mut App) {
-    change(ClaudeSetupChange::StopInstall, cx);
 }

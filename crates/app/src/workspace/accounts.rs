@@ -7,7 +7,6 @@ use tern_core::{Job, dirs};
 use tern_protocol::usage_limits::{CheckClaudeAccountInput, UsageLimits};
 
 use tern_providers::claude_accounts::{Account, ShownName};
-use tern_providers::claude_add::Choice;
 use tern_providers::claude_auto_switch::Rules;
 use tern_providers::claude_homes::Homes;
 use tern_providers::claude_profiles as profiles;
@@ -305,7 +304,7 @@ impl Workspace {
     }
 
     /// Has the state do what the user asks of the accounts.
-    fn ask_accounts(&mut self, ask: AccountAsk, cx: &mut Context<Self>) {
+    pub(super) fn ask_accounts(&mut self, ask: AccountAsk, cx: &mut Context<Self>) {
         self.take(input(AccountChange::Asked(ask)), cx);
     }
 
@@ -322,69 +321,4 @@ impl Workspace {
 fn notice_of(says: String, name: &ShownName) -> Notice {
     let email = name.email().map(str::to_owned);
     Notice { says, email }
-}
-
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
-}
-
-/// Has the state do what the user asks of the accounts in the settings, the thread panel or
-/// a thread.
-fn ask_from_view(ask: AccountAsk, cx: &mut App) {
-    if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |this, cx| this.ask_accounts(ask, cx));
-    }
-}
-
-/// Checks the limits of every Claude account not in use.
-pub fn check_claude_accounts(cx: &mut App) {
-    ask_from_view(AccountAsk::Check, cx);
-}
-
-/// Switches Claude to account `id`.
-pub fn switch_claude_account(id: String, cx: &mut App) {
-    ask_from_view(AccountAsk::Switch(id), cx);
-}
-
-/// Adds a Claude account from the app.
-pub fn add_claude_account(cx: &mut App) {
-    ask_from_view(AccountAsk::Add, cx);
-}
-
-/// Signs in again to account `id`, kept as signed out, in a new folder.
-pub fn sign_in_claude_again(id: String, cx: &mut App) {
-    ask_from_view(AccountAsk::SignInAgain(id), cx);
-}
-
-/// Stops adding a Claude account.
-pub fn cancel_adding_claude(cx: &mut App) {
-    ask_from_view(AccountAsk::CancelAdding, cx);
-}
-
-/// Ends adding a Claude account with the user's answer.
-pub fn finish_adding_claude(choice: Choice, cx: &mut App) {
-    ask_from_view(AccountAsk::FinishAdding(choice), cx);
-}
-
-/// Moves account `id` to `slot` in the user's order.
-pub fn move_claude_account(id: String, slot: usize, cx: &mut App) {
-    ask_from_view(AccountAsk::Move { account: id, slot }, cx);
-}
-
-/// Names account `id`.
-pub fn rename_claude_account(id: String, label: String, cx: &mut App) {
-    ask_from_view(AccountAsk::Rename { account: id, label }, cx);
-}
-
-/// Forgets account `id`.
-pub fn remove_claude_account(id: String, cx: &mut App) {
-    ask_from_view(AccountAsk::Remove(id), cx);
-}
-
-/// Shows the Claude accounts in the settings.
-pub fn open_claude_accounts(window: &mut Window, cx: &mut App) {
-    if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |this, cx| this.open_claude_accounts(window, cx));
-    }
 }

@@ -11,10 +11,6 @@ use tern_backend::{ConnectionStatus, Event};
 use tern_providers::claude_shown::ShownAccounts;
 use tern_providers_view::host::AddShown;
 
-use super::super::{
-    cancel_adding_claude, move_claude_account, remove_claude_account, rename_claude_account,
-    sign_in_claude_again,
-};
 use super::*;
 use crate::state::{AccountRequest, AccountStep, Input, Reading, Save};
 use crate::workspace::test_support::snapshot;
@@ -248,13 +244,13 @@ impl Desk<'_> {
         }
     }
 
-    fn act(&mut self, act: impl FnOnce(&mut gpui_kit::App)) {
-        self.cx.update(|_, cx| act(cx));
+    fn ask(&mut self, asked: AccountAsk) {
+        ask(&self.workspace, asked, self.cx);
         self.cx.run_until_parked();
     }
 
     fn switch(&mut self, account: &str) {
-        self.act(|cx| switch_claude_account(account.into(), cx));
+        self.ask(AccountAsk::Switch(account.into()));
     }
 
     fn shown<R>(&mut self, read: impl FnOnce(&ShownAccounts) -> R) -> R {
@@ -516,21 +512,21 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
     desk.receive(HERE, Event::Config(config));
 
     // The folder goes, and nothing is kept of it.
-    desk.act(add_claude_account);
+    desk.ask(AccountAsk::Add);
     let folder = desk.new_folder(&before);
     let adding = desk.adding().unwrap();
     assert_eq!(adding.adding.phase, Phase::SigningIn);
     assert!(adding.terminal.is_some());
-    desk.act(cancel_adding_claude);
+    desk.ask(AccountAsk::CancelAdding);
     assert!(desk.adding().is_none());
     desk.wait(SECOND);
     assert!(!folder.exists());
 
     // One that names an account by then is kept, after what runs.
-    desk.act(add_claude_account);
+    desk.ask(AccountAsk::Add);
     let folder = desk.new_folder(&before);
     sign_in(&folder, "three");
-    desk.act(cancel_adding_claude);
+    desk.ask(AccountAsk::CancelAdding);
     desk.wait(SECOND);
     assert!(folder.exists());
     let names = ["one", "two", "three"].map(|id| format!("{id}@example.com"));
@@ -538,7 +534,7 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
 
     // The shell that ends stops it as the user would.
     let before = desk.made();
-    desk.act(add_claude_account);
+    desk.ask(AccountAsk::Add);
     let folder = desk.new_folder(&before);
     let (key, terminal) = desk.workspace.read_with(desk.cx, |this, _| {
         let terminal = this.state.adding_terminal().unwrap();
@@ -559,7 +555,7 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
 
     // Once the folder names one, it is kept whatever the user does, and an account that
     // is signed in elsewhere is not kept twice.
-    desk.act(add_claude_account);
+    desk.ask(AccountAsk::Add);
     let folder = desk.new_folder(&before);
     sign_in(&folder, "two");
     desk.look();
@@ -567,7 +563,7 @@ fn cancel_in_scratch(cx: &mut TestAppContext) {
         added: "two".into(),
     };
     assert_eq!(desk.adding().unwrap().adding.phase, keeping);
-    desk.act(cancel_adding_claude);
+    desk.ask(AccountAsk::CancelAdding);
     assert!(folder.exists());
     desk.wait(SECOND * 2);
     assert!(!folder.exists());
@@ -592,13 +588,21 @@ fn steps_in_scratch(cx: &mut TestAppContext) {
     instances.insert(CLAUDE.into(), saved);
     desk.receive(HERE, Event::Config(config));
     // A second step while one is under way is not taken up.
-    desk.act(|cx| {
-        rename_claude_account("two".into(), "Work".into(), cx);
-        rename_claude_account("two".into(), "Studio".into(), cx);
-    });
+    for label in ["Work", "Studio"] {
+        let (account, label) = ("two".into(), label.into());
+        ask(
+            &desk.workspace,
+            AccountAsk::Rename { account, label },
+            desk.cx,
+        );
+    }
+    desk.cx.run_until_parked();
     let mail = |id: &str| format!("{id}@example.com");
     assert_eq!(desk.names(), [mail("one"), "Work".into(), mail("three")]);
-    desk.act(|cx| move_claude_account("three".into(), 0, cx));
+    desk.ask(AccountAsk::Move {
+        account: "three".into(),
+        slot: 0,
+    });
     assert_eq!(desk.names(), [mail("three"), mail("one"), "Work".into()]);
     assert_eq!(store::load().accounts[0].id, "three");
 
@@ -606,19 +610,19 @@ fn steps_in_scratch(cx: &mut TestAppContext) {
     desk.switch("two");
     desk.set(HERE, &[("a", "running", None)]);
     desk.switch("three");
-    desk.act(|cx| remove_claude_account("two".into(), cx));
+    desk.ask(AccountAsk::Remove("two".into()));
     assert_eq!(desk.error(), Some(AccountError::StillRunning));
     for (account, error) in [
         ("three", AccountError::InUse),
         ("one", AccountError::DefaultHome),
     ] {
-        desk.act(|cx| remove_claude_account(account.into(), cx));
+        desk.ask(AccountAsk::Remove(account.into()));
         assert_eq!(desk.error(), Some(error));
     }
     desk.set(HERE, &[("a", "completed", None)]);
     let folder = desk.folders["two"].clone();
     assert!(folder.exists());
-    desk.act(|cx| remove_claude_account("two".into(), cx));
+    desk.ask(AccountAsk::Remove("two".into()));
     assert_eq!(desk.error(), None);
     assert!(!folder.exists());
     assert_eq!(desk.names(), [mail("three"), mail("one")]);
@@ -643,7 +647,7 @@ fn again_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.went(HERE), Went::default());
 
     let before = desk.made();
-    desk.act(|cx| sign_in_claude_again("two".into(), cx));
+    desk.ask(AccountAsk::SignInAgain("two".into()));
     let folder = desk.new_folder(&before);
     let again = desk.adding().unwrap().adding.again.unwrap();
     assert_eq!(again.text, "two@example.com");
@@ -657,7 +661,7 @@ fn again_in_scratch(cx: &mut TestAppContext) {
     let names = ["one", "two", "three"].map(|id| format!("{id}@example.com"));
     assert_eq!(desk.names(), names);
     desk.folders.insert("two".into(), folder);
-    desk.act(|cx| finish_adding_claude(Choice::Switch, cx));
+    desk.ask(AccountAsk::FinishAdding(Choice::Switch));
     assert!(desk.adding().is_none());
     assert_eq!(desk.signed_in().as_deref(), Some("two"));
     for origin in [HERE, BESIDE] {

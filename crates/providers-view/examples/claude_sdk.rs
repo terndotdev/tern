@@ -11,7 +11,8 @@ use serde_json::json;
 use tern_protocol::provider_setup::{InstallPhase, InstallState};
 use tern_providers::testing;
 use tern_providers_view::content::Content;
-use tern_providers_view::host::{Host, ProvidersState, SetupState};
+use tern_providers_view::host::{ProvidersState, SetupState};
+use tern_providers_view::minutes_setting;
 use tern_providers_view::prefs::Prefs;
 use tern_providers_view::provider_settings::{ProvidersView, claude_sdk_install_alert};
 use tern_ui::text;
@@ -117,26 +118,6 @@ fn main() {
             };
             let content = cx.new(|_| Content::default());
             content.update(cx, |content, cx| content.show_providers(Some(shown), cx));
-            cx.set_global(Host {
-                save_provider_instance: |_, _, _| {},
-                account_request: |_, _, _| None,
-                provider_setup: |_, _| None,
-                refresh_provider: |_, _, _| {},
-                check_claude_accounts: |_| {},
-                switch_claude_account: |_, _| {},
-                add_claude_account: |_| {},
-                cancel_adding_claude: |_| {},
-                finish_adding_claude: |_, _| {},
-                move_claude_account: |_, _, _| {},
-                rename_claude_account: |_, _, _| {},
-                remove_claude_account: |_, _| {},
-                open_claude_accounts: |_, _| {},
-                sign_in_claude_again: |_, _| {},
-                install_claude_code: |_| {},
-                check_claude_install: |_| {},
-                cancel_claude_install: |_| {},
-                agent_minutes: tern_providers_view::minutes_setting::example,
-            });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -150,7 +131,8 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 // Straight to Claude Code's card, where the SDK's row is.
                 let section = cx.new(|cx| {
-                    let mut section = ProvidersView::new(content, window, cx);
+                    let mut section =
+                        ProvidersView::new(content, minutes_setting::example, window, cx);
                     section.show_claude_accounts(window, cx);
                     section
                 });

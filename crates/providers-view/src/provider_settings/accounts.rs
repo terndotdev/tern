@@ -19,16 +19,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use tern_providers::claude_accounts::{Account, AccountError, Home};
 use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_shown::ShownAccounts;
+use tern_providers::claude_shown::{AccountAsk, ShownAccounts};
 use tern_providers::claude_usage::CheckFailure;
 use tern_providers::provider_settings::{can_add_claude_accounts, mask_email, mask_email_in};
 use tern_providers::usage_limits;
 
 use crate::content::Content;
 use crate::email;
-use crate::host::{self, AddShown};
+use crate::host::AddShown;
 use crate::prefs::{self, Prefs};
 use crate::text::{AccountStrings, t};
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
@@ -411,13 +412,19 @@ impl ClaudeAccountsView {
         cx.notify();
     }
 
+    fn ask(&self, ask: AccountAsk, cx: &mut Context<Self>) {
+        let asks = self.content.read(cx).asks().accounts.clone();
+        asks.send(ask, cx);
+    }
+
     fn finish_rename(&mut self, save: bool, cx: &mut Context<Self>) {
         let Some((id, input)) = self.renaming.take() else {
             return;
         };
         if save {
             let label = input.read(cx).value().to_string();
-            host::rename_claude_account(id, label, cx);
+            let rename = AccountAsk::Rename { account: id, label };
+            self.ask(rename, cx);
         }
         cx.notify();
     }
@@ -515,6 +522,7 @@ impl ClaudeAccountsView {
             .into_any_element();
         let content = self.content.read(cx);
         let (adding, can_add) = (content.adding(), can_add_accounts(content));
+        let asks = &content.asks().accounts;
         let add = Button::new("add-claude-account")
             .outline()
             .small()
@@ -526,14 +534,14 @@ impl ClaudeAccountsView {
                 Some(Phase::Preparing)
             ))
             .disabled(!shown.local || !can_add || shown.loading || shown.busy || adding.is_some())
-            .on_click(|_, _, cx| host::add_claude_account(cx));
+            .on_click(click(asks, || AccountAsk::Add));
         let under = v_flex()
             .gap_2()
             .children(error)
             .children(remote)
             .children(waiting)
             .children(running)
-            .children(adding.map(|adding| render_adding(adding, cx)))
+            .children(adding.map(|adding| render_adding(adding, asks, cx)))
             .child(list)
             .into_any_element();
         super::row(at.row, help, add.into_any_element(), Some(under), cx)
@@ -565,6 +573,7 @@ impl ClaudeAccountsView {
         let id = account.id.clone();
         let content = self.content.read(cx);
         let (adding, can_add) = (content.adding().is_some(), can_add_accounts(content));
+        let asks = &content.asks().accounts;
         let switch = (!active).then(|| {
             let id = id.clone();
             if account.signed_in() {
@@ -577,7 +586,7 @@ impl ClaudeAccountsView {
                         account.email_name(),
                     ))
                     .disabled(!shown.local || shown.busy)
-                    .on_click(move |_, _, cx| host::switch_claude_account(id.clone(), cx))
+                    .on_click(click(asks, move || AccountAsk::Switch(id.clone())))
             } else {
                 // Signing in again runs as adding does, in a new folder.
                 Button::new(("sign-in-account", index))
@@ -589,13 +598,13 @@ impl ClaudeAccountsView {
                         account.email_name(),
                     ))
                     .disabled(!shown.local || shown.busy || adding || !can_add)
-                    .on_click(move |_, _, cx| host::sign_in_claude_again(id.clone(), cx))
+                    .on_click(click(asks, move || AccountAsk::SignInAgain(id.clone())))
             }
         });
         // Neither the account in use nor the default one is removed.
         let removable = !active && account.home != Home::Default;
         let menu_view = cx.weak_entity();
-        let menu_account = account.clone();
+        let (menu_account, menu_asks) = (account.clone(), asks.clone());
         let menu = Button::new(("account-menu", index))
             .ghost()
             .xsmall()
@@ -605,18 +614,16 @@ impl ClaudeAccountsView {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let at = self::at(cx);
                 let (view, account) = (menu_view.clone(), menu_account.clone());
-                let removed = menu_account.clone();
+                let (removed, asks) = (menu_account.clone(), menu_asks.clone());
                 let menu = menu.item(PopupMenuItem::new(at.rename).icon(Lucide::Pencil).on_click(
                     move |_, window, cx| {
                         let _ = view.update(cx, |view, cx| view.start_rename(&account, window, cx));
                     },
                 ));
                 if removable {
-                    menu.item(
-                        PopupMenuItem::new(at.remove)
-                            .icon(Lucide::Trash)
-                            .on_click(move |_, window, cx| remove_dialog(&removed, window, cx)),
-                    )
+                    menu.item(PopupMenuItem::new(at.remove).icon(Lucide::Trash).on_click(
+                        move |_, window, cx| remove_dialog(&removed, asks.clone(), window, cx),
+                    ))
                 } else {
                     menu
                 }
@@ -691,7 +698,8 @@ impl ClaudeAccountsView {
             )
             .on_drop(cx.listener(|this, dragged: &DraggedAccount, _, cx| {
                 if let Some(slot) = this.drop_at.take() {
-                    host::move_claude_account(dragged.id.clone(), slot, cx);
+                    let account = dragged.id.clone();
+                    this.ask(AccountAsk::Move { account, slot }, cx);
                 }
                 cx.notify();
             }))
@@ -708,7 +716,7 @@ impl ClaudeAccountsView {
 /// Adding an account: what it waits for, with the sign-in's terminal, or
 /// the question it ends with, as upstream's onboarding terminal sits in a
 /// bordered box with a strip above it.
-fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
+fn render_adding(shown: &AddShown, asks: &Sends<AccountAsk>, cx: &App) -> AnyElement {
     let AddShown { adding, terminal } = shown;
     let at = at(cx);
     let theme = cx.theme();
@@ -755,7 +763,7 @@ fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
                                 .ghost()
                                 .xsmall()
                                 .label(t(cx).cancel)
-                                .on_click(|_, _, cx| host::cancel_adding_claude(cx)),
+                                .on_click(click(asks, || AccountAsk::CancelAdding)),
                         ),
                 )
                 .child(
@@ -789,7 +797,7 @@ fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
                             .outline()
                             .small()
                             .label(at.stay)
-                            .on_click(|_, _, cx| host::finish_adding_claude(Choice::Stay, cx)),
+                            .on_click(click(asks, || AccountAsk::FinishAdding(Choice::Stay))),
                     )
                 })
                 .child(
@@ -801,7 +809,7 @@ fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
                         } else {
                             at.done
                         })
-                        .on_click(|_, _, cx| host::finish_adding_claude(Choice::Switch, cx)),
+                        .on_click(click(asks, || AccountAsk::FinishAdding(Choice::Switch))),
                 );
             frame()
                 .child(
@@ -844,12 +852,21 @@ fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
     }
 }
 
+/// Asks this of the accounts on a click.
+fn click<A: Fn() -> AccountAsk + 'static>(
+    asks: &Sends<AccountAsk>,
+    ask: A,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<A> {
+    let asks = asks.clone();
+    move |_, _, cx| asks.send(ask(), cx)
+}
+
 /// Asks before forgetting an account.
-fn remove_dialog(account: &Account, window: &mut Window, cx: &mut App) {
+fn remove_dialog(account: &Account, asks: Sends<AccountAsk>, window: &mut Window, cx: &mut App) {
     let (id, name) = (account.id.clone(), account.shown_name());
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let at = at(cx);
-        let id = id.clone();
+        let (id, asks) = (id.clone(), asks.clone());
         tern_ui::surfaces::alert(alert, cx)
             .title(email::text_with(
                 &(at.remove_title)(&name.text),
@@ -861,7 +878,7 @@ fn remove_dialog(account: &Account, window: &mut Window, cx: &mut App) {
             .cancel_text(t(cx).cancel)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                host::remove_claude_account(id.clone(), cx);
+                asks.send(AccountAsk::Remove(id.clone()), cx);
                 true
             })
     });
