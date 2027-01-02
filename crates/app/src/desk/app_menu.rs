@@ -18,7 +18,7 @@ enum Pick {
     Right,
 }
 
-pub(super) struct Open {
+pub(crate) struct Open {
     focus: FocusHandle,
     previous: FocusHandle,
     _blur: Subscription,

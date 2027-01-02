@@ -11,9 +11,9 @@ use tern_search_view::palette::{
 };
 use tern_search_view::text::t as search_text;
 
-use super::stage::Files;
 use super::*;
 use crate::prefs::{Appearance, Language};
+use crate::stage::Files;
 use crate::state::{FileAsked, FileChange};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,

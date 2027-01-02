@@ -11,7 +11,7 @@ use crate::state::{DraftPlace, OpenTalk, PicksFor, StreamId, TakesPicked};
 
 /// Where a composer is: what it asks is of that.
 #[derive(Clone, PartialEq)]
-pub(super) struct At {
+pub(crate) struct At {
     place: Option<DraftPlace>,
     stream: StreamId,
 }

@@ -22,34 +22,34 @@ use tokio::sync::oneshot;
 use crate::desk::files::Tree;
 use crate::state::{DockerId, FileId, OpenPanel, Slot};
 
-pub(in crate::desk) struct Panels {
+pub(crate) struct Panels {
     views: HashMap<Slot, PanelViews>,
     /// What the panel shows with no tab open, to pick what to open.
-    pub(in crate::desk) launcher: Entity<Launcher>,
+    pub(crate) launcher: Entity<Launcher>,
     /// The menu of the "+" after the panel's tabs, and whether it is open.
-    pub(in crate::desk) add_menu: Entity<Launcher>,
-    pub(in crate::desk) add_menu_open: bool,
-    pub(in crate::desk) _launcher_events: [Subscription; 2],
+    pub(crate) add_menu: Entity<Launcher>,
+    pub(crate) add_menu_open: bool,
+    pub(crate) _launcher_events: [Subscription; 2],
     /// Holds focus in the panel when nothing in its tab does, so the panel's
     /// shortcuts, such as closing its tab, still reach it.
-    pub(in crate::desk) focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// Holds focus after a press on a file the panel shows, so Cmd-F finds in it.
-    pub(in crate::desk) file_focus: FocusHandle,
+    pub(crate) file_focus: FocusHandle,
     /// Set as another panel comes on screen, so focus the old one held goes to the
     /// workspace.
-    pub(in crate::desk) changed: bool,
+    pub(crate) changed: bool,
     /// What draws the containers of this computer, one for all panels, while one of them has
     /// the Docker tab.
-    pub(in crate::desk) docker: Option<(DockerId, Entity<DockerPanel>)>,
+    pub(crate) docker: Option<(DockerId, Entity<DockerPanel>)>,
     /// Whether the edge of the Files tab's tree is being dragged.
-    pub(in crate::desk) files_pane_dragged: bool,
+    pub(crate) files_pane_dragged: bool,
     /// Who waits for the write of a file that is under way, before it is read again. They
     /// are dropped as it ends, which tells them.
     awaited_writes: HashMap<SaveTarget, Vec<oneshot::Sender<()>>>,
 }
 
 impl Panels {
-    pub(in crate::desk) fn new(
+    pub(crate) fn new(
         launcher: Entity<Launcher>,
         add_menu: Entity<Launcher>,
         launcher_events: [Subscription; 2],
@@ -72,55 +72,49 @@ impl Panels {
     }
 
     /// What ends with the write of the file at `target`, which is under way.
-    pub(in crate::desk) fn await_write(&mut self, target: &SaveTarget) -> oneshot::Receiver<()> {
+    pub(crate) fn await_write(&mut self, target: &SaveTarget) -> oneshot::Receiver<()> {
         let (ends, ended) = oneshot::channel();
         let waiting = self.awaited_writes.entry(target.clone());
         waiting.or_default().push(ends);
         ended
     }
 
-    pub(in crate::desk) fn write_ended(&mut self, target: &SaveTarget) {
+    pub(crate) fn write_ended(&mut self, target: &SaveTarget) {
         self.awaited_writes.remove(target);
     }
 
     /// The views of the panel at `slot`, while there is that panel.
-    pub(in crate::desk) fn views(&self, slot: Slot) -> Option<&PanelViews> {
+    pub(crate) fn views(&self, slot: Slot) -> Option<&PanelViews> {
         self.views.get(&slot)
     }
 
     /// The same, to change them.
-    pub(in crate::desk) fn views_mut(&mut self, slot: Slot) -> &mut PanelViews {
+    pub(crate) fn views_mut(&mut self, slot: Slot) -> &mut PanelViews {
         self.views.entry(slot).or_insert_with(PanelViews::new)
     }
 
     /// Those of every panel, with those of `first` before the others.
-    pub(in crate::desk) fn all(&self, first: Slot) -> impl Iterator<Item = &PanelViews> {
+    pub(crate) fn all(&self, first: Slot) -> impl Iterator<Item = &PanelViews> {
         let others = self.views.iter().filter(move |(slot, _)| **slot != first);
         let first = self.views.get(&first);
         first.into_iter().chain(others.map(|(_, views)| views))
     }
 
-    pub(in crate::desk) fn all_mut(
-        &mut self,
-        first: Slot,
-    ) -> impl Iterator<Item = &mut PanelViews> {
+    pub(crate) fn all_mut(&mut self, first: Slot) -> impl Iterator<Item = &mut PanelViews> {
         let mut views: Vec<_> = self.views.iter_mut().collect();
         views.sort_by_key(|(slot, _)| **slot != first);
         views.into_iter().map(|(_, views)| views)
     }
 
     /// Those of every panel but the one at `slot`.
-    pub(in crate::desk) fn others_mut(
-        &mut self,
-        slot: Slot,
-    ) -> impl Iterator<Item = &mut PanelViews> {
+    pub(crate) fn others_mut(&mut self, slot: Slot) -> impl Iterator<Item = &mut PanelViews> {
         let others = self.views.iter_mut().filter(move |(of, _)| **of != slot);
         others.map(|(_, views)| views)
     }
 
     /// Has a place for the views of each panel of `open`, and drops those of the others and
     /// of the files, trees, browser tabs and lists of devices that are not there.
-    pub(in crate::desk) fn keep(&mut self, open: &[OpenPanel]) {
+    pub(crate) fn keep(&mut self, open: &[OpenPanel]) {
         self.views
             .retain(|slot, _| open.iter().any(|panel| panel.slot == *slot));
         for OpenPanel {
@@ -143,23 +137,23 @@ impl Panels {
 /// What the tabs of one panel show, except the Docker engine ([`Panels::docker`]) and the
 /// mirrored Mac app window, which are one for the whole window, and the device, which
 /// follows the thread from the server.
-pub(in crate::desk) struct PanelViews {
+pub(crate) struct PanelViews {
     /// Where the strip of its tabs is scrolled to.
-    pub(in crate::desk) scroll: TabScroll,
+    pub(crate) scroll: TabScroll,
     /// The open files, in tabs of their own and in Files tabs.
-    pub(in crate::desk) files: HashMap<FileId, FilePanel>,
+    pub(crate) files: HashMap<FileId, FilePanel>,
     /// The trees of the Files tabs.
-    pub(in crate::desk) trees: Vec<Tree>,
+    pub(crate) trees: Vec<Tree>,
     /// What the thread's runs changed, while its tab is open.
-    pub(in crate::desk) changes: Option<(Entity<ChangesPanel>, Subscription)>,
+    pub(crate) changes: Option<(Entity<ChangesPanel>, Subscription)>,
     /// The thread's pull request, while its tab is open.
-    pub(in crate::desk) pull_request: Option<(Entity<PullRequestPanel>, Subscription)>,
+    pub(crate) pull_request: Option<(Entity<PullRequestPanel>, Subscription)>,
     /// The browser tabs, by the number each took as it opened, in that order.
-    pub(in crate::desk) previews: Vec<(Unique, Entity<PreviewPanel>, Subscription)>,
+    pub(crate) previews: Vec<(Unique, Entity<PreviewPanel>, Subscription)>,
     /// The search of the thread's files, while its tab is open.
-    pub(in crate::desk) project_search: Option<(Entity<SearchPanel>, Subscription)>,
+    pub(crate) project_search: Option<(Entity<SearchPanel>, Subscription)>,
     /// The server's devices to pick one from, while the tab of that list is open.
-    pub(in crate::desk) devices: Option<(Entity<DeviceList>, Subscription)>,
+    pub(crate) devices: Option<(Entity<DeviceList>, Subscription)>,
 }
 
 impl PanelViews {

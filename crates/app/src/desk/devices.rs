@@ -12,8 +12,8 @@ use tern_devices::{self as devices, DeviceKey};
 use tern_protocol::device::{DeviceCloseInput, DeviceSession};
 use tern_ui::Sends;
 
-use super::stage::ShownDevice;
 use super::*;
+use crate::stage::ShownDevice;
 use crate::state::{DevicesChange, DrawnDevice, OpenPanel};
 use tern_devices_view::device_list::{DeviceList, DeviceListEvent, SetUpDevices};
 use tern_devices_view::device_panel::{

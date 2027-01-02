@@ -16,46 +16,46 @@ use crate::desk::app_menu;
 use crate::desk::text_selection::TextPanes;
 
 /// The sidebar's. What it lists, by what and what is picked there is in the state.
-pub(in crate::desk) struct Sidebar {
+pub(crate) struct Sidebar {
     /// How far it is scrolled, and the rows it draws.
-    pub(in crate::desk) list: SidebarList<ServerKey>,
+    pub(crate) list: SidebarList<ServerKey>,
     /// The field of the search. The state hears of each change of it.
-    pub(in crate::desk) search: Entity<InputState>,
+    pub(crate) search: Entity<InputState>,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the threads and the
     /// rename key renames the selected one.
-    pub(in crate::desk) focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// Its width while its edge is dragged, until the drag ends.
-    pub(in crate::desk) dragged_width: Option<f32>,
-    pub(in crate::desk) _search_changes: [Subscription; 2],
+    pub(crate) dragged_width: Option<f32>,
+    pub(crate) _search_changes: [Subscription; 2],
 }
 
-pub(in crate::desk) struct Chrome {
+pub(crate) struct Chrome {
     /// Holds focus when no field does, so shortcuts still reach the workspace.
-    pub(in crate::desk) focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     /// How the window is, which each backend reports to its server. It is no
     /// part of the state, as it hears of every move of the pointer, and each
     /// input draws the window again.
-    pub(in crate::desk) presence: Watcher,
+    pub(crate) presence: Watcher,
     /// The connect form's. What it says and does is in the state.
-    pub(in crate::desk) connect_fields: Fields,
-    pub(in crate::desk) sidebar: Sidebar,
+    pub(crate) connect_fields: Fields,
+    pub(crate) sidebar: Sidebar,
     /// The thread panel's, which closes its popover a moment after the pointer left it.
     /// Whether the panel is open is in the state.
-    pub(in crate::desk) thread_card: Entity<Card>,
+    pub(crate) thread_card: Entity<Card>,
     /// How the panel and the terminal drawer were laid out last, and the size previewed
     /// as an edge of theirs is dragged.
-    pub(in crate::desk) docks: Docks,
+    pub(crate) docks: Docks,
     /// The application menu that tern draws itself, while it is open.
-    pub(in crate::desk) app_menu: Option<app_menu::Open>,
+    pub(crate) app_menu: Option<app_menu::Open>,
     /// Which pane the window's selected text is in.
-    pub(in crate::desk) text_panes: Rc<TextPanes>,
+    pub(crate) text_panes: Rc<TextPanes>,
     /// The state hears what has an alert that the user has not seen, and what they muted.
-    pub(in crate::desk) _alert_changes: [Subscription; 2],
-    pub(in crate::desk) _window_activation: Subscription,
+    pub(crate) _alert_changes: [Subscription; 2],
+    pub(crate) _window_activation: Subscription,
     /// The preferences, of which the language is one.
-    pub(in crate::desk) _language_changes: Subscription,
-    pub(in crate::desk) _focus_lost: Subscription,
+    pub(crate) _language_changes: Subscription,
+    pub(crate) _focus_lost: Subscription,
     /// Runs where an update of the window ends: the views hear of what is new, and what
     /// the user sees now needs no alert.
-    pub(in crate::desk) _update_ends: Subscription,
+    pub(crate) _update_ends: Subscription,
 }

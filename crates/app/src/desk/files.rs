@@ -20,9 +20,9 @@ use crate::state::{OpenFileChange, PanelChange, Placed, Reply, Slot, TabChange};
 pub(super) use tern_explorer_view::files_tab::FilesPaneResize;
 
 /// The tree of a Files tab.
-pub(super) struct Tree {
+pub(crate) struct Tree {
     /// What the tab's [`PanelTab::Files`] names.
-    pub(super) id: Unique,
+    pub(crate) id: Unique,
     pub(super) view: Entity<FilesPanel>,
     _events: Subscription,
 }

@@ -1,15 +1,15 @@
 //! The right panel of what is on screen: each thread has its own, and so
 //! does the new thread of each project, as upstream's `rightPanelStore`
 //! keeps one per thread. Which there are and which tabs they have, the state knows.
-//! What the tabs show is in [`stage::Panels`], and what is not in the state yet of what
+//! What the tabs show is in [`crate::stage::Panels`], and what is not in the state yet of what
 //! goes with them is here.
 
 use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_panel_view::placement::Surface;
 
-use super::stage::PanelViews;
 use super::*;
+use crate::stage::PanelViews;
 use crate::state::{
     FileAsked, FileChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange,
 };

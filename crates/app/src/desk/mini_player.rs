@@ -16,7 +16,7 @@ use crate::window_state;
 mod tests;
 
 /// Draws the card of the thread on screen and the separate window.
-pub(super) type Player = MiniPlayer<ServerThread>;
+pub(crate) type Player = MiniPlayer<ServerThread>;
 
 impl Workspace {
     /// The conversation area with the card over it.

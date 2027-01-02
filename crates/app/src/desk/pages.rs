@@ -1,8 +1,8 @@
 //! The pages over the conversation: how each opens and closes, and where the keys go then.
-//! Which are open, the state knows, and [`stage::Pages`] has their views.
+//! Which are open, the state knows, and [`crate::stage::Pages`] has their views.
 
-use super::stage::Before;
 use super::*;
+use crate::stage::Before;
 use crate::state::{Layer, LayerId, PageChange};
 
 #[cfg(test)]

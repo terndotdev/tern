@@ -16,13 +16,13 @@ use tern_scheduled::workflows::sidebar::current_threads;
 use super::*;
 
 /// The page on screen in place of the conversation.
-pub(super) enum Listing {
+pub(crate) enum Listing {
     Pulls(Entity<PullRequestsPage>),
     Issues(Entity<IssuesPage>),
 }
 
 impl Listing {
-    pub(super) fn focus_handle(&self, cx: &App) -> FocusHandle {
+    pub(crate) fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self {
             Self::Pulls(page) => page.read(cx).focus_handle().clone(),
             Self::Issues(page) => page.focus_handle(cx),

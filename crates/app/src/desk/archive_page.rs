@@ -3,8 +3,8 @@
 
 use tern_sidebar_view::archive::{ArchivePage, Asks, Close, Delete, Restore, Retry};
 
-use super::stage::PageView;
 use super::*;
+use crate::stage::PageView;
 use crate::state::{Layer, LayerId, PageChange};
 
 impl Workspace {

@@ -23,45 +23,45 @@ use crate::settings_page::SettingsPage;
 use crate::settings_page::given::Given;
 use crate::state::{Layer, LayerId};
 
-pub(in crate::desk) struct Pages {
+pub(crate) struct Pages {
     layers: Layers<LayerId, FocusHandle>,
     archive: Option<(LayerId, Entity<ArchivePage>)>,
     listing: Option<(LayerId, Listing)>,
     /// What that page shows of the window.
-    pub(in crate::desk) listing_content: Entity<ListingContent>,
+    pub(crate) listing_content: Entity<ListingContent>,
     /// It is also here while a thread that it led to has its place.
     workflows: Option<(LayerId, Entity<WorkflowsPage>)>,
     /// What that page and the bar over a step show.
-    pub(in crate::desk) workflows_content: Entity<Content>,
+    pub(crate) workflows_content: Entity<Content>,
     /// Their way to it and to the workspace while the server it names is on screen. Made as
     /// there is first something to show.
-    pub(in crate::desk) workflows_link: Option<Rc<Link>>,
+    pub(crate) workflows_link: Option<Rc<Link>>,
     settings: Option<(LayerId, Entity<SettingsPage>, Subscription)>,
     /// What that page goes by of the window.
-    pub(in crate::desk) given: Entity<Given>,
+    pub(crate) given: Entity<Given>,
     /// Its section that backs tern up. An export goes on when the settings close.
-    pub(in crate::desk) backup: Entity<BackupView>,
+    pub(crate) backup: Entity<BackupView>,
     /// What the settings show of the providers and their accounts, and so do the limits in the
     /// thread panel and the notice of a run that a limit stopped.
-    pub(in crate::desk) providers: Entity<ProvidersContent>,
+    pub(crate) providers: Entity<ProvidersContent>,
     /// The scheduled tasks of the server on screen and what one can be made of, for the
     /// settings, the forms of the workflows and the messages that a task sent.
-    pub(in crate::desk) tasks: Entity<Tasks>,
+    pub(crate) tasks: Entity<Tasks>,
     usage: Option<(LayerId, Entity<UsagePage>)>,
     /// What that page and its dialogs show of the window.
-    pub(in crate::desk) usage_content: Entity<UsageContent>,
+    pub(crate) usage_content: Entity<UsageContent>,
     /// The menu of a link on the listing, which goes with it, by a number of its own.
-    pub(in crate::desk) link_menu: Option<(Unique, LinkMenu)>,
+    pub(crate) link_menu: Option<(Unique, LinkMenu)>,
     /// The forms of the page of the workflows that wait for an answer, by the number the state
     /// has for each.
-    pub(in crate::desk) forms: HashMap<Unique, oneshot::Sender<FormAnswer>>,
+    pub(crate) forms: HashMap<Unique, oneshot::Sender<FormAnswer>>,
     /// Set as a page that closes gives the keys back while the sidebar is hidden, where they
     /// may have been. Only the next frame shows whether that is still there.
-    pub(in crate::desk) given_back: bool,
+    pub(crate) given_back: bool,
 }
 
 /// The view of a page that opens.
-pub(in crate::desk) enum PageView {
+pub(crate) enum PageView {
     Archive(Entity<ArchivePage>),
     Listing(Listing),
     Workflows(Entity<WorkflowsPage>),
@@ -71,10 +71,10 @@ pub(in crate::desk) enum PageView {
 
 /// Where the keys were.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::desk) struct Before<Page = LayerId, Focus = FocusHandle> {
-    pub(in crate::desk) focus: Focus,
+pub(crate) struct Before<Page = LayerId, Focus = FocusHandle> {
+    pub(crate) focus: Focus,
     /// The page that this is on, which takes it along as it closes.
-    pub(in crate::desk) on: Option<Page>,
+    pub(crate) on: Option<Page>,
 }
 
 /// The open pages, the lowest first, each with where the keys go back to as it closes.
@@ -128,7 +128,7 @@ impl<Page: Copy + PartialEq, Focus: Clone> Layers<Page, Focus> {
 }
 
 impl Pages {
-    pub(in crate::desk) fn new(
+    pub(crate) fn new(
         providers: Entity<ProvidersContent>,
         tasks: Entity<Tasks>,
         usage_content: Entity<UsageContent>,
@@ -159,11 +159,7 @@ impl Pages {
 
     /// Drops the views of the pages that are not among `layers`, but for the one of the
     /// `workflows`, which can wait behind a thread.
-    pub(in crate::desk) fn keep(
-        &mut self,
-        layers: &[(Layer, LayerId)],
-        workflows: Option<LayerId>,
-    ) {
+    pub(crate) fn keep(&mut self, layers: &[(Layer, LayerId)], workflows: Option<LayerId>) {
         let is_open = |id: LayerId| layers.iter().any(|(_, open)| *open == id);
         self.layers.keep(is_open);
         self.archive.take_if(|(id, _)| !is_open(*id));
@@ -175,19 +171,19 @@ impl Pages {
         self.usage.take_if(|(id, _)| !is_open(*id));
     }
 
-    pub(in crate::desk) fn answer_form(&mut self, form: Unique, answer: FormAnswer) {
+    pub(crate) fn answer_form(&mut self, form: Unique, answer: FormAnswer) {
         if let Some(waits) = self.forms.remove(&form) {
             // It can have closed meanwhile.
             let _ = waits.send(answer);
         }
     }
 
-    pub(in crate::desk) fn has_opened(&self, id: LayerId) -> bool {
+    pub(crate) fn has_opened(&self, id: LayerId) -> bool {
         self.layers.has(id)
     }
 
     /// Notes where the keys were `before` the page `id` opened, which `layers` has now.
-    pub(in crate::desk) fn opened(
+    pub(crate) fn opened(
         &mut self,
         id: LayerId,
         before: Option<Before>,
@@ -197,7 +193,7 @@ impl Pages {
         self.layers.opened(id, before, &order);
     }
 
-    pub(in crate::desk) fn insert(&mut self, id: LayerId, view: PageView) {
+    pub(crate) fn insert(&mut self, id: LayerId, view: PageView) {
         match view {
             PageView::Archive(page) => self.archive = Some((id, page)),
             PageView::Listing(page) => self.listing = Some((id, page)),
@@ -209,13 +205,13 @@ impl Pages {
 
     /// Where the keys were before what closed last. `None` where nothing closed since this
     /// was asked last.
-    pub(in crate::desk) fn take_left(&mut self) -> Option<Option<Before>> {
+    pub(crate) fn take_left(&mut self) -> Option<Option<Before>> {
         self.layers.left.take()
     }
 
     /// Has the pages that are open go back to the window itself, as what had the keys before
     /// them is not drawn any more.
-    pub(in crate::desk) fn forget_before(&mut self) {
+    pub(crate) fn forget_before(&mut self) {
         self.layers
             .open
             .iter_mut()
@@ -223,12 +219,12 @@ impl Pages {
         self.layers.left = None;
     }
 
-    pub(in crate::desk) fn has_left(&self) -> bool {
+    pub(crate) fn has_left(&self) -> bool {
         self.layers.left.is_some()
     }
 
     /// Where the keys are now.
-    pub(in crate::desk) fn focused(&self, window: &Window, cx: &App) -> Option<Before> {
+    pub(crate) fn focused(&self, window: &Window, cx: &App) -> Option<Before> {
         let focus = window.focused(cx)?;
         let has = |page: FocusHandle| page.contains_focused(window, cx);
         let archive = self.archive.as_ref();
@@ -252,29 +248,29 @@ impl Pages {
         Some(Before { focus, on })
     }
 
-    pub(in crate::desk) fn archive(&self) -> Option<&Entity<ArchivePage>> {
+    pub(crate) fn archive(&self) -> Option<&Entity<ArchivePage>> {
         self.archive.as_ref().map(|(_, page)| page)
     }
 
-    pub(in crate::desk) fn listing(&self) -> Option<&Listing> {
+    pub(crate) fn listing(&self) -> Option<&Listing> {
         self.listing.as_ref().map(|(_, page)| page)
     }
 
     /// The page of the workflows, whether it is open or a thread has its place.
-    pub(in crate::desk) fn workflows(&self) -> Option<&Entity<WorkflowsPage>> {
+    pub(crate) fn workflows(&self) -> Option<&Entity<WorkflowsPage>> {
         self.workflows.as_ref().map(|(_, page)| page)
     }
 
-    pub(in crate::desk) fn settings(&self) -> Option<&Entity<SettingsPage>> {
+    pub(crate) fn settings(&self) -> Option<&Entity<SettingsPage>> {
         self.settings.as_ref().map(|(_, page, _)| page)
     }
 
-    pub(in crate::desk) fn usage(&self) -> Option<&Entity<UsagePage>> {
+    pub(crate) fn usage(&self) -> Option<&Entity<UsagePage>> {
         self.usage.as_ref().map(|(_, page)| page)
     }
 
     /// Whether each page of `layers` has its view, and there is no other.
-    pub(in crate::desk) fn match_layers(&self, layers: &[(Layer, LayerId)]) -> bool {
+    pub(crate) fn match_layers(&self, layers: &[(Layer, LayerId)]) -> bool {
         let views = [
             self.archive.as_ref().map(|(id, _)| *id),
             self.listing.as_ref().map(|(id, _)| *id),

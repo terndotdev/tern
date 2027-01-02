@@ -14,30 +14,30 @@ use crate::desk::composers::At;
 use crate::pane_view::PaneView;
 use crate::state::Pane;
 
-pub(in crate::desk) struct Conversations {
+pub(crate) struct Conversations {
     /// That of the thread or the new thread on screen.
-    pub(in crate::desk) main: Entity<PaneView>,
+    pub(crate) main: Entity<PaneView>,
     /// That in the panel beside it: of a side chat, a subagent or a new subagent, as
     /// the tab there says.
-    pub(in crate::desk) beside: Entity<PaneView>,
+    pub(crate) beside: Entity<PaneView>,
     /// The agents that wait for a side chat on its way, by the side chat. Each hears once
     /// whether it opened, or that the window is on another server as this is dropped.
-    pub(in crate::desk) askers: HashMap<ThreadId, oneshot::Sender<Result<(), String>>>,
+    pub(crate) askers: HashMap<ThreadId, oneshot::Sender<Result<(), String>>>,
     /// Where their composers are, once the state said.
-    pub(in crate::desk) at: [Option<At>; 2],
+    pub(crate) at: [Option<At>; 2],
     /// What the state has of the files of their composers.
-    pub(in crate::desk) pictures: Pictures,
+    pub(crate) pictures: Pictures,
     /// Where that and the pinned card beside it were last laid out, in window coordinates,
     /// to tell whether the card fits.
-    pub(in crate::desk) area: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) area: Rc<Cell<Bounds<Pixels>>>,
     /// Has the tabs of the changes and the files follow what its turns did. They read again
     /// also where a thread that came anew says the same as before, so this hears of each time
     /// and no value is compared.
-    pub(in crate::desk) _main_changes: Subscription,
+    pub(crate) _main_changes: Subscription,
 }
 
 impl Conversations {
-    pub(in crate::desk) fn of(&self, pane: Pane) -> &Entity<PaneView> {
+    pub(crate) fn of(&self, pane: Pane) -> &Entity<PaneView> {
         match pane {
             Pane::Main => &self.main,
             Pane::Beside => &self.beside,
@@ -45,7 +45,7 @@ impl Conversations {
     }
 
     /// Where the composer of `pane` is.
-    pub(in crate::desk) fn at(&mut self, pane: Pane) -> &mut Option<At> {
+    pub(crate) fn at(&mut self, pane: Pane) -> &mut Option<At> {
         let [main, beside] = &mut self.at;
         match pane {
             Pane::Main => main,
@@ -54,7 +54,7 @@ impl Conversations {
     }
 
     /// Both, in the order the state names them.
-    pub(in crate::desk) fn views(&self) -> [Entity<PaneView>; 2] {
+    pub(crate) fn views(&self) -> [Entity<PaneView>; 2] {
         [self.main.clone(), self.beside.clone()]
     }
 }

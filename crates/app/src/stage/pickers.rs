@@ -7,24 +7,24 @@ use tern_providers_view::model_picker::ModelPicker;
 
 use crate::state::Pane;
 
-pub(in crate::desk) struct Pickers {
+pub(crate) struct Pickers {
     /// Where a new thread works and on which branch.
-    pub(in crate::desk) branches: Entity<BranchToolbar>,
+    pub(crate) branches: Entity<BranchToolbar>,
     /// The model picker of the main composer.
-    pub(in crate::desk) model: Entity<ModelPicker>,
+    pub(crate) model: Entity<ModelPicker>,
     /// That of the composer beside it.
-    pub(in crate::desk) beside_model: Entity<ModelPicker>,
+    pub(crate) beside_model: Entity<ModelPicker>,
     /// The model picker of the step picked on the Workflows page.
-    pub(in crate::desk) step_agent: Entity<ModelPicker>,
+    pub(crate) step_agent: Entity<ModelPicker>,
     /// The main composer's mode control, which a shortcut opens.
-    pub(in crate::desk) mode_focus: FocusHandle,
+    pub(crate) mode_focus: FocusHandle,
     /// Where the focus was before a shortcut opened a picker, to go back to as it closes.
-    pub(in crate::desk) focus_before: Option<FocusHandle>,
+    pub(crate) focus_before: Option<FocusHandle>,
 }
 
 impl Pickers {
     /// The model picker of the composer in `pane`.
-    pub(in crate::desk) fn model_in(&self, pane: Pane) -> &Entity<ModelPicker> {
+    pub(crate) fn model_in(&self, pane: Pane) -> &Entity<ModelPicker> {
         match pane {
             Pane::Main => &self.model,
             Pane::Beside => &self.beside_model,

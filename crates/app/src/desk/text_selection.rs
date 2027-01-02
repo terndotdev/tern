@@ -26,7 +26,7 @@ pub(super) enum TextPane {
 /// drops what is selected in any other, so a pane's own scope would not stay
 /// active. Instead the pane pressed last has the default scope, and the text
 /// of the other waits in a scope that is never active.
-pub(super) struct TextPanes {
+pub(crate) struct TextPanes {
     active: Cell<TextPane>,
     waiting: TextSelectionScopeId,
     /// Where each pane is on the frame drawn last, if it is.

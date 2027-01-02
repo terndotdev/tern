@@ -9,6 +9,7 @@ mod l10n;
 mod perf;
 mod prefs;
 mod settings_page;
+mod stage;
 // The app's second check builds tern-state as a module of the app, where rustc
 // sees what nobody uses of it (docs/ci.md, "The app's second check").
 mod desk;
