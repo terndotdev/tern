@@ -428,6 +428,22 @@ fn the_tools_of_a_floating_device_have_a_tab_and_leave_its_card() {
 }
 
 #[test]
+fn the_tools_of_a_device_that_was_put_away_with_the_panel_leave_it_on_its_card() {
+    let (mut window, server) = window();
+    window.devices(server, &[("a", "phone")]);
+    let slot = window.state.panel().slot();
+    window.take(Input::Panel(PanelChange::In(slot, TabChange::Toggle)));
+    assert_eq!(window.card(), Some(screen("phone")));
+    // The panel comes back for the tools, without the tab it kept for the device.
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    assert_eq!(window.tabs_now(), [TOOLS]);
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    assert!(window.tabs_now().is_empty());
+    assert_eq!(window.state.screen_in_panel(), None);
+    assert_eq!(window.card(), Some(screen("phone")));
+}
+
+#[test]
 fn the_tab_of_the_tools_goes_as_its_device_leaves_the_card() {
     let (mut window, server) = window();
     window.devices(server, &[]);

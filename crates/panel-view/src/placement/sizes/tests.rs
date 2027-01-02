@@ -237,6 +237,7 @@ fn the_tabs_that_show_one_kind_of_thing_share_a_size() {
         (phone, Screens),
         (PanelTab::Tool(ToolTab::Device), Screens),
         (PanelTab::MacApp, Screens),
+        (PanelTab::DeviceTools, DeviceTools),
         (PanelTab::Tool(ToolTab::Docker), Docker),
     ];
     for (tab, kind) in kinds {
