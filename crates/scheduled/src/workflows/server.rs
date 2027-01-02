@@ -169,5 +169,7 @@ pub fn send(workflows: &mut Workflows, command: Command) -> Option<(CommandId, R
     Some((id, Request::Ask(Question::Send { id, command })))
 }
 
+// They play the server on a real socket.
+#[cfg(not(target_family = "wasm"))]
 #[cfg(test)]
 mod tests;
