@@ -22,6 +22,7 @@ use tern_protocol::ORCHESTRATION_PROTOCOL_VERSION;
 use tern_server_auth::remote::Reach;
 use tern_server_store::work::awaited;
 
+use super::compression::{self, Encoding};
 use super::reads::PageError;
 use super::{Own, access, now_ms};
 use crate::auth::Upgrade;
@@ -68,16 +69,37 @@ fn percent_decode(text: &str) -> String {
 }
 
 pub(super) fn json(status: StatusCode, value: &Value) -> Response<Body> {
-    let mut response = Response::new(
-        Full::new(Bytes::from(value.to_string()))
-            .map_err(|never| match never {})
-            .boxed(),
-    );
+    bytes(status, Bytes::from(value.to_string()))
+}
+
+fn bytes(status: StatusCode, json: Bytes) -> Response<Body> {
+    let mut response = Response::new(Full::new(json).map_err(|never| match never {}).boxed());
     *response.status_mut() = status;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
+    response
+}
+
+/// `value` as [`json`] answers it, in gzip when it is long and the client takes that. Call it off
+/// the async threads, which compressing would hold up.
+fn large_json(value: &Value, gzip: bool) -> Response<Body> {
+    let text = value.to_string();
+    let compressed = gzip.then(|| compression::gzip(text.as_bytes())).flatten();
+    let encoded = compressed.is_some();
+    let mut response = bytes(
+        StatusCode::OK,
+        compressed.map_or_else(|| Bytes::from(text), Bytes::from),
+    );
+    let headers = response.headers_mut();
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if encoded {
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(Encoding::Gzip.name()),
+        );
+    }
     response
 }
 
@@ -329,10 +351,13 @@ pub async fn history(
         return schema_error();
     };
     let reads = own.reads.clone();
-    let page =
-        tokio::task::spawn_blocking(move || awaited(|| reads.history(&thread_id, &cursor))).await;
+    let gzip = Encoding::Gzip.accepted(request.headers());
+    let page = tokio::task::spawn_blocking(move || {
+        awaited(|| reads.history(&thread_id, &cursor)).map(|page| large_json(&page, gzip))
+    })
+    .await;
     match page {
-        Ok(Ok(page)) => json(StatusCode::OK, &page),
+        Ok(Ok(page)) => page,
         Ok(Err(PageError::InvalidCursor)) => error(
             StatusCode::BAD_REQUEST,
             "EnvironmentRequestInvalidError",

@@ -21,6 +21,7 @@ mod own_agent_tools;
 mod own_background_restart;
 mod own_backup;
 mod own_claude_accounts;
+mod own_compression;
 mod own_context_links;
 mod own_delegation;
 mod own_device_hub;

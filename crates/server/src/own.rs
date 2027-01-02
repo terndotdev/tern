@@ -97,6 +97,7 @@ pub use settings::Settings;
 use tern_server_projection::coordination::issues::IssueStates;
 pub use threads::thread::iso;
 
+mod compression;
 pub mod remote;
 mod web_client;
 pub use tern_server_wire::Body;
@@ -941,6 +942,10 @@ async fn upgrade_websocket(
         .map_or("/ws", |path| path.as_str())
         .to_owned();
     let upgrade = crate::auth::Upgrade::read(request.headers(), &path_and_query);
+    let compress = request.uri().query().is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| (&*key, &*value) == compression::SOCKET_QUERY)
+    });
     let access = own.access.clone();
     let verdict = tokio::task::spawn_blocking(move || {
         awaited(|| access.authenticate_upgrade(&upgrade, now_ms()))
@@ -977,7 +982,7 @@ async fn upgrade_websocket(
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
                 .await;
-        socket::serve(socket, own, session, reach).await;
+        socket::serve(socket, own, session, reach, compress).await;
     }));
     #[expect(
         clippy::expect_used,

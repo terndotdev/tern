@@ -22,6 +22,8 @@ tier = "app"
 [dependencies]
 aws-lc-rs.workspace = true
 bytes.workspace = true
+# Large answers go to the web client in gzip (src/own/compression.rs).
+flate2 = "1"
 futures-util.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -87,7 +89,6 @@ tern-server-process.workspace = true
 windows-registry = "0.6"
 
 [dev-dependencies]
-flate2 = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 sha2 = "0.11"
 tar = "0.4"
