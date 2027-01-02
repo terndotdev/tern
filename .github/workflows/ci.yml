@@ -460,9 +460,11 @@ jobs:
           if-no-files-found: ignore
 
   # tern-web, tern-listings and the crates under them, which are the desktop's
-  # rules, build for a browser (wasm32-unknown-unknown) without a warning, and the
-  # tests of the crates named below pass there, in Node (docs/web.md). BROWSER in
-  # scripts/ci-changes.py names what the first step builds.
+  # rules, and tern-mermaid, which draws diagrams, build for a browser
+  # (wasm32-unknown-unknown) without a warning, and the tests of the crates named
+  # below pass there, in Node (docs/web.md). BROWSER in scripts/ci-changes.py names
+  # what the first step builds. Then the module of tern-mermaid, which no client
+  # loads yet, draws as built and keeps to its size.
   common-wasm:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
@@ -483,10 +485,15 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
-      - run: cargo clippy -p tern-web -p tern-listings --locked --target wasm32-unknown-unknown
+      - run: cargo clippy -p tern-web -p tern-mermaid -p tern-listings --locked --target wasm32-unknown-unknown
       - run: |
-          cargo test -p tern-state -p tern-web -p tern-listings -p tern-scheduled -p tern-usage \
-            --lib --locked --target wasm32-unknown-unknown
+          cargo test -p tern-state -p tern-web -p tern-mermaid -p tern-listings -p tern-scheduled \
+            -p tern-usage --lib --locked --target wasm32-unknown-unknown
+      - env:
+          WASM_BINDGEN: ${{ runner.temp }}/web-tools/wasm-bindgen/wasm-bindgen
+          WASM_OPT: ${{ runner.temp }}/web-tools/binaryen/bin/wasm-opt
+        run: ./scripts/build-web-mermaid
+      - run: node scripts/check-mermaid-module.mjs
 
   # The Go helper that joins a tailnet (tailnet/), with the Go version and the
   # modules tailnet/go.mod and go.sum pin: it builds for macOS, Linux and

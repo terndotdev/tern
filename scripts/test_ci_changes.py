@@ -301,11 +301,17 @@ class Rules(unittest.TestCase):
             self.assertLessEqual({"common-web-module", "common-web", "common-web-browser", "common-wasm"}, set(jobs(path)))
         for path in ("crates/app/src/main.rs", "crates/server/src/lib.rs", "web/src/main.tsx"):
             self.assertNotIn("common-wasm", jobs(path))
-        self.assertEqual(jobs("scripts/wasm-test-runner.mjs"), ["common-wasm"])
+        for path in ("scripts/wasm-test-runner.mjs", "scripts/build-web-mermaid", "scripts/check-mermaid-module.mjs"):
+            self.assertEqual(jobs(path), ["common-wasm"])
         self.assertEqual(jobs("scripts/check-web-module.mjs"), ["common-web-module", "common-web", "common-web-browser"])
         for path in ("scripts/bundle-web.sh", "scripts/compress-web.mjs"):
             self.assertEqual(jobs(path), ["common-web-module", "common-bridge"])
-        for path in ("scripts/build-web-state", "scripts/fetch-web-tools.sh"):
+        for path in (
+            "scripts/build-web-module",
+            "scripts/build-web-state",
+            "scripts/fetch-web-tools.sh",
+            "web/src/mermaid/draw.ts",
+        ):
             self.assertEqual(
                 jobs(path),
                 ["common-web-module", "common-bridge", "common-web", "common-web-browser", "common-wasm"],

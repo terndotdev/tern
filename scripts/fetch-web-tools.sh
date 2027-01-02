@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts the programs that make tern's WebAssembly into <folder>: wasm-bindgen and Binaryen's
 # wasm-opt. One version of each for every system and run, since another makes another module,
-# whose size scripts/check-web-module.mjs watches. scripts/build-web-state runs it by itself.
+# whose size scripts/check-web-module.mjs watches. scripts/build-web-module runs it by itself.
 #
 # usage: scripts/fetch-web-tools.sh <new folder>
 set -euo pipefail

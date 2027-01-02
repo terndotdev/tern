@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds tern-mermaid, what draws Mermaid diagrams, into web/src/mermaid/pkg, where
+# the worker that web/src/mermaid/draw.ts starts loads it from (docs/web.md, "Mermaid
+# diagrams"). scripts/build-web-module says what it takes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scripts/build-web-module tern-mermaid web/src/mermaid/pkg
+
+# Biome checks the files of web/ and need not check what wasm-bindgen wrote.
+script=web/src/mermaid/pkg/tern_mermaid.js
+{
+	echo "// biome-ignore-all lint: wasm-bindgen wrote this file."
+	echo "// biome-ignore-all format: wasm-bindgen wrote this file."
+	echo "// biome-ignore-all assist: wasm-bindgen wrote this file."
+	cat "$script"
+} > "$script.new"
+mv "$script.new" "$script"
