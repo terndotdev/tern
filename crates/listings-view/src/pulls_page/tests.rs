@@ -1,16 +1,32 @@
-use std::collections::HashSet;
-
-use gpui_kit::{Global, Pixels, TestAppContext, VisualTestContext, px};
+use gpui_kit::{App, AppContext as _, Entity, Pixels, TestAppContext, VisualTestContext, px};
 use tern_listings::read::{Problem, Reads};
 use tern_listings::{pulls, testing};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::pull_request_list::{
     ListProjectError, PullRequestListResult, PullRequestListState,
 };
-use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
+use tern_protocol::shell::ShellThreadStatus;
+use tern_ui::Sends;
 
 use super::{Detail, PullRequestsPage};
-use crate::host;
+use crate::content::{Content, ListProject, OfServer};
+
+/// What a page shows of a server that is not connected and has these projects.
+fn content_of(projects: &[&str], cx: &mut App) -> Entity<Content> {
+    let projects = projects.iter().map(|id| ListProject {
+        id: ProjectId((*id).into()),
+        title: (*id).into(),
+    });
+    let server = OfServer {
+        projects: projects.collect(),
+        ..OfServer::default()
+    };
+    cx.new(|_| {
+        let mut content = Content::new(Sends::unheard(), |src| src.to_owned().into());
+        content.show_server(server);
+        content
+    })
+}
 
 fn assert_empty_hint(cx: &mut VisualTestContext, has_action: bool) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -26,27 +42,12 @@ fn assert_empty_hint(cx: &mut VisualTestContext, has_action: bool) {
 
 #[gpui_kit::test]
 fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mut TestAppContext) {
-    cx.update(|cx| {
+    let content = cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(host::Host {
-            backend: |_| None,
-            projects: |_| {
-                vec![host::ListProject {
-                    id: ProjectId("sample".into()),
-                    title: "Sample".into(),
-                }]
-            },
-            threads: |_| Vec::new(),
-            step_threads: |_| HashSet::new(),
-            open_thread: |_, _, _| {},
-            start_thread: |_, _, _, _| {},
-            back: |_, _| {},
-            open_link: host::open_link_in_system,
-            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
-            fake: false,
-        });
+        content_of(&["sample"], cx)
     });
-    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    let (page, cx) =
+        cx.add_window_view(|window, cx| PullRequestsPage::new(content, None, window, cx));
     cx.run_until_parked();
 
     // Offline before any answer.
@@ -121,8 +122,9 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
 
 #[gpui_kit::test]
 fn a_new_query_disposes_the_old_list_and_detail_during_the_debounce(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    let content = offline_host(cx);
+    let (page, cx) =
+        cx.add_window_view(|window, cx| PullRequestsPage::new(content, None, window, cx));
     cx.run_until_parked();
     cx.update(|window, cx| {
         page.update(cx, |page, cx| {
@@ -170,35 +172,20 @@ fn footer(cx: &mut VisualTestContext) -> (Footer, Option<Pixels>) {
     (state, Some(bounds.size.height))
 }
 
-fn offline_host(cx: &mut TestAppContext) {
+fn offline_host(cx: &mut TestAppContext) -> Entity<Content> {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(host::Host {
-            backend: |_| None,
-            projects: |_| {
-                vec![host::ListProject {
-                    id: ProjectId("tern".into()),
-                    title: "tern".into(),
-                }]
-            },
-            threads: |_| Vec::new(),
-            step_threads: |_| HashSet::new(),
-            open_thread: |_, _, _| {},
-            start_thread: |_, _, _, _| {},
-            back: |_, _| {},
-            open_link: host::open_link_in_system,
-            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
-            fake: false,
-        });
-    });
+        content_of(&["tern"], cx)
+    })
 }
 
 #[gpui_kit::test]
 fn the_list_ends_in_one_load_more_footer_that_keeps_its_height_while_it_reads(
     cx: &mut TestAppContext,
 ) {
-    offline_host(cx);
-    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    let content = offline_host(cx);
+    let (page, cx) =
+        cx.add_window_view(|window, cx| PullRequestsPage::new(content, None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
@@ -238,8 +225,9 @@ fn the_list_ends_in_one_load_more_footer_that_keeps_its_height_while_it_reads(
 
 #[gpui_kit::test]
 fn a_list_empty_under_filters_with_more_to_read_offers_the_same_footer(cx: &mut TestAppContext) {
-    offline_host(cx);
-    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    let content = offline_host(cx);
+    let (page, cx) =
+        cx.add_window_view(|window, cx| PullRequestsPage::new(content, None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
@@ -265,25 +253,14 @@ fn a_list_empty_under_filters_with_more_to_read_offers_the_same_footer(cx: &mut 
 fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| {
+    let content = cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(host::Host {
-            backend: |_| None,
-            projects: |_| Vec::new(),
-            threads: |_| Vec::new(),
-            step_threads: |_| HashSet::new(),
-            open_thread: |_, _, _| {},
-            start_thread: |_, _, _, _| {},
-            back: |_, _| {},
-            open_link: host::open_link_in_system,
-            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
-            fake: false,
-        });
+        content_of(&[], cx)
     });
     let sample = ProjectId("sample".into());
-    let opened = sample.clone();
-    let (page, cx) =
-        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    let (shown, opened) = (content.clone(), sample.clone());
+    let (page, cx) = cx
+        .add_window_view(move |window, cx| PullRequestsPage::new(shown, Some(opened), window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         assert_eq!(page.query.project.as_ref(), Some(&sample));
@@ -294,9 +271,9 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
         assert_eq!(page.query.project.as_ref(), Some(&sample));
     });
 
-    let opened = sample.clone();
-    let (page, cx) =
-        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    let (shown, opened) = (content.clone(), sample.clone());
+    let (page, cx) = cx
+        .add_window_view(move |window, cx| PullRequestsPage::new(shown, Some(opened), window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         assert!(page.widen(0, cx));
@@ -304,9 +281,9 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
     });
 
     // A project the user picked stays, even when no host reads it.
-    let opened = sample.clone();
-    let (page, cx) =
-        cx.add_window_view(move |window, cx| PullRequestsPage::new(Some(opened), window, cx));
+    let (shown, opened) = (content.clone(), sample.clone());
+    let (page, cx) = cx
+        .add_window_view(move |window, cx| PullRequestsPage::new(shown, Some(opened), window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         let other = ProjectId("other".into());
@@ -316,39 +293,32 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
     });
 }
 
-/// The one thread there is, and whether the run it is a step of goes on.
-struct Step(ThreadShell, bool);
-
-impl Global for Step {}
-
 #[gpui_kit::test]
 fn a_row_says_how_the_step_that_works_on_it_stands_while_its_run_goes_on(cx: &mut TestAppContext) {
-    offline_host(cx);
+    let content = offline_host(cx);
     let mut threads = testing::threads().into_iter();
     let step = threads.find(|thread| thread.id.as_str() == "t-linked");
     let mut step = step.unwrap();
     step.lineage.workflow_step = Some(true);
-    step.status = ShellThreadStatus::Running;
-    cx.update(|cx| {
-        cx.set_global(Step(step, true));
-        let host = cx.global_mut::<host::Host>();
-        host.threads = |cx| vec![cx.global::<Step>().0.clone()];
-        host.step_threads = |cx| {
-            let Step(step, goes_on) = cx.global();
-            goes_on.then(|| step.id.clone()).into_iter().collect()
-        };
-    });
-    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    let of_page = content.clone();
+    let (page, cx) =
+        cx.add_window_view(|window, cx| PullRequestsPage::new(content, None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
         page.pulls.take(testing::pull_requests(), false);
         cx.notify();
     });
-    let shown = |status, goes_on, cx: &mut VisualTestContext| {
+    let mut shown = |status, goes_on: bool, cx: &mut VisualTestContext| {
+        step.status = status;
+        let steps = goes_on.then(|| step.id.clone());
+        let server = OfServer {
+            threads: vec![step.clone()],
+            steps: steps.into_iter().collect(),
+            ..OfServer::default()
+        };
         cx.update(|window, cx| {
-            let Step(step, run) = cx.global_mut();
-            (step.status, *run) = (status, goes_on);
+            of_page.update(cx, |content, _| content.show_server(server));
             window.refresh();
             window.draw(cx).clear(cx);
         });

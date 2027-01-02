@@ -203,11 +203,11 @@ impl Workspace {
                 let unencrypted = status == ConnectionStatus::Unencrypted;
                 let usage_changed =
                     link_changed || unencrypted || status == ConnectionStatus::Unauthorized;
-                if active
-                    && link_changed
-                    && let Some(listing) = self.stage.pages.listing()
-                {
-                    listing.refresh(cx);
+                if active && link_changed {
+                    self.surround_listing(cx);
+                    if let Some(listing) = self.stage.pages.listing() {
+                        listing.refresh(cx);
+                    }
                 }
                 // The Usage page reads every server it sums, not only the
                 // active one.

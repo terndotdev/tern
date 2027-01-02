@@ -1,13 +1,29 @@
-use std::collections::HashSet;
-
-use gpui_kit::{Global, Pixels, TestAppContext, VisualTestContext};
+use gpui_kit::{App, AppContext as _, Entity, Pixels, TestAppContext, VisualTestContext};
 use tern_listings::read::{Problem, Reads};
 use tern_listings::testing;
 use tern_protocol::ids::ProjectId;
-use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
+use tern_protocol::shell::ShellThreadStatus;
+use tern_ui::Sends;
 
 use super::IssuesPage;
-use crate::host;
+use crate::content::{Content, ListProject, OfServer};
+
+/// What a page shows of a server that is not connected and has these projects.
+fn content_of(projects: &[&str], cx: &mut App) -> Entity<Content> {
+    let projects = projects.iter().map(|id| ListProject {
+        id: ProjectId((*id).into()),
+        title: (*id).into(),
+    });
+    let server = OfServer {
+        projects: projects.collect(),
+        ..OfServer::default()
+    };
+    cx.new(|_| {
+        let mut content = Content::new(Sends::unheard(), |src| src.to_owned().into());
+        content.show_server(server);
+        content
+    })
+}
 
 /// What the load-more footer draws: none, the button, or the spinner
 /// alone, with its height.
@@ -33,33 +49,17 @@ fn footer(cx: &mut VisualTestContext) -> (Footer, Option<Pixels>) {
     (state, Some(bounds.size.height))
 }
 
-fn offline_host(cx: &mut TestAppContext) {
+fn offline_host(cx: &mut TestAppContext) -> Entity<Content> {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        cx.set_global(host::Host {
-            backend: |_| None,
-            projects: |_| {
-                vec![host::ListProject {
-                    id: ProjectId("tern".into()),
-                    title: "tern".into(),
-                }]
-            },
-            threads: |_| Vec::new(),
-            step_threads: |_| HashSet::new(),
-            open_thread: |_, _, _| {},
-            start_thread: |_, _, _, _| {},
-            back: |_, _| {},
-            open_link: host::open_link_in_system,
-            image: |src| gpui_kit::ImageSource::from(src.to_owned()),
-            fake: false,
-        });
-    });
+        content_of(&["tern"], cx)
+    })
 }
 
 #[gpui_kit::test]
 fn the_issue_list_ends_in_the_same_load_more_footer(cx: &mut TestAppContext) {
-    offline_host(cx);
-    let (page, cx) = cx.add_window_view(|window, cx| IssuesPage::new(None, window, cx));
+    let content = offline_host(cx);
+    let (page, cx) = cx.add_window_view(|window, cx| IssuesPage::new(content, None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
@@ -97,39 +97,31 @@ fn the_issue_list_ends_in_the_same_load_more_footer(cx: &mut TestAppContext) {
     assert_eq!(footer(cx).0, Footer::None);
 }
 
-/// The one thread there is, and whether the run it is a step of goes on.
-struct Step(ThreadShell, bool);
-
-impl Global for Step {}
-
 #[gpui_kit::test]
 fn a_row_says_how_the_step_that_works_on_it_stands_while_its_run_goes_on(cx: &mut TestAppContext) {
-    offline_host(cx);
+    let content = offline_host(cx);
     let mut threads = testing::threads().into_iter();
     let step = threads.find(|thread| thread.id.as_str() == "t-issue");
     let mut step = step.unwrap();
     step.lineage.workflow_step = Some(true);
-    step.status = ShellThreadStatus::Running;
-    cx.update(|cx| {
-        cx.set_global(Step(step, true));
-        let host = cx.global_mut::<host::Host>();
-        host.threads = |cx| vec![cx.global::<Step>().0.clone()];
-        host.step_threads = |cx| {
-            let Step(step, goes_on) = cx.global();
-            goes_on.then(|| step.id.clone()).into_iter().collect()
-        };
-    });
-    let (page, cx) = cx.add_window_view(|window, cx| IssuesPage::new(None, window, cx));
+    let of_page = content.clone();
+    let (page, cx) = cx.add_window_view(|window, cx| IssuesPage::new(content, None, window, cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| {
         page.problem = None;
         page.issues.take(testing::issues(), false);
         cx.notify();
     });
-    let shown = |status, goes_on, cx: &mut VisualTestContext| {
+    let mut shown = |status, goes_on: bool, cx: &mut VisualTestContext| {
+        step.status = status;
+        let steps = goes_on.then(|| step.id.clone());
+        let server = OfServer {
+            threads: vec![step.clone()],
+            steps: steps.into_iter().collect(),
+            ..OfServer::default()
+        };
         cx.update(|window, cx| {
-            let Step(step, run) = cx.global_mut();
-            (step.status, *run) = (status, goes_on);
+            of_page.update(cx, |content, _| content.show_server(server));
             window.refresh();
             window.draw(cx).clear(cx);
         });

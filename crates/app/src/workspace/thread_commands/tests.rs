@@ -23,7 +23,7 @@ use crate::keymap::{self, primary_key};
 use crate::state::ListingKind;
 use crate::workspace::app_menu;
 use crate::workspace::test_support::{self, SERVER, open_window, turn_workflows};
-use crate::workspace::{Links, Workspace, install_listings};
+use crate::workspace::{Links, Workspace};
 // Not a glob: gpui's own `test` would stand in for the standard one.
 use crate::{
     CopyPullRequestNumber, FloatScreen, RegenerateTitle, StashChanges, SteerQueued,
@@ -122,7 +122,6 @@ fn open(
     cx.update(|window, cx| {
         window.activate_window();
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
         keymap::apply(cx);
         crate::set_menus(cx);
         turn_workflows(true, &workspace, cx);

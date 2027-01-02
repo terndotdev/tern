@@ -21,7 +21,7 @@ use crate::state::{AnswerAsk, Input, Pane, TalkAsk, TalkChange, TalkFailure};
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
-use crate::workspace::{Links, Workspace, failure_text, install_listings};
+use crate::workspace::{Links, Workspace, failure_text};
 
 mod beside;
 
@@ -358,7 +358,6 @@ fn open_with_pages(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTe
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
         workspace.update(cx, |this, cx| {
             receive_workflows(this, &server(SERVER), cx);
         });

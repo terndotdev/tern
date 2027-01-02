@@ -183,7 +183,6 @@ pub const CONTEXT: &str = "Workspace";
 pub use file_saves::{
     close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved, update_when_saved,
 };
-pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub(crate) use node_lock::{NodeLock, is_locked};
@@ -227,6 +226,8 @@ impl Workspace {
         let tasks = cx.new(|_| Tasks::new(scheduled::pick_model));
         let usage = usage::content(&door, cx);
         let usage = cx.new(|_| usage);
+        let listing = listings::content(&door, cx);
+        let listing = cx.new(|_| listing);
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
@@ -393,7 +394,7 @@ impl Workspace {
                     area: Default::default(),
                     _main_changes: main_changes,
                 },
-                pages: stage::Pages::new(providers, tasks, usage, cx),
+                pages: stage::Pages::new(providers, tasks, usage, listing, cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -1074,6 +1075,7 @@ impl Render for Workspace {
         self.leave_hidden_sidebar(window, cx);
         self.surround_workflows(cx);
         self.surround_usage(cx);
+        self.surround_listing(cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_performance(cx);

@@ -12,12 +12,13 @@ use tern_protocol::pull_request::{CheckStatus, ReviewDecision};
 use tern_protocol::pull_request_list::{Mergeability, PullRequestDetail, PullRequestListEntry};
 
 use crate::common;
+use crate::content::Content;
 use crate::glyph;
-use crate::host;
 use crate::pulls_page::Detail;
 use crate::text::t;
 
 pub(crate) fn render(
+    content: &Entity<Content>,
     entry: &PullRequestListEntry,
     detail: &Detail,
     close: impl Fn(&mut Window, &mut App) + 'static,
@@ -97,8 +98,8 @@ pub(crate) fn render(
         .font_family(theme.mono_font_family.clone())
         .text_color(theme.muted_foreground)
         .child(format!("{} → {}", entry.head_branch, entry.base_branch));
-    let threads = host::threads(cx);
-    let linked = links::pull_request_threads(entry, &threads);
+    let threads = content.read(cx).threads();
+    let linked = links::pull_request_threads(entry, threads);
     // Without a thread, its line stands alone: a heading over it would say
     // there are some.
     let threads_section = if linked.is_empty() {
@@ -112,7 +113,7 @@ pub(crate) fn render(
             v_flex().children(
                 linked
                     .iter()
-                    .map(|thread| common::thread_link(thread, cx).py_0p5()),
+                    .map(|thread| common::thread_link(content, thread, cx).py_0p5()),
             ),
             cx,
         )
@@ -154,20 +155,25 @@ pub(crate) fn render(
                     .child(tern_ui::look::with_code(message, cx)),
             );
         }
-        Detail::Loaded(detail) => body = loaded_sections(body, detail, cx),
+        Detail::Loaded(detail) => body = loaded_sections(content, body, detail, cx),
     }
     common::detail_frame(
         "pull-detail",
         format!("{} #{}", entry.repository, entry.number),
         entry.url.clone(),
-        text,
+        content,
         close,
         body.into_any_element(),
         cx,
     )
 }
 
-fn loaded_sections(mut body: Div, detail: &PullRequestDetail, cx: &App) -> Div {
+fn loaded_sections(
+    content: &Entity<Content>,
+    mut body: Div,
+    detail: &PullRequestDetail,
+    cx: &App,
+) -> Div {
     let text = t(cx);
     let theme = cx.theme();
     if !detail.reviewers.is_empty() {
@@ -224,6 +230,7 @@ fn loaded_sections(mut body: Div, detail: &PullRequestDetail, cx: &App) -> Div {
             .into_any_element()
     } else {
         common::markdown(
+            content,
             format!("pull-body-{}-{}", detail.repository, detail.number),
             &detail.body,
             cx,

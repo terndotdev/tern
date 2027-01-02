@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
 use tern_core::Unique;
+use tern_listings_view::content::Content as ListingContent;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_providers_view::content::Content as ProvidersContent;
 use tern_scheduled::workflows::doing::FormAnswer;
@@ -24,6 +25,8 @@ pub(in crate::workspace) struct Pages {
     layers: Layers<LayerId, FocusHandle>,
     archive: Option<(LayerId, Entity<ArchivePage>)>,
     listing: Option<(LayerId, Listing)>,
+    /// What that page shows of the window.
+    pub(in crate::workspace) listing_content: Entity<ListingContent>,
     /// It is also here while a thread that it led to has its place.
     workflows: Option<(LayerId, Entity<WorkflowsPage>)>,
     /// What that page and the bar over a step show.
@@ -123,12 +126,14 @@ impl Pages {
         providers: Entity<ProvidersContent>,
         tasks: Entity<Tasks>,
         usage_content: Entity<UsageContent>,
+        listing_content: Entity<ListingContent>,
         cx: &mut App,
     ) -> Self {
         Self {
             layers: Layers::new(),
             archive: None,
             listing: None,
+            listing_content,
             workflows: None,
             workflows_content: cx.new(|_| Content::default()),
             workflows_link: None,

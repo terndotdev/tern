@@ -25,7 +25,7 @@ use crate::state::{Input, PageChange, TabChange};
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
 };
-use crate::workspace::{Links, Workspace, install_listings};
+use crate::workspace::{Links, Workspace};
 
 mod release;
 
@@ -202,7 +202,6 @@ fn open_wide(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
     cx.simulate_resize(size(px(2400.), px(900.)));
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
     });
     (workspace, cx)
 }

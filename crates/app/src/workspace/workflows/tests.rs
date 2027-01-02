@@ -31,7 +31,7 @@ use crate::state::WorkflowsChange;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
-use crate::workspace::{Links, Workspace, install_listings, thread_title};
+use crate::workspace::{Links, Workspace, thread_title};
 use crate::{OpenWorkflows, keymap};
 
 const OTHER: &str = "wss://other.invalid";
@@ -178,8 +178,7 @@ fn named_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
-        let linked = cx.global::<tern_listings_view::host::Host>().threads;
+        let linked = |cx: &App| workspace.read(cx).listed_threads(cx);
         for (locale, title) in [
             (Locale::English, "Comparison: Is it slow?"),
             (Locale::Korean, "답변 비교: Is it slow?"),
@@ -208,8 +207,7 @@ fn on_the_rows_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
-        let steps = cx.global::<tern_listings_view::host::Host>().step_threads;
+        let steps = |cx: &App| workspace.read(cx).listed_steps();
         let step = HashSet::from([ThreadId("a".into())]);
         assert_eq!(steps(cx), HashSet::new(), "the runs are on their way");
 

@@ -24,8 +24,8 @@ use tern_protocol::issue_list::{
 use tern_protocol::pull_request_list::ListProjectError;
 
 use crate::common::{self, LIST_WIDTH};
+use crate::content::{self, Ask, Content};
 use crate::glyph;
-use crate::host;
 use crate::issue_detail;
 use crate::text::t;
 
@@ -43,6 +43,7 @@ pub(crate) enum Detail {
 }
 
 pub struct IssuesPage {
+    content: Entity<Content>,
     focus: FocusHandle,
     search: Entity<InputState>,
     query: IssuesQuery,
@@ -69,7 +70,12 @@ pub struct IssuesPage {
 impl IssuesPage {
     /// The page on `project`'s rows, or every project's for `None`, as
     /// `tern_listings::opening::project` picks it.
-    pub fn new(project: Option<ProjectId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        content: Entity<Content>,
+        project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).search_issues));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
             if let InputEvent::Change = event {
@@ -77,6 +83,7 @@ impl IssuesPage {
             }
         });
         let mut page = Self {
+            content,
             focus: cx.focus_handle(),
             search,
             query: IssuesQuery {
@@ -97,8 +104,7 @@ impl IssuesPage {
             _settle: None,
             _search: subscription,
         };
-        page.reads.start(false);
-        page.read_soon(cx);
+        page.read(false, cx);
         page
     }
 
@@ -112,18 +118,8 @@ impl IssuesPage {
 
     /// Reads again from the first page.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read_soon(cx);
-    }
-
-    /// Reads on the app's next turn rather than now: the app opens and
-    /// refreshes a page while it updates the workspace, which the host reads
-    /// for the server, and reading an entity while it updates panics.
-    fn read_soon(&mut self, cx: &mut Context<Self>) {
         self._settle = None;
-        let page = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = page.update(cx, |page, cx| page.read(false, cx));
-        });
+        self.read(false, cx);
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
@@ -200,7 +196,7 @@ impl IssuesPage {
         }
         let id = self.reads.start(more);
         #[cfg(debug_assertions)]
-        if host::fake(cx) {
+        if self.content.read(cx).fake() {
             self.reads.finish(id);
             self.problem = None;
             self.errors.clear();
@@ -213,7 +209,7 @@ impl IssuesPage {
             cx.notify();
             return;
         }
-        let Some(backend) = host::backend(cx) else {
+        let Some(backend) = self.content.read(cx).backend().cloned() else {
             self._read = None;
             self.reads.finish(id);
             self.problem = Some(Problem::Offline);
@@ -263,7 +259,7 @@ impl IssuesPage {
         self.selected = Some(key.clone());
         self.detail = Some((key.clone(), Detail::Loading));
         #[cfg(debug_assertions)]
-        if host::fake(cx) {
+        if self.content.read(cx).fake() {
             let detail = tern_listings::testing::issue_detail(&entry.key).map_or_else(
                 || Detail::Failed(t(cx).offline.to_owned()),
                 |d| Detail::Loaded(Box::new(d)),
@@ -273,7 +269,7 @@ impl IssuesPage {
             cx.notify();
             return;
         }
-        let Some(backend) = host::backend(cx) else {
+        let Some(backend) = self.content.read(cx).backend().cloned() else {
             self.detail = Some((key, Detail::Failed(t(cx).offline.to_owned())));
             cx.notify();
             return;
@@ -436,7 +432,7 @@ impl IssuesPage {
         let project_menu = {
             let page = page.clone();
             let current = self.query.project.clone();
-            let projects = host::projects(cx);
+            let projects = self.content.read(cx).projects().to_vec();
             let label = current
                 .as_ref()
                 .and_then(|id| projects.iter().find(|p| &p.id == id))
@@ -583,8 +579,8 @@ impl IssuesPage {
                 cx,
             ));
         }
-        let threads = host::threads(cx);
-        let steps = host::step_threads(cx);
+        let content = self.content.read(cx);
+        let (threads, steps) = (content.threads(), content.steps());
         for (title, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(title) = title {
@@ -595,8 +591,8 @@ impl IssuesPage {
                     .closing
                     .get(&issues::key(&row))
                     .map_or(&[][..], Vec::as_slice);
-                let linked = links::issue_threads(&row, closing, &threads);
-                let agent = agent::pressing(linked, &steps);
+                let linked = links::issue_threads(&row, closing, threads);
+                let agent = agent::pressing(linked, steps);
                 section = section.child(self.render_row(&row, agent, cx));
             }
             list = list.child(section);
@@ -650,7 +646,8 @@ impl IssuesPage {
         let text = t(cx);
         let icon = Icon::empty().path("icons/circle-dot.svg");
         let page = cx.weak_entity();
-        if !host::fake(cx) && host::projects(cx).is_empty() {
+        let content = self.content.read(cx);
+        if !content.fake() && content.projects().is_empty() {
             return common::empty(
                 icon,
                 text.no_projects,
@@ -695,7 +692,7 @@ impl IssuesPage {
         &self,
         entry: &IssueListEntry,
         agent: Option<AgentState>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let text = t(cx);
         let theme = cx.theme();
@@ -779,6 +776,7 @@ impl IssuesPage {
             .find(|entry| &issues::key(entry) == key)?;
         let page = cx.weak_entity();
         Some(issue_detail::render(
+            &self.content,
             entry,
             detail,
             move |_, cx| {
@@ -802,7 +800,9 @@ impl Render for IssuesPage {
         v_flex()
             .key_context(crate::CONTEXT)
             .track_focus(&self.focus)
-            .on_action(|_: &crate::ClosePage, window, cx| host::back(window, cx))
+            .on_action(cx.listener(|page, _: &crate::ClosePage, _, cx| {
+                content::ask(&page.content, Ask::Back, cx);
+            }))
             .size_full()
             .min_w_0()
             .bg(theme.background)

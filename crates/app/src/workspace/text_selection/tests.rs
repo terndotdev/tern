@@ -20,7 +20,6 @@ use tern_backend::{Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::file_panel::FilePanel;
 use tern_listings::opening::OpenOn;
-use tern_listings_view::host::Host;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::ids::ThreadId;
 
@@ -29,7 +28,7 @@ use crate::prefs;
 use crate::state::ListingKind;
 use crate::state::{PageChange, TabChange};
 use crate::workspace::test_support::{self, FOLDER, SERVER, answer, open_window};
-use crate::workspace::{Links, Workspace, install_listings};
+use crate::workspace::{Links, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -566,8 +565,8 @@ fn a_page_beside_the_panel_in_scratch(cx: &mut TestAppContext) {
     let none = Modifiers::default();
     cx.update(|window, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
-        cx.global_mut::<Host>().fake = true;
+        let content = workspace.read(cx).stage.pages.listing_content.clone();
+        content.update(cx, |content, _| content.show_fake());
         prefs::set_listings_open_on(OpenOn::AllProjects, cx);
         workspace.update(cx, |this, cx| {
             this.open_listing(ListingKind::Issues, window, cx);
