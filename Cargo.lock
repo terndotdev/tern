@@ -10631,6 +10631,7 @@ dependencies = [
  "serde_json",
  "tern-backend",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "tokio",
 ]

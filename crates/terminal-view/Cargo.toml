@@ -17,7 +17,6 @@ gpui-kit.workspace = true
 tern-backend.workspace = true
 tern-protocol.workspace = true
 tern-terminal.workspace = true
-tern-l10n.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
@@ -25,6 +24,7 @@ tern-ui.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 # The example shows a terminal on a fake shell, with no server behind it.
 tern-backend = { workspace = true, features = ["testing"] }
+tern-l10n.workspace = true
 tern-terminal = { workspace = true, features = ["testing"] }
 
 [lints]
