@@ -16,6 +16,7 @@ on:
       - "crates/app/windows/**"
       - "scripts/bundle-web.sh"
       - "scripts/bundle-windows.sh"
+      - "scripts/compress-web.mjs"
       - "scripts/smoke-windows.py"
       - "scripts/check-windows-installer.ps1"
       - "scripts/install-windows.ps1"

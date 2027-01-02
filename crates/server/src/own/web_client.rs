@@ -1,8 +1,11 @@
 //! The browser client shipped with own mode. The installed build is trusted
 //! like the executable. Only the Vite manifest's assets and fixed entry files
-//! are read at startup. HTTP requests look up URLs in memory.
+//! are read at startup, with what the build compressed of them. HTTP requests look up URLs in
+//! memory.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,20 +18,26 @@ use serde::Deserialize;
 use tern_server_paths::access;
 
 use super::Body;
+use super::compression::{self, Encoding};
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+/// `'wasm-unsafe-eval'` lets a page compile WebAssembly, and no script from text
+/// (docs/web.md, "What the page may run").
+const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; \
                    img-src 'self'; font-src 'self'; connect-src 'self'; \
                    worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const NO_STORE: &str = "no-store";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NOT_INCLUDED: &str = "This tern-server build does not include the web client.\n";
-const PUBLIC_FILES: [(&str, &str); 6] = [
+const PUBLIC_FILES: [(&str, &str); 7] = [
     ("sw.js", "text/javascript; charset=utf-8"),
     ("service-worker.js", "text/javascript; charset=utf-8"),
     ("manifest.webmanifest", "application/manifest+json"),
     ("tern-192.png", "image/png"),
     ("tern-512.png", "image/png"),
     ("tern-maskable-512.png", "image/png"),
+    // Only in a build with the desktop's rules, which no release is yet (docs/web.md, "In a
+    // package").
+    ("state.html", "text/html; charset=utf-8"),
 ];
 
 #[derive(Default)]
@@ -38,6 +47,8 @@ pub(super) struct WebClient {
 
 struct File {
     body: Bytes,
+    /// The same as the build compressed it, the smallest first. Empty for what gains nothing.
+    compressed: Vec<(Encoding, Bytes)>,
     content_type: &'static str,
     cache: &'static str,
 }
@@ -87,7 +98,7 @@ impl WebClient {
             serde_json::from_slice(&read_file(&manifest_dir.join("manifest.json"))?)
                 .map_err(io::Error::other)?;
         if !manifest.contains_key("index.html") {
-            return Err(invalid_build());
+            return Err(invalid_build("its manifest has no index.html"));
         }
         let assets = checked_dir(&dist.join("assets"))?;
         let mut files = HashMap::new();
@@ -97,8 +108,14 @@ impl WebClient {
                 .chain(chunk.css)
                 .chain(chunk.assets)
             {
-                let name = path.strip_prefix("assets/").ok_or_else(invalid_build)?;
-                let content_type = asset_type(name).ok_or_else(invalid_build)?;
+                let (name, content_type) = path
+                    .strip_prefix("assets/")
+                    .and_then(|name| Some((name, asset_type(name)?)))
+                    .ok_or_else(|| {
+                        invalid_build(format_args!(
+                            "its manifest names {path:?}, which is no kind of file tern-server serves"
+                        ))
+                    })?;
                 let asset = assets.join(name);
                 if let std::collections::hash_map::Entry::Vacant(entry) = files.entry(path) {
                     entry.insert(File::read(&asset, content_type, IMMUTABLE)?);
@@ -126,7 +143,8 @@ impl WebClient {
     }
 
     pub(super) fn respond<B>(&self, request: &Request<B>) -> Option<Response<Body>> {
-        if request.method() != Method::GET {
+        // To a `HEAD` request hyper sends the headers of the same answer and no body.
+        if !matches!(*request.method(), Method::GET | Method::HEAD) {
             return None;
         }
         let path = request.uri().path().strip_prefix('/')?;
@@ -134,10 +152,11 @@ impl WebClient {
             return Some(
                 File {
                     body: Bytes::from_static(NOT_INCLUDED.as_bytes()),
+                    compressed: Vec::new(),
                     content_type: "text/plain; charset=utf-8",
                     cache: NO_STORE,
                 }
-                .response(),
+                .response(request.headers()),
             );
         }
         let path = if path.is_empty() || is_navigation(path, request.headers()) {
@@ -145,7 +164,9 @@ impl WebClient {
         } else {
             path
         };
-        self.files.get(path).map(File::response)
+        self.files
+            .get(path)
+            .map(|file| file.response(request.headers()))
     }
 }
 
@@ -162,24 +183,30 @@ fn bundle_root(exe: &Path) -> Option<PathBuf> {
     )
 }
 
-fn invalid_build() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid web client build")
+fn invalid_build(why: impl Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("invalid web client build: {why}"),
+    )
 }
 
 fn checked_dir(dir: &Path) -> io::Result<PathBuf> {
     if !fs::symlink_metadata(dir)?.is_dir() {
-        return Err(invalid_build());
+        return Err(invalid_build(format_args!(
+            "{} is not a folder",
+            dir.display()
+        )));
     }
     Ok(dir.to_path_buf())
 }
 
 fn read_file(path: &Path) -> io::Result<Bytes> {
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() {
-        return Err(invalid_build());
-    }
-    if access::names(&access::open(path)?)? != 1 {
-        return Err(invalid_build());
+    if !metadata.is_file() || access::names(&access::open(path)?)? != 1 {
+        return Err(invalid_build(format_args!(
+            "{} is not a file of its own",
+            path.display()
+        )));
     }
     fs::read(path).map(Bytes::from)
 }
@@ -228,26 +255,41 @@ fn is_navigation(path: &str, headers: &HeaderMap) -> bool {
                 parts
                     .next()
                     .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
-                    && parts.all(|param| {
-                        param.trim().strip_prefix("q=").is_none_or(|quality| {
-                            quality.parse::<f32>().is_ok_and(|quality| quality > 0.0)
-                        })
-                    })
+                    && compression::wanted(parts)
             })
 }
 
 impl File {
     fn read(path: &Path, content_type: &'static str, cache: &'static str) -> io::Result<Self> {
+        let body = read_file(path)?;
+        let mut compressed = Vec::new();
+        for encoding in Encoding::BY_SIZE {
+            let mut beside = OsString::from(path);
+            beside.push(encoding.suffix());
+            match read_file(Path::new(&beside)) {
+                Ok(body) => compressed.push((encoding, body)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(Self {
-            body: read_file(path)?,
+            body,
+            compressed,
             content_type,
             cache,
         })
     }
 
-    fn response(&self) -> Response<Body> {
+    /// The whole file in the smallest form `asked` takes, also when it asks for a range: no file
+    /// is so large that a part of it helps, and a server may leave ranges out (RFC 9110, 14.2).
+    fn response(&self, asked: &HeaderMap) -> Response<Body> {
+        let compressed = self
+            .compressed
+            .iter()
+            .find(|(encoding, _)| encoding.accepted(asked));
+        let body = compressed.map_or(&self.body, |(_, body)| body);
         let mut response = Response::new(
-            Full::new(self.body.clone())
+            Full::new(body.clone())
                 .map_err(|never| match never {})
                 .boxed(),
         );
@@ -265,6 +307,17 @@ impl File {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+        if let Some((encoding, _)) = compressed {
+            headers.insert(
+                header::CONTENT_ENCODING,
+                HeaderValue::from_static(encoding.name()),
+            );
+        }
+        if !self.compressed.is_empty() {
+            // A cache between the two keeps each form for the clients that take it.
+            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
         response
     }
 }
@@ -354,6 +407,111 @@ mod tests {
             assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], CSP);
         }
         assert!(client.respond(&navigation("/extra.png")).is_none());
+        Ok(())
+    }
+
+    async fn body(response: Response<Body>) -> Bytes {
+        response.into_body().collect().await.unwrap().to_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_out_in_the_smallest_form_the_client_takes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        build(dir.path())?;
+        let dist = dir.path().join("dist");
+        fs::write(dist.join(format!("{SCRIPT}.br")), "as brotli")?;
+        fs::write(dist.join(format!("{SCRIPT}.gz")), "as gzip")?;
+        let client = WebClient::load(dir.path())?;
+        let plain = "console.log('tern');";
+        for (accepts, encoding, expected) in [
+            (Some("gzip, deflate, br, zstd"), Some("br"), "as brotli"),
+            (Some("gzip, deflate"), Some("gzip"), "as gzip"),
+            (Some("br;q=0, gzip"), Some("gzip"), "as gzip"),
+            (Some("identity"), None, plain),
+            (None, None, plain),
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(format!("/{SCRIPT}"))
+                    .header(header::RANGE, "bytes=0-3");
+                if let Some(accepts) = accepts {
+                    request = request.header(header::ACCEPT_ENCODING, accepts);
+                }
+                let response = client.respond(&request.body(()).unwrap()).unwrap();
+                // A range gets the whole file, which the status and the header say.
+                assert_eq!(response.status(), StatusCode::OK);
+                let headers = response.headers();
+                assert_eq!(headers[header::ACCEPT_RANGES], "none");
+                assert_eq!(headers[header::VARY], "Accept-Encoding");
+                assert_eq!(
+                    headers
+                        .get(header::CONTENT_ENCODING)
+                        .map(|value| value.to_str().unwrap()),
+                    encoding,
+                    "{accepts:?}"
+                );
+                assert_eq!(
+                    headers[header::CONTENT_TYPE],
+                    "text/javascript; charset=utf-8"
+                );
+                assert_eq!(body(response).await, expected);
+            }
+        }
+        // What the build did not compress is the same for all, and the compressed files have no
+        // address of their own.
+        let mut icon = navigation("/tern-192.png");
+        icon.headers_mut()
+            .insert(header::ACCEPT_ENCODING, HeaderValue::from_static("br"));
+        let icon = client.respond(&icon).unwrap();
+        assert!(!icon.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(!icon.headers().contains_key(header::VARY));
+        assert!(
+            client
+                .respond(&navigation(&format!("/{SCRIPT}.br")))
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_module_is_served_as_one_and_may_be_compiled() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        build(dir.path())?;
+        let dist = dir.path().join("dist");
+        let module = "assets/tern_web_bg-Ab-_1234.wasm";
+        fs::write(dist.join(module), "\0asm")?;
+        fs::write(
+            dist.join(".vite/manifest.json"),
+            format!(r#"{{"index.html":{{"file":"{SCRIPT}","assets":["{module}"]}}}}"#),
+        )?;
+        let client = WebClient::load(dir.path())?;
+        let response = client.respond(&navigation(&format!("/{module}"))).unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/wasm");
+        let page = client.respond(&navigation("/")).unwrap();
+        let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let scripts = policy
+            .split(';')
+            .find(|directive| directive.trim().starts_with("script-src"));
+        assert_eq!(scripts, Some(" script-src 'self' 'wasm-unsafe-eval'"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_build_with_an_unknown_file_is_refused_by_its_name() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        build(dir.path())?;
+        let unknown = "assets/notes-abcd1234.txt";
+        fs::write(dir.path().join("dist").join(unknown), "notes")?;
+        fs::write(
+            dir.path().join("dist/.vite/manifest.json"),
+            format!(r#"{{"index.html":{{"file":"{SCRIPT}","assets":["{unknown}"]}}}}"#),
+        )?;
+        let error = WebClient::load(dir.path()).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains(unknown), "{error}");
         Ok(())
     }
 

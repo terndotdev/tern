@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import {
 	test as base,
 	expect,
@@ -102,6 +103,11 @@ export class FakeServer {
 		});
 	}
 
+	/** Whether it compresses what it sends of a stream, as tern-server does with a long list. */
+	compresses = false;
+	/** How many messages it compressed. */
+	compressed = 0;
+
 	/** The server goes away, as a computer that sleeps or a network that is lost. */
 	async goAway() {
 		this.reachable = false;
@@ -154,8 +160,14 @@ export class FakeServer {
 	private answer(socket: WebSocketRoute, message: string) {
 		const request = JSON.parse(message);
 		const requestId = String(request.id);
-		const send = (values: unknown[]) =>
-			socket.send(JSON.stringify({ _tag: "Chunk", requestId, values }));
+		const send = (values: unknown[]) => {
+			const text = JSON.stringify({ _tag: "Chunk", requestId, values });
+			const asked = new URL(socket.url()).searchParams.get("compression");
+			if (this.compresses && asked === "gzip") {
+				this.compressed++;
+				socket.send(gzipSync(text));
+			} else socket.send(text);
+		};
 		if (request._tag === "Ping") {
 			socket.send(JSON.stringify({ _tag: "Pong" }));
 		} else if (request._tag === "Request") {

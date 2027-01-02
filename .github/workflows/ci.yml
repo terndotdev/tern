@@ -427,7 +427,9 @@ jobs:
   # tern-web, tern-listings and the crates under them, which are the desktop's
   # rules, build for a browser (wasm32-unknown-unknown) without a warning, and the
   # tests of the crates named below pass there, in Node (docs/web.md). BROWSER in
-  # scripts/ci-changes.py names what the first step builds.
+  # scripts/ci-changes.py names what the first step builds. Then a web client
+  # with tern-web builds as a package would take it, and its module keeps to its
+  # size.
   common-wasm:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
@@ -457,6 +459,11 @@ jobs:
       - run: |
           cargo test -p tern-state -p tern-web -p tern-listings -p tern-scheduled -p tern-usage \
             --lib --locked --target wasm32-unknown-unknown
+      - run: |
+          ./scripts/fetch-binaryen.sh "$RUNNER_TEMP/binaryen"
+          TERN_WEB_STATE=1 WASM_OPT="$RUNNER_TEMP/binaryen/bin/wasm-opt" \
+            ./scripts/bundle-web.sh "$RUNNER_TEMP/web"
+          node scripts/check-web-module.mjs "$RUNNER_TEMP/web/dist"
 
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the

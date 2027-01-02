@@ -120,6 +120,17 @@ WORKSPACE = ("Cargo.toml", "Cargo.lock")
 # where `*` also matches `/`.
 RULES = [
     (("web/src/protocol/generated.ts", "web/src/state/generated.ts"), (LINT, WEB, BRIDGE)),
+    # What the client with the desktop's rules is built from besides, which common-wasm does.
+    (
+        (
+            "web/src/state/*",
+            "web/state.html",
+            "web/sw.js",
+            "web/vite.config.ts",
+            "web/package-lock.json",
+        ),
+        (WEB, BRIDGE, WASM),
+    ),
     (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
     (("crates/protocol/schema/*",), (LINT, CRATE, WEB, BRIDGE)),
     # What the web client's tests in a browser read besides web/: the policy its pages
@@ -152,7 +163,17 @@ RULES = [
         (BRIDGE,),
     ),
     # How the browser's build is tested, and made for the page that no release carries.
-    (("scripts/wasm-test-runner.mjs", "scripts/build-web-state"), (WASM,)),
+    (
+        (
+            "scripts/wasm-test-runner.mjs",
+            "scripts/build-web-state",
+            "scripts/fetch-binaryen.sh",
+            "scripts/check-web-module.mjs",
+        ),
+        (WASM,),
+    ),
+    # Every build of the web client, without the desktop's rules and with them.
+    (("scripts/bundle-web.sh", "scripts/compress-web.mjs"), (BRIDGE, WASM)),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
     # Finds cargo for the scripts, and its tests run in common-lint.
@@ -209,7 +230,6 @@ RULES = [
     # platform release workflows.
     (
         (
-            "scripts/bundle-web.sh",
             "scripts/bundle-macos.sh",
             "scripts/bundle-linux.sh",
             "scripts/check-linux-installation.sh",

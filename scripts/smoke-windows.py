@@ -6,7 +6,8 @@
 - copied to a folder whose path has a space and Hangul, `tern.exe` starts,
   finds Node, and starts its `tern-server.exe`, which listens and keeps its
   files in `%LOCALAPPDATA%\\tern`;
-- that server answers with the web client, and a script its page names loads;
+- that server answers with the web client, and a script its page names loads,
+  compressed for who takes that;
 - when tern ends, the server ends too.
 
 tern runs on a scratch profile, so nothing of the machine's own is read or
@@ -15,6 +16,7 @@ written, with a `PATH` of only Node and Windows.
 usage: python scripts/smoke-windows.py <bundle-windows output>
 """
 
+import gzip
 import os
 import re
 import shutil
@@ -77,19 +79,29 @@ def check_web(log):
     # A proxy of the machine has no way to this address.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def get(path, content_type):
-        with opener.open(origin + path, timeout=30) as response:
+    def get(path, content_type, encoding=None):
+        asked = {"Accept-Encoding": encoding or "identity"}
+        request = urllib.request.Request(origin + path, headers=asked)
+        with opener.open(request, timeout=30) as response:
             found = response.headers.get_content_type()
             if found != content_type:
                 raise RuntimeError(f"{path} answered {found}, not the web client's {content_type}")
+            found = response.headers["Content-Encoding"]
+            if found != encoding:
+                raise RuntimeError(f"{path} came as {found}, where {encoding} was asked for")
             return response.read()
 
     script = re.search(rb'src="(/assets/[^"]+\.js)"', get("/", "text/html"))
     if script is None:
         raise RuntimeError("the web client's page names no script")
     path = script[1].decode()
-    if not get(path, "text/javascript"):
+    whole = get(path, "text/javascript")
+    if not whole:
         raise RuntimeError(f"{path} is empty")
+    if gzip.decompress(get(path, "text/javascript", "gzip")) != whole:
+        raise RuntimeError(f"{path} is another file in gzip")
+    # Python reads no Brotli, so this one is only asked for.
+    get(path, "text/javascript", "br")
 
 
 def servers():

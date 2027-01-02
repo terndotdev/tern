@@ -48,6 +48,22 @@ test("a thread's address opens it, also after a reload", async ({
 	await expect(title).toBeVisible();
 });
 
+test("a list and a thread that came compressed show as they do otherwise", async ({
+	page,
+	server,
+}) => {
+	server.compresses = true;
+	await server.pairedBefore();
+	await page.goto(`/threads/${server.thread}`);
+	await expect(
+		page.getByText("The project has a single math module."),
+	).toBeVisible();
+	await expect(
+		page.getByRole("button", { name: "Second thread" }),
+	).toBeVisible();
+	expect(server.compressed).toBe(2);
+});
+
 test("a thread an agent started has an address too", async ({
 	page,
 	server,

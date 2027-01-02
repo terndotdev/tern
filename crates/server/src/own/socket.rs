@@ -29,8 +29,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{
-    Outcome, Own, access, config, editors, providers, reads, scopes, shell, spawn_boxed, terminals,
-    threads, turns,
+    Outcome, Own, access, compression, config, editors, providers, reads, scopes, shell,
+    spawn_boxed, terminals, threads, turns,
 };
 use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
@@ -70,6 +70,8 @@ struct Socket {
     /// The session and the socket, which provider sign-in flows and client activity leases are
     /// keyed by.
     caller: providers::Caller,
+    /// Whether the client reads compressed messages ([`compression::SOCKET_QUERY`]).
+    compress: bool,
     out: mpsc::Sender<Message>,
     /// A call leaves this map in the same critical section that sends its
     /// exit, so an `Interrupt` finds it here or finds it already ended.
@@ -81,17 +83,38 @@ impl Socket {
         let _ = self.out.send(Message::text(text)).await;
     }
 
+    /// Sends what can be long and holds threads and projects alone, compressed when it is long and
+    /// the client reads that. What carries a credential or a setting goes through
+    /// [`Self::send`] (`compression`).
+    async fn send_large(&self, text: String) {
+        let _ = self.out.send(self.large(text).await).await;
+    }
+
+    async fn large(&self, text: String) -> Message {
+        if self.compress {
+            compression::message(text).await
+        } else {
+            Message::text(text)
+        }
+    }
+
     /// Ends call `id` with `outcome`, unless it was interrupted first.
     async fn finish(&self, id: &RequestKey, outcome: Outcome) {
         let mut calls = self.calls.lock().await;
         if calls.remove(id).is_none() {
             return;
         }
-        let exit = match &outcome {
-            Ok(value) => envelope::success_exit(id, value),
-            Err(error) => envelope::failure_exit(id, error),
-        };
-        self.send(exit).await;
+        self.send(exit(id, &outcome)).await;
+    }
+
+    /// The same for an answer as [`Self::send_large`] takes it.
+    async fn finish_large(&self, id: &RequestKey, outcome: Outcome) {
+        // Before the lock, which every other call of the socket needs to end.
+        let message = self.large(exit(id, &outcome)).await;
+        let mut calls = self.calls.lock().await;
+        if calls.remove(id).is_some() {
+            let _ = self.out.send(message).await;
+        }
     }
 
     /// Ends call `id` as `answer` says.
@@ -112,8 +135,20 @@ impl Socket {
     }
 }
 
-pub async fn serve<S>(socket: WebSocketStream<S>, own: Arc<Own>, verified: Verified, reach: Reach)
-where
+fn exit(id: &RequestKey, outcome: &Outcome) -> String {
+    match outcome {
+        Ok(value) => envelope::success_exit(id, value),
+        Err(error) => envelope::failure_exit(id, error),
+    }
+}
+
+pub async fn serve<S>(
+    socket: WebSocketStream<S>,
+    own: Arc<Own>,
+    verified: Verified,
+    reach: Reach,
+    compress: bool,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let Verified {
@@ -152,6 +187,7 @@ where
         scopes,
         reach,
         caller,
+        compress,
         out,
         calls: Mutex::default(),
     });
@@ -412,7 +448,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 })
                 .await;
                 match answer {
-                    Ok(threads::Answer::Exit(outcome)) => socket.finish(&id, outcome).await,
+                    Ok(threads::Answer::Exit(outcome)) => socket.finish_large(&id, outcome).await,
                     Ok(threads::Answer::Defect(defect)) => socket.finish_defect(&id, &defect).await,
                     Err(_) => {}
                 }
@@ -643,11 +679,7 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             };
             match shell::refused_stream(Some(&input)) {
                 Some(threads::Answer::Exit(outcome)) => {
-                    let exit = match &outcome {
-                        Ok(value) => envelope::success_exit(id, value),
-                        Err(error) => envelope::failure_exit(id, error),
-                    };
-                    socket.send(exit).await;
+                    socket.send(exit(id, &outcome)).await;
                     return;
                 }
                 Some(threads::Answer::Defect(defect)) => {
@@ -1074,7 +1106,8 @@ struct ShellLink {
 
 impl stream::Link for ShellLink {
     async fn chunk(&self, values: Vec<Value>) {
-        self.socket.send(envelope::chunk(&self.id, &values)).await;
+        let chunk = envelope::chunk(&self.id, &values);
+        self.socket.send_large(chunk).await;
     }
 
     async fn finish(&self) {
@@ -1593,7 +1626,7 @@ async fn stream_thread(
     }
     loop {
         if !in_flight && !pending.is_empty() {
-            socket.send(envelope::chunk(id, &pending)).await;
+            socket.send_large(envelope::chunk(id, &pending)).await;
             pending.clear();
             in_flight = true;
             continue;
@@ -1666,6 +1699,7 @@ mod tests {
                 auth_session_id: "fixture".into(),
                 rpc_client_id: 1,
             },
+            compress: false,
             out,
             calls: Mutex::default(),
         });

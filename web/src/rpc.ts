@@ -174,6 +174,17 @@ export class RpcConnection {
 	}
 }
 
+/** Every browser since the spring of 2023 can. An older one gets the same messages as text. */
+const unpacks = typeof DecompressionStream === "function";
+
+/** The text of a message the server compressed (`crates/server/src/own/compression.rs`). */
+function unpacked(message: ArrayBuffer) {
+	const stream = new Blob([message])
+		.stream()
+		.pipeThrough(new DecompressionStream("gzip"));
+	return new Response(stream).text();
+}
+
 type SocketState =
 	"connecting" | "offline" | "versionMismatch" | "expiredSession";
 
@@ -269,6 +280,8 @@ export class ReconnectingRpc {
 		try {
 			const url = await this.url(signal);
 			if (signal.aborted) return;
+			// A server that does not know this sends text alone.
+			if (unpacks) url.searchParams.set("compression", "gzip");
 			this.watch(this.open(url));
 		} catch (error) {
 			if (signal.aborted) return;
@@ -316,15 +329,27 @@ export class ReconnectingRpc {
 				disconnect();
 			}
 		};
-		socket.onmessage = (event) => {
+		const take = (text: string) => {
 			if (closed) return;
 			try {
-				if (typeof event.data !== "string") throw new RpcError("protocol");
-				const pongs = rpc.receive(event.data);
-				this.heartbeat?.heard(pongs);
+				this.heartbeat?.heard(rpc.receive(text));
 			} catch {
 				disconnect();
 			}
+		};
+		/** Set while a message is unpacked. What came after it waits, so the order stays. */
+		let unpacking: Promise<void> | undefined;
+		socket.binaryType = "arraybuffer";
+		socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+			if (closed) return;
+			if (typeof data === "string" && !unpacking) return take(data);
+			const last = Promise.resolve(unpacking)
+				.then(() => (typeof data === "string" ? data : unpacked(data)))
+				.then(take, disconnect)
+				.then(() => {
+					if (unpacking === last) unpacking = undefined;
+				});
+			unpacking = last;
 		};
 	}
 

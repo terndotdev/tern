@@ -25,7 +25,8 @@
 // Use "-" for the adapter path to test the server's installed lookup.
 // TERN_NODE names the Node that runs the adapter (default: this Node).
 // TERN_SMOKE_CLAUDE_SDK names the pinned Claude Agent SDK's package folder to install first.
-// --check-web verifies the installed browser client and routing on the same listener.
+// --check-web verifies the installed browser client and routing on the same listener. With
+// TERN_WEB_STATE=1, as for scripts/bundle-web.sh, the client has to hold the desktop's rules too.
 // --seed-linux-profile leaves a test profile for the native package upgrade check.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -155,7 +156,8 @@ async function checkWeb(address) {
   if (!root.ok || !root.headers.get("content-type")?.startsWith("text/html") ||
       root.headers.get("cache-control") !== "no-store" ||
       root.headers.get("x-content-type-options") !== "nosniff" ||
-      !policy.split(";").some((directive) => directive.trim() === "connect-src 'self'")) {
+      !policy.split(";").some((directive) => directive.trim() === "connect-src 'self'") ||
+      !policy.split(";").some((directive) => directive.trim() === "script-src 'self' 'wasm-unsafe-eval'")) {
     fail("the bundled web entry did not answer with its HTML and security headers");
   }
   const files = [...index.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
@@ -168,7 +170,39 @@ async function checkWeb(address) {
         !(await asset.arrayBuffer()).byteLength) {
       fail(`the bundled asset did not answer at ${file}`);
     }
+    await checkEncodings(file);
   }
+  if (process.env.TERN_WEB_STATE === "1") await checkModule();
+  /** Each form of a file goes to who takes it, and all are the same file. `fetch` reads them. */
+  async function checkEncodings(file) {
+    const whole = Buffer.from(await (await get(file, "identity")).arrayBuffer());
+    for (const [accepted, encoding] of [["gzip, deflate, br", "br"], ["gzip", "gzip"], ["identity", null]]) {
+      const answer = await get(file, accepted);
+      const same = whole.equals(Buffer.from(await answer.arrayBuffer()));
+      if (answer.headers.get("content-encoding") !== encoding ||
+          answer.headers.get("vary") !== "Accept-Encoding" || !same) {
+        fail(`${file} did not come as ${encoding ?? "it is"} for Accept-Encoding: ${accepted}`);
+      }
+    }
+  }
+
+  function get(file, encodings) {
+    return request(file, { headers: { "accept-encoding": encodings } });
+  }
+
+  async function checkModule() {
+    const page = await (await request("/state.html")).text();
+    const script = /src="(\/assets\/state-[^"]+\.js)"/.exec(page)?.[1];
+    if (!script) fail("the bundled web client has no page for the desktop's rules");
+    const file = /\/assets\/tern_web_bg-[\w-]+\.wasm/.exec(await (await request(script)).text())?.[0];
+    if (!file) fail(`${script} names no module`);
+    const answer = await get(file, "gzip");
+    // This asks for the type a browser does.
+    await WebAssembly.compileStreaming(answer).catch((error) => fail(`${file} did not compile: ${error}`));
+    await checkEncodings(file);
+    console.log("smoke: the desktop's rules came as a module that compiles");
+  }
+
   const navigation = await request("/projects/smoke/thread");
   if (!navigation.ok || await navigation.text() !== index) fail("SPA navigation did not load the entry");
 

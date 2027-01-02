@@ -14,14 +14,21 @@ function pwa(): Plugin {
 				if (entry?.type !== "asset" || typeof entry.source !== "string") {
 					this.error("Missing tern web entry");
 				}
-				const assets = Object.keys(bundle)
-					.filter((name) => name.startsWith("assets/"))
-					.sort()
-					.map((name) => `/${name}`);
 				const worker = readFileSync(
 					new URL("./sw.js", import.meta.url),
 					"utf8",
 				);
+				const leftOut = /^const leftOut = (\[.*\]);$/m.exec(worker)?.[1];
+				if (!leftOut) this.error("sw.js does not say what it leaves out");
+				const others: string[] = JSON.parse(leftOut);
+				const assets = Object.keys(bundle)
+					.filter(
+						(name) =>
+							name.startsWith("assets/") &&
+							!others.some((start) => name.startsWith(`assets/${start}`)),
+					)
+					.sort()
+					.map((name) => `/${name}`);
 				const id = createHash("sha256")
 					.update(entry.source)
 					.update(JSON.stringify(assets))
@@ -111,7 +118,8 @@ function licenses(): Plugin {
 }
 
 // `--mode state` builds the page that runs the desktop's rules in the browser, and nothing that
-// ships (docs/web.md).
+// ships. TERN_WEB_STATE=1, which scripts/bundle-web.sh takes, adds that page to the client
+// (docs/web.md, "In a package").
 export default defineConfig(({ mode }) => ({
 	plugins: mode === "state" ? [] : [pwa(), licenses()],
 	// The page that measures is served under a folder of its own.
@@ -122,6 +130,10 @@ export default defineConfig(({ mode }) => ({
 		...(mode === "state" && { outDir: "dist-state" }),
 		rolldownOptions: {
 			...(mode === "state" && { input: ["state.html", "measure.html"] }),
+			...(mode !== "state" &&
+				process.env.TERN_WEB_STATE === "1" && {
+					input: ["index.html", "state.html"],
+				}),
 			onLog(level, log, report) {
 				// Base UI marks its modules for React's server components, which tern has none of.
 				if (log.code !== "MODULE_LEVEL_DIRECTIVE") report(level, log);

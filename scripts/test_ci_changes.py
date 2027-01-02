@@ -270,7 +270,7 @@ class Rules(unittest.TestCase):
                 self.assertIn("lint", ci_changes.needs_of(f"crates/protocol/schema/{path}"))
 
     def test_web_build_includes_generated_types_and_their_schema(self):
-        for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
+        for path in ("web/src/main.tsx", "web/package.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
             self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web", "common-web-browser"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
@@ -300,12 +300,29 @@ class Rules(unittest.TestCase):
             self.assertIn("common-wasm", jobs(path))
         for path in ("crates/app/src/main.rs", "crates/server/src/lib.rs", "web/src/main.tsx"):
             self.assertNotIn("common-wasm", jobs(path))
-        self.assertEqual(jobs("scripts/wasm-test-runner.mjs"), ["common-wasm"])
+        for path in (
+            "scripts/wasm-test-runner.mjs",
+            "scripts/fetch-binaryen.sh",
+            "scripts/check-web-module.mjs",
+        ):
+            self.assertEqual(jobs(path), ["common-wasm"])
+        for path in ("scripts/bundle-web.sh", "scripts/compress-web.mjs"):
+            self.assertEqual(jobs(path), ["common-bridge", "common-wasm"])
+        for path in (
+            "web/src/state/main.tsx",
+            "web/state.html",
+            "web/sw.js",
+            "web/vite.config.ts",
+            "web/package-lock.json",
+        ):
+            self.assertEqual(
+                jobs(path),
+                ["common-bridge", "common-web", "common-web-browser", "common-wasm"],
+            )
         self.assertTrue(ci_changes.everything(lambda: graph)["wasm"])
 
     def test_web_packaging_changes_select_the_bundle_smoke(self):
         for path in (
-            "scripts/bundle-web.sh",
             "scripts/bundle-macos.sh",
             "scripts/bundle-linux.sh",
             "scripts/check-linux-installation.sh",

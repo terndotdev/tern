@@ -66,7 +66,7 @@ fn observed(streamed: &Streamed) -> Value {
     json!({ "items": streamed.items, "exit": streamed.exit })
 }
 
-fn history_path(thread: &str, cursor: &str) -> String {
+pub fn history_path(thread: &str, cursor: &str) -> String {
     let cursor: String = url::form_urlencoded::byte_serialize(cursor.as_bytes()).collect();
     format!("/api/orchestration/threads/{thread}/history?cursor={cursor}")
 }
@@ -361,6 +361,12 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
 }
 
 // ---- The recorded comparison ----
+
+/// Own mode on a new folder in `dir` with the recorded threads.
+pub async fn recorded_server(dir: &Path) -> TestResult<(std::sync::Arc<own::Own>, String)> {
+    let recorded = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    recorded_own(&recorded, dir, &dir.join("workspace")).await
+}
 
 /// Own mode on a new folder in `dir` with the recorded rows, whose workspace is `root`.
 async fn recorded_own(

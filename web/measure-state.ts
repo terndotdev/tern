@@ -21,6 +21,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { policy } from "./server-policy.ts";
 import { beginning, changed, changes, fakeServer } from "./src/state/fake.ts";
 
 const { values: options } = parseArgs({
@@ -39,6 +40,7 @@ const { values: options } = parseArgs({
 });
 const build = fileURLToPath(new URL("./dist-state/", import.meta.url));
 
+/** `gzip`: files and large messages go as tern-server sends them over plain HTTP. */
 type Line = { bytesPerSecond: number; delay: number; gzip: boolean };
 
 /** The first part of the address names the line that is played. */
@@ -46,7 +48,7 @@ const lines = new Map<string, Line>([
 	["fast", { bytesPerSecond: Number.POSITIVE_INFINITY, delay: 0, gzip: true }],
 	// What browsers' developer tools call slow 4G: 1.6 Mbit/s and 150 ms.
 	["slow", { bytesPerSecond: 200_000, delay: 150, gzip: true }],
-	// The same with files as tern-server sends them today, which compresses none.
+	// The same with nothing compressed, as tern-server sent all before #1900.
 	["plain", { bytesPerSecond: 200_000, delay: 150, gzip: false }],
 ]);
 
@@ -56,12 +58,6 @@ const types: Record<string, string> = {
 	css: "text/css; charset=utf-8",
 	wasm: "application/wasm",
 };
-
-// The policy of crates/server/src/own/web_client.rs with what WebAssembly needs besides.
-const policy =
-	"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; " +
-	"font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; " +
-	"form-action 'none'; frame-ancestors 'none'";
 
 const wait = (time: number) =>
 	new Promise((resolve) => setTimeout(resolve, time));
@@ -156,17 +152,24 @@ const server = secure
 		)
 	: createServer(answer);
 
-/** One frame of text, as RFC 6455 has a server send it. */
-function frame(text: string) {
-	const body = Buffer.from(text);
+/** From what size tern-server compresses a message, and how well (`compression.rs`). */
+const large = 16 * 1024;
+const level = 4;
+
+/** One frame, as RFC 6455 has a server send it: text, or what `gzip` made of it. */
+function frame(text: string, gzip: boolean) {
+	const plain = Buffer.from(text);
+	const packed = gzip && plain.length >= large;
+	const body = packed ? gzipSync(plain, { level }) : plain;
+	const kind = packed ? 0x82 : 0x81;
 	const head =
 		body.length < 126
-			? Buffer.from([0x81, body.length])
+			? Buffer.from([kind, body.length])
 			: body.length < 65536
-				? Buffer.from([0x81, 126, body.length >> 8, body.length & 255])
+				? Buffer.from([kind, 126, body.length >> 8, body.length & 255])
 				: Buffer.alloc(10);
 	if (head.length === 10) {
-		head.writeUInt8(0x81, 0);
+		head.writeUInt8(kind, 0);
 		head.writeUInt8(127, 1);
 		head.writeBigUInt64BE(BigInt(body.length), 2);
 	}
@@ -199,7 +202,8 @@ function reader(text: (text: string) => void, closed: () => void) {
 }
 
 server.on("upgrade", (request, socket: Duplex) => {
-	const [, place, name] = (request.url ?? "").split("/");
+	const url = new URL(request.url ?? "/", "http://measure");
+	const [, place, name] = url.pathname.split("/");
 	const line = lines.get(place);
 	const key = request.headers["sec-websocket-key"];
 	if (!line || name !== "ws" || !key) return socket.destroy();
@@ -216,10 +220,11 @@ server.on("upgrade", (request, socket: Duplex) => {
 	};
 	socket.on("close", end);
 	socket.on("error", end);
+	const gzip = line.gzip && url.searchParams.get("compression") === "gzip";
 	// A frame goes out whole before the next one begins.
 	let sent = Promise.resolve();
 	const send = (message: unknown) => {
-		const bytes = frame(JSON.stringify(message));
+		const bytes = frame(JSON.stringify(message), gzip);
 		sent = sent.then(() =>
 			pace(line, bytes, (part) => {
 				if (!socket.destroyed) socket.write(part);

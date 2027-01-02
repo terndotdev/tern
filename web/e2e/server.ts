@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
+import { policy } from "../server-policy.ts";
 
 /*
  * Serves the built client as tern-server does: the same content security policy, and the
@@ -9,14 +10,6 @@ import { extname, join, normalize } from "node:path";
  */
 
 const web = join(import.meta.dirname, "..");
-const source = readFileSync(
-	join(web, "../crates/server/src/own/web_client.rs"),
-	"utf8",
-);
-const policy = /const CSP: &str = "([^"]*)";/
-	.exec(source)?.[1]
-	.replaceAll(/\\\n\s*/g, "");
-if (!policy) throw new Error("web_client.rs has no CSP to test with");
 
 const types: Record<string, string> = {
 	".css": "text/css; charset=utf-8",
