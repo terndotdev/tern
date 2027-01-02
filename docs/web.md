@@ -336,9 +336,8 @@ TERN_WEB_STATE=1 WASM_BINDGEN=<path> WASM_OPT=<new folder>/bin/wasm-opt scripts/
 ```
 
 It adds 2 min 52 s to a build on a Mac with Apple silicon that had built none of it, almost
-all of it in Rust. The runners that build a release have fewer cores and take longer.
-[CI](ci.md#jobs) builds it this way on Linux. The Windows installer has
-no web client yet ([#1931](https://github.com/terndotdev/tern/issues/1931)).
+all of it in Rust. [CI](ci.md#jobs) builds the client this way on Linux alone, which takes
+2 min 37 s there with the download of Binaryen.
 `TERN_WEB_STATE=1 node scripts/smoke-server.mjs … --check-web` checks that the packaged
 server serves the module, and that it compiles.
 

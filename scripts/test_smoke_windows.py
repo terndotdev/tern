@@ -4,6 +4,7 @@ it runs anything, and with what a server answers in the web client's place.
 usage: python3 -m unittest discover -s scripts -p 'test_*.py'
 """
 
+import gzip
 import importlib.util
 import tempfile
 import threading
@@ -56,14 +57,19 @@ class WebClient(unittest.TestCase):
     PAGE = b'<script type="module" src="/assets/index-abcd1234.js"></script>'
     SCRIPT = "/assets/index-abcd1234.js"
 
-    def check(self, answers):
-        """Checks a server that answers each path with its type and body, and others with 404."""
+    def check(self, answers, encodings=("gzip", "br"), compress=gzip.compress):
+        """Checks a server that answers each path with its type and body, compressed as one of
+        `encodings` where that is asked for, and others with 404."""
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 content_type, body = answers.get(self.path, ("text/plain", b""))
                 self.send_response(200 if self.path in answers else 404)
                 self.send_header("Content-Type", content_type)
+                asked = self.headers["Accept-Encoding"]
+                if asked in encodings:
+                    body = compress(body)
+                    self.send_header("Content-Encoding", asked)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -99,6 +105,19 @@ class WebClient(unittest.TestCase):
             self.check(page)
         with self.assertRaisesRegex(RuntimeError, "is empty"):
             self.check(page | {self.SCRIPT: ("text/javascript", b"")})
+
+    def test_a_script_that_is_not_compressed_or_is_another_one_fails(self):
+        answers = {
+            "/": ("text/html", self.PAGE),
+            self.SCRIPT: ("text/javascript", b"start();"),
+        }
+        for encodings, missing in ((("br",), "gzip"), (("gzip",), "br")):
+            with self.subTest(missing=missing), self.assertRaisesRegex(
+                RuntimeError, f"came as None, where {missing} was asked for"
+            ):
+                self.check(answers, encodings)
+        with self.assertRaisesRegex(RuntimeError, "another file in gzip"):
+            self.check(answers, compress=lambda _: gzip.compress(b"older();"))
 
     def test_a_log_without_an_address_fails(self):
         for log in ("", "starting\n", "2027-01-02 starting\n"):
