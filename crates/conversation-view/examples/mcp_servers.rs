@@ -43,7 +43,16 @@ impl Host for FakeHost {
         cx.has_global::<FakeServer>()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<McpServerConfig>>, cx: &App) -> Option<Answer> {
+    fn server(&self, _: &App) -> Option<String> {
+        Some("http://127.0.0.1".to_owned())
+    }
+
+    fn send(
+        &self,
+        _: &str,
+        patch: BTreeMap<String, Option<McpServerConfig>>,
+        cx: &App,
+    ) -> Option<Answer> {
         let (answer, receiver) = oneshot::channel();
         cx.spawn(async move |cx| {
             let servers = cx.update_global::<FakeServer, _>(|server, _| {

@@ -9,32 +9,37 @@ use tern_git_view::source_control::{Host, SourceControlView};
 use tern_protocol::server::{ServerProvider, ServerSettings};
 use tern_providers_view::content::{self, Content};
 
-use crate::workspace::{ServerSettingsShown, source_control_backend};
+use super::given::{Given, Way};
 
 pub(super) use tern_git_view::source_control::text;
 
 /// The section on the active server.
 pub(super) fn view(
+    given: Entity<Given>,
     content: Entity<Content>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SourceControlView> {
-    let host = Rc::new(WorkspaceHost { content });
+    let host = Rc::new(ServerHost {
+        way: Way(given),
+        content,
+    });
     cx.new(|cx| SourceControlView::new(host, window, cx))
 }
 
-/// The section's way to the workspace's active server.
-struct WorkspaceHost {
+/// The section's way to the server on screen and its providers.
+struct ServerHost {
+    way: Way,
     content: Entity<Content>,
 }
 
-impl Host for WorkspaceHost {
+impl Host for ServerHost {
     fn backend(&self, cx: &App) -> Option<(String, Backend)> {
-        source_control_backend(cx).map(|(key, backend)| (key.origin().to_owned(), backend))
+        self.way.backend(cx)
     }
 
     fn settings<'a>(&self, cx: &'a App) -> Option<&'a ServerSettings> {
-        cx.try_global::<ServerSettingsShown>()?.0.as_ref()
+        self.way.given(cx).settings()
     }
 
     fn providers<'a>(&self, cx: &'a App) -> Option<&'a [ServerProvider]> {
@@ -43,7 +48,7 @@ impl Host for WorkspaceHost {
 
     fn observe(&self, cx: &mut Context<SourceControlView>) -> Vec<Subscription> {
         vec![
-            cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify()),
+            self.way.draws(cx),
             content::on_providers(&self.content, cx, |_, cx| cx.notify()),
         ]
     }

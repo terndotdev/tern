@@ -25,10 +25,11 @@ use tern_usage::servers::{Fleet, Link, Listed, Selection};
 use tern_usage::summary::{self, Note, Overview};
 
 use crate::chart::{self, Hover};
+use crate::content::{self, Ask, Content};
+use crate::prices::Opens;
 use crate::text::t;
 use crate::{
     ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
-    host,
 };
 
 mod header;
@@ -67,6 +68,7 @@ enum Breakdown {
 }
 
 pub struct UsagePage {
+    content: Entity<Content>,
     focus: FocusHandle,
     period: Period,
     metric: Metric,
@@ -90,11 +92,12 @@ pub struct UsagePage {
 }
 
 impl UsagePage {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(content: Entity<Content>, cx: &mut Context<Self>) -> Self {
         let remembered = cx.try_global::<Remembered>().cloned().unwrap_or_default();
         let (zone, zone_name) = period::zone();
         let asked = period::window(remembered.period, Timestamp::now(), &zone, &zone_name);
         let mut page = Self {
+            content,
             focus: cx.focus_handle(),
             period: remembered.period,
             metric: remembered.metric,
@@ -110,9 +113,7 @@ impl UsagePage {
             _reads: HashMap::new(),
             _limits_clock: None,
         };
-        // The page shows loading from its first frame, until it takes the
-        // app's servers on its next turn.
-        page.read_soon(cx);
+        page.read(cx);
         if page.metric == Metric::Limits {
             page.show_limits(cx);
         }
@@ -125,35 +126,24 @@ impl UsagePage {
 
     /// Reads the period shown again, up to now.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read_soon(cx);
+        self.read(cx);
+    }
+
+    /// Whether it shows the limits, which the app says only then.
+    pub fn shows_limits(&self) -> bool {
+        self.metric == Metric::Limits
     }
 
     /// Reads the server at `key` again, as when it connects or its
     /// settings change, if it is picked; takes in a server added or
     /// removed.
     pub fn server_changed(&mut self, key: &str, cx: &mut Context<Self>) {
-        let page = cx.weak_entity();
-        let key = key.to_owned();
-        cx.defer(move |cx| {
-            let _ = page.update(cx, |page, cx| {
-                page.sync_servers(cx);
-                if page.reads.selection().includes(&key)
-                    && page.reads.listed().iter().any(|server| server.key == key)
-                {
-                    page.read_server(&key, cx);
-                }
-            });
-        });
-    }
-
-    /// Reads on the app's next turn rather than now: the app opens and
-    /// refreshes the page while it updates the workspace, which the host
-    /// reads for the server, and reading an entity while it updates panics.
-    fn read_soon(&mut self, cx: &mut Context<Self>) {
-        let page = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = page.update(cx, |page, cx| page.read(cx));
-        });
+        self.sync_servers(cx);
+        if self.reads.selection().includes(key)
+            && self.reads.listed().iter().any(|server| server.key == key)
+        {
+            self.read_server(key, cx);
+        }
     }
 
     fn remember(&self, cx: &mut Context<Self>) {
@@ -183,11 +173,9 @@ impl UsagePage {
     }
 
     /// Asks the server for the limits again, as upstream does when the
-    /// limits show, and keeps their times current while they do. On the
-    /// app's next turn, as the page opens while the app updates the
-    /// workspace, which the refresh updates.
+    /// limits show, and keeps their times current while they do.
     fn show_limits(&mut self, cx: &mut Context<Self>) {
-        cx.defer(host::refresh_limits);
+        content::ask(&self.content, Ask::RefreshLimits, cx);
         self._limits_clock = Some(cx.spawn(async |page, cx| {
             loop {
                 cx.background_executor()
@@ -237,17 +225,16 @@ impl UsagePage {
     /// ones.
     fn listed_servers(&self, cx: &App) -> Vec<Listed> {
         #[cfg(debug_assertions)]
-        if host::fake(cx) == Some(tern_usage::testing::Fake::Servers) {
+        if self.content.read(cx).fake() == Some(tern_usage::testing::Fake::Servers) {
             return tern_usage::testing::servers();
         }
-        host::servers(cx)
-            .into_iter()
-            .map(|server| Listed {
-                key: server.key,
-                label: server.label,
-                link: server.link,
-            })
-            .collect()
+        let servers = self.content.read(cx).servers().iter();
+        let listed = servers.map(|server| Listed {
+            key: server.key.clone(),
+            label: server.label.clone(),
+            link: server.link,
+        });
+        listed.collect()
     }
 
     /// Takes the servers the app has now.
@@ -299,15 +286,15 @@ impl UsagePage {
         let input = self.asked.clone();
         let owned = key.to_owned();
         #[cfg(debug_assertions)]
-        if let Some(fake) = host::fake(cx) {
+        if let Some(fake) = self.content.read(cx).fake() {
             self.read_fake(owned, id, input, fake, cx);
             return;
         }
-        let backend = host::servers(cx)
-            .into_iter()
+        let mut servers = self.content.read(cx).servers().iter();
+        let backend = servers
             .find(|server| server.key == key)
             .filter(|server| server.link == Link::Connected)
-            .and_then(|server| server.backend);
+            .and_then(|server| server.backend.clone());
         let Some(backend) = backend else {
             self._reads.remove(key);
             self.land(&owned, id, Err(Problem::Offline), cx);
@@ -414,7 +401,7 @@ impl UsagePage {
 
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.metric == Metric::Limits {
-            return crate::limits::render(self.picker.hidden(), cx);
+            return crate::limits::render(&self.content, self.picker.hidden(), cx);
         }
         let text = t(cx);
         let has_tokens = self.overview.as_ref().is_some_and(|o| !o.is_empty());
@@ -491,6 +478,7 @@ impl UsagePage {
     }
 
     fn render_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = self.content.read(cx).drawn();
         let Some(overview) = self.overview.as_ref() else {
             return div().into_any_element();
         };
@@ -591,7 +579,7 @@ impl UsagePage {
                                             .rounded_full()
                                             .bg(tint(shown.tint, &theme)),
                                     )
-                                    .child(host::mark(shown.driver, 16., cx))
+                                    .child(drawn.mark(shown.driver, 16., cx))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -664,6 +652,7 @@ impl UsagePage {
                     });
                 }),
                 total_label: text.total,
+                drawn,
             },
             cx,
         );
@@ -816,6 +805,7 @@ impl UsagePage {
     }
 
     fn render_breakdown(&self, hourly: bool, faded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = self.content.read(cx).drawn();
         let Some(overview) = self.overview.as_ref() else {
             return div().into_any_element();
         };
@@ -953,7 +943,10 @@ impl UsagePage {
                                             row,
                                             figure,
                                             &page.zone,
-                                            cx.weak_entity(),
+                                            Opens {
+                                                content: page.content.clone(),
+                                                page: cx.weak_entity(),
+                                            },
                                             window,
                                             cx,
                                         );
@@ -977,7 +970,7 @@ impl UsagePage {
                                             h_flex()
                                                 .gap_2()
                                                 .text_color(theme.foreground)
-                                                .child(host::mark(shown.driver, 14., cx))
+                                                .child(drawn.mark(shown.driver, 14., cx))
                                                 .child(
                                                     div()
                                                         .min_w_0()
@@ -1030,7 +1023,7 @@ impl UsagePage {
                                     .gap_1p5()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(host::mark(driver, 12., cx))
+                                    .child(drawn.mark(driver, 12., cx))
                                     .child(providers::label(&row.provider).to_owned())
                             }))
                             .child(column(text.total.to_owned(), true))
@@ -1143,9 +1136,10 @@ impl UsagePage {
             .primary()
             .xsmall()
             .label(text.allow)
-            .on_click(move |_, window, cx| {
-                host::allow_access(server.clone(), request.clone(), window, cx)
-            })
+            .on_click(cx.listener(move |page, _, _, cx| {
+                let allow = Ask::AllowAccess(server.clone(), request.clone());
+                content::ask(&page.content, allow, cx);
+            }))
             .into_any_element();
             notices.push(notice(line, theme.info, Some(allow), &theme));
         }
@@ -1184,7 +1178,9 @@ impl Render for UsagePage {
         v_flex()
             .key_context(crate::CONTEXT)
             .track_focus(&self.focus)
-            .on_action(|_: &ClosePage, window, cx| host::close(window, cx))
+            .on_action(cx.listener(|page, _: &ClosePage, _, cx| {
+                content::ask(&page.content, Ask::Close, cx);
+            }))
             .on_action(cx.listener(|page, _: &ShowPastDay, _, cx| page.set_period(Period::Day, cx)))
             .on_action(cx.listener(|page, _: &ShowWeek, _, cx| page.set_period(Period::Week, cx)))
             .on_action(cx.listener(|page, _: &ShowMonth, _, cx| page.set_period(Period::Month, cx)))
@@ -1240,6 +1236,7 @@ pub(crate) fn reason(problem: &Problem, cx: &App) -> String {
 /// A press on the dimmed window closes it, as Esc and the close button do.
 pub fn overlay(page: &Entity<UsagePage>, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let content = page.read(cx).content.clone();
     div()
         .id("usage-overlay")
         .absolute()
@@ -1250,7 +1247,9 @@ pub fn overlay(page: &Entity<UsagePage>, window: &Window, cx: &App) -> AnyElemen
         .justify_center()
         .p(px(panel_inset(window.viewport_size().width.into())))
         .bg(theme.overlay)
-        .on_mouse_down(MouseButton::Left, |_, window, cx| host::close(window, cx))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            content::ask(&content, Ask::Close, cx);
+        })
         .child(
             div()
                 .id("usage-panel")

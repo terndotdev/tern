@@ -15,10 +15,11 @@ use tern_usage::read::{Body, Problem};
 use tern_usage::servers::Status;
 
 use super::{PANEL_WIDTH, UsagePage, panel_inset, reason};
+use crate::content::{self, Ask};
+use crate::prices::Opens;
 use crate::text::t;
 use crate::{
     ClosePage, ShowCost, ShowLimits, ShowMonth, ShowPastDay, ShowQuarter, ShowTokens, ShowWeek,
-    host,
 };
 
 const PAD_LEFT: f32 = 20.;
@@ -138,11 +139,14 @@ impl UsagePage {
                 .tooltip(text.refresh_usage)
                 .on_click(cx.listener(|page, _, _, cx| page.read(cx)))
         } else {
+            let limits = self.content.read(cx).limits();
             Button::new("usage-refresh-limits")
-                .loading(host::limits_refreshing(cx))
+                .loading(limits.is_some_and(|limits| limits.refreshing))
                 .accessibility_label(text.refresh_limits)
                 .tooltip(text.refresh_limits)
-                .on_click(|_, _, cx| host::refresh_limits(cx))
+                .on_click(cx.listener(|page, _, _, cx| {
+                    content::ask(&page.content, Ask::RefreshLimits, cx);
+                }))
         };
         h_flex()
             .flex_none()
@@ -185,7 +189,9 @@ impl UsagePage {
                     .icon(IconName::Close)
                     .accessibility_label(text.close_usage)
                     .tooltip_with_action(text.close_usage, &ClosePage, Some(crate::CONTEXT))
-                    .on_click(|_, window, cx| host::close(window, cx)),
+                    .on_click(
+                        cx.listener(|page, _, _, cx| content::ask(&page.content, Ask::Close, cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -421,6 +427,7 @@ impl UsagePage {
     }
 
     fn provider_picker(&self, cx: &Context<Self>) -> impl IntoElement {
+        let drawn = self.content.read(cx).drawn();
         let text = t(cx);
         let listed = self.listed();
         let label = (text.providers_label)(&self.picker.label(&listed));
@@ -466,7 +473,7 @@ impl UsagePage {
                         PopupMenuItem::element(move |_, cx| {
                             h_flex()
                                 .gap_2()
-                                .child(host::mark(driver, 14., cx))
+                                .child(drawn.mark(driver, 14., cx))
                                 .child(name.clone())
                         })
                         .checked(*shown)
@@ -490,6 +497,10 @@ struct ServerMenu {
 
 impl ServerMenu {
     fn fill(&self, menu: PopupMenu, page: WeakEntity<UsagePage>, cx: &App) -> PopupMenu {
+        let prices = page.upgrade().map(|of| Opens {
+            content: of.read(cx).content.clone(),
+            page: page.clone(),
+        });
         let text = t(cx);
         let theme = cx.theme();
         let model_prices = crate::prices::menu_label(cx);
@@ -562,7 +573,9 @@ impl ServerMenu {
         }
         menu.separator().item(
             PopupMenuItem::new(model_prices).on_click(move |_, window, cx| {
-                crate::prices::open(page.clone(), None, window, cx);
+                if let Some(prices) = prices.clone() {
+                    crate::prices::open(prices, None, window, cx);
+                }
             }),
         )
     }

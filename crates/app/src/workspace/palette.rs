@@ -30,10 +30,9 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
     let prefs = prefs::get(cx);
     let thread = workspace.selected_thread().is_some();
     let draft = workspace.state.draft().is_some();
-    let suggestions = cx
-        .try_global::<ServerSettingsShown>()
-        .and_then(|shown| shown.0.as_ref())
-        .map(|settings| settings.prompt_suggestions_enabled);
+    let given = workspace.stage.pages.given.read(cx);
+    let suggestions = given.settings();
+    let suggestions = suggestions.map(|settings| settings.prompt_suggestions_enabled);
     let command = |label: &str, keyword: &'static str, action: Box<dyn Action>| PaletteCommand {
         label: label.to_owned().into(),
         keyword,
@@ -75,7 +74,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
         let without = command(label, t.menu_file, Box::new(NewThreadWithoutProject));
         commands.insert(1, without);
     }
-    if workflows::are_on(cx) {
+    if given.runs_workflows() {
         commands.push(PaletteCommand {
             keyword: workflows_text(cx).palette_keywords,
             ..command(

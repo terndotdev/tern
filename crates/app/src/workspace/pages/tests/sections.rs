@@ -7,6 +7,8 @@ use gpui_kit::test::TestWindowExt as _;
 use super::*;
 use crate::settings_page::{SettingsPage, Standing};
 
+mod servers;
+
 /// What the user has open on a section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Opened {

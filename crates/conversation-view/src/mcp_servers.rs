@@ -38,9 +38,16 @@ pub trait Host {
     fn servers(&self, cx: &App) -> Option<BTreeMap<String, McpServerConfig>>;
     /// Whether the active server is connected, so it can take a change.
     fn connected(&self, cx: &App) -> bool;
-    /// Sends `patch` of `serverSettings.mcpServers` to the active server.
-    /// `None` when there is none to send to.
-    fn send(&self, patch: BTreeMap<String, Option<McpServerConfig>>, cx: &App) -> Option<Answer>;
+    /// What names the active server, as [`Self::send`] takes it.
+    fn server(&self, cx: &App) -> Option<String>;
+    /// Sends `patch` of `serverSettings.mcpServers` to `server`, whichever server is
+    /// on screen by then. `None` when tern is not connected to it.
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<McpServerConfig>>,
+        cx: &App,
+    ) -> Option<Answer>;
     /// The latest notice on the active server's threads that asked `server`
     /// to sign in, and where its sign-in is.
     fn sign_in_request(&self, server: &str, cx: &App) -> Option<(Asked, NoticeState)>;
@@ -85,14 +92,15 @@ impl McpServersView {
         form::open(form, window, cx);
     }
 
-    /// Sends `patch` for `name`, and shows why it failed if it does.
+    /// Sends `patch` for `name` to `server`, and shows why it failed if it does.
     fn change(
         &mut self,
+        server: &str,
         name: String,
         patch: BTreeMap<String, Option<McpServerConfig>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(answer) = self.app.send(patch, cx) else {
+        let Some(answer) = self.app.send(server, patch, cx) else {
             return;
         };
         self.error = None;
@@ -111,7 +119,14 @@ impl McpServersView {
         .detach();
     }
 
-    fn switch(&mut self, name: &str, config: &McpServerConfig, on: bool, cx: &mut Context<Self>) {
+    fn switch(
+        &mut self,
+        server: &str,
+        name: &str,
+        config: &McpServerConfig,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
         // The patch replaces the server whole. Its saved secrets go back
         // redacted, as they came, which keeps them.
         let config = McpServerConfig {
@@ -119,14 +134,18 @@ impl McpServersView {
             ..config.clone()
         };
         let patch = BTreeMap::from([(name.to_owned(), Some(config))]);
-        self.change(name.to_owned(), patch, cx);
+        self.change(server, name.to_owned(), patch, cx);
     }
 
     fn confirm_delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = name.to_owned();
+        let Some(server) = self.app.server(cx) else {
+            return;
+        };
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (name, view, t) = (name.clone(), view.clone(), text(cx));
+            let (server, view, t) = (server.clone(), view.clone(), text(cx));
+            let name = name.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title(t.delete_title)
                 .description((t.delete_body)(&name))
@@ -138,7 +157,7 @@ impl McpServersView {
                     let patch = BTreeMap::from([(name.clone(), None)]);
                     let name = name.clone();
                     // The settings page outlives its dialogs.
-                    let _ = view.update(cx, |view, cx| view.change(name, patch, cx));
+                    let _ = view.update(cx, |view, cx| view.change(&server, name, patch, cx));
                     true
                 })
         });
@@ -172,6 +191,7 @@ impl McpServersView {
         let view = cx.weak_entity();
         let app = self.app.clone();
         let menu_name = name.to_owned();
+        let server = self.app.server(cx);
         let signed_in = matches!(request, Some((_, NoticeState::SignedIn)));
         let again = request.as_ref().map(|(asked, _)| asked.clone());
         let menu = Button::new(SharedString::from(format!("mcp-server-menu-{name}")))
@@ -184,6 +204,8 @@ impl McpServersView {
                 let t = text(cx);
                 let (edit_view, edit_name) = (view.clone(), menu_name.clone());
                 let (delete_view, delete_name) = (view.clone(), menu_name.clone());
+                // The menu stays open as another server comes on screen.
+                let [edit_on, delete_on] = [server.clone(), server.clone()];
                 let (again, app) = (again.clone(), app.clone());
                 menu.item(
                     PopupMenuItem::new(t.edit)
@@ -191,8 +213,11 @@ impl McpServersView {
                         .disabled(!editable)
                         .on_click(move |_, window, cx| {
                             let name = edit_name.clone();
-                            let _ = edit_view
-                                .update(cx, |view, cx| view.open_form(Some(name), window, cx));
+                            let _ = edit_view.update(cx, |view, cx| {
+                                if view.app.server(cx) == edit_on {
+                                    view.open_form(Some(name), window, cx);
+                                }
+                            });
                         }),
                 )
                 .when(signed_in, |menu| {
@@ -210,18 +235,23 @@ impl McpServersView {
                 .item(PopupMenuItem::new(t.delete).icon(Lucide::Trash).on_click(
                     move |_, window, cx| {
                         let name = delete_name.clone();
-                        let _ = delete_view
-                            .update(cx, |view, cx| view.confirm_delete(&name, window, cx));
+                        let _ = delete_view.update(cx, |view, cx| {
+                            if view.app.server(cx) == delete_on {
+                                view.confirm_delete(&name, window, cx);
+                            }
+                        });
                     },
                 ))
             });
-        let switch_name = name.to_owned();
+        let (switch_on, switch_name) = (self.app.server(cx), name.to_owned());
         let switch_config = config.clone();
         let switch = Switch::new(SharedString::from(format!("mcp-server-enabled-{name}")))
             .checked(config.enabled)
             .disabled(busy || !editable)
             .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                this.switch(&switch_name, &switch_config, *on, cx)
+                if let Some(server) = &switch_on {
+                    this.switch(server, &switch_name, &switch_config, *on, cx);
+                }
             }));
         let (sign_in_line, sign_in_action) = request
             .map(|(asked, state)| sign_in_status(&self.app, name, asked, state, cx))

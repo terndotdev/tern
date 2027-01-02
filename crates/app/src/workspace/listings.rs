@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use tern_core::Unique;
 use tern_listings::opening;
-use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
+use tern_listings_view::content::{Ask, Content, LinkClick, ListProject, OfServer};
 use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::link_menu::{self, LinkMenu, OpenIn, OpenLink};
 use tern_listings_view::pulls_page::PullRequestsPage;
@@ -59,18 +59,21 @@ impl Workspace {
     ) {
         self.refresh_worktree_branches(Reread::Stale, cx);
         let Some(id) = self.open_layer(Layer::Listing(kind), window, cx) else {
+            self.surround_listing(cx);
             if let Some(listing) = self.stage.pages.listing() {
                 listing.refresh(cx);
             }
             return;
         };
         let project = self.opening_project(cx);
+        self.show_listed(cx);
+        let content = self.stage.pages.listing_content.clone();
         let page = match kind {
             ListingKind::Pulls => {
-                Listing::Pulls(cx.new(|cx| PullRequestsPage::new(project, window, cx)))
+                Listing::Pulls(cx.new(|cx| PullRequestsPage::new(content, project, window, cx)))
             }
             ListingKind::Issues => {
-                Listing::Issues(cx.new(|cx| IssuesPage::new(project, window, cx)))
+                Listing::Issues(cx.new(|cx| IssuesPage::new(content, project, window, cx)))
             }
         };
         page.focus(window, cx);
@@ -248,78 +251,71 @@ impl Workspace {
     }
 }
 
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
+/// What the user asks on the pages, and how these draw an image.
+pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
+    let asks = door.sending(|ask| ask, Workspace::on_listing, cx);
+    // Web images, read by tern as a Markdown file's preview reads them.
+    // A body's relative address names no file here.
+    Content::new(asks, |src| {
+        tern_conversation_view::images::markdown_image(src, None, false)
+    })
 }
 
-/// Lets the pages reach the active server, its projects and threads.
-pub fn install_listings(cx: &mut App) {
-    cx.set_global(Host {
-        backend: |cx| {
-            let workspace = workspace(cx)?;
-            let workspace = workspace.read(cx);
-            if !workspace.is_connected() {
-                return None;
+impl Workspace {
+    /// Gives the open page what it goes by of the window, before that is drawn or the page
+    /// reads its list.
+    pub(super) fn surround_listing(&self, cx: &mut Context<Self>) {
+        if self.stage.pages.listing().is_some() {
+            self.show_listed(cx);
+        }
+    }
+
+    fn show_listed(&self, cx: &mut Context<Self>) {
+        let backend = self.backend().filter(|_| self.is_connected());
+        let server = OfServer {
+            backend: backend.cloned(),
+            projects: self.list_projects(),
+            threads: self.listed_threads(cx),
+            steps: self.listed_steps(),
+        };
+        let content = &self.stage.pages.listing_content;
+        content.update(cx, |content, _| content.show_server(server));
+    }
+
+    /// The threads of the active server, by the titles that they show.
+    pub(super) fn listed_threads(&self, cx: &App) -> Vec<ThreadShell> {
+        let mut threads = self.threads_with_current_branches();
+        for thread in &mut threads {
+            thread.title = workflows::shown_title(thread, cx).into();
+        }
+        threads
+    }
+
+    /// Those of the workflow runs that go on.
+    pub(super) fn listed_steps(&self) -> HashSet<ThreadId> {
+        let workflows = self.state.workflows();
+        workflows.map_or_else(HashSet::new, |workflows| {
+            current_threads(workflows, &self.shell().threads)
+        })
+    }
+
+    fn on_listing(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            Ask::OpenThread(thread) => {
+                self.stage.chrome.focus_handle.focus(window, cx);
+                self.select(Some(thread), cx);
             }
-            workspace.backend().cloned()
-        },
-        projects: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).list_projects()),
-        threads: |cx| {
-            let threads = workspace(cx).map(|w| w.read(cx).threads_with_current_branches());
-            let mut threads = threads.unwrap_or_default();
-            for thread in &mut threads {
-                thread.title = workflows::shown_title(thread, cx).into();
+            Ask::StartThread(project, prompt) => {
+                self.start_listed_thread(project, prompt, window, cx);
             }
-            threads
-        },
-        step_threads: |cx| {
-            let workspace = workspace(cx);
-            let workspace = workspace.as_ref().map(|workspace| workspace.read(cx));
-            let of =
-                workspace.and_then(|workspace| Some((workspace, workspace.state.workflows()?)));
-            of.map_or_else(HashSet::new, |(workspace, workflows)| {
-                current_threads(workflows, &workspace.shell().threads)
-            })
-        },
-        open_thread: |thread, window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.stage.chrome.focus_handle.focus(window, cx);
-                    workspace.select(Some(thread), cx);
-                });
+            Ask::Back => self.close_listing(window, cx),
+            Ask::OpenLink(href, LinkClick::Open { other_way }) => {
+                let choice = prefs::get(cx).open_links_with;
+                self.open_listing_link(&href, choice, other_way, window, cx);
             }
-        },
-        start_thread: |project, prompt, window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.start_listed_thread(project, prompt, window, cx)
-                });
+            Ask::OpenLink(href, LinkClick::Menu(position)) => {
+                self.open_link_menu(&href, position, window, cx);
             }
-        },
-        back: |window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| workspace.close_listing(window, cx));
-            }
-        },
-        open_link: |href, click, window, cx| {
-            let Some(workspace) = workspace(cx) else {
-                open_link_in_system(href, click, window, cx);
-                return;
-            };
-            workspace.update(cx, |workspace, cx| match click {
-                LinkClick::Open { other_way } => {
-                    let choice = prefs::get(cx).open_links_with;
-                    workspace.open_listing_link(href, choice, other_way, window, cx);
-                }
-                LinkClick::Menu(position) => {
-                    workspace.open_link_menu(href, position, window, cx);
-                }
-            });
-        },
-        // Web images, read by tern as a Markdown file's preview reads them.
-        // A body's relative address names no file here.
-        image: |src| tern_conversation_view::images::markdown_image(src, None, false),
-        fake: false,
-    });
+        }
+    }
 }

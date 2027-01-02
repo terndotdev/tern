@@ -6,49 +6,56 @@ use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription};
 use tern_protocol::hooks::CustomHook;
-use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::{ServerConfig, SettingsPatch};
 use tern_providers_view::content::Content;
 use tern_providers_view::custom_hooks::{Answer, HooksView, Host};
 
-use crate::workspace::{self, ServerSettingsShown, source_control_backend};
+use super::given::{Given, Way};
 
 pub(super) use tern_providers_view::custom_hooks::text;
 
 /// The section on the active server.
-pub(super) fn view(content: &Entity<Content>, cx: &mut App) -> Entity<HooksView> {
-    cx.new(|cx| HooksView::new(Rc::new(WorkspaceHost), content.clone(), cx))
+pub(super) fn view(
+    given: &Entity<Given>,
+    content: &Entity<Content>,
+    cx: &mut App,
+) -> Entity<HooksView> {
+    let way = Rc::new(Way(given.clone()));
+    cx.new(|cx| HooksView::new(way, content.clone(), cx))
 }
 
-/// The section's way to the workspace's active server.
-struct WorkspaceHost;
-
-impl Host for WorkspaceHost {
+impl Host for Way {
     fn hooks(&self, cx: &App) -> Option<BTreeMap<String, CustomHook>> {
-        cx.try_global::<ServerSettingsShown>()?
-            .0
-            .as_ref()
-            .map(|settings| settings.custom_hooks.clone())
+        Some(self.given(cx).settings()?.custom_hooks.clone())
     }
 
     fn supported(&self, cx: &App) -> bool {
-        workspace::new_thread_settings(cx)
-            .is_some_and(|(_, config, _)| config.supports_custom_hooks())
+        let config = self.given(cx).config();
+        config.is_some_and(ServerConfig::supports_custom_hooks)
     }
 
     fn connected(&self, cx: &App) -> bool {
-        source_control_backend(cx).is_some()
+        self.given(cx).on_screen().is_some()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<CustomHook>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = source_control_backend(cx)?;
-        let input = UpdateSettingsInput::patch(SettingsPatch {
+    fn server(&self, cx: &App) -> Option<String> {
+        self.on_screen(cx)
+    }
+
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<CustomHook>>,
+        cx: &App,
+    ) -> Option<Answer> {
+        let patch = SettingsPatch {
             custom_hooks: Some(patch),
             ..SettingsPatch::default()
-        });
-        Some(backend.call(UPDATE_SETTINGS, input))
+        };
+        self.send_settings(server, patch, cx)
     }
 
     fn observe(&self, cx: &mut Context<HooksView>) -> Vec<Subscription> {
-        vec![cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify())]
+        vec![self.draws(cx)]
     }
 }

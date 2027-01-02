@@ -9,49 +9,54 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use tern_conversation::mcp::{Asked, MutedNotices, NoticeState};
 use tern_conversation_view::mcp_servers::{Answer, Host, McpServersView};
 use tern_protocol::mcp::McpServerConfig;
-use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::SettingsPatch;
 use tern_protocol::thread::McpStartupFailure;
 
+use super::given::{Given, Way};
 use crate::prefs::{self, Prefs};
-use crate::workspace::{self, McpSignIns, ServerSettingsShown, source_control_backend};
+use crate::workspace::McpSignIns;
 
 pub(super) use tern_conversation_view::mcp_servers::text;
 
 /// The section on the active server.
-pub(super) fn view(cx: &mut App) -> Entity<McpServersView> {
-    cx.new(|cx| McpServersView::new(Rc::new(WorkspaceHost), cx))
+pub(super) fn view(given: &Entity<Given>, cx: &mut App) -> Entity<McpServersView> {
+    let way = Rc::new(Way(given.clone()));
+    cx.new(|cx| McpServersView::new(way, cx))
 }
 
-/// The section's way to the workspace's active server and the prefs.
-struct WorkspaceHost;
-
-impl Host for WorkspaceHost {
+impl Host for Way {
     fn servers(&self, cx: &App) -> Option<BTreeMap<String, McpServerConfig>> {
-        cx.try_global::<ServerSettingsShown>()?
-            .0
-            .as_ref()
-            .map(|settings| settings.mcp_servers.clone())
+        Some(self.given(cx).settings()?.mcp_servers.clone())
     }
 
     fn connected(&self, cx: &App) -> bool {
-        source_control_backend(cx).is_some()
+        self.given(cx).on_screen().is_some()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<McpServerConfig>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = source_control_backend(cx)?;
-        let input = UpdateSettingsInput::patch(SettingsPatch {
+    fn server(&self, cx: &App) -> Option<String> {
+        self.on_screen(cx)
+    }
+
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<McpServerConfig>>,
+        cx: &App,
+    ) -> Option<Answer> {
+        let patch = SettingsPatch {
             mcp_servers: Some(patch),
             ..SettingsPatch::default()
-        });
-        Some(backend.call(UPDATE_SETTINGS, input))
+        };
+        self.send_settings(server, patch, cx)
     }
 
     fn sign_in_request(&self, server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
-        workspace::mcp_sign_in_request(server, cx)
+        self.given(cx).sign_in(server).cloned()
     }
 
-    fn sign_in(&self, request: Asked, window: &mut Window, cx: &mut App) {
-        workspace::sign_in_from_settings(request, window, cx);
+    fn sign_in(&self, request: Asked, _: &mut Window, cx: &mut App) {
+        let sign_in = self.given(cx).asks().sign_in.clone();
+        sign_in.send(request, cx);
     }
 
     fn muted_notices(&self, cx: &App) -> MutedNotices {
@@ -64,7 +69,7 @@ impl Host for WorkspaceHost {
 
     fn observe(&self, cx: &mut Context<McpServersView>) -> Vec<Subscription> {
         vec![
-            cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify()),
+            self.draws(cx),
             cx.observe_global::<McpSignIns>(|_, cx| cx.notify()),
             cx.observe_global::<Prefs>(|_, cx| cx.notify()),
         ]

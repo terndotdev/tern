@@ -19,6 +19,8 @@ use super::text::{Text, text};
 pub(super) struct HookForm {
     /// What the form saves through.
     app: Rc<dyn Host>,
+    /// The server on screen as it opened, which is the one it saves on.
+    server: Option<String>,
     /// The id of the hook being edited, `None` for a new one.
     editing: Option<String>,
     /// The hooks as saved, so a new one gets an id of its own.
@@ -83,6 +85,7 @@ impl HookForm {
             }),
         );
         Self {
+            server: app.server(cx),
             app,
             editing,
             saved,
@@ -163,7 +166,8 @@ impl HookForm {
                     return;
                 }
             };
-        let Some(answer) = self.app.send(patch, cx) else {
+        let server = self.server.as_deref();
+        let Some(answer) = server.and_then(|server| self.app.send(server, patch, cx)) else {
             self.error = Some(t.connect.into());
             cx.notify();
             return;

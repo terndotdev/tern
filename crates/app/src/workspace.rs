@@ -35,7 +35,7 @@ use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
 use tern_protocol::project::ProjectMutation;
-use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
+use tern_protocol::server::{ServerConfig, SettingsPatch};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread_links::{self, ThreadLink};
@@ -148,7 +148,7 @@ mod route;
 mod run;
 mod scheduled;
 mod selection;
-pub(crate) mod server_settings;
+mod server_settings;
 mod settings;
 mod side_chat;
 mod sidebar;
@@ -183,15 +183,11 @@ pub const CONTEXT: &str = "Workspace";
 pub use file_saves::{
     close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved, update_when_saved,
 };
-pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
-pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub(crate) use node_lock::{NodeLock, is_locked};
 pub use scheduled::{open_thread, thread_title};
 pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
-pub use usage::install_usage;
-pub(crate) use workflows::are_on as workflows_are_on;
 
 /// What a server that sent nothing yet holds.
 static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
@@ -226,6 +222,12 @@ impl Workspace {
         let provider_asks = providers::asks(&door, cx);
         let providers = cx.new(|_| ProvidersContent::new(provider_asks));
         let tasks = cx.new(|_| Tasks::new(scheduled::pick_model));
+        let usage = usage::content(&door, cx);
+        let usage = cx.new(|_| usage);
+        let listing = listings::content(&door, cx);
+        let listing = cx.new(|_| listing);
+        let given = server_settings::given(&door, cx);
+        let given = cx.new(|_| given);
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
@@ -392,7 +394,7 @@ impl Workspace {
                     area: Default::default(),
                     _main_changes: main_changes,
                 },
-                pages: stage::Pages::new(providers, tasks, cx),
+                pages: stage::Pages::new(providers, tasks, usage, listing, given, cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -687,15 +689,7 @@ impl Workspace {
             .active()
             .and_then(|server| server.config())
             .map(|config| config.settings.clone());
-        match settings {
-            Some(settings) => {
-                self.show_settings(settings, cx);
-            }
-            None => {
-                cx.set_global(ServerSettingsShown(None));
-                crate::set_menus(cx);
-            }
-        }
+        self.show_settings(settings, cx);
     }
 
     /// Stops following the server at `key` and forgets what it sent.
@@ -816,9 +810,12 @@ impl Workspace {
         let Some(id) = self.open_layer(Layer::Settings, window, cx) else {
             return;
         };
+        self.surround_settings(cx);
+        let given = self.stage.pages.given.clone();
         let providers = self.stage.pages.providers.clone();
         let tasks = self.stage.pages.tasks.clone();
-        let page = cx.new(|cx| SettingsPage::new(providers, tasks, window, cx));
+        let backup = self.stage.pages.backup.clone();
+        let page = cx.new(|cx| SettingsPage::new(given, providers, tasks, backup, window, cx));
         let closes = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             SettingsEvent::Close => this.close_settings(window, cx),
         });
@@ -848,40 +845,6 @@ impl Workspace {
     /// Goes back from the settings to where the user was.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_layer(Layer::Settings, window, cx);
-    }
-
-    /// Keeps the server's settings where the menu bar reads them.
-    fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
-        cx.set_global(ServerSettingsShown(Some(settings)));
-        crate::set_menus(cx);
-    }
-
-    /// Turns the server's next-prompt suggestions on or off.
-    fn toggle_suggestions(&mut self, cx: &mut Context<Self>) {
-        let Some(ServerSettingsShown(Some(settings))) = cx.try_global::<ServerSettingsShown>()
-        else {
-            return;
-        };
-        self.set_suggestions(!settings.prompt_suggestions_enabled);
-    }
-
-    /// Asks the server to turn its next-prompt suggestions on or off. The
-    /// menu and the settings page show it once the server confirms.
-    fn set_suggestions(&mut self, on: bool) {
-        if let Some(backend) = self.backend() {
-            backend.update_settings(SettingsPatch {
-                prompt_suggestions_enabled: Some(on),
-                ..SettingsPatch::default()
-            });
-        }
-    }
-
-    /// Asks the server to change its settings. The menu and the settings
-    /// page show the change once the server confirms.
-    fn update_server_settings(&mut self, patch: SettingsPatch) {
-        if let Some(backend) = self.backend() {
-            backend.update_settings(patch);
-        }
     }
 
     /// The folder the selected thread works in: its worktree, else its
@@ -1061,6 +1024,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.forget_left_page(window, cx);
+        // The start screen has the settings too.
+        self.surround_settings(cx);
         if let Some(no_node) = self.state.lock_reason().cloned() {
             return self.render_locked(&no_node, window, cx);
         }
@@ -1072,6 +1037,8 @@ impl Render for Workspace {
         }
         self.leave_hidden_sidebar(window, cx);
         self.surround_workflows(cx);
+        self.surround_usage(cx);
+        self.surround_listing(cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_performance(cx);
@@ -1370,100 +1337,11 @@ impl Render for Workspace {
     }
 }
 
-/// The settings of the server tern follows, once it sent them.
-#[derive(Default)]
-pub struct ServerSettingsShown(pub Option<ServerSettings>);
-
-impl Global for ServerSettingsShown {}
-
 /// Lets a link clicked in the conversation reach the workspace, which knows
 /// the thread's folder and where files open.
 pub struct Links(pub WeakEntity<Workspace>);
 
 impl Global for Links {}
-
-/// Turns the server's next-prompt suggestions on or off, from outside the
-/// main window.
-pub fn set_suggestions(on: bool, cx: &mut App) {
-    let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        return;
-    };
-    let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, _| workspace.set_suggestions(on));
-}
-
-/// Whether the server on screen is this Mac's own, whose settings say what
-/// agents may do with the Mac app tab.
-pub fn on_local_server(cx: &App) -> bool {
-    let local = tern_connections_view::local::local_origin(cx);
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
-        .is_some_and(|workspace| {
-            workspace
-                .read(cx)
-                .servers()
-                .active_key()
-                .is_some_and(|key| key.origin() == local)
-        })
-}
-
-/// The backend of this Mac's server while tern is connected to it, whichever
-/// server is on screen. This Mac's server is the one tern runs here, on the
-/// user's own account, apart from the saved servers on other computers.
-pub(crate) fn local_backend(cx: &App) -> Option<Backend> {
-    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
-    let local = ServerKey(tern_connections_view::local::local_origin(cx));
-    workspace.connected_backend(&local).cloned()
-}
-
-/// Changes the server's settings, from outside the main window.
-pub fn update_server_settings(patch: SettingsPatch, cx: &mut App) {
-    let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        return;
-    };
-    let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, _| workspace.update_server_settings(patch));
-}
-
-/// The connected server whose source-control settings are on screen.
-pub(crate) fn source_control_backend(cx: &App) -> Option<(ServerKey, Backend)> {
-    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
-    if !workspace.is_connected() {
-        return None;
-    }
-    Some((
-        workspace.servers().active_key()?.clone(),
-        workspace.backend()?.clone(),
-    ))
-}
-
-/// The connected server and the model catalog already used by its composer.
-pub(crate) fn new_thread_settings(cx: &App) -> Option<(&ServerKey, &ServerConfig, &[ModelChoice])> {
-    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
-    if !workspace.is_connected() {
-        return None;
-    }
-    Some((
-        workspace.servers().active_key()?,
-        workspace.server_config()?,
-        workspace.state.models(),
-    ))
-}
-
-pub(crate) fn project_thread_settings<'a>(
-    target: &ServerProject,
-    cx: &'a App,
-) -> Option<&'a tern_protocol::shell::ProjectShell> {
-    let workspace = cx.try_global::<Links>()?.0.upgrade()?.read(cx);
-    if !workspace.servers().is_active(&target.server) {
-        return None;
-    }
-    workspace
-        .shell()
-        .projects
-        .iter()
-        .find(|project| project.id == target.id)
-}
 
 /// What the menu of a link in the conversation offers.
 pub fn link_menu(href: &str, cx: &App) -> Vec<LinkItem> {

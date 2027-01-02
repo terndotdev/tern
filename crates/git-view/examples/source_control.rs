@@ -103,9 +103,9 @@ fn main() {
                 cx.new(|cx| Example {
                     section: cx.new(|cx| SourceControlView::new(Rc::new(FakeHost), window, cx)),
                     star: cx.new(|cx| {
-                        let host = github_star::Host {
-                            local_backend: |cx| FakeHost.backend(cx).map(|(_, backend)| backend),
-                            on_local_server: |_| true,
+                        let host = |cx: &App| github_star::LocalServer {
+                            backend: FakeHost.backend(cx).map(|(_, backend)| backend),
+                            on_screen: true,
                         };
                         StarCard::new(host, cx)
                     }),

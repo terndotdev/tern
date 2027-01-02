@@ -20,7 +20,7 @@ use crate::keymap;
 use crate::state::{Layer, ListingKind, PageChange};
 use crate::workspace::dialogs::delete_dialog;
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
-use crate::workspace::{Links, Workspace, install_listings, install_usage};
+use crate::workspace::{Links, Workspace};
 use crate::{OpenIssues, OpenPullRequests};
 
 mod sections;
@@ -125,8 +125,6 @@ impl<'a> Desk<'a> {
         let composer = cx.update(|window, cx| {
             keymap::apply(cx);
             cx.set_global(Links(workspace.downgrade()));
-            install_listings(cx);
-            install_usage(cx);
             window.activate_window();
             workspace.update(cx, |this, cx| {
                 let (backend, _) = Backend::record_requests();

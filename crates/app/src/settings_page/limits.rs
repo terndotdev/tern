@@ -12,8 +12,8 @@ use tern_providers_view::minutes_setting::{Item as Minutes, Shown};
 use tern_ui::look;
 use tern_ui::number_setting::Save;
 
+use super::given::{self, Given};
 use crate::l10n::t;
-use crate::workspace::{self, server_settings};
 
 /// One number, or whether something is done at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,16 +122,18 @@ impl ServerItem {
 }
 
 /// What the active server says of `item`, and where a change of it goes.
-fn shown(item: ServerItem, cx: &App) -> (ElementId, Said, Save) {
-    let config = workspace::new_thread_settings(cx).map(|(_, config, _)| config);
-    let said = item.said(super::server_settings(cx), config);
-    let server = server_settings::active(cx);
+fn shown(item: ServerItem, given: &Entity<Given>, cx: &App) -> (ElementId, Said, Save) {
+    let of = given.read(cx);
+    let said = item.said(of.settings(), of.config());
+    let server = of.server().cloned();
     let id = {
         let server = server.as_ref().map_or("", ServerKey::origin);
         ElementId::from(SharedString::from(format!("limit-{item:?}-{server}")))
     };
+    let given = given.clone();
     let save: Save = Rc::new(move |number, cx| {
-        let answer = server_settings::ask(server.as_ref(), item.change(number), cx);
+        let change = given.read(cx).asks().change.clone();
+        let answer = given::change(&change, server.as_ref(), item.change(number), cx);
         cx.spawn(async move |cx| {
             let saved = answer.await;
             saved.map_err(|failure| {
@@ -151,8 +153,8 @@ fn why_not(said: Said, cx: &App) -> &'static str {
 }
 
 /// How long the active server waits on its agents for `item`.
-pub(super) fn agent_minutes(item: Minutes, cx: &App) -> Shown {
-    let (id, said, save) = shown(ServerItem::Agents(item), cx);
+pub(super) fn agent_minutes(item: Minutes, given: &Entity<Given>, cx: &App) -> Shown {
+    let (id, said, save) = shown(ServerItem::Agents(item), given, cx);
     let minutes = match said {
         Said::Number(minutes) => Ok(minutes),
         said => Err(why_not(said, cx)),
@@ -161,11 +163,11 @@ pub(super) fn agent_minutes(item: Minutes, cx: &App) -> Shown {
 }
 
 /// `item`'s row, over what the active server says of it.
-pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
+pub(super) fn row(item: ServerItem, given: &Entity<Given>, cx: &App) -> AnyElement {
     if let ServerItem::Agents(item) = item {
-        return item.row(agent_minutes(item, cx), cx);
+        return item.row(agent_minutes(item, given, cx), cx);
     }
-    let (id, said, save) = shown(item, cx);
+    let (id, said, save) = shown(item, given, cx);
     match (item, said) {
         (ServerItem::SettleAfter, Said::Number(days)) => {
             tern_sidebar_view::settings::settle_row(id, days, save, cx)
@@ -177,11 +179,9 @@ pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
             tern_terminal_view::settings::row(id, lines, save, cx)
         }
         (ServerItem::FetchRemotes, Said::Switch(on)) => {
-            let save = move |on: bool, cx: &mut App| {
-                let change = item.change(on.then_some(GIT_FETCH_MILLIS));
-                workspace::update_server_settings(change, cx)
-            };
-            tern_git_view::fetch_setting::row(on, save, cx)
+            let update = &given.read(cx).asks().update;
+            let save = update.with(move |on: bool| item.change(on.then_some(GIT_FETCH_MILLIS)));
+            tern_git_view::fetch_setting::row(on, move |on, cx| save.send(on, cx), cx)
         }
         (_, said) => {
             let [label, ..] = item.texts(cx);

@@ -7,7 +7,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::server::{ServerSettings, SettingsPatch};
-use tern_ui::look;
+use tern_ui::{Sends, look};
 
 use crate::text::t;
 
@@ -58,7 +58,7 @@ impl Item {
 pub fn row(
     item: Item,
     settings: Option<&ServerSettings>,
-    save: fn(SettingsPatch, &mut App),
+    save: &Sends<SettingsPatch>,
     cx: &App,
 ) -> AnyElement {
     let [label, help, _] = item.texts(cx);
@@ -72,10 +72,11 @@ pub fn row(
         Item::AutoResume => "auto-resume-limited",
         Item::Snooze => "snooze-limited",
     };
+    let save = save.with(move |on| item.patch(on));
     let control = Switch::new(id)
         .checked(on == Some(true))
         .disabled(on.is_none())
-        .on_change(move |on, _, cx| save(item.patch(*on), cx))
+        .on_change(move |on, _, cx| save.send(*on, cx))
         .into_any_element();
     look::setting_row(label, Some(look::with_code(help, cx)), control, cx)
 }

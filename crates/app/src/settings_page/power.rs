@@ -5,15 +5,16 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::server::{PreventSleep, SettingsPatch};
-use tern_ui::look;
+use tern_ui::{Sends, look};
 
-use crate::{l10n::t, workspace};
+use super::given::Given;
+use crate::l10n::t;
 
-pub(super) fn row(cx: &App) -> AnyElement {
+pub(super) fn row(given: &Given, cx: &App) -> AnyElement {
     let t = t(cx);
-    let settings = super::server_settings(cx);
+    let settings = given.settings();
     let control = match settings.and_then(|s| s.prevent_sleep) {
-        Some(mode) => picker(mode, cx),
+        Some(mode) => picker(mode, &given.asks().update, cx),
         None => div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
@@ -53,7 +54,7 @@ pub(super) fn row(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn picker(current: PreventSleep, cx: &App) -> AnyElement {
+fn picker(current: PreventSleep, update: &Sends<SettingsPatch>, cx: &App) -> AnyElement {
     let t = t(cx);
     let label = move |mode| match mode {
         PreventSleep::Off => t.sleep_off,
@@ -65,6 +66,10 @@ fn picker(current: PreventSleep, cx: &App) -> AnyElement {
         PreventSleep::PluggedIn,
         PreventSleep::Always,
     ];
+    let save = update.with(|mode| SettingsPatch {
+        prevent_sleep: Some(mode),
+        ..SettingsPatch::default()
+    });
     // Measure every translation in the button's own font. Only the selected
     // label contributes height, so switching modes never shifts the row.
     let labels = v_flex().flex_none().children(options.map(|mode| {
@@ -80,18 +85,11 @@ fn picker(current: PreventSleep, cx: &App) -> AnyElement {
         .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             options.into_iter().fold(menu, |menu, mode| {
+                let save = save.clone();
                 menu.item(
                     PopupMenuItem::new(label(mode))
                         .checked(mode == current)
-                        .on_click(move |_, _, cx| {
-                            workspace::update_server_settings(
-                                SettingsPatch {
-                                    prevent_sleep: Some(mode),
-                                    ..Default::default()
-                                },
-                                cx,
-                            )
-                        }),
+                        .on_click(move |_, _, cx| save.send(mode, cx)),
                 )
             })
         })

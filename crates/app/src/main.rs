@@ -27,6 +27,7 @@ use tern_core::Endpoint;
 use tern_git_view::CopyPullRequestNumber;
 use tern_git_view::text::t as git_text;
 use tern_preview::links::OpenLinksWith;
+use tern_protocol::server::ServerSettings;
 use tern_search_view::text::t as search_text;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_view::text::t as sidebar_text;
@@ -188,6 +189,26 @@ fn servers() -> saved::Saved {
     saved
 }
 
+/// What the menu bar shows of the server on screen, which the window says. The menus are also
+/// made again where no window is at hand, as the shortcuts change.
+#[derive(Default, Clone, Copy)]
+struct OfServer {
+    /// Whether it suggests the next prompt, once it said so.
+    suggestions: Option<bool>,
+    workflows: bool,
+}
+
+impl Global for OfServer {}
+
+/// Has the menu bar show `settings`, those of the server on screen.
+pub(crate) fn set_server_menus(settings: Option<&ServerSettings>, cx: &mut App) {
+    cx.set_global(OfServer {
+        suggestions: settings.map(|settings| settings.prompt_suggestions_enabled),
+        workflows: settings_page::given::runs_workflows(settings),
+    });
+    set_menus(cx);
+}
+
 /// The menu bar, with the settings it shows checked as they are now.
 pub(crate) fn set_menus(cx: &mut App) {
     let Prefs {
@@ -216,10 +237,10 @@ pub(crate) fn set_menus(cx: &mut App) {
         disabled: false,
     };
     // Unknown until the server sends its settings.
-    let suggestions = cx
-        .try_global::<workspace::ServerSettingsShown>()
-        .and_then(|shown| shown.0.as_ref())
-        .map(|settings| settings.prompt_suggestions_enabled);
+    let OfServer {
+        suggestions,
+        workflows,
+    } = cx.try_global().copied().unwrap_or_default();
     let choice =
         |label: &'static str, action: Box<dyn Action>, choice: OpenWith| MenuItem::Action {
             name: label.into(),
@@ -236,7 +257,7 @@ pub(crate) fn set_menus(cx: &mut App) {
             checked: open_html_files_with == choice,
             disabled: false,
         };
-    let workflows = workspace::workflows_are_on(cx).then(|| {
+    let workflows = workflows.then(|| {
         let title = tern_scheduled_view::workflows::text::t(cx).title;
         MenuItem::action(title, OpenWorkflows)
     });
@@ -657,8 +678,6 @@ fn main() -> std::process::ExitCode {
             cx.set_global(tern_preview_view::panel::LinuxAppId(LINUX_APP_ID));
             pane_view::init(cx);
             tern_providers_view::model_picker::init(cx);
-            workspace::install_listings(cx);
-            workspace::install_usage(cx);
             keymap::apply(cx);
             tern_notifications_view::mutes::load(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));

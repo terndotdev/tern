@@ -42,7 +42,16 @@ impl Host for Fake {
         true
     }
 
-    fn send(&self, _: BTreeMap<String, Option<CustomSkill>>, _: &App) -> Option<SavedAnswer> {
+    fn server(&self, _: &App) -> Option<String> {
+        None
+    }
+
+    fn send(
+        &self,
+        _: &str,
+        _: BTreeMap<String, Option<CustomSkill>>,
+        _: &App,
+    ) -> Option<SavedAnswer> {
         None
     }
 

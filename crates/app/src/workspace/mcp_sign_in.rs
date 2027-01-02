@@ -33,7 +33,11 @@ impl Workspace {
 
     /// The latest notice on this server's threads that asked `server` to
     /// sign in, and where its sign-in is.
-    fn mcp_sign_in_request(&self, server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
+    pub(super) fn mcp_sign_in_request(
+        &self,
+        server: &str,
+        cx: &App,
+    ) -> Option<(Asked, NoticeState)> {
         let (asked, state) = cx.try_global::<McpSignIns>()?.0.request(server)?;
         let thread = &asked.target.thread_id;
         #[cfg(debug_assertions)]
@@ -45,24 +49,6 @@ impl Workspace {
         let here = made_up || self.shell().threads.iter().any(|row| &row.id == thread);
         here.then(|| (asked.clone(), state))
     }
-}
-
-/// The latest notice on the active server's threads that asked `server` to
-/// sign in, and where its sign-in is, for the settings.
-pub(crate) fn mcp_sign_in_request(server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
-    let workspace = cx.try_global::<Links>()?.0.upgrade()?;
-    workspace.read(cx).mcp_sign_in_request(server, cx)
-}
-
-/// Opens the sign-in `request` asked for, from the settings.
-pub(crate) fn sign_in_from_settings(request: Asked, window: &mut Window, cx: &mut App) {
-    let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        return;
-    };
-    let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, cx| {
-        workspace.open_mcp_sign_in(request.target, request.at, window, cx)
-    });
 }
 
 /// Asks the active server, through the workspace's connection.

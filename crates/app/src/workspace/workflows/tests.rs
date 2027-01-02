@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::{Backend, Event, Recorded, WorkflowEvent};
+use tern_backend::{Backend, ConnectionStatus, Event, Recorded, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_l10n::Locale;
@@ -31,7 +31,7 @@ use crate::state::WorkflowsChange;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
-use crate::workspace::{Links, Workspace, install_listings, thread_title};
+use crate::workspace::{Links, Workspace, thread_title};
 use crate::{OpenWorkflows, keymap};
 
 const OTHER: &str = "wss://other.invalid";
@@ -178,8 +178,7 @@ fn named_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
-        let linked = cx.global::<tern_listings_view::host::Host>().threads;
+        let linked = |cx: &App| workspace.read(cx).listed_threads(cx);
         for (locale, title) in [
             (Locale::English, "Comparison: Is it slow?"),
             (Locale::Korean, "답변 비교: Is it slow?"),
@@ -208,8 +207,7 @@ fn on_the_rows_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         cx.set_global(Links(workspace.downgrade()));
-        install_listings(cx);
-        let steps = cx.global::<tern_listings_view::host::Host>().step_threads;
+        let steps = |cx: &App| workspace.read(cx).listed_steps();
         let step = HashSet::from([ThreadId("a".into())]);
         assert_eq!(steps(cx), HashSet::new(), "the runs are on their way");
 
@@ -740,4 +738,54 @@ fn section_in_scratch(cx: &mut TestAppContext) {
         workspace.read_with(cx, |this, _| this.shown()),
         Shown::Thread
     );
+}
+
+#[test]
+fn the_settings_stay_until_a_server_that_is_paired_again_sends_its_own() {
+    run("paired_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn paired_again_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let home = ServerKey(SERVER.into());
+    let offered = |cx: &mut VisualTestContext| cx.update(|_, cx| is_offered(&workspace, cx));
+    const WORKFLOWS: [bool; 3] = [true, true, false];
+    cx.update(|window, cx| {
+        turn_workflows(true, &workspace, cx);
+        ask(&workspace, PageAsk::OpenSetting, window, cx);
+    });
+    settings_shown(cx);
+    let row = cx.debug_bounds(SECTION).unwrap().center();
+    cx.simulate_click(row, Default::default());
+    assert_eq!(settings_shown(cx), WORKFLOWS);
+
+    // They are off and on again before the window draws.
+    cx.update(|_, cx| {
+        turn_workflows(false, &workspace, cx);
+        turn_workflows(true, &workspace, cx);
+    });
+    assert_eq!(settings_shown(cx), WORKFLOWS);
+
+    let lost = Event::Status(ConnectionStatus::Disconnected("The network went.".into()));
+    workspace.update(cx, |this, cx| this.receive(&home, lost, cx));
+    assert_eq!(settings_shown(cx), WORKFLOWS);
+    assert_eq!(offered(cx), [true; 2]);
+
+    workspace.update(cx, |this, cx| {
+        let (backend, _) = Backend::record_requests();
+        let started = Ok((backend, tokio::sync::mpsc::unbounded_channel()));
+        this.finish_start(home.clone(), "new".into(), started, cx);
+        assert!(this.servers().active().unwrap().config().is_none());
+    });
+    assert_eq!(settings_shown(cx), WORKFLOWS);
+    assert_eq!(offered(cx), [true; 2]);
+
+    let config = serde_json::from_value(json!({ "providers": [] })).unwrap();
+    workspace.update(cx, |this, cx| {
+        this.receive(&home, Event::Config(config), cx)
+    });
+    assert_eq!(settings_shown(cx), [false, false, true]);
+    assert_eq!(offered(cx), [false; 2]);
 }

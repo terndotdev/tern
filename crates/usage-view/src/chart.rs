@@ -13,6 +13,8 @@ use tern_usage::format;
 use tern_usage::metric::Figure;
 use tern_usage::summary::Overview;
 
+use crate::content::Drawn;
+
 /// The plot's height, as upstream's `h-56`.
 pub(crate) const PLOT_HEIGHT: f32 = 224.;
 /// Room over the top gridline, as upstream's `PLOT_TOP` of 260.
@@ -52,6 +54,7 @@ pub(crate) struct Chart<'a> {
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub on_hover: OnHover,
     pub total_label: &'static str,
+    pub drawn: Drawn,
 }
 
 fn y_of(value: f64, max: f64, height: f32) -> f32 {
@@ -309,7 +312,7 @@ fn tooltip(chart: &Chart<'_>, hover: Hover, cx: &App) -> Option<AnyElement> {
                             h_flex()
                                 .gap_1p5()
                                 .text_color(theme.muted_foreground)
-                                .child(crate::host::mark(shown.driver, 12., cx))
+                                .child(chart.drawn.mark(shown.driver, 12., cx))
                                 .child(tern_usage::providers::label(&provider.provider).to_owned()),
                         )
                         .child(figure(value))

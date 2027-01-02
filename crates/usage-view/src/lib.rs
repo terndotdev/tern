@@ -3,11 +3,11 @@
 //! tokens they processed, by provider, day or hour, type and model, and
 //! their usage limits (`page`), its chart (`chart`) and the limits pooled by
 //! agent (`limits`).
-//! The app opens it, puts its functions in [`host::Host`] and binds Esc to
-//! [`ClosePage`] in its key context, [`CONTEXT`].
+//! The app opens it, gives it what it shows of the window ([`content::Content`]) and binds
+//! Esc to [`ClosePage`] in its key context, [`CONTEXT`].
 
 mod chart;
-pub mod host;
+pub mod content;
 mod limits;
 pub mod page;
 pub mod prices;

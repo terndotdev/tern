@@ -45,9 +45,16 @@ pub trait Host {
     fn supported(&self, cx: &App) -> bool;
     /// Whether the active server is connected, so it can take a change.
     fn connected(&self, cx: &App) -> bool;
-    /// Sends `patch` of `serverSettings.customSkills` to the active server.
-    /// `None` when there is none to send to.
-    fn send(&self, patch: BTreeMap<String, Option<CustomSkill>>, cx: &App) -> Option<Answer>;
+    /// What names the active server, as [`Self::send`] takes it.
+    fn server(&self, cx: &App) -> Option<String>;
+    /// Sends `patch` of `serverSettings.customSkills` to `server`, whichever server is
+    /// on screen by then. `None` when tern is not connected to it.
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<CustomSkill>>,
+        cx: &App,
+    ) -> Option<Answer>;
     /// Whether the active server reads and changes its agents' own global
     /// skills.
     fn manages_global_skills(&self, cx: &App) -> bool;
@@ -116,14 +123,15 @@ impl SkillsView {
         self.open.insert(instance.to_owned(), skills);
     }
 
-    /// Sends `patch` for `name`, and shows why it failed if it does.
+    /// Sends `patch` for `name` to `server`, and shows why it failed if it does.
     fn change(
         &mut self,
+        server: &str,
         name: String,
         patch: BTreeMap<String, Option<CustomSkill>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(answer) = self.app.send(patch, cx) else {
+        let Some(answer) = self.app.send(server, patch, cx) else {
             return;
         };
         self.error = None;
@@ -144,9 +152,13 @@ impl SkillsView {
 
     fn confirm_delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = name.to_owned();
+        let Some(server) = self.app.server(cx) else {
+            return;
+        };
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (name, view, t) = (name.clone(), view.clone(), text(cx));
+            let (server, view, t) = (server.clone(), view.clone(), text(cx));
+            let name = name.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title(t.delete_title)
                 .description((t.delete_body)(&name))
@@ -158,7 +170,7 @@ impl SkillsView {
                     let patch = BTreeMap::from([(name.clone(), None)]);
                     let name = name.clone();
                     // The settings page outlives its dialogs.
-                    let _ = view.update(cx, |view, cx| view.change(name, patch, cx));
+                    let _ = view.update(cx, |view, cx| view.change(&server, name, patch, cx));
                     true
                 })
         });
@@ -169,6 +181,7 @@ impl SkillsView {
         let busy = self.busy.contains(name);
         let view = cx.weak_entity();
         let menu_name = name.to_owned();
+        let server = self.app.server(cx);
         let menu = Button::new(SharedString::from(format!("skill-menu-{name}")))
             .ghost()
             .xsmall()
@@ -179,19 +192,27 @@ impl SkillsView {
                 let t = text(cx);
                 let (edit_view, edit_name) = (view.clone(), menu_name.clone());
                 let (delete_view, delete_name) = (view.clone(), menu_name.clone());
+                // The menu stays open as another server comes on screen.
+                let [edit_on, delete_on] = [server.clone(), server.clone()];
                 menu.item(PopupMenuItem::new(t.edit).icon(Lucide::Pencil).on_click(
                     move |_, window, cx| {
                         let name = edit_name.clone();
-                        let _ =
-                            edit_view.update(cx, |view, cx| view.open_form(Some(name), window, cx));
+                        let _ = edit_view.update(cx, |view, cx| {
+                            if view.app.server(cx) == edit_on {
+                                view.open_form(Some(name), window, cx);
+                            }
+                        });
                     },
                 ))
                 .separator()
                 .item(PopupMenuItem::new(t.delete).icon(Lucide::Trash).on_click(
                     move |_, window, cx| {
                         let name = delete_name.clone();
-                        let _ = delete_view
-                            .update(cx, |view, cx| view.confirm_delete(&name, window, cx));
+                        let _ = delete_view.update(cx, |view, cx| {
+                            if view.app.server(cx) == delete_on {
+                                view.confirm_delete(&name, window, cx);
+                            }
+                        });
                     },
                 ))
             });

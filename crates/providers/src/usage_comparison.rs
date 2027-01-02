@@ -25,7 +25,7 @@ pub enum Availability {
     Missing,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Source {
     pub service: Service,
     /// The agent instance on the server it is read through, if any.
@@ -40,7 +40,7 @@ pub struct Source {
     pub reading: Option<Reading>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Reading {
     pub checked_at: String,
     pub cached: bool,

@@ -15,12 +15,13 @@ use tern_listings::links;
 use tern_protocol::issue_list::{IssueDetail, IssueListEntry};
 
 use crate::common;
+use crate::content::{self, Ask, Content};
 use crate::glyph;
-use crate::host;
 use crate::issues_page::Detail;
 use crate::text::t;
 
 pub(crate) fn render(
+    content: &Entity<Content>,
     entry: &IssueListEntry,
     detail: &Detail,
     close: impl Fn(&mut Window, &mut App) + 'static,
@@ -61,10 +62,11 @@ pub(crate) fn render(
             .children(due.map(|due| div().text_color(theme.muted_foreground).child(due)))
     });
     let closing = loaded.map_or(&[][..], |detail| &detail.linked_pull_requests[..]);
-    let threads = host::threads(cx);
-    let linked = links::issue_threads(entry, closing, &threads);
+    let threads = content.read(cx).threads();
+    let linked = links::issue_threads(entry, closing, threads);
     let start = {
-        let (project, prompt) = (
+        let (content, project, prompt) = (
+            content.clone(),
             entry.project_id.clone(),
             (text.resolve_prompt)(&entry.display_key, &entry.title, &entry.url),
         );
@@ -73,8 +75,9 @@ pub(crate) fn render(
             .small()
             .icon(Icon::empty().path("icons/message-square-plus.svg"))
             .label(text.start_thread)
-            .on_click(move |_, window, cx| {
-                host::start_thread(project.clone(), prompt.clone(), window, cx)
+            .on_click(move |_, _, cx| {
+                let start = Ask::StartThread(project.clone(), prompt.clone());
+                content::ask(&content, start, cx);
             })
     };
     let threads_section = common::section(
@@ -89,7 +92,11 @@ pub(crate) fn render(
                         .child(text.no_threads),
                 )
             })
-            .children(linked.iter().map(|thread| common::thread_link(thread, cx)))
+            .children(
+                linked
+                    .iter()
+                    .map(|thread| common::thread_link(content, thread, cx)),
+            )
             .child(div().pt_1().child(start)),
         cx,
     );
@@ -143,13 +150,13 @@ pub(crate) fn render(
                     .child(tern_ui::look::with_code(message, cx)),
             );
         }
-        Detail::Loaded(detail) => body = loaded_sections(body, detail, cx),
+        Detail::Loaded(detail) => body = loaded_sections(content, body, detail, cx),
     }
     common::detail_frame(
         "issue-detail",
         format!("{} {}", entry.scope, entry.display_key),
         entry.url.clone(),
-        text,
+        content,
         close,
         body.into_any_element(),
         cx,
@@ -180,7 +187,12 @@ pub(crate) fn milestone_tag(mark: &MilestoneMark, cx: &App) -> Div {
         .child(mark.title.clone())
 }
 
-fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
+fn loaded_sections(
+    content: &Entity<Content>,
+    mut body: Div,
+    detail: &IssueDetail,
+    cx: &App,
+) -> Div {
     let text = t(cx);
     let theme = cx.theme();
     if !detail.linked_pull_requests.is_empty() {
@@ -192,6 +204,8 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
                     let (path, color) = glyph::pull_icon(pr.state, pr.is_draft, cx);
                     let url = pr.url.clone();
                     let menu_url = url.clone();
+                    let asks = content.read(cx).asks().clone();
+                    let menu_asks = asks.clone();
                     h_flex()
                         .id(SharedString::from(format!(
                             "issue-pr-{}-{}",
@@ -213,11 +227,11 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
                                 .text_sm()
                                 .child(pr.title.clone()),
                         )
-                        .on_click(move |event, window, cx| {
-                            crate::host::click_link(&url, event, window, cx);
+                        .on_click(move |event, _, cx| {
+                            content::click_link(&asks, &url, event, cx);
                         })
-                        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
-                            common::link_menu(&menu_url, event, window, cx);
+                        .on_mouse_up(MouseButton::Right, move |event, _, cx| {
+                            common::link_menu(&menu_asks, &menu_url, event, cx);
                         })
                 })),
             cx,
@@ -231,6 +245,7 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
             .into_any_element()
     } else {
         common::markdown(
+            content,
             format!("issue-body-{}-{}", detail.summary.scope, detail.summary.key),
             &detail.body,
             cx,
@@ -284,6 +299,7 @@ fn loaded_sections(mut body: Div, detail: &IssueDetail, cx: &App) -> Div {
                                 .children(common::ago(&comment.created_at, text)),
                         )
                         .child(div().text_sm().child(common::markdown(
+                            content,
                             format!("issue-comment-{}", comment.id),
                             &comment.body,
                             cx,

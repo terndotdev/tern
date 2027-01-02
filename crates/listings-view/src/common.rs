@@ -10,12 +10,14 @@ use jiff::Timestamp;
 use tern_core::timestamps::Ago;
 use tern_listings::read::{Failure, Problem, ViewMode};
 use tern_protocol::pull_request_list::{PullRequestActor, PullRequestLabel};
+use tern_ui::Sends;
 use tern_ui::avatar::Avatar;
 use tern_ui::github_label::github_label;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, SkeletonShape::*};
 
-use crate::text::Text;
+use crate::content::{self, Ask, Content, LinkClick};
+use crate::text::{Text, t};
 
 #[cfg(test)]
 mod tests;
@@ -544,13 +546,15 @@ pub(crate) fn detail_frame(
     id: &'static str,
     heading: impl Into<SharedString>,
     url: String,
-    text: &'static Text,
+    content: &Entity<Content>,
     close: impl Fn(&mut Window, &mut App) + 'static,
     body: AnyElement,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
+    let (text, theme) = (t(cx), cx.theme());
     let menu_url = url.clone();
+    let asks = content.read(cx).asks().clone();
+    let menu_asks = asks.clone();
     v_flex()
         .w(relative(0.5))
         .min_w(px(360.))
@@ -578,8 +582,8 @@ pub(crate) fn detail_frame(
                 )
                 .child(
                     div()
-                        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
-                            link_menu(&menu_url, event, window, cx);
+                        .on_mouse_up(MouseButton::Right, move |event, _, cx| {
+                            link_menu(&menu_asks, &menu_url, event, cx);
                         })
                         .child(
                             look::icon_button(
@@ -587,8 +591,8 @@ pub(crate) fn detail_frame(
                                 Icon::empty().path("icons/external-link.svg"),
                                 text.open_on_github,
                             )
-                            .on_click(move |event, window, cx| {
-                                crate::host::click_link(&url, event, window, cx);
+                            .on_click(move |event, _, cx| {
+                                content::click_link(&asks, &url, event, cx);
                             }),
                         ),
                 )
@@ -627,9 +631,13 @@ pub(crate) fn section(title: impl Into<SharedString>, content: impl IntoElement,
 }
 
 /// A thread the detail links: its title, opening it on a click.
-pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) -> Stateful<Div> {
+pub(crate) fn thread_link(
+    content: &Entity<Content>,
+    thread: &tern_protocol::shell::ThreadShell,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
-    let id = thread.id.clone();
+    let (content, id) = (content.clone(), thread.id.clone());
     h_flex()
         .id(SharedString::from(format!("listing-thread-{}", thread.id)))
         .gap_2()
@@ -652,30 +660,27 @@ pub(crate) fn thread_link(thread: &tern_protocol::shell::ThreadShell, cx: &App) 
                 .text_sm()
                 .child(thread.title.clone()),
         )
-        .on_click(move |_, window, cx| crate::host::open_thread(id.clone(), window, cx))
+        .on_click(move |_, _, cx| content::ask(&content, Ask::OpenThread(id.clone()), cx))
 }
 
-pub(crate) fn link_menu(href: &str, event: &MouseUpEvent, window: &mut Window, cx: &mut App) {
-    crate::host::open_link(
-        href,
-        crate::host::LinkClick::Menu(event.position),
-        window,
-        cx,
-    );
+pub(crate) fn link_menu(asks: &Sends<Ask>, href: &str, event: &MouseUpEvent, cx: &mut App) {
+    let menu = LinkClick::Menu(event.position);
+    asks.send(Ask::OpenLink(href.to_owned(), menu), cx);
 }
 
 /// Markdown as the detail shows a body or a comment, its images read as
-/// the app reads them ([`crate::host::Host::image`]).
-pub(crate) fn markdown(id: impl Into<SharedString>, body: &str, cx: &App) -> AnyElement {
-    let view = gpui_kit::component::text::TextView::markdown(
-        id.into(),
-        SharedString::from(body.to_owned()),
-    )
-    .selectable(true)
-    .on_link_click(|href, event, window, cx| crate::host::click_link(href, event, window, cx));
-    match crate::host::host(cx) {
-        Some(host) => view.image_source(move |src| (host.image)(src)),
-        None => view,
-    }
-    .into_any_element()
+/// the app reads them.
+pub(crate) fn markdown(
+    content: &Entity<Content>,
+    id: impl Into<SharedString>,
+    body: &str,
+    cx: &App,
+) -> AnyElement {
+    let content = content.read(cx);
+    let (asks, image) = (content.asks().clone(), content.image());
+    gpui_kit::component::text::TextView::markdown(id.into(), SharedString::from(body.to_owned()))
+        .selectable(true)
+        .on_link_click(move |href, event, _, cx| content::click_link(&asks, href, event, cx))
+        .image_source(move |src| image(src))
+        .into_any_element()
 }

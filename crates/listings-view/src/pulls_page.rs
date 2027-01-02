@@ -25,8 +25,8 @@ use tern_protocol::pull_request_list::{
 };
 
 use crate::common::{self, LIST_WIDTH};
+use crate::content::{self, Ask, Content};
 use crate::glyph;
-use crate::host;
 use crate::pull_detail;
 use crate::text::{Text, t};
 
@@ -44,6 +44,7 @@ pub(crate) enum Detail {
 }
 
 pub struct PullRequestsPage {
+    content: Entity<Content>,
     focus: FocusHandle,
     search: Entity<InputState>,
     query: PullsQuery,
@@ -69,7 +70,12 @@ pub struct PullRequestsPage {
 impl PullRequestsPage {
     /// The page on `project`'s rows, or every project's for `None`, as
     /// `tern_listings::opening::project` picks it.
-    pub fn new(project: Option<ProjectId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        content: Entity<Content>,
+        project: Option<ProjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).search_pull_requests));
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
@@ -78,6 +84,7 @@ impl PullRequestsPage {
             }
         });
         let mut page = Self {
+            content,
             focus: cx.focus_handle(),
             search,
             query: PullsQuery {
@@ -98,8 +105,7 @@ impl PullRequestsPage {
             _settle: None,
             _search: subscription,
         };
-        page.reads.start(false);
-        page.read_soon(cx);
+        page.read(false, cx);
         page
     }
 
@@ -117,18 +123,8 @@ impl PullRequestsPage {
 
     /// Reads again from the first page, as the page does when it opens.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.read_soon(cx);
-    }
-
-    /// Reads on the app's next turn rather than now: the app opens and
-    /// refreshes a page while it updates the workspace, which the host reads
-    /// for the server, and reading an entity while it updates panics.
-    fn read_soon(&mut self, cx: &mut Context<Self>) {
         self._settle = None;
-        let page = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = page.update(cx, |page, cx| page.read(false, cx));
-        });
+        self.read(false, cx);
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
@@ -207,7 +203,7 @@ impl PullRequestsPage {
         }
         let id = self.reads.start(more);
         #[cfg(debug_assertions)]
-        if host::fake(cx) {
+        if self.content.read(cx).fake() {
             self.reads.finish(id);
             self.problem = None;
             self.errors.clear();
@@ -225,7 +221,7 @@ impl PullRequestsPage {
             cx.notify();
             return;
         }
-        let Some(backend) = host::backend(cx) else {
+        let Some(backend) = self.content.read(cx).backend().cloned() else {
             self._read = None;
             self.reads.finish(id);
             self.problem = Some(Problem::Offline);
@@ -270,7 +266,8 @@ impl PullRequestsPage {
     /// Reads the line counts the list left at zero.
     fn read_stats(&mut self, cx: &mut Context<Self>) {
         let refs = self.pulls.stats_wanted();
-        let Some(backend) = host::backend(cx).filter(|_| !refs.is_empty()) else {
+        let backend = self.content.read(cx).backend().cloned();
+        let Some(backend) = backend.filter(|_| !refs.is_empty()) else {
             return;
         };
         let answer = backend.call::<_, PullRequestListStatsResult>(
@@ -299,13 +296,13 @@ impl PullRequestsPage {
         self.selected = Some(key.clone());
         self.detail = Some((key.clone(), Detail::Loading));
         #[cfg(debug_assertions)]
-        if host::fake(cx) {
+        if self.content.read(cx).fake() {
             let detail = tern_listings::testing::pull_request_detail(entry);
             self.detail = Some((key, Detail::Loaded(Box::new(detail))));
             cx.notify();
             return;
         }
-        let Some(backend) = host::backend(cx) else {
+        let Some(backend) = self.content.read(cx).backend().cloned() else {
             self.detail = Some((key, Detail::Failed(t(cx).offline.to_owned())));
             cx.notify();
             return;
@@ -433,7 +430,7 @@ impl PullRequestsPage {
         let project_menu = {
             let page = page.clone();
             let current = self.query.project.clone();
-            let projects = host::projects(cx);
+            let projects = self.content.read(cx).projects().to_vec();
             let label = current
                 .as_ref()
                 .and_then(|id| projects.iter().find(|p| &p.id == id))
@@ -611,16 +608,16 @@ impl PullRequestsPage {
                 cx,
             ));
         }
-        let threads = host::threads(cx);
-        let steps = host::step_threads(cx);
+        let content = self.content.read(cx);
+        let (threads, steps) = (content.threads(), content.steps());
         for (group, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(name) = text.group(group) {
                 section = section.child(common::group_heading(name, rows.len(), cx));
             }
             for row in rows {
-                let linked = links::pull_request_threads(&row, &threads);
-                let agent = agent::pressing(linked, &steps);
+                let linked = links::pull_request_threads(&row, threads);
+                let agent = agent::pressing(linked, steps);
                 section = section.child(self.render_row(&row, group, agent, cx));
             }
             list = list.child(section);
@@ -678,7 +675,8 @@ impl PullRequestsPage {
         let text = t(cx);
         let page = cx.weak_entity();
         let icon = Icon::empty().path("icons/git-pull-request.svg");
-        if !host::fake(cx) && host::projects(cx).is_empty() {
+        let content = self.content.read(cx);
+        if !content.fake() && content.projects().is_empty() {
             return common::empty(
                 icon,
                 text.no_projects,
@@ -746,7 +744,7 @@ impl PullRequestsPage {
         entry: &PullRequestListEntry,
         group: Group,
         agent: Option<AgentState>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let text = t(cx);
         let theme = cx.theme();
@@ -860,6 +858,7 @@ impl PullRequestsPage {
             .map(|entry| self.pulls.with_stats(entry))?;
         let page = cx.weak_entity();
         Some(pull_detail::render(
+            &self.content,
             &entry,
             detail,
             move |_, cx| {
@@ -883,7 +882,9 @@ impl Render for PullRequestsPage {
         v_flex()
             .key_context(crate::CONTEXT)
             .track_focus(&self.focus)
-            .on_action(|_: &crate::ClosePage, window, cx| host::back(window, cx))
+            .on_action(cx.listener(|page, _: &crate::ClosePage, _, cx| {
+                content::ask(&page.content, Ask::Back, cx);
+            }))
             .size_full()
             .min_w_0()
             .bg(theme.background)

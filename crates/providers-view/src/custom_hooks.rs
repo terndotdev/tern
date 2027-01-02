@@ -39,9 +39,16 @@ pub trait Host {
     fn supported(&self, cx: &App) -> bool;
     /// Whether the active server is connected, so it can take a change.
     fn connected(&self, cx: &App) -> bool;
-    /// Sends `patch` of `serverSettings.customHooks` to the active server.
-    /// `None` when there is none to send to.
-    fn send(&self, patch: BTreeMap<String, Option<CustomHook>>, cx: &App) -> Option<Answer>;
+    /// What names the active server, as [`Self::send`] takes it.
+    fn server(&self, cx: &App) -> Option<String>;
+    /// Sends `patch` of `serverSettings.customHooks` to `server`, whichever server is
+    /// on screen by then. `None` when tern is not connected to it.
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<CustomHook>>,
+        cx: &App,
+    ) -> Option<Answer>;
     /// Draws the section again whenever the settings change.
     fn observe(&self, cx: &mut Context<HooksView>) -> Vec<Subscription>;
 }
@@ -85,14 +92,15 @@ impl HooksView {
         form::open(form, window, cx);
     }
 
-    /// Sends `patch` for `id`, and shows why it failed if it does.
+    /// Sends `patch` for `id` to `server`, and shows why it failed if it does.
     fn change(
         &mut self,
+        server: &str,
         id: String,
         patch: BTreeMap<String, Option<CustomHook>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(answer) = self.app.send(patch, cx) else {
+        let Some(answer) = self.app.send(server, patch, cx) else {
             return;
         };
         self.error = None;
@@ -113,9 +121,13 @@ impl HooksView {
 
     fn confirm_delete(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = id.to_owned();
+        let Some(server) = self.app.server(cx) else {
+            return;
+        };
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (id, view, t) = (id.clone(), view.clone(), text(cx));
+            let (server, view, t) = (server.clone(), view.clone(), text(cx));
+            let id = id.clone();
             tern_ui::surfaces::alert(alert, cx)
                 .title(t.delete_title)
                 .description(t.delete_body)
@@ -127,7 +139,7 @@ impl HooksView {
                     let patch = BTreeMap::from([(id.clone(), None)]);
                     let id = id.clone();
                     // The settings page outlives its dialogs.
-                    let _ = view.update(cx, |view, cx| view.change(id, patch, cx));
+                    let _ = view.update(cx, |view, cx| view.change(&server, id, patch, cx));
                     true
                 })
         });
@@ -144,6 +156,7 @@ impl HooksView {
         let busy = self.busy.contains(id);
         let view = cx.weak_entity();
         let menu_id = id.to_owned();
+        let server = self.app.server(cx);
         let menu = Button::new(SharedString::from(format!("hook-menu-{id}")))
             .ghost()
             .xsmall()
@@ -154,19 +167,27 @@ impl HooksView {
                 let t = text(cx);
                 let (edit_view, edit_id) = (view.clone(), menu_id.clone());
                 let (delete_view, delete_id) = (view.clone(), menu_id.clone());
+                // The menu stays open as another server comes on screen.
+                let [edit_on, delete_on] = [server.clone(), server.clone()];
                 menu.item(PopupMenuItem::new(t.edit).icon(Lucide::Pencil).on_click(
                     move |_, window, cx| {
                         let id = edit_id.clone();
-                        let _ =
-                            edit_view.update(cx, |view, cx| view.open_form(Some(id), window, cx));
+                        let _ = edit_view.update(cx, |view, cx| {
+                            if view.app.server(cx) == edit_on {
+                                view.open_form(Some(id), window, cx);
+                            }
+                        });
                     },
                 ))
                 .separator()
                 .item(PopupMenuItem::new(t.delete).icon(Lucide::Trash).on_click(
                     move |_, window, cx| {
                         let id = delete_id.clone();
-                        let _ =
-                            delete_view.update(cx, |view, cx| view.confirm_delete(&id, window, cx));
+                        let _ = delete_view.update(cx, |view, cx| {
+                            if view.app.server(cx) == delete_on {
+                                view.confirm_delete(&id, window, cx);
+                            }
+                        });
                     },
                 ))
             });

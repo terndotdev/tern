@@ -5,17 +5,21 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use tern_backup_view::BackupView;
 use tern_core::Unique;
+use tern_listings_view::content::Content as ListingContent;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_providers_view::content::Content as ProvidersContent;
 use tern_scheduled::workflows::doing::FormAnswer;
 use tern_scheduled_view::content::Content as Tasks;
 use tern_scheduled_view::workflows::{Content, Link, WorkflowsPage};
 use tern_sidebar_view::archive::ArchivePage;
+use tern_usage_view::content::Content as UsageContent;
 use tern_usage_view::page::UsagePage;
 use tokio::sync::oneshot;
 
 use crate::settings_page::SettingsPage;
+use crate::settings_page::given::Given;
 use crate::state::{Layer, LayerId};
 use crate::workspace::listings::Listing;
 
@@ -23,6 +27,8 @@ pub(in crate::workspace) struct Pages {
     layers: Layers<LayerId, FocusHandle>,
     archive: Option<(LayerId, Entity<ArchivePage>)>,
     listing: Option<(LayerId, Listing)>,
+    /// What that page shows of the window.
+    pub(in crate::workspace) listing_content: Entity<ListingContent>,
     /// It is also here while a thread that it led to has its place.
     workflows: Option<(LayerId, Entity<WorkflowsPage>)>,
     /// What that page and the bar over a step show.
@@ -31,6 +37,10 @@ pub(in crate::workspace) struct Pages {
     /// there is first something to show.
     pub(in crate::workspace) workflows_link: Option<Rc<Link>>,
     settings: Option<(LayerId, Entity<SettingsPage>, Subscription)>,
+    /// What that page goes by of the window.
+    pub(in crate::workspace) given: Entity<Given>,
+    /// Its section that backs tern up. An export goes on when the settings close.
+    pub(in crate::workspace) backup: Entity<BackupView>,
     /// What the settings show of the providers and their accounts, and so do the limits in the
     /// thread panel and the notice of a run that a limit stopped.
     pub(in crate::workspace) providers: Entity<ProvidersContent>,
@@ -38,6 +48,8 @@ pub(in crate::workspace) struct Pages {
     /// settings, the forms of the workflows and the messages that a task sent.
     pub(in crate::workspace) tasks: Entity<Tasks>,
     usage: Option<(LayerId, Entity<UsagePage>)>,
+    /// What that page and its dialogs show of the window.
+    pub(in crate::workspace) usage_content: Entity<UsageContent>,
     /// The menu of a link on the listing, which goes with it, by a number of its own.
     pub(in crate::workspace) link_menu: Option<(Unique, LinkMenu)>,
     /// The forms of the page of the workflows that wait for an answer, by the number the state
@@ -119,19 +131,26 @@ impl Pages {
     pub(in crate::workspace) fn new(
         providers: Entity<ProvidersContent>,
         tasks: Entity<Tasks>,
+        usage_content: Entity<UsageContent>,
+        listing_content: Entity<ListingContent>,
+        given: Entity<Given>,
         cx: &mut App,
     ) -> Self {
         Self {
             layers: Layers::new(),
             archive: None,
             listing: None,
+            listing_content,
             workflows: None,
             workflows_content: cx.new(|_| Content::default()),
             workflows_link: None,
             settings: None,
+            backup: crate::backup::view(given.clone(), cx),
+            given,
             providers,
             tasks,
             usage: None,
+            usage_content,
             link_menu: None,
             forms: HashMap::new(),
             given_back: false,
