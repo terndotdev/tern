@@ -21,7 +21,6 @@ use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::limits::TERMINAL_LINES;
 use tern_protocol::terminal::AttachEvent;
 use tern_providers::claude_add::TERMINAL_THREAD;
-use tern_providers::provider_settings::Service;
 use tern_terminal::Sessions;
 
 use super::*;
@@ -358,12 +357,13 @@ impl Workspace {
             };
             let thread = ThreadId(TERMINAL_THREAD.to_owned());
             let (name, folder) = (terminal.name.clone(), terminal.folder.clone());
-            let command = format!("{}\r", terminal.command);
+            let (instance, command) =
+                (terminal.instance.clone(), format!("{}\r", terminal.command));
             let backend = run.backend.clone();
             let lines = lines_kept(self.servers().get(&terminal.server));
             let view = cx.new(|cx| {
                 TerminalView::new(thread, name, folder, None, backend, lines, cx)
-                    .run_for_provider(Service::Claude.default_instance().to_owned(), command)
+                    .run_for_provider(instance, command)
             });
             let events = cx.subscribe(&view, move |this, _, event, cx| match event {
                 TerminalEvent::Exited => {

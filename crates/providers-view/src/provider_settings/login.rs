@@ -71,7 +71,8 @@ impl ProvidersView {
         }
         if service == Service::Claude {
             let accounts = self.content.read(cx).asks().accounts.clone();
-            accounts.send(AccountAsk::Add, cx);
+            let instance = id.to_owned();
+            accounts.send(AccountAsk::SignInHere { instance }, cx);
             return;
         }
         let Some(terminal) = self.launcher.clone() else {

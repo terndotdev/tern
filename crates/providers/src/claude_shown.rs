@@ -19,6 +19,9 @@ pub struct ShownAccounts {
     /// The account Claude runs with: the one the folder in use is signed
     /// in to.
     pub signed_in: Option<String>,
+    /// The account Claude runs with, by its id, while the server finds it
+    /// signed out. Its folder can go on naming it, so `signed_in` may too.
+    pub signed_out: Option<String>,
     /// Whether the active server runs on this Mac.
     pub local: bool,
     pub busy: bool,
@@ -64,6 +67,10 @@ pub enum AccountAsk {
     /// To have Claude run with this one.
     Switch(String),
     Add,
+    /// To sign in again where this Claude instance runs, with no new folder.
+    SignInHere {
+        instance: String,
+    },
     /// To sign in to one that is signed out, which keeps its place.
     SignInAgain(String),
     CancelAdding,
@@ -85,6 +92,8 @@ pub enum AccountAsk {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShownAdding {
     pub phase: Phase,
+    /// Whether the user signs in where Claude runs, which adds no folder.
+    pub here: bool,
     /// The name of the account the user is signing in to again, when they
     /// asked to.
     pub again: Option<ShownName>,

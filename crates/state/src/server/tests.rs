@@ -47,6 +47,7 @@ mod sending;
 mod settings;
 mod side_chats;
 mod sidebar;
+mod sign_in_here;
 mod stashes;
 mod subagents;
 mod switching;

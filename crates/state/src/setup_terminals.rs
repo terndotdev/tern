@@ -29,6 +29,8 @@ pub struct SetupTerminal {
     id: SetupTerminalId,
     /// Its server, also once that was paired again.
     pub server: ServerKey,
+    /// The provider instance there whose environment it has.
+    pub instance: String,
     /// What the server calls it.
     pub name: String,
     pub folder: String,
@@ -37,10 +39,17 @@ pub struct SetupTerminal {
 }
 
 impl SetupTerminal {
-    pub(super) fn new(server: ServerKey, name: String, folder: String, command: String) -> Self {
+    pub(super) fn new(
+        server: ServerKey,
+        instance: String,
+        name: String,
+        folder: String,
+        command: String,
+    ) -> Self {
         Self {
             id: SetupTerminalId(Unique::fresh()),
             server,
+            instance,
             name,
             folder,
             command,

@@ -157,7 +157,7 @@ impl Window {
     }
 
     /// Wakes as the state asks, if that is within `wait`, else gives nothing.
-    fn wakes_within(&mut self, wait: Duration) -> Went {
+    pub(super) fn wakes_within(&mut self, wait: Duration) -> Went {
         self.now += wait;
         self.goes(Input::Woke(self.time()))
     }
@@ -175,7 +175,7 @@ impl Window {
 
 /// A window that read the list and saw `one` signed in, with two servers on this computer
 /// and one elsewhere, of which the first is on screen.
-fn window() -> (Window, [ServerId; 3]) {
+pub(super) fn window() -> (Window, [ServerId; 3]) {
     let mut window = Window::new();
     let servers = [HOME, BESIDE, AWAY].map(|origin| {
         let server = window.follow(origin, "token");
@@ -271,7 +271,7 @@ fn a_save_that_failed_is_said_only_of_the_account_it_was_of() {
 }
 
 /// The servers whose Claude instance is given a home, with that home.
-fn homes(went: &Went) -> Vec<(ServerId, Option<&str>)> {
+pub(super) fn homes(went: &Went) -> Vec<(ServerId, Option<&str>)> {
     let saves = went.requests.iter().filter_map(|request| {
         let AccountRequest::SaveInstance {
             server, settings, ..
@@ -284,7 +284,7 @@ fn homes(went: &Went) -> Vec<(ServerId, Option<&str>)> {
     saves.collect()
 }
 
-fn rechecked(went: &Went) -> Vec<ServerId> {
+pub(super) fn rechecked(went: &Went) -> Vec<ServerId> {
     let rechecks = went.requests.iter().filter_map(|request| {
         let AccountRequest::RecheckSignIn { server, .. } = request else {
             return None;

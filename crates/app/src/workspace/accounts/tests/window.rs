@@ -670,6 +670,65 @@ fn again_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.went(AWAY), Went::default());
 }
 
+#[test]
+fn signing_in_again_keeps_the_folder_claude_runs_in() {
+    run("here_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn here_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(&[("one", 10.), ("two", 10.)], false, cx);
+    desk.switch("two");
+    let folder = desk.folders["two"].clone();
+    let path = folder.to_string_lossy().into_owned();
+    let binary = fake_claude(desk.default_home.parent().unwrap(), true);
+    let mut config = desk.config(None);
+    let saved = json!({ "driver": CLAUDE, "config": { "binaryPath": binary, "homePath": path } });
+    config
+        .settings
+        .provider_instances
+        .insert(CLAUDE.into(), saved);
+    desk.receive(HERE, Event::Config(config));
+    desk.look();
+    for origin in [HERE, BESIDE] {
+        desk.went(origin);
+    }
+    let (made, names) = (desk.made(), desk.names());
+    let here = || AccountAsk::SignInHere {
+        instance: CLAUDE.into(),
+    };
+    let named = |folder: &Path| profiles::identity_in(&folder.join(".claude.json")).unwrap();
+
+    // To the same account: what it had stays, and the servers look at it again.
+    desk.ask(here());
+    assert!(desk.adding().unwrap().terminal.is_some());
+    sign_in(&folder, "two");
+    desk.ask(AccountAsk::CancelAdding);
+    desk.wait(SECOND);
+    assert_eq!(desk.error(), None);
+    assert_eq!(named(&folder).unwrap().id, "two");
+    assert_eq!(desk.went(HERE).rechecks, 1);
+
+    // To another one, which the folder is not for: it is signed out there, and the folder
+    // stays as Claude runs in it.
+    desk.ask(here());
+    sign_in(&folder, "other");
+    desk.ask(AccountAsk::CancelAdding);
+    desk.wait(SECOND);
+    let Some(AccountError::SignedInToAnother { other }) = desk.error() else {
+        panic!("it is another account");
+    };
+    assert_eq!(other.text, "other@example.com");
+    assert_eq!(named(&folder), None);
+    assert_eq!((desk.made(), desk.names()), (made, names));
+    let list = store::load();
+    assert_eq!(
+        list.get("two").unwrap().folder(),
+        folder.file_name().unwrap().to_str()
+    );
+}
+
 // The window looks every other second for as long as tern runs.
 #[test]
 fn a_look_at_the_sign_in_draws_the_window_only_for_what_is_new() {

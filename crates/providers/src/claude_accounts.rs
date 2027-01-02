@@ -44,6 +44,13 @@ pub struct Identity {
     pub organization: Option<String>,
 }
 
+impl Identity {
+    /// What tern calls an account it does not keep.
+    pub fn shown_name(&self) -> ShownName {
+        Account::new(self, Home::SignedOut).shown_name()
+    }
+}
+
 /// The account `.claude.json`'s text names, or `None` when signed out.
 pub fn identity(config: &str) -> Option<Identity> {
     let id = claude_sign_in::account(config)?;
@@ -747,6 +754,11 @@ pub enum AccountError {
     /// The account a new folder signed in to is already kept, so the
     /// folder was removed.
     AlreadyKept,
+    /// The user signed in to `other` in the folder of another account, which
+    /// Claude runs in, so that was signed out again.
+    SignedInToAnother {
+        other: ShownName,
+    },
     /// The account Claude runs with now cannot be removed.
     InUse,
     /// A turn that began before a switch still runs on the account.

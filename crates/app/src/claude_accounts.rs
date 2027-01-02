@@ -286,6 +286,11 @@ pub fn step(mut list: Accounts, step: AccountStep) -> StepEnd {
         }
         AccountStep::Keep { folder, binary } => keep(&mut list, &folder, &binary),
         AccountStep::Settle { folder, binary } => settle(&mut list, &folder, &binary),
+        AccountStep::KeepAccountIn {
+            folder,
+            account,
+            binary,
+        } => profiles::keep_account_in(&folder, &account, &binary).map(|()| Stepped::Done),
         AccountStep::Switch {
             to,
             active,

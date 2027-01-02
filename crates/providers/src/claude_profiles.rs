@@ -261,6 +261,22 @@ pub fn discard_folder(name: &str, binary: &str) -> Result<(), AccountError> {
     remove_folder(name)
 }
 
+/// Signs folder `name`, which Claude runs in, out with Claude Code when the
+/// user signed in to another account there than `account`, whose folder it
+/// is. The folder stays, since Claude runs in it.
+pub fn keep_account_in(name: &str, account: &str, binary: &str) -> Result<(), AccountError> {
+    let folder = profile_path(name)?;
+    match identity_read(&folder.join(".claude.json"))? {
+        Some(named) if named.id != account => {
+            logout(&folder, binary)?;
+            Err(AccountError::SignedInToAnother {
+                other: named.shown_name(),
+            })
+        }
+        Some(_) | None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
