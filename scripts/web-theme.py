@@ -19,8 +19,18 @@ COLOR = re.compile(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?", re.IGNORECASE)
 def colors(theme):
     """Every color of `theme` by the name its utilities have, as `popover` in `bg-popover`."""
     found = {}
-    for prefix, group in (("", "colors"), ("surface.", "surfaces"), ("terminal.", "terminal")):
-        for name, color in theme[group].items():
+    code = theme["highlight"]
+    groups = (
+        ("", theme["colors"]),
+        ("surface.", theme["surfaces"]),
+        ("terminal.", theme["terminal"]),
+        # Of the editor's own, those that no marks of errors or changes have.
+        ("", {name: color for name, color in code.items() if name.startswith("editor.")}),
+        # Some only set the font.
+        ("syntax.", {name: style["color"] for name, style in code["syntax"].items() if "color" in style}),
+    )
+    for prefix, group in groups:
+        for name, color in group.items():
             if not COLOR.fullmatch(color):
                 raise ValueError(f"{THEMES}: {theme['name']}: {name} is not a hex color: {color!r}")
             # A fill is named for what it fills: `popover.background` is `popover`.
