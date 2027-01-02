@@ -218,7 +218,7 @@ impl Projects {
 
     /// The live project whose folder is `root`. When `root` is a link, the project may be at the
     /// link or at what it names.
-    fn project_in(&self, root: &Path) -> Result<Option<String>, Failure> {
+    pub(crate) fn project_in(&self, root: &Path) -> Result<Option<String>, Failure> {
         let real = tern_server_files::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         self.db
             .read(|transaction| {
