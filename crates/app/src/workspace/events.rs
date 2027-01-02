@@ -237,22 +237,14 @@ impl Workspace {
                     let (cwd, query, result) = (cwd.clone(), query.clone(), result.clone());
                     picker.update(cx, |picker, cx| picker.receive(cwd, query, result, cx));
                 }
-                // The composer's `@` menu asked for the folder on screen.
-                if active && self.composer_folder().as_ref() == Some(&cwd) {
-                    if self
-                        .stage
-                        .conversations
-                        .beside
-                        .read(cx)
-                        .open_thread()
-                        .is_some()
-                    {
+                // A composer's `@` menu asked for its folder, and takes that alone.
+                if active {
+                    for pane in [Pane::Main, Pane::Beside] {
                         let (query, result) = (query.clone(), result.clone());
-                        self.composer(Pane::Beside, cx)
-                            .update(cx, |composer, cx| composer.take_files(query, result, cx));
+                        self.composer(pane, cx).update(cx, |composer, cx| {
+                            composer.take_files(&cwd, query, result, cx)
+                        });
                     }
-                    self.composer(Pane::Main, cx)
-                        .update(cx, |composer, cx| composer.take_files(query, result, cx));
                 }
                 return;
             }

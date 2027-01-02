@@ -77,20 +77,40 @@ impl State {
         self.selected_folder().or_else(|| self.draft_root())
     }
 
-    /// What the menus of both composers offer, whose controls show this. A side chat has no
-    /// controls, and goes on with the provider of its thread.
+    /// The folders that both conversations work in, or start in, the main one first. That of
+    /// the thread on screen stands in for a thread beside it that is not listed, and is where
+    /// a new subagent starts.
+    pub(super) fn folders(&self) -> [Option<&str>; 2] {
+        let on_screen = self.selected_folder();
+        let beside = self.on_screen.beside().thread();
+        let beside = beside.and_then(|thread| self.folder_of(thread));
+        [
+            on_screen.or_else(|| self.draft_root()),
+            beside.or(on_screen),
+        ]
+    }
+
+    /// What the menus of both composers offer, whose controls show this, each in the folder of
+    /// its own conversation ([`Self::folders`]). A side chat has no controls, and goes on with
+    /// the provider of its thread.
     pub(super) fn commands(
         &self,
         controls: &[Option<ShownControls>; 2],
+        folders: [Option<&str>; 2],
     ) -> [Option<CommandsOf>; 2] {
         let [main, beside] = controls;
-        [main.as_ref(), beside.as_ref().or(main.as_ref())].map(|shown| {
+        let [main_folder, beside_folder] = folders;
+        let of = |shown: Option<&ShownControls>, folder: Option<&str>| {
             Some(CommandsOf {
                 config: self.servers.active()?.config_as_of(),
                 instance: shown?.controls.instance()?.to_owned(),
-                folder: self.composer_folder().map(str::to_owned),
+                folder: folder.map(str::to_owned),
             })
-        })
+        };
+        [
+            of(main.as_ref(), main_folder),
+            of(beside.as_ref().or(main.as_ref()), beside_folder),
+        ]
     }
 
     /// The commands and skills that `of` names, while the server lists the provider.

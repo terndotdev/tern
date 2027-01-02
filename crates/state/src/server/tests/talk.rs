@@ -282,7 +282,7 @@ fn the_notice_of_a_limit_wakes_the_window_as_it_reads_differently() {
     window.now += minute * 2;
     window.take(select("a"));
     assert_eq!(window.state.on_screen.talks().limit_changes(), Some(due));
-    let notice = |window: &Window| window.state.shown_talks()[1].limit;
+    let notice = |window: &Window| window.state.shown().talks[1].limit;
     let before = notice(&window);
     let time = window.time();
     window.take(Input::Woke(time));
@@ -404,7 +404,7 @@ fn a_conversation_is_another_one_each_second_while_its_thread_works_alone() {
             window.now += Duration::from_secs(1);
             let time = window.time();
             window.take(Input::Woke(time));
-            window.state.shown_talks().map(|talk| talk.seconds)
+            window.state.shown().talks.map(|talk| talk.seconds)
         };
         assert_eq!(second(&mut window), [None, None]);
         window.tells(window.stream(pane), facts(true, None));
@@ -455,7 +455,8 @@ fn a_composer_goes_by_the_run_the_queue_and_the_approvals_of_its_own_conversatio
         let (mut window, _) = window_of_two();
         let stream = window.stream(pane);
         let shown = |window: &Window| window.talk_shown(pane).composer;
-        let nothing = shown(&window);
+        let others = |window: &Window| window.talk_shown(other).composer;
+        let nothing = others(&window);
         let run = Some(UnderWay { can_steer: false });
         let approval = |can_respond| WaitingApproval {
             request: RuntimeRequestId("approval".into()),
@@ -478,7 +479,7 @@ fn a_composer_goes_by_the_run_the_queue_and_the_approvals_of_its_own_conversatio
         let rests = shown(&window);
         assert!(!rests.working && rests.resumes && rests.declines);
         assert_eq!(rests.under_way, None);
-        assert_eq!(window.talk_shown(other).composer, nothing, "{pane:?}");
+        assert_eq!(others(&window), nothing, "{pane:?}");
 
         // Nor while a message is about to start one.
         window.sends(pane, "Go on");

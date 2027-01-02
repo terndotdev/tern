@@ -83,7 +83,7 @@ fn a_provider_that_cannot_run_is_said_above_the_composer_with_how_its_check_goes
 }
 
 #[test]
-fn the_menus_offer_what_the_provider_has_in_the_folder_on_screen() {
+fn each_menu_offers_what_its_provider_has_in_the_folder_of_its_conversation() {
     let (mut window, server) = window("ready");
     // Each provider has a command everywhere, and another one in the folder `/here`.
     let config = |everywhere: &str| {
@@ -126,11 +126,14 @@ fn the_menus_offer_what_the_provider_has_in_the_folder_on_screen() {
     assert_eq!(offers(&window), both("second", "second"));
 
     // Beside it a subagent has the commands of its own provider, and a side chat those of
-    // the thread.
+    // the thread's, each as in the folder that it works in.
     window.tab(TabChange::Open(subagent("child")));
     assert_eq!(offers(&window), both("second", "theirs"));
     window.take(side_chat("b", "a"));
-    assert_eq!(offers(&window), both("second", "second"));
+    assert_eq!(offers(&window), both("second", "here"));
+    window.take(select("a"));
+    window.tab(TabChange::Open(subagent("b")));
+    assert_eq!(offers(&window), both("here", "second"));
     window.config(server, json!({ "providers": [] }));
     assert_eq!(offers(&window), [None, None]);
 }

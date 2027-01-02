@@ -664,16 +664,17 @@ impl State {
         Some(silence)
     }
 
-    /// What each conversation draws, the main one first.
-    pub(super) fn shown_talks(&self) -> [ShownTalk; 2] {
-        [Pane::Main, Pane::Beside].map(|pane| {
+    /// What each conversation draws, the main one first, which work in these `folders`.
+    pub(super) fn shown_talks(&self, folders: [Option<&str>; 2]) -> [ShownTalk; 2] {
+        let [main, beside] = folders;
+        [(Pane::Main, main), (Pane::Beside, beside)].map(|(pane, folder)| {
             let (talk, clock) = (self.on_screen.talks().of(pane), self.window.clock());
             let limit = talk.limit.says.as_ref();
             ShownTalk {
                 row: talk.thread().and_then(|thread| self.row(thread)).cloned(),
                 failure: talk.failure.clone(),
                 silence: self.silence(talk),
-                composer: self.shown_composer(pane),
+                composer: self.shown_composer(pane, folder),
                 question: talk.on_stream.answers().shown(talk.on_stream.facts()),
                 responding: talk.on_stream.answers().responding(),
                 queue_notice: talk.queue_notice,

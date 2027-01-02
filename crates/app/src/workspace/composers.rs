@@ -125,7 +125,12 @@ impl Workspace {
                 files: pictures.give(files),
             }),
             Ask::BringBack { text } => answers(AnswerAsk::BringBack { text }),
-            Ask::Search(query) => return self.search_files(&composer, query, cx),
+            Ask::Search { folder, query } => {
+                if let Some(backend) = self.backend() {
+                    backend.search_entries(folder, query);
+                }
+                return;
+            }
             Ask::FileRead {
                 file,
                 result,
@@ -191,22 +196,6 @@ impl Workspace {
                     composer.read_picked(files.into_iter().zip(paths), window, cx);
                 }
             });
-    }
-
-    /// Asks the server for the files of the folder on screen that match `query`.
-    fn search_files(&self, composer: &Entity<Composer>, query: String, cx: &mut Context<Self>) {
-        match (self.backend(), self.state.composer_folder()) {
-            (Some(backend), Some(cwd)) => backend.search_entries(cwd.to_owned(), query),
-            // A new thread without a project has no folder yet.
-            (Some(_), None) => {
-                let none = SearchEntriesResult {
-                    entries: Vec::new(),
-                    truncated: false,
-                };
-                composer.update(cx, |composer, cx| composer.take_files(query, Ok(none), cx));
-            }
-            (None, _) => {}
-        }
     }
 
     /// Gives a composer that can take it what came back to it.

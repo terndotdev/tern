@@ -94,17 +94,21 @@ impl State {
 
     /// What the conversation beside is given now.
     pub fn beside(&self) -> BesideConversation {
+        let [_, folder] = self.folders();
+        self.beside_in(folder)
+    }
+
+    /// The same, where that works in `folder`.
+    pub(super) fn beside_in(&self, folder: Option<&str>) -> BesideConversation {
         let shows = self.on_screen.beside().clone();
         let of = match &shows {
             Beside::Nothing => None,
             Beside::Thread(thread) | Beside::NewSubagent(thread) => Some(thread),
         };
-        let folder = shows.thread().and_then(|thread| self.folder_of(thread));
-        let folder = folder.or_else(|| self.selected_folder()).map(str::to_owned);
         BesideConversation {
             row: of.and_then(|thread| self.row(thread)).cloned(),
+            folder: folder.map(str::to_owned),
             shows,
-            folder,
         }
     }
 
