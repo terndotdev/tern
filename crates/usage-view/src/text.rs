@@ -125,8 +125,7 @@ pub struct Limits {
     pub resets: &'static str,
     pub even_pace: &'static str,
     pub even_pace_value: fn(u32) -> String,
-    /// Why a line colors before it is nearly spent: its use so far, kept up,
-    /// runs out before the reset.
+    /// Why a line warns: its use so far, kept up, runs out before the reset.
     pub runs_out_early: &'static str,
     pub cached: &'static str,
     /// The resets banked, with what they reset when the provider has
