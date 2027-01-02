@@ -5,8 +5,8 @@ use tern_providers::claude_accounts::{AccountError, Accounts, Home, RESUME_AFTER
 use tern_providers::claude_auto_switch::Rules;
 
 use super::super::super::{
-    AccountAsk, AccountChange, AccountEffect, AccountNews, AccountRequest, AccountStep, Notice,
-    Stepped,
+    AccountAsk, AccountChange, AccountEffect, AccountNews, AccountRequest, AccountStep, Computer,
+    Notice, Stepped,
 };
 use super::accounts::{BESIDE, SECOND, Went, claude, folder, identity, switch, went};
 use super::*;
@@ -58,7 +58,10 @@ fn prefs(on: bool) -> AccountPrefs {
 /// that is `on`.
 fn servers(on: bool) -> (Window, [ServerId; 3]) {
     let mut window = Window::launched(Launch {
-        accounts: prefs(on),
+        computer: Some(Computer {
+            accounts: prefs(on),
+            ..Computer::plain()
+        }),
         ..Launch::plain()
     });
     window.now += SECOND;

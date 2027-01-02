@@ -14,11 +14,12 @@ use tern_protocol::server::ServerConfig;
 use tern_protocol::usage_limits::UsageLimits;
 use tern_providers::claude_accounts::{Account, AccountError, Accounts, Identity, ShownName};
 use tern_providers::claude_add::Choice;
-use tern_providers::claude_auto_switch::Why;
+use tern_providers::claude_auto_switch::{Rules, Why};
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
 use tern_providers::claude_usage::{CheckFailure, Checks};
 
+use super::for_window::Computer;
 use super::notice::Notice;
 use super::setup_terminals::SetupTerminal;
 use super::{Effect, Out, Request, Server, ServerId, State};
@@ -190,9 +191,8 @@ pub enum AccountNews {
 
 /// What is known of them until the window closes.
 pub(super) struct ClaudeAccounts {
-    /// Where Claude's homes are on this computer, but for the one the user set for the
-    /// default account, which is in the list.
-    homes: Homes,
+    /// The computer they are kept on. A page in a browser has none, and so no accounts.
+    computer: Option<Computer>,
     /// The accounts kept, once read.
     list: Option<Accounts>,
     /// The account Claude runs with: the one the folder in use is signed in to, as the
@@ -220,9 +220,9 @@ pub(super) struct ClaudeAccounts {
 }
 
 impl ClaudeAccounts {
-    pub(super) fn new(homes: Homes, prefs: AccountPrefs) -> Self {
+    pub(super) fn new(computer: Option<Computer>) -> Self {
         Self {
-            homes,
+            computer,
             list: None,
             signed_in: None,
             watched: false,
@@ -235,22 +235,33 @@ impl ClaudeAccounts {
             later: Vec::new(),
             checks: Checks::default(),
             asked: HashMap::new(),
-            switching: Switching::new(prefs),
+            switching: Switching::default(),
         }
     }
 
     /// Claude's homes, with the one the user set for the default account.
-    fn homes(&self) -> Homes {
+    fn homes(&self) -> Option<Homes> {
         let list = self.list.as_ref();
-        Homes {
+        Some(Homes {
             default_home: list.and_then(|list| list.default_home.clone()),
-            ..self.homes.clone()
-        }
+            ..self.computer.as_ref()?.claude_homes.clone()
+        })
+    }
+
+    /// Whether Claude switches by itself, and back.
+    fn rules(&self) -> Rules {
+        let off = Rules {
+            on: false,
+            return_to_higher: false,
+        };
+        let computer = self.computer.as_ref();
+        computer.map_or(off, |computer| computer.accounts.rules)
     }
 
     /// The user's home folder, if it is known and can be written in a command.
     pub(super) fn user_home(&self) -> Option<&str> {
-        self.homes.home.to_str().filter(|home| !home.is_empty())
+        let home = &self.computer.as_ref()?.claude_homes.home;
+        home.to_str().filter(|home| !home.is_empty())
     }
 
     /// The account `id` as the switch log names it.
@@ -323,11 +334,16 @@ impl State {
                 if let Some(list) = &claude.list {
                     let last = list.home_in_use.as_deref();
                     let home = claude.home_written.in_use(server, last, time);
-                    claude.files = Some(claude.homes().watched(home.as_deref()));
+                    let homes = claude.homes();
+                    claude.files = homes.map(|homes| homes.watched(home.as_deref()));
                 }
             }
             AccountChange::Looked(looked) => self.looked(looked, now, time, &mut out),
-            AccountChange::Set(prefs) => self.window.claude_mut().switching.set(prefs),
+            AccountChange::Set(prefs) => {
+                if let Some(computer) = &mut self.window.claude_mut().computer {
+                    computer.accounts = prefs;
+                }
+            }
             AccountChange::Asked(ask) => self.ask_of_accounts(ask, now, &mut out),
             AccountChange::StepEnded(answer) => self.step_ended(answer, now, time, &mut out),
             AccountChange::Saved { signed_in, failed } => {
@@ -368,7 +384,13 @@ impl State {
     /// The servers on this computer, which share its accounts, in their order.
     fn local_servers(&self) -> impl Iterator<Item = (&ServerKey, &Server)> {
         let servers = self.servers.iter();
-        servers.filter(|(key, _)| local_server::is_loopback(key.origin()))
+        servers.filter(|(key, _)| self.is_here(key))
+    }
+
+    /// Whether the server at `key` is on this computer, where its folders and the accounts
+    /// are.
+    pub(super) fn is_here(&self, key: &ServerKey) -> bool {
+        self.window.claude().computer.is_some() && local_server::is_loopback(key.origin())
     }
 
     fn local_config(&self) -> Option<&ServerConfig> {
@@ -453,8 +475,10 @@ impl State {
             return;
         };
         let mut changed = list.default_signed_in(default);
-        if let Some(home) = server_home.filter(|_| !claude.home_written.waits()) {
-            changed |= claude.homes.home_seen(list, home);
+        if let Some(home) = server_home.filter(|_| !claude.home_written.waits())
+            && let Some(computer) = &claude.computer
+        {
+            changed |= computer.claude_homes.home_seen(list, home);
         }
         // The default account is known now, so those left need signing in to.
         let told = list.tell_sign_in_again;
@@ -493,7 +517,7 @@ impl State {
         let server = self.server_mut(server);
         let plan = server
             .and_then(|server| server.config())
-            .and_then(|config| homes.plan_in_use(config));
+            .and_then(|config| homes?.plan_in_use(config));
         let claude = self.window.claude_mut();
         let (Some(id), Some(list)) = (&claude.signed_in, &mut claude.list) else {
             return;
@@ -515,16 +539,15 @@ impl State {
     fn check_accounts(&mut self, out: &mut Out) {
         let on_screen = self.servers.active_key().zip(self.servers.active());
         let here = on_screen
-            .filter(|(key, server)| {
-                local_server::is_loopback(key.origin()) && server.is_connected()
-            })
+            .filter(|(key, server)| self.is_here(key) && server.is_connected())
             .and_then(|(_, server)| Some((server.id(), server.config()?)));
         // Until the sign-in watch looks, the account in use is not known.
         let Some((server, config)) = here.filter(|_| self.window.claude().watched) else {
             return;
         };
         let homes = self.window.claude().homes();
-        let Some(instance) = homes.checking_instance(config) else {
+        let checks = homes.and_then(|homes| Some((homes.checking_instance(config)?, homes)));
+        let Some((instance, homes)) = checks else {
             return;
         };
         let claude = self.window.claude_mut();
@@ -621,10 +644,12 @@ impl State {
 
     /// The accounts as the settings, the thread panel and the thread show them.
     pub fn shown_accounts(&self) -> ShownAccounts {
-        // With no server yet, the accounts are still this computer's.
-        let on_screen = self.servers.active_key();
-        let local = on_screen.is_none_or(|key| local_server::is_loopback(key.origin()));
         let claude = self.window.claude();
+        let local = match self.servers.active_key() {
+            Some(key) => self.is_here(key),
+            // With no server yet, the accounts are still this computer's.
+            None => claude.computer.is_some(),
+        };
         let name = |id: &str| Some(claude.list.as_ref()?.get(id)?.shown_name());
         let held = claude.switching.held();
         let limited = self.servers.active().map(Server::limited_runs);

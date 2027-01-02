@@ -256,7 +256,10 @@ impl State {
     }
 
     pub(super) fn make_folder(&mut self, out: &mut Out) {
-        let default_home = self.window.claude().homes().default_dir();
+        let Some(homes) = self.window.claude().homes() else {
+            return;
+        };
+        let default_home = homes.default_dir();
         self.start_step(AccountStep::MakeFolder { default_home }, Then::SignIn, out);
     }
 
@@ -265,10 +268,13 @@ impl State {
     /// running finishes where it started, and the next one runs in the new folder.
     pub(super) fn switch_account(&mut self, to: String, resume: Vec<Run>, why: Why, out: &mut Out) {
         let claude = self.window.claude();
+        let Some(homes) = claude.homes() else {
+            return;
+        };
         let step = AccountStep::Switch {
             to: to.clone(),
             active: claude.signed_in.clone(),
-            default_home: claude.homes().default_dir(),
+            default_home: homes.default_dir(),
         };
         self.start_step(step, Then::Switch { to, resume, why }, out);
     }
@@ -306,7 +312,9 @@ impl State {
         time: Timestamp,
         out: &mut Out,
     ) -> Result<(), AccountError> {
+        // None of its servers is on this computer without one either.
         let homes = self.window.claude().homes();
+        let homes = homes.ok_or(AccountError::NoServer)?;
         let path = homes.home_path(home)?;
         let mut wrote = false;
         for (_, server) in self.local_servers() {

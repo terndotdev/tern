@@ -79,7 +79,7 @@ use file_saves::Writer;
 pub use file_saves::{SaveChange, SaveEffect, WriteRequest, Wrote};
 pub use files::{FileAsked, FileChange, FileNotice};
 use for_window::ForWindow;
-pub use for_window::{Launch, OpeningFile, Picker};
+pub use for_window::{Computer, Launch, OpeningFile, Picker};
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,

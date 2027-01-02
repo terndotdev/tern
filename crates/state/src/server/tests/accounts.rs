@@ -578,6 +578,25 @@ fn the_accounts_not_in_use_are_checked_once_each_by_a_server_here() {
     );
 }
 
+/// A page that `tern-server` serves at a loopback address is on a computer it knows nothing of.
+#[test]
+fn without_a_computer_no_server_is_on_it() {
+    let mut window = Window::launched(Launch {
+        computer: None,
+        ..Launch::plain()
+    });
+    let server = window.follow(HOME, "token");
+    window.take(Input::ServerShown(key(HOME)));
+    window.link(server, Link::Connected);
+    let went = window.config_out(server, claude(json!({})));
+    let accounts = |request: &Request| matches!(request, Request::Accounts(_));
+    assert!(!went.requests.iter().any(accounts));
+    assert!(!window.state.is_on_this_computer());
+    let shown = window.state.shown_accounts();
+    assert!(!shown.local && !shown.loading);
+    assert!(window.asks_accounts(AccountAsk::Check).is_nothing());
+}
+
 // The window looks every other second, and draws only what is another by that.
 #[test]
 fn a_look_that_finds_nothing_new_shows_the_same() {

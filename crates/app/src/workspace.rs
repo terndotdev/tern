@@ -341,8 +341,10 @@ impl Workspace {
             panel: own_panel::prefs_of(&prefs::get(cx)),
             auto_save: prefs::auto_save(cx),
             model_options: prefs::get(cx).model_options,
-            claude_homes: accounts::homes_here(),
-            accounts: accounts::prefs_now(cx),
+            computer: Some(state::Computer {
+                claude_homes: accounts::homes_here(),
+                accounts: accounts::prefs_now(cx),
+            }),
             muted: mutes::all(cx),
             unseen: notify::all_unseen(cx),
             sidebar: sidebar::prefs_now(cx),

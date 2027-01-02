@@ -2,7 +2,6 @@
 //! row is drawn and the menu opens.
 
 use jiff::Timestamp;
-use tern_connections::folders::{self, Picker};
 use tern_connections::servers::{ServerKey, ServerThread};
 use tern_notifications::badge::Badge;
 use tern_protocol::ids::{ProjectId, ThreadId};
@@ -92,7 +91,7 @@ impl State {
                 thread: row.id.clone(),
             },
             session: None,
-            local: is_on_this_computer(server),
+            local: self.is_here(server),
             turn_into_project,
         })
     }
@@ -110,15 +109,10 @@ impl State {
             id: project.id.clone(),
             title: project.title.clone(),
             folder: project.workspace_root.clone(),
-            local: is_on_this_computer(server),
+            local: self.is_here(server),
             movable: !followed.is_no_project(project),
         })
     }
-}
-
-/// Whether the folders that the server names open here.
-pub(in super::super) fn is_on_this_computer(server: &ServerKey) -> bool {
-    folders::picker(server.origin()) == Picker::Finder
 }
 
 impl Server {
