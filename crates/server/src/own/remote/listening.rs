@@ -1,11 +1,13 @@
 //! Starting and stopping the listener for clients on other computers while the server runs.
 //!
-//! Only one runs at a time, and one call changes that at a time. Stopping it closes every
-//! connection that came in through it ([`Cut`]) and nothing else: what the agents, terminals and
-//! workflows do belongs to the server, not to a connection.
+//! Only one runs for a proxy of the user's at a time, and one call changes that at a time. The one
+//! for the tailnet helper is apart from it and belongs to who runs the helper
+//! ([`Remote::listen_to_helper`]). Stopping either closes every connection that came in through it
+//! ([`Cut`]) and nothing else: what the agents, terminals and workflows do belongs to the server,
+//! not to a connection.
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,18 +16,23 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use tern_server_auth::remote::proxy_header::{self, Secret};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::cut::{Cut, stopped};
-use super::{Attempts, Own, answer, spawn_boxed};
+use super::{Attempts, Front, Own, Visitor, answer, spawn_boxed};
 
 /// Connections served at once. A socket that opened no longer counts, so this many clients
 /// that have not shown a credential yet can wait on the server, and no more.
 const MAX_CONNECTIONS: usize = 256;
 /// How long a connection may take to send a request's headers, or stay idle between two.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the helper may take to say whom a connection is from. It writes that first thing, so
+/// whoever takes longer is another program.
+const INTRODUCTION: Duration = Duration::from_secs(5);
 /// How long to wait after a connection could not be accepted, such as with too many files open.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
 /// How long stopping waits for the connections to close. They do as soon as their tasks run.
@@ -45,15 +52,18 @@ pub enum StartError {
     Failed(String),
 }
 
-/// The listener of a running server, and what outlives it.
+/// The listeners of a running server, and what outlives them.
 #[derive(Default)]
 pub struct Remote {
-    /// Kept while the listener is off, so turning it off and on forgives nobody who guessed codes.
+    /// Kept while a listener is off, so turning it off and on forgives nobody who guessed codes.
+    /// Both listeners count here, so nobody who must wait at one goes on at the other.
     attempts: Arc<Attempts>,
-    running: Mutex<Option<Running>>,
+    /// The listener behind a proxy of the user's.
+    running: Mutex<Option<Listening>>,
 }
 
-struct Running {
+/// A listener that runs, until this is dropped.
+pub struct Listening {
     address: SocketAddr,
     accepting: JoinHandle<()>,
     /// Dropped to stop the listener and cut its connections, so one that is lost stops too.
@@ -115,13 +125,13 @@ impl Remote {
                 Err(StartError::Elsewhere(on))
             };
         }
-        let started = self.run(own, listen(&wanted).await?)?;
+        let started = self.run(own, listen(&wanted).await?, Front::Proxy)?;
         Ok(running.insert(started).address)
     }
 
     /// Serves on `listener`, which is bound already. One that ran before is cut off.
     pub async fn serve(&self, own: &Arc<Own>, listener: TcpListener) -> Result<(), StartError> {
-        let started = self.run(own, listener)?;
+        let started = self.run(own, listener, Front::Proxy)?;
         *self.running.lock().await = Some(started);
         Ok(())
     }
@@ -130,19 +140,29 @@ impl Remote {
     /// One that is off stays off.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
-        let Some(mut stopping) = running.take() else {
-            return;
-        };
-        drop(stopping.alive);
-        let _ = stopping.accepting.await;
-        let closed = tokio::time::timeout(CLOSING, stopping.open.recv()).await;
-        if closed.is_err() {
-            tracing::warn!("remote connections are still closing");
+        if let Some(stopping) = running.take() {
+            stopping.stop().await;
         }
-        tracing::info!(address = %stopping.address, "stopped listening for remote clients");
     }
 
-    fn run(&self, own: &Arc<Own>, listener: TcpListener) -> Result<Running, StartError> {
+    /// Listens for the tailnet helper, on any port that is free. It serves only connections that
+    /// begin with the helper's header and `secret`, and takes each visitor to be who that says.
+    /// Every start of the helper gets a listener and a secret of its own.
+    pub async fn listen_to_helper(
+        &self,
+        own: &Arc<Own>,
+        secret: Secret,
+    ) -> Result<Listening, StartError> {
+        let listener = listen(&[(Ipv4Addr::LOCALHOST, 0).into()]).await?;
+        self.run(own, listener, Front::Helper(secret))
+    }
+
+    fn run(
+        &self,
+        own: &Arc<Own>,
+        listener: TcpListener,
+        front: Front,
+    ) -> Result<Listening, StartError> {
         let address = listener
             .local_addr()
             .map_err(|error| StartError::Failed(error.to_string()))?;
@@ -153,11 +173,11 @@ impl Remote {
             tokio::select! {
                 biased;
                 () = stopped(&running) => {}
-                () = accept(&listener, own, attempts, &running, opened) => {}
+                () = accept(&listener, front, own, attempts, &running, opened) => {}
             }
         }));
         tracing::info!(%address, "listening for remote clients");
-        Ok(Running {
+        Ok(Listening {
             address,
             accepting,
             alive,
@@ -166,14 +186,46 @@ impl Remote {
     }
 }
 
+impl Listening {
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Stops listening and closes the connections. When it returns, the address is free again.
+    pub async fn stop(mut self) {
+        drop(self.alive);
+        let _ = self.accepting.await;
+        let closed = tokio::time::timeout(CLOSING, self.open.recv()).await;
+        if closed.is_err() {
+            tracing::warn!("remote connections are still closing");
+        }
+        tracing::info!(address = %self.address, "stopped listening for remote clients");
+    }
+}
+
+/// The visitor that the helper's header at the start of `stream` names, or `None` when there is no
+/// header with `secret`. Nothing after the header is read.
+async fn introduced(stream: &mut (impl AsyncRead + Unpin), secret: &Secret) -> Option<IpAddr> {
+    let reading = async {
+        let mut start = [0; proxy_header::START];
+        stream.read_exact(&mut start).await.ok()?;
+        let mut rest = vec![0; proxy_header::rest(&start)?];
+        stream.read_exact(&mut rest).await.ok()?;
+        proxy_header::visitor(&start, &rest, secret)
+    };
+    tokio::time::timeout(INTRODUCTION, reading).await.ok()?
+}
+
 /// Accepts connections for good. Each lasts as long as `running` at most.
 async fn accept(
     listener: &TcpListener,
+    front: Front,
     own: Arc<Own>,
     attempts: Arc<Attempts>,
     running: &watch::Receiver<()>,
     opened: mpsc::Sender<()>,
 ) {
+    let front = Arc::new(front);
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         // The semaphore is never closed.
@@ -188,14 +240,25 @@ async fn accept(
                 continue;
             }
         };
-        let (own, attempts) = (own.clone(), attempts.clone());
+        let (own, attempts, front) = (own.clone(), attempts.clone(), front.clone());
         let stopped = stopped(running);
-        let stream = Cut::new(stream, opened.clone(), running);
+        let mut stream = Cut::new(stream, opened.clone(), running);
         spawn_boxed(Box::pin(async move {
             let _connection = connection;
+            let visitor = match &*front {
+                Front::Proxy => Visitor::Behind(peer.ip()),
+                Front::Helper(secret) => {
+                    let Some(address) = introduced(&mut stream, secret).await else {
+                        // Closed without an answer, which would tell a program what listens here.
+                        tracing::debug!("refused a connection that is not from the tailnet helper");
+                        return;
+                    };
+                    Visitor::At(address)
+                }
+            };
             let service = service_fn(move |request: Request<Incoming>| {
                 let (own, attempts) = (own.clone(), attempts.clone());
-                async move { Ok::<_, Infallible>(answer(request, own, &attempts, peer.ip()).await) }
+                async move { Ok::<_, Infallible>(answer(request, own, &attempts, visitor).await) }
             });
             let serving = http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -214,5 +277,52 @@ async fn accept(
                 tracing::debug!(%error, "a remote connection ended with an error");
             }
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncWriteExt;
+    use tokio::time::Instant;
+
+    use super::*;
+
+    const SECRET: [u8; proxy_header::SECRET] = [7; proxy_header::SECRET];
+
+    /// The helper's header for a visitor at 203.0.113.7.
+    fn header() -> Vec<u8> {
+        let mut header = b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x2f".to_vec();
+        header.extend([
+            203, 0, 113, 7, 127, 0, 0, 1, 0xC3, 0x50, 0x0E, 0xC5, 0xE0, 0, 32,
+        ]);
+        header.extend(SECRET);
+        header
+    }
+
+    #[tokio::test]
+    async fn a_header_in_pieces_is_read_and_nothing_after_it() {
+        let (mut near, mut far) = tokio::io::duplex(1);
+        let writing = tokio::spawn(async move {
+            far.write_all(&header()).await.unwrap();
+            far.write_all(b"GET /").await.unwrap();
+        });
+        let visitor = introduced(&mut near, &SECRET.into()).await;
+        assert_eq!(visitor, Some(Ipv4Addr::new(203, 0, 113, 7).into()));
+        let mut request = String::new();
+        near.read_to_string(&mut request).await.unwrap();
+        assert_eq!(request, "GET /");
+        writing.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_does_not_finish_a_header_is_not_waited_for() {
+        let header = header();
+        for sent in [0, 1, proxy_header::START, header.len() - 1] {
+            let (mut near, mut far) = tokio::io::duplex(header.len());
+            far.write_all(&header[..sent]).await.unwrap();
+            let began = Instant::now();
+            assert_eq!(introduced(&mut near, &SECRET.into()).await, None);
+            assert_eq!(began.elapsed(), INTRODUCTION, "{sent} bytes");
+        }
     }
 }

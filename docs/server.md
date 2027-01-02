@@ -134,6 +134,10 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
   - Behind a proxy that adds no address, all clients count as one, so one of them can use up pairing for the others.
   - They are kept as long as the server runs. Turning the listener off and on forgives nobody.
 - **Revoking** a session closes its sockets and device streams at once, and the addresses of files it got stop working with it ([Paired devices](#paired-devices)).
+- **Behind the tailnet helper.** tern's helper ([Remote access](remote-access.md#the-helper)) gets a listener of its own on a free loopback port, and with it a secret, both new for each of its starts (`Remote::listen_to_helper`). Nothing starts the helper yet.
+  - A connection there begins with a header that names the visitor and holds the secret (`crates/server-auth/src/remote/proxy_header.rs`). One without it within 5 seconds is closed without an answer, since any program on this computer can connect.
+  - The visitor is who the header says. `X-Forwarded-For` is the visitor's own there and is dropped. `Host` and `Origin` arrive as sent, and are checked as above.
+  - Routes, sessions and limits are the same, and whoever has to wait at one listener waits at the other. Each starts and stops without the other.
 
 ### Turning the remote listener on and off
 

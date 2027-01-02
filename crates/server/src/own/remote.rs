@@ -8,6 +8,10 @@
 //!
 //! It speaks plain HTTP on a loopback address, and whatever listens to the network in front of
 //! it ends TLS on this computer. It starts and stops while the server runs ([`Remote`]).
+//!
+//! In front of it is a proxy the user runs, or tern's tailnet helper. Each has a listener of its
+//! own, since they say in different ways whom a connection is from ([`Front`]). The rest is the
+//! same for both.
 
 mod control;
 mod cut;
@@ -22,11 +26,12 @@ use hyper::{Request, Response, StatusCode};
 use tokio::net::TcpListener;
 
 use tern_server_auth::remote::limits::{Limited, Limits};
+use tern_server_auth::remote::proxy_header::Secret;
 use tern_server_auth::remote::{Reach, same_origin, source};
 use tern_server_wire::Body;
 
 pub use control::{handles as controls, route as control};
-pub use listening::{Remote, StartError};
+pub use listening::{Listening, Remote, StartError};
 
 use super::{Own, access, assets, devices, http, not_found, now_ms, plain, spawn_boxed};
 
@@ -50,6 +55,26 @@ pub async fn bind(address: &str) -> Result<TcpListener, String> {
         };
         format!("cannot listen for remote clients on {address}: {why}")
     })
+}
+
+/// What ends TLS in front of a listener, and so says whom a connection is from.
+enum Front {
+    /// A proxy of the user's, which adds the visitor's address to each request's
+    /// `X-Forwarded-For`.
+    Proxy,
+    /// tern's tailnet helper, which changes no request. It writes a header before each connection,
+    /// and the secret in it says that no other program of this computer did.
+    Helper(Secret),
+}
+
+/// Whom a connection is from.
+#[derive(Clone, Copy)]
+enum Visitor {
+    /// The proxy at this address, whose requests say for whom they are.
+    Behind(IpAddr),
+    /// The visitor at this address, as the helper says. What their requests say of it is theirs,
+    /// and means nothing.
+    At(IpAddr),
 }
 
 /// Who must wait before trying again, and the clock their waits run on.
@@ -79,8 +104,17 @@ async fn answer(
     mut request: Request<Incoming>,
     own: Arc<Own>,
     attempts: &Attempts,
-    peer: IpAddr,
+    visitor: Visitor,
 ) -> Response<Body> {
+    let peer = match visitor {
+        Visitor::Behind(proxy) => proxy,
+        Visitor::At(address) => {
+            // Where the address is read, this header counts when a program of this computer sent
+            // it, as a proxy does. Without it there is nothing to mistake for the helper's word.
+            request.headers_mut().remove("x-forwarded-for");
+            address
+        }
+    };
     // Clients reach the server over TLS, and a DPoP proof names the address they used.
     request
         .headers_mut()

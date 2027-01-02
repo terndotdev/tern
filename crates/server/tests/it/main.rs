@@ -37,6 +37,7 @@ mod own_project_folder;
 mod own_projects;
 mod own_pull_request_watches;
 mod own_remote;
+mod own_remote_helper;
 mod own_remote_listener;
 mod own_scopes;
 mod own_scratch;
