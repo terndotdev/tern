@@ -22,7 +22,7 @@ fn stop_in_scratch(cx: &mut TestAppContext) {
     };
     desk.hears("a", [snapshot("a", &working)]);
     view.update(desk.cx, |view, cx| view.stop(cx));
-    let stopping = |desk: &mut Desk<'_>| view.read_with(desk.cx, |view, cx| view.stopping(cx));
+    let stopping = |desk: &mut Scene<'_>| view.read_with(desk.cx, |view, cx| view.stopping(cx));
     assert!(stopping(&mut desk));
 
     // Both in one update of the window.

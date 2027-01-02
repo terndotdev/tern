@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fails when a dependency between workspace crates breaks the layer rules, a
 crate outgrows its budget, its integration tests build more than one binary, the
-window gains state outside tern-state, or the app gains a global.
+window gains state outside tern-state, a part of that state can be left out without
+a word, or the app gains a global.
 
 Every crate tags itself in its Cargo.toml:
 
@@ -34,11 +35,13 @@ Cargo links each file of a crate's tests/ as a binary of its own. A crate keeps
 one: a lone tests/<name>.rs, or the modules of tests/it/main.rs, which must name
 each file beside it, as Cargo no longer finds them itself. See docs/crates.md.
 
-What the window knows moves to tern-state (docs/state.md), which uses no GPUI:
-only tern-core, tern-l10n, tern-protocol and the features' logic crates. The
-fields still to move are in scripts/old-state.txt, one `Struct.field` per line.
-That list only shrinks too: a field of those structs it does not name fails, and
-so do a listed field that is gone and one the base branch does not list.
+What the window knows is in tern-state (docs/state.md), which uses no GPUI: only
+tern-core, tern-l10n, tern-protocol and the features' logic crates. So the structs
+of the app that held it once have the fields named in FIELDS and no others.
+
+What the state says there has to be, what shows, when it looks again and what it
+asks a server to follow are each taken apart by name, so rustc tells of a part that
+nobody takes up. TAKEN_APART names where, and there a `..` or a `field: _` fails.
 
 A global is state too, which anything can read past the window. The app has the
 ones named in GLOBALS, and only their files set one. Tests may have their own.
@@ -58,7 +61,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = os.path.join(ROOT, "scripts", "layers-allowed.txt")
 HUBS = os.path.join(ROOT, "scripts", "hubs.txt")
 SIZES_ALLOWED = "scripts/sizes-allowed.txt"
-OLD_STATE = "scripts/old-state.txt"
 
 WARN_LINES = 12_000
 MAX_LINES = 20_000
@@ -83,15 +85,6 @@ SHARED = ("tern-protocol", "tern-process-memory")
 # The window's state, and what it may use besides the features' logic crates.
 STATE = "tern-state"
 STATE_USES = ("tern-core", "tern-l10n", "tern-protocol")
-# The structs that held window state or still do, and the file of each. Those with none left get
-# none.
-OLD_STRUCTS = {
-    "Workspace": "crates/app/src/workspace.rs",
-    "PaneView": "crates/app/src/pane_view.rs",
-    "SettingsPage": "crates/app/src/settings_page.rs",
-}
-# Those whose last field moved, which the base branch's list can still name.
-MOVED_STRUCTS = ("Server", "ThreadView")
 # The globals of the app and the file under its src/ that holds each. None is what the window
 # knows: the preferences, a theme that is being edited, where the window was last, the session
 # that a crash report names, a benchmark under way, and the way in to the window with what the
@@ -107,57 +100,67 @@ GLOBALS = {
 }
 IMPL_GLOBAL = re.compile(r"\bimpl\b[^{};]*?\bGlobal\s+for\s+(?:\w+\s*::\s*)*(\w+)")
 SETS_GLOBAL = re.compile(r"\b(?:set_global|default_global)\b")
-# The fields of OLD_STRUCTS that stay in the app: what Workspace is made of once it is Desk,
-# and what the settings page needs GPUI for.
-APP_FIELDS = {
-    "Workspace": {
-        "state",
-        "stage",
-        "open",
-        "shown",
-        "runs",
-        "wake",
-        "place",
-        "asks",
-        "door",
-    },
+# The structs of the app that the window is made of, with the file under its src/ and the
+# fields of each. None is what the window knows.
+FIELDS = {
+    # The state and what the views were last given of it, where the window was as it was drawn
+    # last, when the state looks again, what GPUI needs, how a task reaches the window, and the
+    # connections.
+    "Workspace": (
+        "workspace.rs",
+        {"state", "shown", "place", "wake", "stage", "door", "runs"},
+    ),
     # What the state gives it to draw, the entities of its composer, of its conversation and of
     # its pages, the focus and the room that the window lays out, and whom it asks.
-    "PaneView": {
-        "talk",
-        "controls",
-        "composer",
-        "conversation",
-        "pages",
-        "question_focus",
-        "room",
-        "asks",
-    },
+    "PaneView": (
+        "pane_view.rs",
+        {
+            "talk",
+            "controls",
+            "composer",
+            "conversation",
+            "pages",
+            "question_focus",
+            "room",
+            "asks",
+        },
+    ),
     # What the window gives it, its sections, the focus and what is scrolled.
-    "SettingsPage": {
-        "given",
-        "focus_handle",
-        "search",
-        "xcode",
-        "docker_cli",
-        "node",
-        "shortcuts",
-        "git_cli",
-        "scheduled",
-        "providers",
-        "skills",
-        "mcp_servers",
-        "hooks",
-        "backup",
-        "source_control",
-        "new_threads",
-        "themes",
-        "scroll",
-        "provider_detail_scroll",
-        "star",
-        "performance",
-        "_changes",
-    },
+    "SettingsPage": (
+        "settings_page.rs",
+        {
+            "given",
+            "focus_handle",
+            "search",
+            "xcode",
+            "docker_cli",
+            "node",
+            "shortcuts",
+            "git_cli",
+            "scheduled",
+            "providers",
+            "skills",
+            "mcp_servers",
+            "hooks",
+            "backup",
+            "source_control",
+            "new_threads",
+            "themes",
+            "scroll",
+            "provider_detail_scroll",
+            "star",
+            "performance",
+            "_changes",
+        },
+    ),
+}
+# What the state gives to be carried out, and the file that takes each apart. Other types have
+# the same names, so no other file is looked at.
+TAKEN_APART = {
+    "Open": "crates/app/src/workspace/queue.rs",
+    "Shown": "crates/app/src/workspace/queue.rs",
+    "Wakes": "crates/state/src/lib.rs",
+    "Followed": "crates/state/src/server.rs",
 }
 
 
@@ -353,25 +356,6 @@ def parse_sizes_allowed(text, source):
     return allowed
 
 
-def parse_old_state(text, source, structs=None):
-    """Returns the fields the list names, as `Workspace.selected`.
-
-    Each is of one of `structs`, by default those that still have some to move.
-    """
-    structs = OLD_STRUCTS if structs is None else structs
-    listed = set()
-    for number, line in enumerate(text.splitlines(), 1):
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if not re.fullmatch(rf"(?:{'|'.join(structs)})\.\w+", line):
-            sys.exit(
-                f"{source}:{number}: expected `Struct.field`, of {', '.join(sorted(structs))}"
-            )
-        listed.add(line)
-    return listed
-
-
 def on_base(path, unchanged, parse):
     """What `parse` makes of the base branch's `path`, or None when there is none to compare with.
 
@@ -391,17 +375,6 @@ def on_base(path, unchanged, parse):
 def base_sizes_allowed():
     """The base branch's sizes-allowed.txt, or None when there is none to compare with."""
     return on_base(SIZES_ALLOWED, "gained no crate", parse_sizes_allowed)
-
-
-def base_old_state():
-    """The base branch's old-state.txt, or None when there is none to compare with."""
-    # It can still name fields of a struct whose last one the branch moves.
-    structs = {*OLD_STRUCTS, *MOVED_STRUCTS}
-    return on_base(
-        OLD_STATE,
-        "gained no field",
-        lambda text, source: parse_old_state(text, source, structs),
-    )
 
 
 def count_dependents(packages):
@@ -523,6 +496,8 @@ def check_globals(crate, allowed):
     return problems
 
 
+# What a pattern leaves out: the rest, or a field by name.
+LEFT_OUT = re.compile(r"(?<!\.)\.\.(?![.=])|\b\w+\s*:\s*_(?!\w)")
 FIELD = re.compile(
     r"\s*(?:#\[[^\]]*\]\s*)*(?:pub\s*(?:\([^)]*\)\s*)?)?(?:r#)?(\w+)\s*:(?!:)"
 )
@@ -552,58 +527,72 @@ def struct_fields(source, name):
     return fields
 
 
-def read_old_fields():
-    """The state still in the structs it leaves, as `Workspace.selected`."""
-    fields = set()
-    for name, path in OLD_STRUCTS.items():
-        try:
-            with open(os.path.join(ROOT, path), encoding="utf-8") as file:
-                found = struct_fields(file.read(), name)
-        except FileNotFoundError:
-            found = None
+def check_fields(app, structs):
+    """Returns the problems with the fields of the app at `app`.
+
+    `structs` has the file under `src/` and the fields of each struct there is.
+    """
+    problems = []
+    for name, (file, fields) in structs.items():
+        path = os.path.join(app, "src", file)
+        found = None
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                found = struct_fields(handle.read(), name)
         if found is None:
-            sys.exit(
-                f"There is no `struct {name}` in {path}. Say where it went in OLD_STRUCTS in "
+            problems.append(
+                f"There is no `struct {name}` in {APP}/src/{file}. Say where it went in FIELDS in "
                 "scripts/check-layers.py"
             )
-        fields |= {f"{name}.{field}" for field in found if field not in APP_FIELDS.get(name, ())}
-    return fields
-
-
-def read_old_state():
-    """The fields old-state.txt names."""
-    try:
-        with open(os.path.join(ROOT, OLD_STATE), encoding="utf-8") as file:
-            return parse_old_state(file.read(), OLD_STATE)
-    except FileNotFoundError:
-        sys.exit(
-            f"{OLD_STATE} is gone. Bring it back, or once every field has moved take its check "
-            "out of scripts/check-layers.py"
-        )
-
-
-def check_old_state(fields, listed, base):
-    """Returns the problems with the window's state that is not in tern-state yet.
-
-    `fields` are the ones the structs have, `listed` the ones old-state.txt
-    names, and `base` those the base branch's names, or None when there is
-    nothing to compare with.
-    """
-    problems = [
-        f"{field} is a new field: what the window knows goes to {STATE}, in the group of its "
-        "lifetime (docs/state.md). One that needs GPUI and is no state is named in APP_FIELDS "
-        "in scripts/check-layers.py"
-        for field in sorted(fields - listed)
-    ]
-    problems += [
-        f"{field} is listed in {OLD_STATE} but is no field to move; delete the line"
-        for field in sorted(listed - fields)
-    ]
-    if base is not None:
+            continue
         problems += [
-            f"{field} was added to {OLD_STATE}, which only shrinks; put it in {STATE} instead"
-            for field in sorted((listed & fields) - base)
+            f"{name}.{field} is a new field: what the window knows goes to {STATE}, in the group "
+            "of its lifetime, and what needs GPUI to Stage (docs/state.md)"
+            for field in sorted(set(found) - fields)
         ]
+        problems += [
+            f"{name}.{field} is gone; take it out of FIELDS in scripts/check-layers.py"
+            for field in sorted(fields - set(found))
+        ]
+    return problems
+
+
+def patterns(code, name):
+    """Yields where each pattern that takes a `name` apart opens its brace in `code`.
+
+    It is a `let` of the type itself, or of `Self` within an `impl` of it.
+    """
+    for found in re.finditer(rf"\blet\s+(?:\w+\s*::\s*)*{name}\s*{{", code):
+        yield found.end() - 1
+    for block in re.finditer(rf"\bimpl\s+{name}\s*{{", code):
+        end = crate_size.closing(code, block.end() - 1)
+        for found in re.compile(r"\blet\s+Self\s*{").finditer(code, block.end(), end):
+            yield found.end() - 1
+
+
+def check_taken_apart(root, files):
+    """Returns the problems with how each type that `files` names is taken apart in its file."""
+    problems = []
+    for name, file in files.items():
+        path = os.path.join(root, *file.split("/"))
+        code = ""
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                code = crate_size.blank(handle.read())
+        opens = list(patterns(code, name))
+        if not opens:
+            problems.append(
+                f"{file} no longer takes `{name}` apart by name, which has rustc tell of a part "
+                "that nobody takes up. Say where that went in TAKEN_APART in "
+                "scripts/check-layers.py"
+            )
+        for start in opens:
+            for left in LEFT_OUT.finditer(code, start, crate_size.closing(code, start)):
+                line = code.count("\n", 0, left.start()) + 1
+                problems.append(
+                    f"{file}:{line}: `{left.group().strip()}` leaves out a part of `{name}`: name "
+                    "each and do something by it (docs/state.md)"
+                )
     return problems
 
 
@@ -645,9 +634,10 @@ def main():
     problems += size_problems
     problems += check_pure(packages, tags)
     problems += check_state(packages)
-    old_state = read_old_state()
-    problems += check_old_state(read_old_fields(), old_state, base_old_state())
-    problems += check_globals(os.path.join(ROOT, *APP.split("/")), GLOBALS)
+    app = os.path.join(ROOT, *APP.split("/"))
+    problems += check_fields(app, FIELDS)
+    problems += check_taken_apart(ROOT, TAKEN_APART)
+    problems += check_globals(app, GLOBALS)
     for package in packages:
         problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
 
@@ -660,8 +650,7 @@ def main():
         return 1
     print(
         f"Crate layers: {len(packages)} crates, {len(allowed)} allowed edges left, "
-        f"{len(sizes_allowed)} crates allowed over budget, "
-        f"{len(old_state)} fields to move to {STATE}."
+        f"{len(sizes_allowed)} crates allowed over budget."
     )
     return 0
 

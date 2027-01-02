@@ -18,7 +18,7 @@ use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem};
 
 use crate::prefs::{self, Prefs};
-use crate::state::{OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
+use crate::state::{OpenTalk, Sought, Starts, StreamId, TalkAsk};
 use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
@@ -57,6 +57,8 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod uses;
+
+pub use talk::ToHear;
 
 pub struct PaneView {
     /// What the state gives it to draw, and which stream it follows.
@@ -366,9 +368,9 @@ impl PaneView {
         thread: &ThreadId,
         item: ThreadStreamItem,
         cx: &mut Context<Self>,
-    ) -> Option<TalkChange> {
+    ) -> ToHear {
         if self.talk.thread() != Some(thread) {
-            return None;
+            return ToHear(None);
         }
         let _span = crate::perf::span("thread item");
         let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
@@ -386,13 +388,13 @@ impl PaneView {
             self.talk
                 .tell(Facts::of(&conversation.reading.thread, context))
         } else {
-            None
+            ToHear(None)
         }
     }
 
     /// Rebuilds the rows after the stream items that arrived together, and gives what the state
     /// has to hear of what was read with them, also where something had the rows read before.
-    pub fn flush_rows(&mut self, cx: &mut Context<Self>) -> Option<TalkChange> {
+    pub fn flush_rows(&mut self, cx: &mut Context<Self>) -> ToHear {
         if self.conversation.read(cx).stale {
             let _span = crate::perf::span("rows");
             self.conversation
@@ -402,7 +404,7 @@ impl PaneView {
     }
 
     /// What the state has to hear as the rows were read.
-    fn tell_context(&mut self, cx: &App) -> Option<TalkChange> {
+    fn tell_context(&mut self, cx: &App) -> ToHear {
         let context = self.conversation.read(cx).context_usage();
         self.talk.tell_context(context)
     }

@@ -206,7 +206,6 @@ RULES = [
             "scripts/crate_size.py",
             "scripts/hubs.txt",
             "scripts/layers-allowed.txt",
-            "scripts/old-state.txt",
             "scripts/sizes-allowed.txt",
             "scripts/test_*.py",
             "scripts/wire_compat.py",

@@ -184,7 +184,7 @@ fn looked<H: Host>(
     if no_node.is_some() {
         set_route(origin, Route::Down, cx);
     }
-    let locked = this.sync_node_lock(cx);
+    let locked = this.follow_node_lock(cx);
     if no_node.is_none() {
         this.withdraw_notice(&no_node_notice(cx), cx);
     } else if !locked && before != no_node {

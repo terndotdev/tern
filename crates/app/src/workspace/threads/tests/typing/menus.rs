@@ -8,7 +8,7 @@ use crate::state::SubagentChange;
 /// Another folder than that of the thread on screen.
 const ELSEWHERE: &str = "/elsewhere";
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// Types `text` in the composer of `view`, which has the keys, and waits for its menu to ask.
     fn writes(&mut self, view: &Entity<PaneView>, text: &str) {
         self.cx.update(|window, cx| {

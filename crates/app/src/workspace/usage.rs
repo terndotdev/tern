@@ -1,7 +1,6 @@
 //! The Usage page, which shows over the whole window from the sidebar's
 //! footer, the Go menu, the command palette and its shortcut, with the
 //! agents' usage limits under its "한도" tab.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -137,19 +136,16 @@ impl Workspace {
             (Some(label), Some(description)) => (t.use_reset_option_body)(&label, &description),
             _ => t.use_reset_body.to_owned(),
         };
-        let workspace = cx.weak_entity();
         let credit_id = choice.credit_id;
-        tern_providers_view::limits::use_reset_dialog(
-            body,
-            move |cx| {
-                let (instance, credit_id) = (instance.clone(), credit_id.clone());
-                let _ = workspace.update(cx, |this, cx| {
-                    this.redeem_reset_credit(instance, credit_id, true, cx);
-                });
+        let uses = self.door.telling(
+            move |()| (instance.clone(), credit_id.clone()),
+            |this, (instance, credit_id), cx| {
+                this.redeem_reset_credit(instance, credit_id, true, cx);
             },
-            window,
             cx,
         );
+        let on_ok = move |cx: &mut App| uses.send((), cx);
+        tern_providers_view::limits::use_reset_dialog(body, on_ok, window, cx);
     }
 }
 

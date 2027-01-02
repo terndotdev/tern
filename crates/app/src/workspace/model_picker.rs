@@ -44,17 +44,17 @@ impl Workspace {
             )
         });
         let (of_pick, of_option) = (target.clone(), target.clone());
-        Asks {
-            pick: pick.with(move |pick| (of_pick.clone(), pick)),
-            star: self.stars(cx),
-            set_option: set_option.with(move |option| (of_option.clone(), option)),
-            set_mode: self.picks_setting(
+        Asks::new(
+            pick.with(move |pick| (of_pick.clone(), pick)),
+            self.stars(cx),
+            set_option.with(move |option| (of_option.clone(), option)),
+            self.picks_setting(
                 target,
                 |SetMode(mode)| Setting::RuntimeMode(mode.into()),
                 cx,
             ),
             opened,
-        }
+        )
     }
 
     /// Lets a model picker star a model on the server on screen, wherever on it the window

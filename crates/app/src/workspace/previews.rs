@@ -41,7 +41,7 @@ impl Workspace {
     /// launcher does.
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self.open_new_browser(self.panel().slot(), window, cx);
-        self.sync_previews(true, window, cx);
+        self.place_previews(true, window, cx);
         // The address bar takes the keys, as a new browser tab's does.
         if let Some(panel) = opened {
             panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
@@ -156,7 +156,7 @@ impl Workspace {
             };
             let opened = this.open_browser(slot, open, window, cx);
             if in_front {
-                this.sync_previews(true, window, cx);
+                this.place_previews(true, window, cx);
             }
             if let Some(panel) = opened {
                 panel.update(cx, |panel, cx| match target {
@@ -190,7 +190,7 @@ impl Workspace {
             }
             None => (self.open_new_browser(slot, window, cx), Reopen::Load),
         };
-        self.sync_previews(true, window, cx);
+        self.place_previews(true, window, cx);
         if let Some(panel) = panel {
             panel.update(cx, |panel, cx| panel.show(target, how, window, cx));
         }
@@ -220,7 +220,7 @@ impl Workspace {
                 None => this.open_new_browser(slot, window, cx),
             };
             if on_screen {
-                this.sync_previews(true, window, cx);
+                this.place_previews(true, window, cx);
             }
             let Some(panel) = panel else {
                 return;
@@ -340,7 +340,7 @@ impl Workspace {
     /// Tells each browser tab where it is and whether it shows, with nothing
     /// over it that its page would cover. `on_screen` says the panel is laid
     /// out this frame.
-    pub(super) fn sync_previews(
+    pub(super) fn place_previews(
         &mut self,
         on_screen: bool,
         window: &mut Window,

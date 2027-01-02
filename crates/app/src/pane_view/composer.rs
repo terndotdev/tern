@@ -23,7 +23,10 @@ pub(super) fn new(window: &mut Window, cx: &mut Context<PaneView>) -> Entity<Com
     let composer = cx.new(|cx| Composer::new(uses, window, cx));
     // The view draws it, so it is drawn again with it.
     cx.observe(&composer, |_, _, cx| cx.notify()).detach();
-    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the user goes through them outside the update of the conversation"
+    )]
     let view = cx.weak_entity();
     composer.update(cx, |composer, _| {
         composer.browse_sent(move |cx| {

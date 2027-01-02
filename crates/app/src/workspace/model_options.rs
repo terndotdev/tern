@@ -14,7 +14,7 @@ impl Workspace {
     /// connected, or were chosen before it kept any. It runs once for each
     /// connection and not on every settings change, so two apps on one
     /// server do not keep putting back their own choices.
-    pub(super) fn sync_model_options(&self, key: &ServerKey) {
+    pub(super) fn send_missing_options(&self, key: &ServerKey) {
         let Some(server) = self.servers().get(key) else {
             return;
         };
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn model_options_reach_every_server_that_keeps_them() {
-        test_support::run_in_scratch(concat!(module_path!(), "::sync_in_scratch"));
+        test_support::run_in_scratch(concat!(module_path!(), "::missing_in_scratch"));
     }
 
     fn selection(model: &str, effort: &str) -> ModelSelection {
@@ -116,7 +116,7 @@ mod tests {
 
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
-    fn sync_in_scratch(cx: &mut TestAppContext) {
+    fn missing_in_scratch(cx: &mut TestAppContext) {
         let (workspace, cx) = test_support::open_window(cx);
         let mut add = |key: &str| {
             let (backend, recorded) = Backend::record_requests();

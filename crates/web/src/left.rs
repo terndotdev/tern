@@ -39,7 +39,7 @@ pub fn request(request: &Request) -> Option<&'static str> {
 pub fn effect(effect: &Effect) -> Option<&'static str> {
     Some(match effect {
         // The card that is selected says it, and the page has neither a panel nor a thread.
-        Effect::Moved | Effect::PanelCame(_) => return None,
+        Effect::Moved | Effect::ServerCame | Effect::PanelCame(_) => return None,
         Effect::PanelTaken { .. } => "panelTaken",
         Effect::BesideMoved => "besideMoved",
         Effect::SideChatEnded { .. } => "sideChatEnded",

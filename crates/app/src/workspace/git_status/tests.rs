@@ -71,7 +71,7 @@ struct Read {
 }
 
 /// The window with what its server is asked about Git.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     /// The reads of a folder's branch alone since they were last taken.
@@ -82,15 +82,15 @@ struct Desk<'a> {
 }
 
 /// Opens the thread `a`, whose folder is being read.
-fn desk(cx: &mut TestAppContext) -> (Desk<'_>, Read) {
+fn desk(cx: &mut TestAppContext) -> (Scene<'_>, Read) {
     desk_with(cx, |_| {})
 }
 
 /// [`desk`] with the preferences as `kept` leaves them.
-fn desk_with(cx: &mut TestAppContext, kept: impl FnOnce(&mut prefs::Prefs)) -> (Desk<'_>, Read) {
+fn desk_with(cx: &mut TestAppContext, kept: impl FnOnce(&mut prefs::Prefs)) -> (Scene<'_>, Read) {
     let (workspace, cx) = open_window_with(cx, kept);
     let (backend, recorded) = Backend::record_git();
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace,
         recorded: Box::new(recorded),
         branch_reads: Vec::new(),
@@ -109,13 +109,13 @@ fn desk_with(cx: &mut TestAppContext, kept: impl FnOnce(&mut prefs::Prefs)) -> (
 }
 
 /// [`desk`] once the folder's status is there.
-fn settled_desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn settled_desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (mut desk, read) = desk(cx);
     desk.answer(&read, Ok(on("feature")));
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// Does `update` as the user or the server would, and draws what comes of it.
     fn update<R>(
         &mut self,
@@ -580,7 +580,7 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     desk.cx.simulate_resize(size(px(1400.), px(900.)));
     desk.answer(&read, Ok(on("feature")));
     let changes = PanelTab::Tool(ToolTab::Changes);
-    let shows_changes = |desk: &mut Desk| {
+    let shows_changes = |desk: &mut Scene| {
         let changes = changes.clone();
         desk.read(move |this| this.panel().tabs().contains(&changes))
     };

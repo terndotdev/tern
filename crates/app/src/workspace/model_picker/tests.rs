@@ -22,7 +22,7 @@ fn projection(instance: &str) -> ThreadProjection {
 fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
     this.stage.conversations.main.update(cx, |view, cx| {
         let id = ThreadId("a".into());
-        view.apply(
+        let _ = view.apply(
             &id,
             ThreadStreamItem::Snapshot {
                 snapshot_sequence: 1,
@@ -33,7 +33,7 @@ fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
             },
             cx,
         );
-        view.apply(&id, ThreadStreamItem::Synchronized, cx);
+        let _ = view.apply(&id, ThreadStreamItem::Synchronized, cx);
     });
 }
 

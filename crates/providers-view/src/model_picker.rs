@@ -101,12 +101,30 @@ pub struct Opened(pub bool);
 /// What the picker can ask for.
 #[derive(Clone)]
 pub struct Asks {
-    pub pick: Sends<Pick>,
-    pub star: Sends<Star>,
-    pub set_option: Sends<SetOption>,
-    pub set_mode: Sends<SetMode>,
-    /// For whoever wants to hear of it.
-    pub opened: Option<Sends<Opened>>,
+    pick: Sends<Pick>,
+    star: Sends<Star>,
+    set_option: Sends<SetOption>,
+    set_mode: Sends<SetMode>,
+    opened: Option<Sends<Opened>>,
+}
+
+impl Asks {
+    /// `opened` is for whoever wants to hear of it.
+    pub fn new(
+        pick: Sends<Pick>,
+        star: Sends<Star>,
+        set_option: Sends<SetOption>,
+        set_mode: Sends<SetMode>,
+        opened: Option<Sends<Opened>>,
+    ) -> Self {
+        Self {
+            pick,
+            star,
+            set_option,
+            set_mode,
+            opened,
+        }
+    }
 }
 
 /// Where the arrow keys work. Focus stays in the search, as typing always

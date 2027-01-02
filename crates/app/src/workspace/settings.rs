@@ -1,7 +1,6 @@
 //! The model and modes of a thread, or of a new one, and what their controls
 //! change. The controls are `tern_providers_view`'s (`modes`,
 //! `provider_notice`).
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 
@@ -118,7 +117,7 @@ impl Workspace {
                 // The shortcut opens the main view's.
                 mode_menu: (pane == Pane::Main).then(|| composer::ModeMenu {
                     focus: self.stage.pickers.mode_focus.clone(),
-                    open_changed: Rc::new(picker_opened(&cx.weak_entity(), Picker::Mode)),
+                    open_changed: Rc::new(picker_opened(Picker::Mode, cx)),
                 }),
                 model: self.stage.pickers.model_in(pane).clone(),
                 notice,
@@ -153,10 +152,14 @@ impl Workspace {
 /// Keeps which picker is open, so its shortcut closes it again, and puts
 /// focus back where it was once a picker a shortcut opened closes.
 pub(super) fn picker_opened(
-    workspace: &WeakEntity<Workspace>,
     picker: Picker,
-) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    let workspace = workspace.clone();
+    cx: &Context<Workspace>,
+) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picker opens and closes outside the update of the window"
+    )]
+    let workspace = cx.weak_entity();
     move |open, window, cx| {
         // The workspace outlives its pickers.
         let _ = workspace.update(cx, |this, cx| {

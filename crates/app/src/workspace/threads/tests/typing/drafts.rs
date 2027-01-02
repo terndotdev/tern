@@ -9,7 +9,7 @@ use tern_composer::composer_attachments::State;
 use super::*;
 
 /// Begins a new thread in `project` of the server `key`.
-fn begin(desk: &mut Desk<'_>, key: &str, project: &str) {
+fn begin(desk: &mut Scene<'_>, key: &str, project: &str) {
     desk.update(|this, cx| {
         if !this.servers().is_active(&server(key)) {
             this.switch_to(&server(key), cx);
@@ -80,7 +80,7 @@ fn carried_in_scratch(cx: &mut TestAppContext) {
             cx,
         );
     });
-    let leave_project = |desk: &mut Desk<'_>| {
+    let leave_project = |desk: &mut Scene<'_>| {
         let (project, carries) = (ProjectId("none".into()), true);
         desk.update(|this, cx| this.take(Input::Draft { project, carries }, cx));
     };
@@ -194,7 +194,7 @@ fn menu_in_scratch(cx: &mut TestAppContext) {
             cx,
         );
     });
-    let offers = |desk: &mut Desk<'_>| {
+    let offers = |desk: &mut Scene<'_>| {
         desk.draw();
         let composer = view.read_with(desk.cx, |view, _| view.composer().clone());
         desk.cx
@@ -301,16 +301,16 @@ fn picking_in_scratch(cx: &mut TestAppContext) {
     std::fs::write(&paths[0], "# Notes").unwrap();
     std::fs::write(&paths[1], png()).unwrap();
     let both = files(&["notes.md", "shot.png"]);
-    let asks = |desk: &mut Desk<'_>| {
+    let asks = |desk: &mut Scene<'_>| {
         desk.cx.update(|window, cx| window.click("attach", cx));
         desk.cx.run_until_parked();
         assert!(desk.cx.did_prompt_for_paths());
     };
-    let picks = |desk: &mut Desk<'_>, picked: Option<Vec<PathBuf>>| {
+    let picks = |desk: &mut Scene<'_>, picked: Option<Vec<PathBuf>>| {
         desk.cx.simulate_path_prompt_response(|_| picked);
         desk.cx.run_until_parked();
     };
-    let goes = |desk: &mut Desk<'_>, thread: &str| {
+    let goes = |desk: &mut Scene<'_>, thread: &str| {
         desk.update(|this, cx| this.select(Some(id(thread)), cx));
         desk.draw();
     };

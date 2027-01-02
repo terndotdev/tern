@@ -2,7 +2,6 @@
 //! workflow runs and the agents of their steps came to: which alert is about
 //! what, where the user is as it bears on it, and what a click on one opens
 //! (`docs/notifications.md`).
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_notifications::About;
 use tern_notifications::present::Focus;
@@ -31,21 +30,17 @@ impl Workspace {
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
         if self.state.is_open(Layer::Usage) {
             // A desktop action can arrive while Usage covers the window.
-            let (window, workspace, selected) = (
-                self.door.window(),
-                cx.weak_entity(),
-                self.state.thread_key(),
+            let closes = self.sending(
+                |selected| selected,
+                |this, selected, window, cx| {
+                    if this.state.thread_key() == selected {
+                        this.close_usage(window, cx);
+                        dismiss(&this.state.alerts_on_screen(), cx);
+                    }
+                },
+                cx,
             );
-            cx.defer(move |cx| {
-                let _ = window.update(cx, |_, window, cx| {
-                    workspace.update(cx, |this, cx| {
-                        if this.state.thread_key() == selected {
-                            this.close_usage(window, cx);
-                            dismiss(&this.state.alerts_on_screen(), cx);
-                        }
-                    })
-                });
-            });
+            closes.send(self.state.thread_key(), cx);
         } else {
             dismiss(&self.state.alerts_on_screen(), cx);
         }
@@ -98,19 +93,18 @@ impl Workspace {
     /// Shows `run` of the active server on the Workflows page, once the
     /// window is free: a click in it can lead here.
     fn show_workflow_run(&mut self, run: ServerRun, cx: &mut Context<Self>) {
-        let (window, workspace) = (self.door.window(), cx.weak_entity());
-        cx.defer(move |cx| {
-            // The window may have closed meanwhile.
-            let _ = window.update(cx, |_, window, cx| {
-                workspace.update(cx, |this, cx| {
-                    let runs = this.state.workflows();
-                    let lists = runs.is_some_and(|runs| runs.run(&run.id).is_some());
-                    if lists && this.servers().is_active(&run.server) {
-                        this.open_workflow_run(run.id, window, cx);
-                        this.opened_alert(cx);
-                    }
-                })
-            });
-        });
+        let shows = self.sending(
+            |run| run,
+            |this, run: ServerRun, window, cx| {
+                let runs = this.state.workflows();
+                let lists = runs.is_some_and(|runs| runs.run(&run.id).is_some());
+                if lists && this.servers().is_active(&run.server) {
+                    this.open_workflow_run(run.id, window, cx);
+                    this.opened_alert(cx);
+                }
+            },
+            cx,
+        );
+        shows.send(run, cx);
     }
 }

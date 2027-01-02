@@ -54,6 +54,7 @@ mod subagents;
 mod switching;
 mod talk;
 mod terminals;
+mod tools;
 mod watches;
 mod workflows;
 

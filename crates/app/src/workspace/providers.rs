@@ -195,14 +195,14 @@ impl Workspace {
 
 /// What the user asks in the providers views, whichever server is on screen.
 pub(super) fn asks(door: &Door, cx: &Context<Workspace>) -> Asks {
-    Asks {
-        accounts: door.telling(|ask| ask, Workspace::ask_accounts, cx),
-        show_accounts: door.sending(
+    Asks::new(
+        door.telling(|ask| ask, Workspace::ask_accounts, cx),
+        door.sending(
             |()| (),
             |this, (), window, cx| this.open_claude_accounts(window, cx),
             cx,
         ),
-    }
+    )
 }
 
 async fn send_account_request(

@@ -251,14 +251,11 @@ fn elsewhere_in_scratch(cx: &mut TestAppContext) {
     // A dialog over the sidebar.
     focus_sidebar(&workspace, cx);
     cx.update(|window, cx| {
-        let project = workspace.read(cx).shell().projects[0].clone();
-        super::rename_project_dialog(
-            ServerProject::new(ServerKey(SERVER.into()), project.id),
-            project.title.into(),
-            workspace.downgrade(),
-            window,
-            cx,
-        );
+        workspace.update(cx, |this, cx| {
+            let project = this.shell().projects[0].clone();
+            let of_server = ServerProject::new(ServerKey(SERVER.into()), project.id);
+            this.rename_project_dialog(of_server, project.title.into(), window, cx);
+        });
     });
     draw(cx);
     press(RENAME_KEY, cx);

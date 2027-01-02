@@ -168,7 +168,7 @@ impl Workspace {
     }
 
     /// Reads the trees again once the agent may have changed the files.
-    pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reread_trees(&mut self, cx: &mut Context<Self>) {
         let change = self.stage.conversations.main.read(cx).folder_change_key(cx);
         for tree in self.views().iter().flat_map(|views| &views.trees) {
             tree.view

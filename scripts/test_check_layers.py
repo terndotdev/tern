@@ -1,7 +1,7 @@
 """Tests for scripts/check-layers.py: which lines count as non-test, when a
 crate is over its budget, that a crate's integration tests stay one binary, what
-tern-state may use, and that the lists of crates allowed over their budget and of
-the window's fields outside tern-state only shrink.
+tern-state may use, which fields the window is made of, that no part of what the state
+gives is left out, and that the list of crates allowed over their budget only shrinks.
 
 usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -176,54 +176,39 @@ class State(unittest.TestCase):
         self.assertIn("tern-state depends on gpui-kit", problems[0])
 
 
-class OldState(unittest.TestCase):
-    """The window's fields that have not moved to tern-state."""
+class Fields(unittest.TestCase):
+    """The fields that the window is made of."""
 
-    def check(self, fields, listed, base=None):
-        return check_layers.check_old_state(
-            set(fields), set(listed), None if base is None else set(base)
-        )
+    STRUCTS = {"Desk": ("desk.rs", {"state", "stage"})}
+
+    def check(self, source):
+        with tempfile.TemporaryDirectory() as folder:
+            if source is not None:
+                path = Path(folder, "src", "desk.rs")
+                path.parent.mkdir()
+                path.write_text(source)
+            return check_layers.check_fields(folder, self.STRUCTS)
 
     def assertProblem(self, problems, text):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(text, problems[0])
 
-    def test_the_list_that_names_every_field_passes(self):
-        self.assertEqual(self.check(["Server.a"], ["Server.a"], ["Server.a"]), [])
-        # One that moved goes from the struct and the list, and the base still has it.
-        self.assertEqual(self.check(["Server.a"], ["Server.a"], ["Server.a", "Server.b"]), [])
+    def test_the_fields_that_are_named_pass(self):
+        self.assertEqual(self.check("struct Desk { state: State, stage: Stage }"), [])
 
-    def test_a_field_the_list_does_not_name_fails(self):
-        self.assertProblem(
-            self.check(["Server.a", "Server.b"], ["Server.a"], ["Server.a"]),
-            "Server.b is a new field",
-        )
+    def test_another_field_fails_also_for_one_system(self):
+        for field in ("selected: u8", "#[cfg(unix)] selected: u8"):
+            with self.subTest(field):
+                source = f"struct Desk {{ state: State, stage: Stage, {field} }}"
+                self.assertProblem(self.check(source), "Desk.selected is a new field")
 
-    def test_a_listed_field_that_is_gone_fails(self):
-        problems = self.check(["Server.a"], ["Server.a", "Server.b"], ["Server.a", "Server.b"])
-        self.assertProblem(problems, "Server.b is listed in scripts/old-state.txt but is no field")
-        # Gone or never there, it is said once.
-        self.assertEqual(len(self.check(["Server.a"], ["Server.a", "Server.b"], ["Server.a"])), 1)
+    def test_a_field_that_is_gone_is_to_be_taken_off_the_list(self):
+        self.assertProblem(self.check("struct Desk { state: State }"), "Desk.stage is gone")
 
-    def test_a_field_the_base_does_not_list_fails(self):
-        both = ["Server.a", "Server.b"]
-        self.assertProblem(self.check(both, both, ["Server.a"]), "Server.b was added to")
-
-    def test_without_a_base_to_compare_with_the_structs_are_compared_all_the_same(self):
-        self.assertEqual(self.check(["Server.a"], ["Server.a"]), [])
-        self.assertProblem(self.check(["Server.a", "Server.b"], ["Server.a"]), "new field")
-        self.assertProblem(self.check(["Server.a"], ["Server.a", "Server.b"]), "delete the line")
-
-    def test_a_line_names_a_field_of_a_struct_that_moves(self):
-        parse = check_layers.parse_old_state
-        self.assertEqual(
-            parse("# Why.\n\nWorkspace.a\nPaneView.b # until #1571\n", "list"),
-            {"Workspace.a", "PaneView.b"},
-        )
-        wrong = ("Workspace", "Workspace a", "Workspace.a.b", "Workspace.a b", "Desk.a", "Server.b")
-        for line in wrong:
-            with self.subTest(line), self.assertRaises(SystemExit):
-                parse(line, "list")
+    def test_a_struct_or_a_file_that_is_gone_fails(self):
+        for source in ("struct Window { state: State }", None):
+            with self.subTest(source):
+                self.assertProblem(self.check(source), "Say where it went in FIELDS")
 
     def test_every_field_of_a_struct_is_read(self):
         source = """
@@ -254,29 +239,51 @@ class OldState(unittest.TestCase):
         with self.assertRaises(SystemExit):
             check_layers.struct_fields("struct Server { a: u8, fields!() }", "Server")
 
-    def test_what_stays_in_the_app_is_not_to_move(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder, "workspace.rs")
-            with mock.patch.multiple(
-                check_layers, ROOT=folder, OLD_STRUCTS={"Workspace": "workspace.rs"}
-            ):
-                path.write_text("struct Workspace { state: State, stage: Stage, selected: u8 }")
-                self.assertEqual(check_layers.read_old_fields(), {"Workspace.selected"})
 
-    def test_a_struct_a_file_or_the_list_that_is_gone_says_what_to_do(self):
+class TakenApart(unittest.TestCase):
+    """What the state gives to be carried out, where it is taken apart."""
+
+    def check(self, source, name="Open"):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder, "workspace.rs")
-            with mock.patch.multiple(
-                check_layers, ROOT=folder, OLD_STRUCTS={"Workspace": "workspace.rs"}
-            ):
-                path.write_text("struct Desk { state: State }")
-                with self.assertRaisesRegex(SystemExit, "Say where it went"):
-                    check_layers.read_old_fields()
-                path.unlink()
-                with self.assertRaisesRegex(SystemExit, "Say where it went"):
-                    check_layers.read_old_fields()
-                with self.assertRaisesRegex(SystemExit, "Bring it back"):
-                    check_layers.read_old_state()
+            if source is not None:
+                Path(folder, "queue.rs").write_text(source)
+            return check_layers.check_taken_apart(folder, {name: "queue.rs"})
+
+    def test_every_part_by_its_name_passes(self):
+        for source in (
+            "fn a() { let Open { panels, talks: [main, beside] } = state.open(); }",
+            # Whatever is no pattern of it, and the same in a comment.
+            "fn a() { let state::Open { panels } = b(0..1); let Other { .. } = c; } // Open { .. }",
+            "fn a() { let Open { panels } = b; for _ in 0..=1 { d(&list[..]); } }",
+        ):
+            with self.subTest(source):
+                self.assertEqual(self.check(source), [])
+
+    def test_what_is_left_out_fails_with_its_line(self):
+        for left in ("..", "panels: _", "panels : _,", "first: First { .. }"):
+            with self.subTest(left):
+                problems = self.check(f"fn a() {{\n    let Open {{\n talks, {left} }} = b;\n}}")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("queue.rs:3: `", problems[0])
+                self.assertIn("leaves out a part of `Open`", problems[0])
+
+    def test_self_counts_within_an_impl_of_the_type_alone(self):
+        source = """
+            impl Other { fn a(self) { let Self { .. } = self; } }
+            impl Open { fn a(self) { let Self { PARTS } = self; } }
+        """
+        self.assertEqual(self.check(source.replace("PARTS", "panels")), [])
+        self.assertEqual(len(self.check(source.replace("PARTS", "panels, .."))), 1)
+
+    def test_a_name_with_an_underscore_is_used(self):
+        self.assertEqual(self.check("fn a() { let Open { panels: _panels } = b; }"), [])
+
+    def test_one_that_is_no_longer_taken_apart_fails(self):
+        for source in ("fn a() { b(state.open().panels); }", "struct Open { panels: u8 }", None):
+            with self.subTest(source):
+                problems = self.check(source)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("no longer takes `Open` apart", problems[0])
 
 
 class Globals(unittest.TestCase):
@@ -581,16 +588,6 @@ class Base(unittest.TestCase):
         self.assertIn("git fetch origin main", message.getvalue())
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.assertIsNone(check_layers.base_sizes_allowed())
-
-    def test_the_old_state_is_compared_once_the_base_lists_it(self):
-        # The branch that adds the list has nothing to compare it with.
-        self.git("update-ref", "refs/remotes/origin/main", self.commit("tern #462\n"))
-        base = self.commit("Server.token\n", check_layers.OLD_STATE)
-        self.assertIsNone(check_layers.base_old_state())
-        self.git("update-ref", "refs/remotes/origin/main", base)
-        # The branch moves the last field of that struct.
-        self.commit("Workspace.selected\n", check_layers.OLD_STATE)
-        self.assertEqual(check_layers.base_old_state(), {"Server.token"})
 
 
 if __name__ == "__main__":

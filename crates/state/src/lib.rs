@@ -59,6 +59,7 @@ mod step_agents;
 mod subagents;
 mod talk;
 mod terminals;
+mod tools;
 mod watches;
 mod workflows;
 
@@ -160,6 +161,7 @@ use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
+pub use tools::ShownTools;
 pub use watches::{Said, Watch, WatchId};
 pub use workflows::WorkflowsChange;
 
@@ -302,9 +304,11 @@ pub enum Input {
     /// The window no longer follows the server. If it was on screen, the one after
     /// it is.
     ServerDropped(ServerKey),
-    /// The window works on this server now.
+    /// The window works on this server now, once it let go of the one before.
     ServerShown(ServerKey),
-    /// The window lets go of the server on screen.
+    /// The window lets go of the server on screen, and of the thread there. It comes before
+    /// that server is dropped or paired again: what was typed in its files is written over
+    /// the connection that is still there.
     ServerLeft,
     Linked {
         server: ServerId,
@@ -724,6 +728,9 @@ pub enum Effect {
     /// The window is on another thread, a new one or none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
+    /// The window is on another server, or on none as the last one went. What shows of a
+    /// server with no thread follows.
+    ServerCame,
     /// Another panel is on screen now.
     PanelCame(PanelCame),
     /// The panel of the new thread in this project is the thread's now that it became.
@@ -831,6 +838,8 @@ pub struct Shown {
     pub providers: Option<ProvidersAsOf>,
     /// What the trees of the Files tabs on screen show, if there are any.
     pub trees: Option<Trees>,
+    /// What the other tools of the panel on screen go by.
+    pub tools: ShownTools,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
     pub settings: Option<OpenSettings>,
@@ -1214,6 +1223,7 @@ impl State {
                 self.servers.remove(&key);
                 if was_on_screen {
                     self.search_messages(now);
+                    out.effects.push(Effect::ServerCame);
                 }
                 self.close_without_servers();
                 self.drop_install(&key);
@@ -1221,12 +1231,16 @@ impl State {
                 return out;
             }
             Input::ServerShown(key) => {
+                let mut out = Out::nothing();
                 self.servers.activate(&key);
                 self.note_stashes_may_show();
                 self.search_messages(now);
+                out.effects.push(Effect::ServerCame);
+                return out;
             }
             Input::ServerLeft => {
                 let mut out = Out::nothing();
+                self.select(None, now, &mut out);
                 self.save_all_left(now, &mut out);
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();
@@ -1889,6 +1903,7 @@ impl State {
             installing: self.shown_install(),
             providers: self.servers.active().map(Server::providers_as_of),
             trees: self.trees(),
+            tools: self.shown_tools(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
             settings: self.settings_page().cloned(),

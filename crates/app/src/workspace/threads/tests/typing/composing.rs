@@ -10,7 +10,7 @@ use crate::state::TalkChange;
 
 /// Does what an input method asks of the field of `view`.
 fn field<R>(
-    desk: &mut Desk<'_>,
+    desk: &mut Scene<'_>,
     view: &Entity<PaneView>,
     ask: impl FnOnce(&mut TextareaState, &mut Window, &mut Context<TextareaState>) -> R,
 ) -> R {
@@ -23,7 +23,7 @@ fn field<R>(
 }
 
 /// Has an input method compose `text` after what `view` holds.
-pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<PaneView>, text: &str) {
+pub(super) fn compose(desk: &mut Scene<'_>, view: &Entity<PaneView>, text: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
         let field = view.read(cx).field(cx);
@@ -38,7 +38,7 @@ pub(super) fn compose(desk: &mut Desk<'_>, view: &Entity<PaneView>, text: &str) 
 }
 
 /// Whether anything is marked in `view` as being composed.
-pub(super) fn composes(desk: &mut Desk<'_>, view: &Entity<PaneView>) -> bool {
+pub(super) fn composes(desk: &mut Scene<'_>, view: &Entity<PaneView>) -> bool {
     field(desk, view, |field, window, cx| {
         field.marked_text_range(window, cx).is_some()
     })
@@ -154,7 +154,7 @@ fn aside_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Where the caret of `view` is, in the text that it shows, and what is marked there.
-fn caret(desk: &mut Desk<'_>, view: &Entity<PaneView>) -> (String, usize, Option<String>) {
+fn caret(desk: &mut Scene<'_>, view: &Entity<PaneView>) -> (String, usize, Option<String>) {
     let text = desk.shows(view).0;
     field(desk, view, |field, window, cx| {
         let marked = field.marked_text_range(window, cx);
@@ -164,7 +164,7 @@ fn caret(desk: &mut Desk<'_>, view: &Entity<PaneView>) -> (String, usize, Option
 }
 
 /// What happens beside an input method at work.
-type Meanwhile = (&'static str, fn(&mut Desk<'_>));
+type Meanwhile = (&'static str, fn(&mut Scene<'_>));
 
 const MEANWHILE: [Meanwhile; 9] = [
     ("a queued message starts", |desk| {
@@ -278,7 +278,7 @@ fn undo_takes_back_what_was_typed_since_the_user_came() {
 fn undo_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     let view = desk.main();
-    let add = |desk: &mut Desk<'_>, text: &str| {
+    let add = |desk: &mut Scene<'_>, text: &str| {
         field(desk, &view, |field, window, cx| {
             field.focus(window, cx);
             let end = field.value().len();
@@ -286,7 +286,7 @@ fn undo_in_scratch(cx: &mut TestAppContext) {
             field.insert(text.to_owned(), window, cx);
         });
     };
-    let undone = |desk: &mut Desk<'_>| {
+    let undone = |desk: &mut Scene<'_>| {
         desk.cx.dispatch_action(Undo);
         desk.shows(&view).0
     };
@@ -312,7 +312,7 @@ fn undo_in_scratch(cx: &mut TestAppContext) {
 
 /// Has the user go to `thread` and, before anything is drawn there, the input method end what
 /// it composed.
-fn goes_as_it_ends(desk: &mut Desk<'_>, view: &Entity<PaneView>, thread: &str) {
+fn goes_as_it_ends(desk: &mut Scene<'_>, view: &Entity<PaneView>, thread: &str) {
     let workspace = desk.workspace.clone();
     desk.cx.update(|window, cx| {
         workspace.update(cx, |this, cx| this.select(Some(id(thread)), cx));
@@ -370,7 +370,7 @@ fn comes_in_scratch(cx: &mut TestAppContext) {
         ..Told::default()
     };
     let workspace = desk.workspace.clone();
-    let answers = |desk: &mut Desk<'_>| {
+    let answers = |desk: &mut Scene<'_>| {
         workspace.read_with(desk.cx, |this, _| {
             let shown = this.talk_shown(Pane::Main).question.unwrap();
             shown.draft.and_then(|draft| draft.custom)
@@ -417,7 +417,7 @@ fn edits_in_scratch(cx: &mut TestAppContext) {
     let both = queue(&[("first", "One"), ("second", "Two")]);
     desk.hears("a", [snapshot("a", &both)]);
     let composed = |text: &str| (text.to_owned(), text.len(), Some("글".to_owned()));
-    let ends = |desk: &mut Desk<'_>| {
+    let ends = |desk: &mut Scene<'_>| {
         field(desk, &view, |field, window, cx| {
             field.unmark_text(window, cx);
         });

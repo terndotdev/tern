@@ -55,7 +55,7 @@ type Reply = oneshot::Sender<Result<ListRefsResult, String>>;
 /// is to be made first.
 type Checkout = (String, String, bool);
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     checkouts: Vec<Checkout>,
@@ -63,10 +63,10 @@ struct Desk<'a> {
 }
 
 /// A window on a new thread in the project, whose branches are being read.
-fn desk(cx: &mut TestAppContext) -> (Desk<'_>, Reply) {
+fn desk(cx: &mut TestAppContext) -> (Scene<'_>, Reply) {
     let (workspace, cx) = open_window(cx);
     let (backend, recorded) = Backend::record_git();
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace,
         recorded: Box::new(recorded),
         checkouts: Vec::new(),
@@ -82,13 +82,13 @@ fn desk(cx: &mut TestAppContext) -> (Desk<'_>, Reply) {
 }
 
 /// [`desk`] once the branches are there.
-fn listed_desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn listed_desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (mut desk, reply) = desk(cx);
     desk.answer(reply, Ok(refs()));
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
@@ -467,7 +467,7 @@ fn a_checkout_that_fails_says_so_wherever_the_user_is() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn fails_in_scratch(cx: &mut TestAppContext) {
     let mut desk = listed_desk(cx);
-    let check_out = |desk: &mut Desk| {
+    let check_out = |desk: &mut Scene| {
         desk.toggle_picker();
         let read = desk.reads_once(FOLDER);
         desk.answer(read, Ok(refs()));

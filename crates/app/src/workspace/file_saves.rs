@@ -4,7 +4,6 @@
 //! keeps a session open until its flush settles. This sends the reads and
 //! writes it asks for, tells the open panels and has tern end once the
 //! edits are written.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -216,6 +215,10 @@ enum NotWritten {
 impl Workspace {
     /// What the file panel calls with each edit of a file it can save.
     pub(super) fn file_saver(&self, cx: &mut Context<Self>) -> Saver {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the user types outside the update of the window"
+        )]
         let this = cx.weak_entity();
         Rc::new(move |target: &SaveTarget, text: String, cx: &mut App| {
             let edited = SaveChange::Edited(target.clone(), text);

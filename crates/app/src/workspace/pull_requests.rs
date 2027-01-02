@@ -1,7 +1,6 @@
 //! The thread's pull request: its tab in the panel, its mark in the title
 //! bar, copying its number, and opening a new thread on a pull request
 //! checked out.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::branches::{Choice, Workspace as Place};
@@ -48,12 +47,10 @@ impl Workspace {
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.place_pull_request(self.panel().slot(), window, cx);
-        self.sync_pull_request(cx);
         cx.notify();
     }
 
-    /// Puts the Pull Request tab in the panel at `slot`, for
-    /// [`Self::sync_pull_request`] to tell it what it shows.
+    /// Puts the Pull Request tab in the panel at `slot`.
     pub(super) fn place_pull_request(
         &mut self,
         slot: Slot,
@@ -61,7 +58,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pull_request = &mut self.stage.panels.views_mut(slot).pull_request;
-        if pull_request.is_none() {
+        let is_new = pull_request.is_none();
+        if is_new {
             let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.pull_request_event(event, window, cx)
@@ -69,11 +67,14 @@ impl Workspace {
             *pull_request = Some((panel, events));
         }
         self.open_tab(slot, PanelTab::Tool(ToolTab::PullRequest), cx);
+        if is_new && slot == self.panel().slot() {
+            self.give_pull_request(cx);
+        }
     }
 
     /// Tells the Pull Request tab, if open, which pull request the thread
     /// on screen is about.
-    pub(super) fn sync_pull_request(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn give_pull_request(&self, cx: &mut Context<Self>) {
         let views = self.views();
         let Some((panel, _)) = views.and_then(|views| views.pull_request.as_ref()) else {
             return;
@@ -144,12 +145,13 @@ impl Workspace {
             project.workspace_root.clone(),
             backend.clone(),
         );
-        let workspace = cx.weak_entity();
-        let start: checkout::Start = std::rc::Rc::new(move |project, prepared, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.start_on_pull_request(project, prepared, cx)
-            });
-        });
+        let starts = self.door.telling(
+            |started| started,
+            |this, (project, prepared), cx| this.start_on_pull_request(project, prepared, cx),
+            cx,
+        );
+        let start: checkout::Start =
+            std::rc::Rc::new(move |project, prepared, cx| starts.send((project, prepared), cx));
         checkout::open(project, cwd, backend, start, window, cx);
     }
 

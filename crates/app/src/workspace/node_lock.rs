@@ -9,7 +9,6 @@
 //! menu item or press reaches them, and none needs a check of its own. What is
 //! heard without the window asks [`crate::is_locked`], as the actions of `main` and the menu
 //! bar do. A clicked notification and the settings page go by the state.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_connections_view::{front, node_lock};
 
@@ -23,7 +22,7 @@ mod tests;
 impl Workspace {
     /// Follows whether tern is held to its start screen, and says whether it
     /// is.
-    pub(super) fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
         let lock = front::node_lock(self.servers().keys().map(ServerKey::origin), cx);
         let locked = lock.is_some();
         let changed = locked != self.state.lock_reason().is_some();
@@ -82,10 +81,20 @@ impl Workspace {
     /// Closes the dialogs as tern locks, and puts the focus on what shows now,
     /// since what had it is not drawn any more.
     fn settle_focus(&self, cx: &mut Context<Self>) {
-        let (window, workspace) = (self.door.window(), cx.weak_entity());
+        let window = self.door.window();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "deferred until the window's own update is over"
+        )]
+        let workspace = cx.weak_entity();
         // The window can be borrowed by what led here.
         cx.defer(move |cx| {
-            // The window may have closed meanwhile.
+            // The window may have closed meanwhile. What closes may ask the workspace
+            // something, so that is not under update.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "deferred until the window's own update is over"
+            )]
             let _ = window.update(cx, |_, window, cx| {
                 let Some(workspace) = workspace.upgrade() else {
                     return;
@@ -114,7 +123,7 @@ impl Workspace {
     ) -> AnyElement {
         // What watched or drew over the window for the thread on screen stops.
         self.follow_performance(cx);
-        self.sync_previews(false, window, cx);
+        self.place_previews(false, window, cx);
         let title_bar = self.render_title_bar(None, window, cx);
         let shown = match self.stage.pages.settings() {
             Some(page) => page.clone().into_any_element(),

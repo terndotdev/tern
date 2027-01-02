@@ -19,7 +19,6 @@ use tern_sidebar_view::footer::Page;
 use crate::keymap;
 use crate::state::{Layer, ListingKind, PageChange};
 use crate::workspace::Workspace;
-use crate::workspace::dialogs::delete_dialog;
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::{OpenIssues, OpenPullRequests};
 
@@ -112,13 +111,13 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     composer: FocusHandle,
     cx: &'a mut VisualTestContext,
 }
 
-impl<'a> Desk<'a> {
+impl<'a> Scene<'a> {
     /// A window on the first of two servers.
     fn new(cx: &'a mut TestAppContext) -> Self {
         let (workspace, cx) = open_window(cx);
@@ -246,7 +245,7 @@ fn escape_goes_back_through_the_pages_that_opened() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn escape_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for first in EACH {
         desk.begin(&[first]);
         assert_eq!(desk.shows(), (vec![first], Keys::On(first)));
@@ -339,7 +338,7 @@ fn every_way_to_open_a_page_has_the_usage_make_way() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn opens_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for (name, opens, page) in OPENS {
         // Also where it is open under the usage, and its button would else close it.
         for pages in [&[Usage][..], &[page, Usage]] {
@@ -362,7 +361,7 @@ fn the_palette_opens_a_page_in_place_of_the_usage() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn palette_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let commands = desk.cx.update(|_, cx| {
         let text = tern_listings_view::text::t(cx);
         [(text.open_pull_requests, Pulls), (text.open_issues, Issues)]
@@ -388,7 +387,7 @@ fn the_button_of_a_listing_closes_it_unless_the_usage_alone_covers_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn button_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for page in [Pulls, Issues] {
         for (pages, left) in [
             (&[page][..], &[][..]),
@@ -468,7 +467,7 @@ fn what_the_window_goes_to_takes_the_place_of_a_page() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn ways_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for (name, way, leaves_settings, leaves_usage) in WAYS {
         let stays = |page: &Over| match page {
             Archive | Pulls | Issues | Workflows => false,
@@ -517,7 +516,7 @@ fn a_page_makes_way_for_the_thread_under_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn same_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.begin(&[]);
     // The panel changed as the window went to the thread, and does not from here on.
     desk.act(|this, _, _| this.stage.panels.changed = false);
@@ -572,8 +571,8 @@ fn another_server_closes_what_was_of_the_one_before() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn servers_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
-    let open = |desk: &mut Desk| desk.shows().0;
+    let mut desk = Scene::new(cx);
+    let open = |desk: &mut Scene| desk.shows().0;
     for page in EACH {
         desk.begin(&[page]);
         desk.act(|this, _, cx| this.switch_to(&server(OTHER), cx));
@@ -585,7 +584,7 @@ fn servers_in_scratch(cx: &mut TestAppContext) {
 
         // One that is not on screen has nothing on the page.
         desk.begin(&[page]);
-        let add = |desk: &mut Desk, origin: &str, shell: Shell| {
+        let add = |desk: &mut Scene, origin: &str, shell: Shell| {
             desk.act(|this, _, cx| {
                 let (backend, _) = Backend::record_requests();
                 this.add_server(&server(origin), backend, shell, cx);
@@ -615,7 +614,7 @@ fn the_archive_that_is_open_is_read_again_with_each_change_of_the_rows() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn archive_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let (backend, mut calls) = Backend::record_calls();
     desk.act(|this, _, _| this.answer_by(backend));
     let mut reads = || {
@@ -633,7 +632,7 @@ fn archive_in_scratch(cx: &mut TestAppContext) {
             thread: Box::new(row),
         })
     };
-    let receive = |desk: &mut Desk, event| {
+    let receive = |desk: &mut Scene, event| {
         desk.act(|this, _, cx| this.receive(&server(SERVER), event, cx));
     };
     receive(&mut desk, changed(1, "one"));
@@ -671,7 +670,7 @@ fn an_answer_that_comes_late_changes_nothing_in_the_archive() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn late_archive_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let (backend, mut calls) = Backend::record_calls();
     desk.act(|this, _, _| this.answer_by(backend));
     let archived = |name: &str| {
@@ -684,7 +683,7 @@ fn late_archive_in_scratch(cx: &mut TestAppContext) {
             "archivedAt": "2026-12-01T12:00:00Z",
         }] })
     };
-    let shows = |desk: &mut Desk| {
+    let shows = |desk: &mut Scene| {
         ["archived-first", "archived-second"].map(|row| desk.cx.debug_bounds(row).is_some())
     };
     desk.begin(&[Archive]);
@@ -707,16 +706,15 @@ fn escape_closes_what_opened_over_a_page_before_the_page() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn dialog_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for page in EACH {
         desk.begin(&[page]);
-        let workspace = desk.workspace.downgrade();
-        desk.cx.update(|window, cx| {
+        desk.act(|this, window, cx| {
             let thread = ServerThread::new(server(SERVER), id("b"));
-            delete_dialog(thread, "b".into(), workspace, window, cx);
+            this.delete_dialog(thread, "b".into(), window, cx);
         });
         draw(desk.cx);
-        let asks = |desk: &mut Desk| desk.cx.update(|window, cx| window.has_active_dialog(cx));
+        let asks = |desk: &mut Scene| desk.cx.update(|window, cx| window.has_active_dialog(cx));
         assert!(asks(&mut desk));
         desk.escape();
         assert!(!asks(&mut desk));
@@ -730,7 +728,7 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
             let link = "https://github.com/owner/name".to_owned();
             this.open_link_menu(&link, point(px(9.), px(9.)), window, cx);
         });
-        let menu = |desk: &mut Desk| desk.act(|this, _, _| this.stage.pages.link_menu.is_some());
+        let menu = |desk: &mut Scene| desk.act(|this, _, _| this.stage.pages.link_menu.is_some());
         assert!(menu(&mut desk));
         desk.escape();
         assert!(!menu(&mut desk));

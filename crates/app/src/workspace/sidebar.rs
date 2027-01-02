@@ -74,7 +74,7 @@ impl Workspace {
     }
 
     /// Has the list be of what it goes by now.
-    fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
+    fn fill_sidebar(&mut self, cx: &mut Context<Self>) {
         // The state has heard of both by the time the window draws.
         debug_assert_eq!(
             self.stage.chrome.sidebar.search.read(cx).value(),
@@ -89,7 +89,7 @@ impl Workspace {
     }
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.sync_sidebar(cx);
+        self.fill_sidebar(cx);
         // Without a server the connect form says it.
         let has_server = !self.servers().is_empty();
         let unsaved = has_server.then(|| self.left_unsaved(cx)).flatten();
@@ -319,8 +319,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        remove_server_dialog(server, name, cx.weak_entity(), window, cx);
+        self.remove_server_dialog(server, name, window, cx);
     }
 }
 

@@ -47,15 +47,15 @@ struct Server {
     recorded: Box<dyn FnMut() -> Vec<Recorded>>,
 }
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     cx: &'a mut VisualTestContext,
 }
 
 /// A window on [`SERVER`], which follows [`OTHER`] too.
-fn desk(cx: &mut TestAppContext) -> (Desk<'_>, [Server; 2]) {
+fn desk(cx: &mut TestAppContext) -> (Scene<'_>, [Server; 2]) {
     let (workspace, cx) = open_window(cx);
-    let mut desk = Desk { workspace, cx };
+    let mut desk = Scene { workspace, cx };
     let servers = [SERVER, OTHER].map(|origin| {
         let key = ServerKey(origin.into());
         let (backend, recorded) = Backend::record_requests();
@@ -73,7 +73,7 @@ fn desk(cx: &mut TestAppContext) -> (Desk<'_>, [Server; 2]) {
     (desk, servers)
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
@@ -259,7 +259,7 @@ fn the_thread_panel_reads_the_limits_as_it_opens_unless_that_was_just_done() {
 fn panel_in_scratch(cx: &mut TestAppContext) {
     let (mut desk, mut servers) = desk(cx);
     let [shown, other] = &mut servers;
-    let toggle = |desk: &mut Desk| desk.update(|this, _, cx| this.toggle_thread_panel(cx));
+    let toggle = |desk: &mut Scene| desk.update(|this, _, cx| this.toggle_thread_panel(cx));
     toggle(&mut desk);
     assert_eq!((shown.reads(), other.reads()), (1, 0));
     desk.end_read(shown, Err("no"));
@@ -280,7 +280,7 @@ fn panel_in_scratch(cx: &mut TestAppContext) {
     assert!(desk.shows_notice());
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn shows_notice(&mut self) -> bool {
         self.workspace.read_with(self.cx, |this, cx| {
             this.sidebar_footer(None, cx).notice.is_some()
@@ -289,7 +289,7 @@ impl Desk<'_> {
 }
 
 /// What [`access_in_scratch`] does before the user agrees.
-type Meanwhile = fn(&mut Desk, &RecordedLive);
+type Meanwhile = fn(&mut Scene, &RecordedLive);
 
 #[test]
 fn a_question_about_usage_access_counts_until_what_it_is_about_changes() {
@@ -318,7 +318,7 @@ fn without_access_providers() -> serde_json::Value {
 fn access_in_scratch(cx: &mut TestAppContext) {
     let server = || ServerKey(SERVER.into());
     let (workspace, cx) = open_window(cx);
-    let mut desk = Desk { workspace, cx };
+    let mut desk = Scene { workspace, cx };
     let (backend, mut live) = Backend::record_live();
     desk.update(|this, _, _| this.answer_by(backend));
     let nothing: Meanwhile = |_, _| {};

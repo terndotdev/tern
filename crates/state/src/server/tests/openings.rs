@@ -59,8 +59,8 @@ fn went(out: Out, state: &State) -> Vec<String> {
             (None, Some(project)) => format!("draft {}", project.0),
             (None, None) => "leave".into(),
         }),
-        // They go along: the panel, and the alert of a thread that is gone.
-        Effect::PanelCame(_) | Effect::Tell(_) => None,
+        // They go along: the panel, the server, and the alert of a thread that is gone.
+        Effect::PanelCame(_) | Effect::ServerCame | Effect::Tell(_) => None,
         Effect::NoProjectRefused(Refusal::TooOld) => Some("too old".into()),
         Effect::NoProjectRefused(Refusal::Failed(reason)) => Some(reason),
         other @ (Effect::PanelTaken { .. }

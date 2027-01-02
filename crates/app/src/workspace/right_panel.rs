@@ -10,12 +10,14 @@ use tern_panel_view::tabs::{self, AddMenu, Face, Strip};
 use tern_scheduled_view::workflows::WorkflowsPage;
 
 use super::*;
-use crate::state::{DevicesChange, PanelChange, Slot, StashChange, TabChange};
+use crate::state::{DevicesChange, PanelChange, ShownTools, Slot, StashChange, TabChange};
 
 #[cfg(test)]
 mod close_tab_tests;
 #[cfg(test)]
 mod strip_tests;
+#[cfg(test)]
+mod tools_tests;
 
 impl Workspace {
     /// The file in the tab that shows, if a file shows.
@@ -206,7 +208,6 @@ impl Workspace {
     #[cfg(target_os = "macos")]
     pub(super) fn place_mac_app(&mut self, slot: Slot, cx: &mut Context<Self>) {
         self.open_tab(slot, PanelTab::MacApp, cx);
-        self.sync_mac_app_folder(cx);
     }
 
     /// Only macOS mirrors another app's window.
@@ -249,17 +250,50 @@ impl Workspace {
         .detach();
         self.watch_mac_app_share(&panel, cx);
         self.stage.devices.mac_app = Some(panel);
+        if self.panel().tabs().is_active(&PanelTab::MacApp) {
+            self.give_mac_app_folder(self.thread_folder(), cx);
+        }
     }
+
+    /// Only macOS mirrors another app's window.
+    #[cfg(not(target_os = "macos"))]
+    fn give_mac_app_folder(&self, _: Option<String>, _: &mut Context<Self>) {}
 
     /// Tells the Mac app tab the thread's folder, where it looks for an
     /// Xcode project to build.
     #[cfg(target_os = "macos")]
-    pub(super) fn sync_mac_app_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.stage.devices.mac_app.clone() else {
-            return;
-        };
-        let folder = self.thread_folder().map(std::path::PathBuf::from);
-        panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
+    fn give_mac_app_folder(&self, folder: Option<String>, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.stage.devices.mac_app {
+            let folder = folder.map(std::path::PathBuf::from);
+            panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
+        }
+    }
+
+    /// Gives the tools of the panel on screen what is another for them by now.
+    pub(super) fn show_tools(&self, tools: &ShownTools, cx: &mut Context<Self>) {
+        let ShownTools {
+            panel,
+            server,
+            thread,
+            folder,
+            pull_request,
+            devices,
+            mac_app,
+        } = tools;
+        let before = &self.shown.tools;
+        let moved = (panel, server, thread) != (&before.panel, &before.server, &before.thread);
+        if moved || *folder != before.folder {
+            self.give_search_folder(cx);
+        }
+        if moved || *pull_request != before.pull_request {
+            self.give_pull_request(cx);
+        }
+        if moved || *devices != before.devices {
+            self.give_devices(cx);
+        }
+        if let Some(folder) = mac_app.clone().filter(|_| *mac_app != before.mac_app) {
+            self.give_mac_app_folder(folder, cx);
+        }
     }
 
     /// Shows the Changes tab, or hides it when it shows, as Cmd-D does in
@@ -276,7 +310,7 @@ impl Workspace {
     /// Shows the Changes tab, at `scope` when one is given.
     pub(super) fn open_changes(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
         self.place_changes(self.panel().slot(), cx);
-        self.sync_changes(cx);
+        self.show_turns(cx);
         if let (Some(scope), Some(panel)) = (scope, self.changes_panel()) {
             panel.update(cx, |panel, cx| panel.show(scope, cx));
         }
@@ -289,7 +323,7 @@ impl Workspace {
         Some(panel)
     }
 
-    /// Puts the Changes tab in the panel at `slot`, for [`Self::sync_changes`] to tell
+    /// Puts the Changes tab in the panel at `slot`, for [`Self::show_turns`] to tell
     /// it what it shows.
     pub(super) fn place_changes(&mut self, slot: Slot, cx: &mut Context<Self>) {
         let changes = &mut self.stage.panels.views_mut(slot).changes;
@@ -304,7 +338,7 @@ impl Workspace {
     }
 
     /// Tells the Changes tab, if open, which thread shows and its turns.
-    pub(super) fn sync_changes(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_turns(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.changes_panel() else {
             return;
         };
@@ -395,15 +429,13 @@ impl Workspace {
                 panel.clone().into_any_element()
             }
             #[cfg(target_os = "macos")]
-            PanelTab::MacApp => {
-                self.sync_mac_app_folder(cx);
-                self.stage
-                    .devices
-                    .mac_app
-                    .as_ref()?
-                    .clone()
-                    .into_any_element()
-            }
+            PanelTab::MacApp => self
+                .stage
+                .devices
+                .mac_app
+                .as_ref()?
+                .clone()
+                .into_any_element(),
             PanelTab::Tool(ToolTab::Docker) => self.docker_panel()?.clone().into_any_element(),
             PanelTab::Preview(_) => self
                 .preview(self.panel().slot(), &active)?

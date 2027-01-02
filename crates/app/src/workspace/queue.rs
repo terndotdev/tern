@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::notification::Notification;
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
@@ -115,7 +116,10 @@ impl Workspace {
 
     /// Takes in what a conversation says of itself, before the next event. The conversation
     /// draws itself again, and the rest of the window only what is another then.
-    pub(super) fn hear(&mut self, told: TalkChange, cx: &mut Context<Self>) {
+    pub(super) fn hear(&mut self, told: ToHear, cx: &mut Context<Self>) {
+        let ToHear(Some(told)) = told else {
+            return;
+        };
         let After {
             effects,
             refused,
@@ -133,9 +137,8 @@ impl Workspace {
     /// Has both conversations read their rows once after the items that came together.
     pub(super) fn flush_rows(&mut self, cx: &mut Context<Self>) {
         for view in self.stage.conversations.views() {
-            if let Some(told) = view.update(cx, |view, cx| view.flush_rows(cx)) {
-                self.hear(told, cx);
-            }
+            let told = view.update(cx, |view, cx| view.flush_rows(cx));
+            self.hear(told, cx);
         }
     }
 
@@ -222,6 +225,14 @@ impl Workspace {
             },
             cx,
         )
+    }
+
+    /// Shows `note` over the window, once this update of it is over.
+    pub(super) fn push_note(&self, note: Notification, cx: &mut Context<Self>) {
+        let push = |_: &mut Self, note, window: &mut Window, cx: &mut Context<Self>| {
+            window.push_notification(note, cx);
+        };
+        self.sending(|note| note, push, cx).send(note, cx);
     }
 
     /// The same for a click on the page `id`, which does nothing once that closed.
@@ -493,7 +504,8 @@ impl Workspace {
             Effect::TitleFailed(reason) => {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
-            Effect::Moved => self.follow_selection(cx),
+            Effect::Moved => self.open_conversation(cx),
+            Effect::ServerCame => self.server_came(cx),
             Effect::DeviceListShown => self.device_list_shown(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),
@@ -649,6 +661,7 @@ impl Workspace {
                 installing,
                 providers,
                 trees,
+                tools,
                 docker,
                 archive,
                 settings,
@@ -699,6 +712,9 @@ impl Workspace {
             }
             if *trees != self.shown.trees {
                 self.show_trees(cx);
+            }
+            if *tools != self.shown.tools {
+                self.show_tools(tools, cx);
             }
             if *docker != self.shown.docker {
                 self.show_docker(docker.as_ref(), cx);

@@ -138,7 +138,7 @@ pub struct Server {
     limits: Limits,
     /// Its devices and which thread has which open, once it said. They stay while the
     /// connection is down.
-    devices: Option<DeviceServiceState>,
+    devices: Option<Kept<DeviceServiceState>>,
     /// The files it was asked to read for a panel.
     reads: Reads,
     /// Its Claude runs that a usage limit stopped, as its threads last said.
@@ -429,7 +429,11 @@ impl Server {
     }
 
     pub fn devices(&self) -> Option<&DeviceServiceState> {
-        self.devices.as_ref()
+        self.devices.as_ref().map(Kept::get)
+    }
+
+    pub(super) fn devices_as_of(&self) -> Option<Unique> {
+        self.devices.as_ref().map(Kept::revision)
     }
 
     pub(super) fn reads_mut(&mut self) -> &mut Reads {
@@ -437,7 +441,7 @@ impl Server {
     }
 
     pub(super) fn take_devices(&mut self, devices: DeviceServiceState) {
-        self.devices = Some(devices);
+        self.devices = Some(Kept::new(devices));
     }
 
     pub(super) fn limited_runs(&self) -> &LimitedRuns {

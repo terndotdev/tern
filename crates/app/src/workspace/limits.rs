@@ -1,7 +1,6 @@
 //! The providers' usage limits: reading them again, at a reset and when
 //! the user asks, and the thread panel's limits section, which
 //! [`tern_providers_view::limits`] draws over the workspace's state.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 
@@ -97,9 +96,14 @@ impl Workspace {
     /// providers, or when none reports limits.
     pub(super) fn render_limits(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let section = self.limits_section(cx)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the section is drawn and pressed once this update is over"
+        )]
+        let workspace = cx.weak_entity();
         let host: Rc<dyn view::Host> = Rc::new(LimitsHost {
             server: ServerKey(section.server.to_owned()),
-            workspace: cx.weak_entity(),
+            workspace,
         });
         view::section(&section, &host, cx)
     }
@@ -380,13 +384,11 @@ impl Workspace {
     }
 
     fn show_access_notice(&self, notice: usage_access::Notice, cx: &mut Context<Self>) {
-        let window = self.door.window();
-        // The window is under update here.
-        cx.defer(move |cx| {
-            // It may have closed meanwhile.
-            let _ = window.update(cx, |_, window, cx| {
-                view::show_access_notice(notice, window, cx);
-            });
-        });
+        let shows = self.sending(
+            |notice| notice,
+            |_, notice, window, cx| view::show_access_notice(notice, window, cx),
+            cx,
+        );
+        shows.send(notice, cx);
     }
 }

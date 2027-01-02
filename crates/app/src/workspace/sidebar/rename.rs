@@ -1,6 +1,5 @@
 //! Opening and renaming what is selected from the keyboard: the thread in the
 //! sidebar, or the workflow run that is open.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled_view::workflows as workflows_view;
@@ -138,7 +137,7 @@ impl Workspace {
                 let thread = ServerThread::new(server, thread.id.clone());
                 // The pointer often still rests on the row that was clicked.
                 tern_ui::hover_card::dismiss_window(window, cx);
-                rename_thread_dialog(thread, title, cx.weak_entity(), window, cx);
+                self.rename_thread_dialog(thread, title, window, cx);
             }
             Selected::Run(run) => {
                 if let Some(link) = self.stage.pages.workflows_link.clone() {

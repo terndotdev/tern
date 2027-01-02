@@ -53,7 +53,7 @@ use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
-use crate::pane_view::{CommandCatalog, GUTTER, PaneView, column_width, in_lane};
+use crate::pane_view::{CommandCatalog, GUTTER, PaneView, ToHear, column_width, in_lane};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
@@ -169,7 +169,6 @@ mod watches;
 mod workflows;
 pub(crate) use workflows::shown_title;
 
-use dialogs::*;
 use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
@@ -227,9 +226,7 @@ impl Workspace {
         let given = cx.new(|_| given);
         let links = Self::link_items(cx);
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, links, window, cx));
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let workspace = cx.weak_entity();
-        let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
+        let workspace_opened = settings::picker_opened(Picker::Workspace, cx);
         let branches =
             cx.new(|cx| BranchToolbar::new(std::rc::Rc::new(workspace_opened), window, cx));
         let mut model_picker =
@@ -293,8 +290,8 @@ impl Workspace {
             view
         });
         let main_changes = cx.observe(&pane_view, |this, _, cx| {
-            this.sync_changes(cx);
-            this.sync_files_changes(cx);
+            this.show_turns(cx);
+            this.reread_trees(cx);
         });
         // Desktop delivery can finish after the shell update drew the sidebar.
         let unseen_changes = cx.observe_global::<notify::Unseen>(|this, cx| {
@@ -607,7 +604,7 @@ impl Workspace {
         };
         if self.servers().is_active(&key) {
             // Paired again: what the old session showed goes with it.
-            self.leave_server(cx);
+            self.take(Input::ServerLeft, cx);
         }
         tern_devices::server::follow_state(&backend, Sink::new(&to, Incoming::Device));
         #[cfg(target_os = "macos")]
@@ -651,34 +648,25 @@ impl Workspace {
             token,
         };
         self.take(followed, cx);
-        self.sync_node_lock(cx);
+        self.follow_node_lock(cx);
         cx.notify();
         Some(key)
     }
 
     /// Makes `key` the server the window works on.
     pub(super) fn switch_to(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
-        self.leave_server(cx);
+        self.take(Input::ServerLeft, cx);
         if self.servers().contains(key) {
             self.take(Input::ServerShown(key.clone()), cx);
             saved::set_active(key.origin());
         }
-        self.enter_server(cx);
     }
 
-    /// Lets go of what the window shows of the active server, whose ids mean
-    /// nothing to another.
-    fn leave_server(&mut self, cx: &mut Context<Self>) {
-        self.select(None, cx);
-        self.take(Input::ServerLeft, cx);
-    }
-
-    /// Shows what the active server sent.
-    fn enter_server(&mut self, cx: &mut Context<Self>) {
+    /// Has the rest of the window follow as it came to another server
+    /// ([`Effect::ServerCame`](state::Effect)).
+    fn server_came(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
-        self.sync_project_search(cx);
         self.show_workflows_anew(cx);
-        cx.notify();
     }
 
     /// Takes in what the active server can run.
@@ -695,7 +683,7 @@ impl Workspace {
     fn drop_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
         let active = self.servers().is_active(key);
         if active {
-            self.leave_server(cx);
+            self.take(Input::ServerLeft, cx);
         }
         // Its backend and events go with it, which stops its thread once a file that is
         // being written is. Edits that are not saved then are told of.
@@ -703,13 +691,10 @@ impl Workspace {
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
         alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
-        if active {
-            if let Some(next) = self.servers().active_key() {
-                saved::set_active(next.origin());
-            }
-            self.enter_server(cx);
+        if active && let Some(next) = self.servers().active_key() {
+            saved::set_active(next.origin());
         }
-        self.sync_node_lock(cx);
+        self.follow_node_lock(cx);
         cx.notify();
     }
 
@@ -1053,7 +1038,7 @@ impl Render for Workspace {
         let drawer = (show_workspace && self.selected_thread().is_some())
             .then(|| self.render_terminal_drawer(cx))
             .flatten();
-        self.sync_previews(tools.is_some(), window, cx);
+        self.place_previews(tools.is_some(), window, cx);
         let inspector = self.render_workflow_inspector(window, cx);
         let beside = tools.is_some() || inspector.is_some();
         let layout = self.arrange_docks(beside, drawer.is_some(), window, cx);

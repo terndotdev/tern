@@ -25,7 +25,7 @@ pub trait Host: Sized + 'static {
     fn withdraw_notice(&mut self, notice: &SharedString, cx: &mut Context<Self>);
     /// Has the window follow whether tern holds itself to its start screen
     /// ([`crate::front::node_lock`]), and says whether it does.
-    fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool;
+    fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool;
     /// Opens the settings on the Node path.
     fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Connects to `endpoint` and shows it.

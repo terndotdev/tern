@@ -4,7 +4,6 @@
 //! edit on its own and has no such question (`docs/ui.md`). The question is
 //! `tern_conversation_view::unsaved`'s; which files it is about and what goes
 //! on after it are here.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::time::{Duration, Instant};
 
@@ -31,19 +30,23 @@ impl Workspace {
             then(self, cx);
             return;
         }
-        let workspace = cx.weak_entity();
-        let handle = self.door.window();
         // The window can be borrowed while it handles the click or key that
         // asked.
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, move |_, window, cx| {
+        let asks = self.sending(
+            |asked| asked,
+            |this, (targets, then): (Vec<SaveTarget>, Then), window, cx| {
+                let answers = this.door.telling(
+                    |answered| answered,
+                    |this, (targets, answer, then), cx| this.answered(targets, answer, then, cx),
+                    cx,
+                );
                 unsaved::ask(targets, window, cx, move |targets, answer, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.answered(targets, answer, Box::new(then), cx)
-                    });
-                })
-            });
-        });
+                    answers.send((targets, answer, then), cx);
+                });
+            },
+            cx,
+        );
+        asks.send((targets, Box::new(then)), cx);
     }
 
     /// The user answered about `targets`: their edits are saved or

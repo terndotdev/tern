@@ -1198,6 +1198,31 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn what_was_typed_goes_over_the_connection_that_a_server_paired_again_had() {
+    run("typed_before_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn typed_before_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, cx) = open_window(cx);
+    edit(&workspace, "a", cx);
+    let (backend, calls) = Backend::record_calls();
+    let mut again = Server::new(calls).of_files();
+    workspace.update(cx, |this, cx| {
+        let key = ServerKey(SERVER.into());
+        let started = Ok((backend, tokio::sync::mpsc::unbounded_channel()));
+        this.finish_start(key, "again".into(), started, cx);
+        // Its files went with the connection that they were read over.
+        assert!(this.active_file().is_none());
+        assert_eq!(this.state.selected(), None);
+    });
+    assert_eq!(server.writes(cx), "a");
+    again.idle(cx);
+    assert_written(&workspace, cx);
+}
+
+#[test]
 fn tern_that_ends_waits_as_before_for_a_file_of_a_removed_server() {
     run("removed_then_quit_in_scratch");
 }

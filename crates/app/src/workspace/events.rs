@@ -280,9 +280,7 @@ impl Workspace {
                     return;
                 };
                 let told = view.update(cx, |view, cx| view.apply(&thread, item, cx));
-                if let Some(told) = told {
-                    self.hear(told, cx);
-                }
+                self.hear(told, cx);
                 if lineage_changed {
                     cx.notify();
                 }
@@ -327,10 +325,9 @@ impl Workspace {
                 cursor,
                 result,
             } => {
-                if let Some(view) = self.view_of(&thread)
-                    && let Some(told) =
-                        view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx))
-                {
+                if let Some(view) = self.view_of(&thread) {
+                    let told =
+                        view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
                     self.hear(told, cx);
                 }
                 return;
@@ -421,11 +418,9 @@ impl Workspace {
             }
             // An item of its thread can come next, which is drawn by them.
             self.show_beside(cx);
-            self.sync_pull_request(cx);
-            self.sync_project_search(cx);
             // Rows that come before the conversation does, as after a connection that was
             // back at once, have the trees read again with it.
-            self.sync_files_changes(cx);
+            self.reread_trees(cx);
         } else {
             // Nothing opens by the rows of a server off screen, but a message to it can come
             // back.
@@ -444,7 +439,7 @@ impl Workspace {
         if self.servers().get(from).is_none() {
             return;
         }
-        self.sync_model_options(from);
+        self.send_missing_options(from);
         self.settle_terminal_lines(from, cx);
         if self.servers().is_active(from) {
             self.apply_config(cx);

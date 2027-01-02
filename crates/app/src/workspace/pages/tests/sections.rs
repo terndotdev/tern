@@ -105,7 +105,7 @@ const WAYS: [(Way, &str, Option<Opened>); 9] = [
     ),
 ];
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// Opens the settings with every row of the list in view.
     fn open_settings(&mut self) {
         self.cx.simulate_resize(size(px(1400.), px(1400.)));
@@ -180,7 +180,7 @@ fn what_is_open_on_a_section_goes_as_the_user_goes_to_another() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn section_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     for opened in EACH_OPENED {
         for (way, section, opens) in WAYS {
@@ -203,7 +203,7 @@ fn the_row_of_the_appearance_keeps_the_theme_that_is_edited() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn appearance_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     desk.open(Opened::Theme);
     desk.go(Way::Row("Appearance"));
@@ -229,7 +229,7 @@ fn a_row_keeps_what_is_searched_for_and_every_other_way_empties_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn search_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     for (way, section, opens) in WAYS {
         desk.go(Way::Row("Appearance"));
@@ -256,7 +256,7 @@ fn typing_in_the_search_ends_what_is_open() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn typing_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     // No key gets to the search while a shortcut is recorded.
     for opened in [Opened::Theme, Opened::Account, Opened::Project] {
@@ -288,7 +288,7 @@ fn only_some_ways_go_to_the_top_of_the_section() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn scroll_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     for (at, (way, to_top)) in SCROLLS.into_iter().enumerate() {
         desk.cx.simulate_resize(size(px(1400.), px(1400.)));
@@ -322,7 +322,7 @@ fn escape_leaves_one_thing_of_the_settings_at_a_time() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn one_at_a_time_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.open_settings();
     for opened in [Opened::Theme, Opened::Account, Opened::Recording] {
         desk.open(opened);

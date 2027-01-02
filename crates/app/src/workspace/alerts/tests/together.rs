@@ -41,7 +41,7 @@ struct Came {
     on: String,
 }
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     server: tokio::sync::mpsc::UnboundedSender<Incoming>,
     sent: Box<dyn FnMut() -> Vec<Command>>,
@@ -50,7 +50,7 @@ struct Desk<'a> {
     cx: &'a mut VisualTestContext,
 }
 
-impl<'a> Desk<'a> {
+impl<'a> Scene<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
         let (workspace, cx) = open_beside_runs(cx);
         let server = follow_channel(&workspace, cx);
@@ -167,7 +167,7 @@ fn an_end_is_told_of_unless_the_user_sees_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn alone_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for over in EACH {
         desk.begin(over);
         let ended = desk.rows(ShellThreadStatus::Completed, None);
@@ -188,7 +188,7 @@ fn an_end_is_told_of_by_where_the_window_was_as_the_same_event_opens_another() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn one_event_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for over in EACH {
         desk.begin(over);
         let starts = Input::Starting(ThreadId("c".into()));
@@ -211,7 +211,7 @@ fn an_end_in_one_batch_with_what_opens_goes_by_the_order_they_came_in() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn one_batch_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let opens = || Event::Launched(ThreadId("b".into()));
     for over in EACH {
         let covered = over != Over::Nothing;
@@ -245,7 +245,7 @@ fn a_thread_that_ended_and_is_gone_takes_its_alert_along() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn gone_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     for over in EACH {
         desk.begin(over);
         let ended = desk.rows(ShellThreadStatus::Completed, None);

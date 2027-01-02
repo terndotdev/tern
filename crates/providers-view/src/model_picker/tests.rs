@@ -89,21 +89,21 @@ fn picker(cx: &mut TestAppContext) -> (Entity<Holder>, &mut VisualTestContext) {
 fn show(holder: &Entity<Holder>, state: Option<ModelPickerState>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         holder.update(cx, |this, cx| {
-            let asks = Asks {
-                pick: sends(|Pick(choice)| format!("pick {}", choice.slug), window, cx),
-                star: sends(
+            let asks = Asks::new(
+                sends(|Pick(choice)| format!("pick {}", choice.slug), window, cx),
+                sends(
                     |Star { choice, starred }| format!("star {} {starred}", choice.slug),
                     window,
                     cx,
                 ),
-                set_option: sends(
+                sends(
                     |SetOption { id, value }| format!("set {id} {value:?}"),
                     window,
                     cx,
                 ),
-                set_mode: sends(|SetMode(mode)| format!("run {mode}"), window, cx),
-                opened: Some(sends(|Opened(open)| format!("open {open}"), window, cx)),
-            };
+                sends(|SetMode(mode)| format!("run {mode}"), window, cx),
+                Some(sends(|Opened(open)| format!("open {open}"), window, cx)),
+            );
             let shown = state.map(|state| (state, asks));
             this.picker.update(cx, |picker, cx| picker.show(shown, cx));
             cx.notify();

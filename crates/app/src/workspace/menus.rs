@@ -1,6 +1,5 @@
 //! What the right-click menus are about and do: those of the sidebar's threads and projects,
 //! which `tern_sidebar_view::menus` draws, of the file the panel shows, and of links.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
 use tern_conversation_view::LinkItems;
@@ -147,9 +146,7 @@ impl Workspace {
                 cx,
             ),
             ThreadAction::ToggleMute => mutes::toggle(thread.key(), cx),
-            ThreadAction::Rename => {
-                rename_thread_dialog(thread, title.into(), cx.weak_entity(), window, cx)
-            }
+            ThreadAction::Rename => self.rename_thread_dialog(thread, title.into(), window, cx),
             ThreadAction::RegenerateTitle if on_screen => {
                 let (thread, origin) = (id, Origin::Sidebar);
                 self.take(Input::RegenerateTitle { thread, origin }, cx)
@@ -159,9 +156,7 @@ impl Workspace {
                 let (_, command) = tern_sidebar::title::regenerate(id);
                 self.send_to(server, command, cx);
             }
-            ThreadAction::Delete => {
-                delete_dialog(thread, title.into(), cx.weak_entity(), window, cx)
-            }
+            ThreadAction::Delete => self.delete_dialog(thread, title.into(), window, cx),
         }
     }
 
@@ -224,13 +219,9 @@ impl Workspace {
                 let server = project.server.clone();
                 self.switch_server(server, move |_, cx| open.send(project, cx), cx);
             }
-            ProjectAction::Rename => {
-                rename_project_dialog(project, title, cx.weak_entity(), window, cx)
-            }
+            ProjectAction::Rename => self.rename_project_dialog(project, title, window, cx),
             ProjectAction::ChangeFolder => self.change_project_folder(project, window, cx),
-            ProjectAction::Remove => {
-                remove_project_dialog(project, title, cx.weak_entity(), window, cx)
-            }
+            ProjectAction::Remove => self.remove_project_dialog(project, title, window, cx),
         }
     }
 }

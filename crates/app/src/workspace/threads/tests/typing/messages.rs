@@ -15,7 +15,7 @@ use crate::state::ClaudeSetupChange;
 use crate::state::TalkChange;
 
 /// A composer the user sends from.
-type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<PaneView>);
+type Place = (&'static str, fn(&mut Scene<'_>) -> Entity<PaneView>);
 
 const THREAD: Place = ("a thread", |desk| {
     desk.update(|this, cx| this.select(Some(id("a")), cx));
@@ -60,7 +60,7 @@ const LEAVES: [Leave; 4] = [
 ];
 
 /// As [`desk`], with a subagent of `a` and another server beside.
-fn desk_of_two(cx: &mut TestAppContext) -> Desk<'_> {
+fn desk_of_two(cx: &mut TestAppContext) -> Scene<'_> {
     let mut desk = desk(cx);
     desk.update(|this, cx| {
         this.change_shell(
@@ -73,7 +73,7 @@ fn desk_of_two(cx: &mut TestAppContext) -> Desk<'_> {
 }
 
 /// Has the server at [`SERVER`] on screen again, with the thread `a`.
-fn back(desk: &mut Desk<'_>) {
+fn back(desk: &mut Scene<'_>) {
     desk.update(|this, cx| {
         if !this.servers().is_active(&server(SERVER)) {
             this.switch_to(&server(SERVER), cx);
@@ -184,7 +184,7 @@ fn a_press_that_comes_twice_sends_once_whatever_the_composer_holds() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn twice_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk_of_two(cx);
-    let twice = |desk: &mut Desk<'_>, view: &Entity<PaneView>, alternate: bool| {
+    let twice = |desk: &mut Scene<'_>, view: &Entity<PaneView>, alternate: bool| {
         let modifiers = primary(alternate);
         desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {
@@ -474,7 +474,7 @@ fn edit_in_scratch(cx: &mut TestAppContext) {
     let both = queue(&[("first", "One"), ("second", "Two")]);
     desk.hears("a", [snapshot("a", &both)]);
     let mine = ("Mine".to_owned(), files(&["notes.md"]));
-    let edits = |desk: &mut Desk<'_>| {
+    let edits = |desk: &mut Scene<'_>| {
         let sent = (desk.sent)().into_iter();
         let edits = sent.filter_map(|sent| match sent {
             RecordedSaid::Dispatch {
@@ -543,7 +543,7 @@ fn the_seconds_count_from_the_moment_that_a_message_goes() {
 fn counted_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     let view = desk.main();
-    let counts = |desk: &mut Desk<'_>| {
+    let counts = |desk: &mut Scene<'_>| {
         desk.update(|this, cx| {
             let second = cx.background_executor().now() + std::time::Duration::from_secs(1);
             this.state.wakes().earliest() <= second
@@ -628,7 +628,7 @@ fn waits_in_scratch(cx: &mut TestAppContext) {
     }] });
     let missing = serde_json::from_value(missing).unwrap();
     desk.update(|this, cx| receive(this, Event::Config(missing), cx));
-    let install = |desk: &mut Desk<'_>, state: Value| {
+    let install = |desk: &mut Scene<'_>, state: Value| {
         let state = serde_json::from_value(state).unwrap();
         let installed = Event::ProviderInstall("codex".into(), state);
         desk.update(|this, cx| receive(this, installed, cx));
@@ -691,7 +691,7 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
         "One\n\nTwo\n\nThree".to_owned(),
         files(&["a.png", "notes.md", "c.png"]),
     );
-    let send_three = |desk: &mut Desk<'_>| {
+    let send_three = |desk: &mut Scene<'_>| {
         ["One", "Two", "Three"]
             .into_iter()
             .zip(["a.png", "notes.md", "c.png"])
@@ -703,7 +703,7 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
             })
             .collect::<Vec<_>>()
     };
-    let empty = |desk: &mut Desk<'_>| {
+    let empty = |desk: &mut Scene<'_>| {
         view.update(desk.cx, |view, cx| {
             drop(view.with_files(cx, |files| files.take()))
         });
@@ -759,7 +759,7 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
     empty(&mut desk);
 
     // More files than one message takes are all there, and the composer says so.
-    let many = |desk: &mut Desk<'_>, text: &str| {
+    let many = |desk: &mut Scene<'_>, text: &str| {
         desk.type_in(&view, text);
         let attach = |files: &mut ComposerAttachments<intake::Preview>| {
             for at in 0..60 {
@@ -801,10 +801,10 @@ fn edit_files_in_scratch(cx: &mut TestAppContext) {
     desk.attach(&view, "notes.md");
     let paths = ExternalPaths(vec![path].into());
     let image = Image::from_bytes(ImageFormat::Png, png());
-    type Attach<'a> = (&'a str, Box<dyn Fn(&mut Desk<'_>) + 'a>);
+    type Attach<'a> = (&'a str, Box<dyn Fn(&mut Scene<'_>) + 'a>);
     let paste = |item: ClipboardItem| {
         let view = view.clone();
-        move |desk: &mut Desk<'_>| {
+        move |desk: &mut Scene<'_>| {
             // The clipboard of the tests, which is not the computer's.
             desk.cx.write_to_clipboard(item.clone());
             desk.cx.update(|window, cx| {
@@ -888,7 +888,7 @@ const STEERS: How = (DispatchMode::StartImmediately, Some(DeliveryIntent::Steer)
 const WAITS: How = (DispatchMode::QueueAfterActive, None);
 
 /// How the messages went that were sent since the last call.
-fn how(desk: &mut Desk<'_>) -> Vec<How> {
+fn how(desk: &mut Scene<'_>) -> Vec<How> {
     desk.cx.run_until_parked();
     let sent = (desk.sent)().into_iter();
     let sent = sent.filter_map(|sent| match sent {
@@ -906,7 +906,7 @@ fn how(desk: &mut Desk<'_>) -> Vec<How> {
     sent.collect()
 }
 
-fn follow_up(desk: &mut Desk<'_>, choice: FollowUp) {
+fn follow_up(desk: &mut Scene<'_>, choice: FollowUp) {
     desk.cx
         .update(|_, cx| crate::prefs::set_follow_up(choice, cx));
 }
@@ -979,7 +979,7 @@ fn meets_in_scratch(cx: &mut TestAppContext) {
 
 /// The commands that sent a queued message since the last call, each with the run it starts
 /// and the one it joins.
-fn sent_now(desk: &mut Desk<'_>) -> Vec<(String, Option<String>)> {
+fn sent_now(desk: &mut Scene<'_>) -> Vec<(String, Option<String>)> {
     desk.cx.run_until_parked();
     let sent = (desk.sent)().into_iter();
     let sent = sent.filter_map(|sent| match sent {
@@ -1011,7 +1011,7 @@ fn a_queued_message_goes_now_by_its_button_by_the_keys_and_by_the_command() {
 fn now_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
     let view = desk.main();
-    let command = |desk: &mut Desk<'_>| {
+    let command = |desk: &mut Scene<'_>| {
         desk.cx.update(|window, cx| {
             view.update(cx, |view, cx| view.focus_composer(window, cx));
         });
@@ -1087,7 +1087,7 @@ fn image_in_scratch(cx: &mut TestAppContext) {
     desk.attach(&view, "shot.png");
     desk.press(&view, false);
     let said = desk.said_once();
-    let shown = |desk: &mut Desk<'_>| {
+    let shown = |desk: &mut Scene<'_>| {
         let images = view.read_with(desk.cx, |view, cx| view.images_in_rows(cx));
         let [(id, is_there)] = &images[..] else {
             panic!("the message shows once: {images:?}");

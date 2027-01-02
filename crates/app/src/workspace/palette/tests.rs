@@ -38,12 +38,12 @@ fn of(thread: &str) -> Owner {
 }
 
 /// A window on a server with another beside it, which lists the same.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     cx: &'a mut VisualTestContext,
 }
 
-impl<'a> Desk<'a> {
+impl<'a> Scene<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
         let (workspace, cx) = open_window(cx);
         let mut desk = Self { workspace, cx };
@@ -151,7 +151,7 @@ fn a_picked_file_opens_where_the_picker_was_opened() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn picked_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.select("a");
     desk.open(&here());
     desk.pick();
@@ -168,7 +168,7 @@ fn a_file_picked_after_the_user_went_elsewhere_goes_back_to_open() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn elsewhere_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.select("a");
     desk.open(&here());
     desk.select("b");
@@ -200,7 +200,7 @@ fn the_files_of_another_server_are_not_listed() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn others_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.select("a");
     desk.open(&away());
     desk.cx.simulate_keystrokes("enter");
@@ -218,7 +218,7 @@ fn a_picker_goes_back_to_a_new_thread_and_what_was_typed_there() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn new_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let project = || ProjectId("project".into());
     desk.act(|this, cx| this.new_thread(project(), cx));
     let view = desk
@@ -262,7 +262,7 @@ fn a_new_thread_that_started_has_the_file_picked_for_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn started_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let project = ProjectId("project".into());
     desk.act(|this, cx| this.new_thread(project.clone(), cx));
     desk.open(&here());
@@ -280,7 +280,7 @@ fn a_picker_goes_back_to_a_thread_the_lists_leave_out() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn unlisted_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let agent = || ThreadId("agent".into());
     desk.act(|this, cx| {
         this.change_shell(
@@ -310,7 +310,7 @@ fn a_page_over_the_thread_stays_as_a_file_opens_under_it() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn page_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.select("a");
     desk.cx.update(|window, cx| {
         desk.workspace
@@ -331,8 +331,8 @@ fn what_is_gone_by_the_time_a_file_is_picked_is_said() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn gone_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
-    let says = |desk: &mut Desk, expected: &str| {
+    let mut desk = Scene::new(cx);
+    let says = |desk: &mut Scene, expected: &str| {
         let failure = desk.act(|this, cx| {
             let failure = this.state.failure().map(|failure| failure.reason.clone());
             this.dismiss_error(cx);
@@ -389,7 +389,7 @@ fn a_file_stays_closed_when_the_user_keeps_the_edits_on_screen() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn kept_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.cx.update(|_, cx| {
         prefs::set_auto_save(false, cx);
     });

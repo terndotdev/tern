@@ -51,10 +51,7 @@ fn asks(content: WeakEntity<Content>) -> Asks {
             content.show_accounts(shown, cx);
         });
     });
-    Asks {
-        accounts,
-        ..Asks::default()
-    }
+    Asks::new(accounts, Sends::unheard())
 }
 
 fn main() {

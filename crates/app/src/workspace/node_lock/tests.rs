@@ -413,7 +413,7 @@ fn lets_go_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         let (backend, _) = Backend::record_requests();
         this.add_server(&elsewhere, backend, Shell::default(), cx);
-        this.sync_node_lock(cx);
+        this.follow_node_lock(cx);
     });
     draw(cx);
     assert!(!locked(&workspace, cx));
