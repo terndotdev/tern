@@ -32,7 +32,8 @@ fn open_picker_tracks_reads_and_releases_each_popup(cx: &mut TestAppContext) {
     });
     let mut page = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let usage = cx.new(|cx| UsagePage::new(window, cx));
+        let content = cx.new(|_| crate::content::Content::alone());
+        let usage = cx.new(|cx| UsagePage::new(content, cx));
         page = Some(usage.clone());
         Root::new(usage, window, cx)
     });

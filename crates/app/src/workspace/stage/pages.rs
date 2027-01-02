@@ -12,6 +12,7 @@ use tern_scheduled::workflows::doing::FormAnswer;
 use tern_scheduled_view::content::Content as Tasks;
 use tern_scheduled_view::workflows::{Content, Link, WorkflowsPage};
 use tern_sidebar_view::archive::ArchivePage;
+use tern_usage_view::content::Content as UsageContent;
 use tern_usage_view::page::UsagePage;
 use tokio::sync::oneshot;
 
@@ -38,6 +39,8 @@ pub(in crate::workspace) struct Pages {
     /// settings, the forms of the workflows and the messages that a task sent.
     pub(in crate::workspace) tasks: Entity<Tasks>,
     usage: Option<(LayerId, Entity<UsagePage>)>,
+    /// What that page and its dialogs show of the window.
+    pub(in crate::workspace) usage_content: Entity<UsageContent>,
     /// The menu of a link on the listing, which goes with it, by a number of its own.
     pub(in crate::workspace) link_menu: Option<(Unique, LinkMenu)>,
     /// The forms of the page of the workflows that wait for an answer, by the number the state
@@ -119,6 +122,7 @@ impl Pages {
     pub(in crate::workspace) fn new(
         providers: Entity<ProvidersContent>,
         tasks: Entity<Tasks>,
+        usage_content: Entity<UsageContent>,
         cx: &mut App,
     ) -> Self {
         Self {
@@ -132,6 +136,7 @@ impl Pages {
             providers,
             tasks,
             usage: None,
+            usage_content,
             link_menu: None,
             forms: HashMap::new(),
             given_back: false,

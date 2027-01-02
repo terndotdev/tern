@@ -38,7 +38,8 @@ fn model_dialog_close_returns_to_the_scrolled_row(cx: &mut TestAppContext) {
     });
     let mut page = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let usage = cx.new(|cx| UsagePage::new(window, cx));
+        let content = cx.new(|_| crate::content::Content::alone());
+        let usage = cx.new(|cx| UsagePage::new(content, cx));
         page = Some(usage.clone());
         let view = cx.new(|_| TestPage(usage));
         Root::new(view, window, cx)

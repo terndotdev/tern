@@ -4,6 +4,7 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use tern_protocol::server::AuthStatus;
 use tern_protocol::usage::{
@@ -15,8 +16,9 @@ use tern_providers::usage_access::{self, Subject};
 use tern_providers::usage_comparison::{Availability, Source};
 use tern_providers::usage_limits;
 use tern_usage::limits::{Account, Choice, codex_capacity};
-use tern_usage_view::host::Host;
+use tern_usage_view::content::{Ask, Content, Drawn, Limits, Server};
 use tern_usage_view::page::UsagePage;
+use tern_usage_view::prices::Target;
 
 use super::*;
 
@@ -29,7 +31,10 @@ impl Workspace {
         let Some(id) = self.open_layer(Layer::Usage, window, cx) else {
             return;
         };
-        let page = cx.new(|cx| UsagePage::new(window, cx));
+        let servers = self.usage_servers();
+        let content = self.stage.pages.usage_content.clone();
+        content.update(cx, |content, _| content.show_servers(servers));
+        let page = cx.new(|cx| UsagePage::new(content, cx));
         page.read(cx).focus_handle().clone().focus(window, cx);
         self.stage.pages.insert(id, PageView::Usage(page));
     }
@@ -41,7 +46,8 @@ impl Workspace {
 
     /// Reads the server at `key` again on the page, as when it connects
     /// or its settings change, or takes in a server added or removed.
-    pub(super) fn refresh_usage(&self, key: &ServerKey, cx: &mut App) {
+    pub(super) fn refresh_usage(&self, key: &ServerKey, cx: &mut Context<Self>) {
+        self.surround_usage(cx);
         if let Some(page) = self.stage.pages.usage() {
             page.update(cx, |page, cx| page.server_changed(key.origin(), cx));
         }
@@ -221,46 +227,10 @@ fn provider_of(service: Service) -> &'static str {
     }
 }
 
-/// The limits tab: the comparison of every saved Claude account and agent
-/// instance that Settings showed, without the agents the page hides.
-fn render_limits(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
-    let shown = |service: Service| !hidden.contains(provider_of(service));
-    let mut sources =
-        workspace(cx).map_or_else(Vec::new, |workspace| workspace.read(cx).usage_comparison());
-    sources.retain(|source| shown(source.service));
-    tern_providers_view::usage_comparison::render(&sources, cx)
-}
-
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
-}
-
-/// Lets the Usage page reach the active server, the providers' marks and
-/// the workspace.
-pub fn install_usage(cx: &mut App) {
-    cx.set_global(tern_usage_view::prices::Host {
-        targets: price_targets,
-        observe: |cx, notify| {
-            let workspace = workspace(cx)?;
-            Some(cx.observe(&workspace, move |_, cx| notify(cx)))
-        },
-    });
-    cx.set_global(Host {
-        servers: usage_servers,
+/// What the user asks on the page, with what the providers draw in it.
+pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
+    let drawn = Drawn {
         mark: tern_providers_view::usage::provider_icon,
-        limits: render_limits,
-        limit_accounts: |cx| {
-            workspace(cx).map_or_else(Vec::new, |workspace| workspace.read(cx).limit_accounts(cx))
-        },
-        use_reset: |instance, choice, window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.use_reset_from_page(instance, choice, window, cx)
-                });
-            }
-        },
-        reset_status: |cx| workspace(cx)?.read(cx).state.usage_reset().cloned(),
         window_row: |window, label, pace, cx| {
             use tern_providers_view::usage::{self, PaceMark};
             // Each line that marks its pace opens an account card on hover,
@@ -273,87 +243,107 @@ pub fn install_usage(cx: &mut App) {
             usage::window_row(window, label, mark, text::locale(cx), cx)
         },
         email: tern_providers_view::email::masked,
-        refresh_limits: |cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| workspace.refresh_limits(cx));
-            }
-        },
-        limits_refreshing: |cx| {
-            workspace(cx)
-                .and_then(|workspace| {
-                    let workspace = workspace.read(cx);
-                    Some(workspace.servers().active()?.reads_limits())
-                })
-                .unwrap_or(false)
-        },
-        allow_access: |server, request, window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.allow_usage_from_page(server, request, window, cx)
-                });
-            }
-        },
-        close: |window, cx| {
-            if let Some(workspace) = workspace(cx) {
-                workspace.update(cx, |workspace, cx| workspace.close_usage(window, cx));
-            }
-        },
-        fake: false,
-    });
+    };
+    Content::new(door.sending(|ask| ask, Workspace::on_usage, cx), drawn)
 }
 
-/// Every saved server, as the sidebar names and orders them, with how the
-/// app reaches it: the Usage page reads each one picked.
-fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
-    use tern_usage::servers::Link;
-    let Some(workspace) = workspace(cx) else {
-        return Vec::new();
-    };
-    let workspace = workspace.read(cx);
-    workspace
-        .state
-        .server_names()
-        .into_iter()
-        .filter_map(|(key, label)| {
-            let server = workspace.servers().get(&key)?;
-            let link = match server.link() {
-                state::Link::Connected => Link::Connected,
-                state::Link::Connecting | state::Link::Disconnected(_) => Link::Connecting,
-                state::Link::Unencrypted => Link::Refused,
-            };
-            Some(tern_usage_view::host::Server {
-                key: key.origin().to_owned(),
-                label,
-                link,
-                backend: workspace.connected_backend(&key).cloned(),
-            })
-        })
-        .collect()
-}
+impl Workspace {
+    /// Gives the Usage page what it goes by of the window, before that is drawn or the page
+    /// reads a server again.
+    pub(super) fn surround_usage(&self, cx: &mut Context<Self>) {
+        let content = &self.stage.pages.usage_content;
+        let page = self.stage.pages.usage();
+        if content.read(cx).shows_prices() {
+            let targets = self.price_targets();
+            content.update(cx, |content, _| content.show_price_targets(targets));
+        }
+        let Some(page) = page else {
+            return;
+        };
+        let servers = self.usage_servers();
+        let limits = page.read(cx).shows_limits().then(|| self.usage_limits(cx));
+        content.update(cx, |content, _| {
+            content.show_servers(servers);
+            if let Some(limits) = limits {
+                content.show_limits(limits);
+            }
+        });
+    }
 
-/// Price settings belong to the server that advertised them on this session.
-/// The Usage page's active server and provider filter do not direct writes.
-fn price_targets(cx: &App) -> Vec<tern_usage_view::prices::Target> {
-    let Some(workspace) = workspace(cx) else {
-        return Vec::new();
-    };
-    let workspace = workspace.read(cx);
-    workspace
-        .state
-        .server_names()
-        .into_iter()
-        .filter_map(|(key, label)| {
-            let server = workspace.servers().get(&key)?;
-            let session = workspace.run(&key)?.backend.session()?;
-            let capabilities = &session.environment()?.capabilities;
-            (server.is_connected()
-                && capabilities.usage_price_overrides
-                && capabilities.usage_model_aliases)
-                .then(|| tern_usage_view::prices::Target {
+    /// The limits tab, with the comparison of every saved Claude account and agent
+    /// instance that Settings showed, without the agents the page hides.
+    fn usage_limits(&self, cx: &App) -> Limits {
+        let sources = self.usage_comparison();
+        let comparison = move |hidden: &BTreeSet<String>, cx: &App| {
+            let mut sources = sources.clone();
+            sources.retain(|source| !hidden.contains(provider_of(source.service)));
+            tern_providers_view::usage_comparison::render(&sources, cx)
+        };
+        let server = self.servers().active();
+        Limits {
+            accounts: self.limit_accounts(cx),
+            reset: self.state.usage_reset().cloned(),
+            refreshing: server.is_some_and(state::Server::reads_limits),
+            comparison: Rc::new(comparison),
+        }
+    }
+
+    fn on_usage(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            Ask::UseReset(instance, choice) => {
+                self.use_reset_from_page(instance, choice, window, cx);
+            }
+            Ask::RefreshLimits => self.refresh_limits(cx),
+            Ask::AllowAccess(server, request) => {
+                self.allow_usage_from_page(server, request, window, cx);
+            }
+            Ask::Close => self.close_usage(window, cx),
+        }
+    }
+
+    /// Every saved server, as the sidebar names and orders them, with how the
+    /// app reaches it: the Usage page reads each one picked.
+    fn usage_servers(&self) -> Vec<Server> {
+        use tern_usage::servers::Link;
+        self.state
+            .server_names()
+            .into_iter()
+            .filter_map(|(key, label)| {
+                let server = self.servers().get(&key)?;
+                let link = match server.link() {
+                    state::Link::Connected => Link::Connected,
+                    state::Link::Connecting | state::Link::Disconnected(_) => Link::Connecting,
+                    state::Link::Unencrypted => Link::Refused,
+                };
+                Some(Server {
+                    key: key.origin().to_owned(),
                     label,
-                    address: key.label().to_owned(),
-                    session,
+                    link,
+                    backend: self.connected_backend(&key).cloned(),
                 })
-        })
-        .collect()
+            })
+            .collect()
+    }
+
+    /// Price settings belong to the server that advertised them on this session.
+    /// The Usage page's active server and provider filter do not direct writes.
+    fn price_targets(&self) -> Vec<Target> {
+        self.state
+            .server_names()
+            .into_iter()
+            .filter_map(|(key, label)| {
+                let server = self.servers().get(&key)?;
+                let session = self.run(&key)?.backend.session()?;
+                let capabilities = &session.environment()?.capabilities;
+                (server.is_connected()
+                    && capabilities.usage_price_overrides
+                    && capabilities.usage_model_aliases)
+                    .then(|| Target {
+                        label,
+                        address: key.label().to_owned(),
+                        session,
+                    })
+            })
+            .collect()
+    }
 }

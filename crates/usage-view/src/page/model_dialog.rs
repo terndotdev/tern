@@ -4,6 +4,8 @@ use tern_usage::model::Details;
 use tern_usage::summary::ModelRow;
 
 use super::*;
+use crate::content::Drawn;
+use crate::prices::Opens;
 
 const WIDTH: f32 = 768.;
 const WIDE_LAYOUT: f32 = 640.;
@@ -13,7 +15,7 @@ pub(super) fn open(
     row: &ModelRow,
     requested: Figure,
     zone: &TimeZone,
-    page: WeakEntity<UsagePage>,
+    prices: Opens,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -22,7 +24,9 @@ pub(super) fn open(
     let driver = providers::presentation(&row.provider).driver;
     let figure = details.figure(requested);
     let hourly = period::is_hourly(&answer.input);
+    let drawn = prices.content.read(cx).drawn();
     let content = cx.new(|_| Content {
+        drawn,
         details,
         figure,
         hourly,
@@ -45,7 +49,7 @@ pub(super) fn open(
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .child(host::mark(driver, 20., cx))
+                    .child(drawn.mark(driver, 20., cx))
                     .child(div().min_w_0().truncate().child(row.model.clone())),
             )
             .child(
@@ -63,7 +67,6 @@ pub(super) fn open(
         let dialog =
             tern_ui::surfaces::dialog_padding(dialog, rems(1.5), unpriced, cx).w(px(WIDTH));
         if unpriced {
-            let page = page.clone();
             let model = row.model.clone();
             dialog.footer(
                 h_flex()
@@ -79,9 +82,13 @@ pub(super) fn open(
                             .primary()
                             .small()
                             .label(crate::prices::set_price_label(cx))
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                crate::prices::open(page.clone(), Some(model.clone()), window, cx);
+                            .on_click({
+                                let prices = prices.clone();
+                                move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let model = Some(model.clone());
+                                    crate::prices::open(prices.clone(), model, window, cx);
+                                }
                             }),
                     ),
             )
@@ -92,6 +99,7 @@ pub(super) fn open(
 }
 
 struct Content {
+    drawn: Drawn,
     details: Details,
     figure: Figure,
     hourly: bool,
@@ -144,6 +152,7 @@ impl Content {
                     });
                 }),
                 total_label: text.total,
+                drawn: self.drawn,
             },
             cx,
         );

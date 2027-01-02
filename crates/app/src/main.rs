@@ -658,7 +658,6 @@ fn main() -> std::process::ExitCode {
             pane_view::init(cx);
             tern_providers_view::model_picker::init(cx);
             workspace::install_listings(cx);
-            workspace::install_usage(cx);
             keymap::apply(cx);
             tern_notifications_view::mutes::load(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));

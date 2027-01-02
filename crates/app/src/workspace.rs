@@ -190,7 +190,6 @@ pub(crate) use node_lock::{NodeLock, is_locked};
 pub use scheduled::{open_thread, thread_title};
 pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
-pub use usage::install_usage;
 pub(crate) use workflows::are_on as workflows_are_on;
 
 /// What a server that sent nothing yet holds.
@@ -226,6 +225,8 @@ impl Workspace {
         let provider_asks = providers::asks(&door, cx);
         let providers = cx.new(|_| ProvidersContent::new(provider_asks));
         let tasks = cx.new(|_| Tasks::new(scheduled::pick_model));
+        let usage = usage::content(&door, cx);
+        let usage = cx.new(|_| usage);
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
@@ -392,7 +393,7 @@ impl Workspace {
                     area: Default::default(),
                     _main_changes: main_changes,
                 },
-                pages: stage::Pages::new(providers, tasks, cx),
+                pages: stage::Pages::new(providers, tasks, usage, cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -1072,6 +1073,7 @@ impl Render for Workspace {
         }
         self.leave_hidden_sidebar(window, cx);
         self.surround_workflows(cx);
+        self.surround_usage(cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_performance(cx);

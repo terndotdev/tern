@@ -1,7 +1,6 @@
 //! The model-prices dialog and the connected servers it can write to.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -16,6 +15,7 @@ use tern_protocol::server::{
 use tern_protocol::usage::UsageModelPrices;
 use tern_usage::price_table::{self, Row, RowError};
 
+use crate::content::Content;
 use crate::page::UsagePage;
 
 mod table;
@@ -32,21 +32,6 @@ pub struct Target {
     pub session: Session,
 }
 
-type OnTargetsChanged = Rc<dyn Fn(&mut App)>;
-
-pub struct Host {
-    /// Each connected server that advertised prices and mappings on this socket.
-    pub targets: fn(&App) -> Vec<Target>,
-    pub observe: fn(&mut App, OnTargetsChanged) -> Option<Subscription>,
-}
-
-impl Global for Host {}
-
-fn targets(cx: &App) -> Vec<Target> {
-    cx.try_global::<Host>()
-        .map_or_else(Vec::new, |host| (host.targets)(cx))
-}
-
 pub(crate) fn menu_label(cx: &App) -> &'static str {
     t(cx).menu
 }
@@ -55,13 +40,22 @@ pub(crate) fn set_price_label(cx: &App) -> &'static str {
     t(cx).set_price
 }
 
-pub(crate) fn open(
-    page: WeakEntity<UsagePage>,
-    model: Option<String>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let content = cx.new(|cx| Editor::new(page, model, cx));
+/// What the dialog with the prices is opened with: what it shows of the window, and the page
+/// that sums anew once they are saved.
+#[derive(Clone)]
+pub(crate) struct Opens {
+    pub content: Entity<Content>,
+    pub page: WeakEntity<UsagePage>,
+}
+
+/// Opens the dialog, at the prices of `model` if it is for one.
+pub(crate) fn open(opens: Opens, model: Option<String>, window: &mut Window, cx: &mut App) {
+    let Opens {
+        content: usage,
+        page,
+    } = opens;
+    let content = cx.new(|_| Editor::new(usage.clone(), page, model));
+    usage.update(cx, |usage, _| usage.prices_opened(&content));
     window.open_dialog(cx, move |dialog, _, cx| {
         let saving = content.read(cx).saving;
         let dialog = tern_ui::surfaces::dialog(dialog, t(cx).title, content.clone(), cx);
@@ -80,7 +74,8 @@ enum Problem {
     Unconfirmed,
 }
 
-struct Editor {
+pub(crate) struct Editor {
+    content: Entity<Content>,
     page: WeakEntity<UsagePage>,
     seed: Option<String>,
     target: Option<Target>,
@@ -94,22 +89,12 @@ struct Editor {
     saving: bool,
     read_id: u64,
     _request: Option<Task<()>>,
-    _targets_changed: Option<Subscription>,
 }
 
 impl Editor {
-    fn new(page: WeakEntity<UsagePage>, seed: Option<String>, cx: &mut Context<Self>) -> Self {
-        let weak = cx.weak_entity();
-        let observe = cx.try_global::<Host>().map(|host| host.observe);
-        let subscription = observe.and_then(|observe| {
-            observe(
-                cx,
-                Rc::new(move |cx| {
-                    let _ = weak.update(cx, |_, cx| cx.notify());
-                }),
-            )
-        });
+    fn new(content: Entity<Content>, page: WeakEntity<UsagePage>, seed: Option<String>) -> Self {
         Self {
+            content,
             page,
             seed,
             target: None,
@@ -123,7 +108,6 @@ impl Editor {
             saving: false,
             read_id: 0,
             _request: None,
-            _targets_changed: subscription,
         }
     }
 
@@ -224,8 +208,8 @@ impl Editor {
         if self.saving {
             return;
         }
-        let available = targets(cx);
-        let (Some(target), Some(saved)) = (self.current_target(&available), &self.saved) else {
+        let available = self.content.read(cx).price_targets();
+        let (Some(target), Some(saved)) = (self.current_target(available), &self.saved) else {
             return;
         };
         let drafts = self.drafts(cx);
@@ -365,8 +349,8 @@ impl Render for Editor {
         let theme = cx.theme().clone();
         let drafts = self.drafts(cx);
         let dirty = drafts != self.baseline;
-        let available = targets(cx);
-        let current = self.current_target(&available).is_some();
+        let available = self.content.read(cx).price_targets();
+        let current = self.current_target(available).is_some();
         let message = self.message(current, !available.is_empty(), cx);
         let errors = if self.show_validation {
             self.errors(&drafts)
@@ -401,7 +385,7 @@ impl Render for Editor {
             .gap_4()
             .min_w_0()
             .text_sm()
-            .child(self.selector(available, dirty, cx))
+            .child(self.selector(available.to_vec(), dirty, cx))
             .when(self.saved.is_some(), |this| {
                 this.child(self.table(&errors, window, cx)).child(
                     div()

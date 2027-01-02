@@ -2,7 +2,7 @@
 //! `UsageLimitsPooled` pools them, drawn as the thread panel draws its
 //! limits: the agent's mark and name, then a line per window with its name,
 //! when it resets, a meter and the share used (the thread panel's own
-//! `window_row`, through the host). An agent with several accounts adds a
+//! `window_row`, which the app gives). An agent with several accounts adds a
 //! line per account under each window. Resting on an account's line opens a
 //! card under it with its plan, where it is signed in, its reset, where even
 //! spending would be and the reset credits it can redeem.
@@ -23,11 +23,11 @@ use tern_protocol::usage_limits::UsageWindow;
 use tern_ui::{hover_card, look};
 use tern_usage::format;
 use tern_usage::limits::{
-    self, Account, CHATGPT_USAGE_URL, Countdown, Link, Pool, PoolWindow, ResetStatus,
+    self, Account, CHATGPT_USAGE_URL, Countdown, Link, Member, Pool, PoolWindow, ResetStatus,
 };
 use tern_usage::providers;
 
-use crate::host;
+use crate::content::{self, Ask, Content};
 use crate::text::t;
 
 /// An account card's narrowest, upstream's `w-72`; it grows so that no
@@ -41,15 +41,18 @@ const ACCOUNT_INDENT: f32 = 24.;
 
 /// The tab: the agents not hidden, two to a row, the usage pages, then the
 /// comparison the app draws.
-pub(crate) fn render(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
+pub(crate) fn render(content: &Entity<Content>, hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
+    let Some(shown) = content.read(cx).limits() else {
+        return div().into_any_element();
+    };
     let words = &t(cx).limits;
     let now = Timestamp::now();
-    let mut accounts = host::limit_accounts(cx);
+    let mut accounts = shown.accounts.clone();
     accounts.retain(|account| !hidden.contains(&account.provider));
     let accounts = limits::merge(accounts);
     let pools = limits::pools(&accounts, now);
     let links = limits::links(&accounts);
-    let status = host::reset_status(cx);
+    let status = shown.reset.as_ref();
     // Two columns whatever the width, so an account's card opens over the
     // other column and never past the page's panel.
     let rows = pools.chunks(2).map(|pair| {
@@ -57,7 +60,7 @@ pub(crate) fn render(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
             .items_start()
             .gap_3()
             .children(pair.iter().enumerate().map(|(column, pool)| {
-                pool_card(pool, column == 0, status.as_ref(), now, cx)
+                pool_card(content, pool, column == 0, status, now, cx)
                     .flex_1()
                     .min_w_0()
             }))
@@ -76,8 +79,8 @@ pub(crate) fn render(hidden: &BTreeSet<String>, cx: &App) -> AnyElement {
         .when(!pools.is_empty(), |this| {
             this.child(v_flex().gap_3().children(rows))
         })
-        .children(links.iter().map(|link| link_section(link, cx)))
-        .child(host::limits(hidden, cx))
+        .children(links.iter().map(|link| link_section(content, link, cx)))
+        .child((shown.comparison)(hidden, cx))
         .into_any_element()
 }
 
@@ -90,6 +93,7 @@ fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
 /// An agent, as the thread panel shows one: its mark and name, then its
 /// windows, and what redeeming a credit from the page did.
 fn pool_card(
+    content: &Entity<Content>,
     pool: &Pool,
     left_column: bool,
     status: Option<&ResetStatus>,
@@ -112,7 +116,7 @@ fn pool_card(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(host::mark(presentation.driver, 14., cx)),
+                .child(content.read(cx).drawn().mark(presentation.driver, 14., cx)),
         )
         .child(
             div()
@@ -130,7 +134,7 @@ fn pool_card(
         .children(
             pool.windows
                 .iter()
-                .flat_map(|window| window_lines(pool, window, left_column, now, cx)),
+                .flat_map(|window| window_lines(content, pool, window, left_column, now, cx)),
         )
         .children(redeem_line(pool, status, cx))
 }
@@ -138,6 +142,7 @@ fn pool_card(
 /// A window's line, the pool's when several accounts share it, then a line
 /// per account; with one account its own line is the window's.
 fn window_lines(
+    content: &Entity<Content>,
     pool: &Pool,
     window: &PoolWindow,
     left_column: bool,
@@ -145,13 +150,11 @@ fn window_lines(
     cx: &App,
 ) -> Vec<AnyElement> {
     if window.members.len() == 1 {
-        let member = &window.members[0];
-        let account = &pool.accounts[member.account];
         return vec![
             account_line(
+                content,
                 pool,
-                account,
-                &member.window,
+                &window.members[0],
                 window.label.clone(),
                 false,
                 left_column,
@@ -173,36 +176,40 @@ fn window_lines(
     };
     // The pool's line counts down to its next refill, not to a reset of
     // its own, so it has no pace; each account's line below has.
-    std::iter::once(line(&pooled, window.label.clone(), false, false, cx).into_any_element())
-        .chain(window.members.iter().map(|member| {
-            let account = &pool.accounts[member.account];
-            account_line(
-                pool,
-                account,
-                &member.window,
-                account.name.clone(),
-                true,
-                left_column,
-                cx,
-            )
-            .into_any_element()
-        }))
-        .collect()
+    std::iter::once(
+        line(content, &pooled, window.label.clone(), false, false, cx).into_any_element(),
+    )
+    .chain(window.members.iter().map(|member| {
+        account_line(
+            content,
+            pool,
+            member,
+            pool.accounts[member.account].name.clone(),
+            true,
+            left_column,
+            cx,
+        )
+        .into_any_element()
+    }))
+    .collect()
 }
 
 /// A window's line as the thread panel draws it, with its even pace marked
 /// when `pace` is set.
-fn line(window: &UsageWindow, label: String, indent: bool, pace: bool, cx: &App) -> Div {
+fn line(
+    content: &Entity<Content>,
+    window: &UsageWindow,
+    label: String,
+    indent: bool,
+    pace: bool,
+    cx: &App,
+) -> Div {
+    let row = content.read(cx).drawn().window_row;
     h_flex()
         .min_h(px(LINE_HEIGHT))
         .px(px(10.))
         .when(indent, |line| line.pl(px(10. + ACCOUNT_INDENT)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(host::window_row(window, label, pace, cx)),
-        )
+        .child(div().flex_1().min_w_0().child(row(window, label, pace, cx)))
 }
 
 /// An account's line, whose card opens under it as the pointer rests on it,
@@ -210,14 +217,15 @@ fn line(window: &UsageWindow, label: String, indent: bool, pace: bool, cx: &App)
 /// column and their right edges in the right one, so it stays clear of the
 /// other column. With no room below it opens above the line.
 fn account_line(
+    content: &Entity<Content>,
     pool: &Pool,
-    account: &Account,
-    window: &UsageWindow,
+    member: &Member,
     label: String,
     indent: bool,
     left_column: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    let (account, window) = (&pool.accounts[member.account], &member.window);
     let id = ElementId::Name(
         format!(
             "usage-limit-{}-{}-{}",
@@ -225,14 +233,15 @@ fn account_line(
         )
         .into(),
     );
-    let row = line(window, label, indent, true, cx)
+    let row = line(content, window, label, indent, true, cx)
         .id(id.clone())
         .rounded(px(look::RADIUS_LG))
         .hover(|style| style.bg(cx.theme().accent.opacity(0.5)));
     let card_of = (pool.provider.clone(), account.clone(), window.clone());
+    let content = content.clone();
     let card = move |cx: &App| {
         let (provider, account, window) = card_of;
-        Some(segment_card(&provider, &account, &window, cx).into_any_element())
+        Some(segment_card(&content, &provider, &account, &window, cx).into_any_element())
     };
     let side = if left_column {
         hover_card::Side::BelowStart
@@ -298,7 +307,18 @@ fn card_section(cx: &App) -> Div {
 /// A segment's card: the account, its plan and where it is signed in, what
 /// is left, when it resets and where even spending would be, then the reset
 /// credits it can redeem.
-fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &App) -> Div {
+fn segment_card(
+    content: &Entity<Content>,
+    provider: &str,
+    account: &Account,
+    window: &UsageWindow,
+    cx: &App,
+) -> Div {
+    let drawn = content.read(cx).drawn();
+    let reset = content
+        .read(cx)
+        .limits()
+        .and_then(|limits| limits.reset.as_ref());
     let theme = cx.theme();
     let words = &t(cx).limits;
     let locale = tern_ui::text::locale(cx);
@@ -322,7 +342,7 @@ fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &Ap
             _ => words.resets_now.to_owned(),
         }
     });
-    let busy = host::reset_status(cx).is_some_and(|status| {
+    let busy = reset.is_some_and(|status| {
         Some(status.instance.as_str()) == account.redeem.as_deref() && status.outcome.is_none()
     });
     let choices: Vec<AnyElement> = account
@@ -340,7 +360,7 @@ fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &Ap
                         let wait = format::duration((at - now).as_millis() as i64, locale);
                         (words.expires_in)(&wait)
                     });
-                    let instance = instance.clone();
+                    let (content, instance) = (content.clone(), instance.clone());
                     h_flex()
                         .gap_3()
                         .whitespace_nowrap()
@@ -358,7 +378,8 @@ fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &Ap
                                 .label(if busy { words.using } else { words.use_credit })
                                 .on_click(move |_, window, cx| {
                                     hover_card::dismiss_window(window, cx);
-                                    host::use_reset(instance.clone(), choice.clone(), window, cx);
+                                    let reset = Ask::UseReset(instance.clone(), choice.clone());
+                                    content::ask(&content, reset, cx);
                                 }),
                             )
                         })
@@ -388,13 +409,13 @@ fn segment_card(provider: &str, account: &Account, window: &UsageWindow, cx: &Ap
                         .text_sm()
                         .font_medium()
                         .text_color(theme.foreground)
-                        .child(host::mark(presentation.driver, 16., cx))
+                        .child(drawn.mark(presentation.driver, 16., cx))
                         .child(div().min_w_0().truncate().child(title)),
                 )
                 .children(account.email.as_deref().map(|email| {
                     div()
                         .text_color(theme.muted_foreground)
-                        .child(host::email(email, cx))
+                        .child((drawn.email)(email))
                 })),
         )
         .when(
@@ -478,7 +499,8 @@ fn korean_hour(at: &jiff::ZonedDateTime) -> String {
 
 /// A usage page an agent points to, with the accounts it is for and a
 /// button that opens it.
-fn link_section(link: &Link, cx: &App) -> Div {
+fn link_section(content: &Entity<Content>, link: &Link, cx: &App) -> Div {
+    let drawn = content.read(cx).drawn();
     let words = &t(cx).limits;
     let chatgpt = link.url == CHATGPT_USAGE_URL;
     let url = link.url.clone();
@@ -500,7 +522,7 @@ fn link_section(link: &Link, cx: &App) -> Div {
                 .flex_1()
                 .min_w_0()
                 .gap_3()
-                .when(chatgpt, |this| this.child(host::mark("codex", 20., cx)))
+                .when(chatgpt, |this| this.child(drawn.mark("codex", 20., cx)))
                 .child(
                     v_flex()
                         .min_w_0()
