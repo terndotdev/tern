@@ -8,6 +8,7 @@ use tern_scheduled::workflows::Failure;
 
 use super::*;
 use crate::settings_page::given::{Around, AsOf, Asks, Change, Details, Given, Offers};
+use crate::state::settings_page::{OpenSettings, SettingsChange};
 
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ mod tests;
 /// What the settings page goes by, with what the user changes by it.
 pub(super) fn given(door: &Door, cx: &Context<Workspace>) -> Given {
     Given::new(Asks {
+        page: door.telling(|change| change, Workspace::change_settings_page, cx),
         update: door.telling(
             |patch| patch,
             |this, patch, _| this.update_server_settings(patch),
@@ -32,6 +34,24 @@ pub(super) fn given(door: &Door, cx: &Context<Workspace>) -> Given {
 }
 
 impl Workspace {
+    fn change_settings_page(&mut self, change: SettingsChange, cx: &mut Context<Self>) {
+        // The page says what it drew last, which changes nothing that shows.
+        self.take_again(Input::SettingsPage(change), cx);
+    }
+
+    /// Has the page go on with the section that is chosen by now and with what is open there.
+    pub(super) fn show_settings_page(&self, shown: Option<OpenSettings>, cx: &mut Context<Self>) {
+        let pages = &self.stage.pages;
+        let places = |page: &OpenSettings| (page.chosen, page.opened.clone());
+        let places = |page: Option<&OpenSettings>| page.map(places);
+        let is_same = places(pages.given.read(cx).page()) == places(shown.as_ref());
+        pages.given.update(cx, |given, _| given.show_page(shown));
+        // Another section drawn is no news to the page.
+        if let Some(page) = pages.settings().filter(|_| !is_same) {
+            page.update(cx, SettingsPage::follow);
+        }
+    }
+
     /// Shows the settings of the server on screen in the menu bar and on the settings page.
     /// `None` until it sent them.
     pub(super) fn show_settings(

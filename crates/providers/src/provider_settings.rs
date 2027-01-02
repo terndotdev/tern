@@ -24,6 +24,17 @@ use tern_providers_interface::provider_status::{
 use crate::claude_folders;
 use crate::shell::Shell;
 
+/// The page of the accounts of one of the services, or of a local agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountPage {
+    BuiltIn(Service),
+    /// An agent of the server at `origin`.
+    Local {
+        id: String,
+        origin: String,
+    },
+}
+
 /// A card of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {

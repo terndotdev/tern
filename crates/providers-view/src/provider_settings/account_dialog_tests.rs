@@ -1,9 +1,13 @@
-use super::{AccountServer, Content, ProvidersState, ProvidersView, Service, add_account};
+use super::{
+    AccountPageAsk, AccountServer, Content, ProvidersState, ProvidersView, Service, add_account,
+};
 use crate::host::{AccountRequest, ServerAsk, SetupReply};
 use crate::minutes_setting::{self, Item as Minutes, Shown};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{App, AppContext as _, Empty, Entity, Global, TestAppContext, px, size};
 use std::cell::{Cell, RefCell};
+use tern_core::Unique;
+use tern_providers::provider_settings::AccountPage;
 use tern_ui::Sends;
 
 /// The servers that were on screen as something was written, and where the one is that is.
@@ -19,6 +23,23 @@ fn record(cx: &App) {
 /// What is done with what the user changes of an account.
 struct Hears(fn(AccountServer, AccountRequest, SetupReply, &mut App));
 impl Global for Hears {}
+
+/// The page of the accounts of `service`, as it is open.
+fn page_of(service: Service) -> Option<(Unique, AccountPage)> {
+    Some((Unique::fresh(), AccountPage::BuiltIn(service)))
+}
+
+/// Has the page open that `view` asks for, as the settings page does.
+fn opens_what_is_asked(view: &Entity<ProvidersView>, cx: &mut App) {
+    cx.subscribe(view, |view, ask: &AccountPageAsk, cx| {
+        let page = match ask {
+            AccountPageAsk::Open(page) => Some((Unique::fresh(), page.clone())),
+            AccountPageAsk::Close(_) => None,
+        };
+        view.update(cx, |view, cx| view.follow_page(page, cx));
+    })
+    .detach();
+}
 
 /// Counts an asked time.
 fn minutes(item: Minutes, cx: &App) -> Shown {
@@ -559,7 +580,7 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
     let content = init(cx);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut view = ProvidersView::new(content.clone(), minutes, window, cx);
-        view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
+        view.follow_page(page_of(Service::Codex), cx);
         view
     });
     cx.simulate_resize(size(px(960.), px(1000.)));
@@ -723,7 +744,7 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
     let content = init(cx);
     let (_, visual) = cx.add_window_view(|window, cx| {
         let mut view = ProvidersView::new(content.clone(), minutes, window, cx);
-        view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
+        view.follow_page(page_of(Service::Codex), cx);
         view
     });
     visual.simulate_resize(size(px(680.), px(1100.)));
@@ -809,7 +830,10 @@ fn an_agents_page_has_the_time_its_turns_are_stopped_after_once(cx: &mut TestApp
                 ..Default::default()
             };
             publish(&content, state, cx);
-            view.update(cx, |view, cx| view.show_account_page(service, window, cx));
+            view.update(cx, |view, cx| {
+                view.focus_page(window, cx);
+                view.follow_page(page_of(service), cx);
+            });
             window.refresh();
         });
         cx.run_until_parked();
@@ -827,8 +851,9 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
     use serde_json::json;
 
     let content = init(cx);
-    let (_, visual) =
+    let (view, visual) =
         cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), minutes, window, cx));
+    visual.update(|_, cx| opens_what_is_asked(&view, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "test".into(),
@@ -928,6 +953,7 @@ fn going_back_to_the_list_with_a_key_shows_no_ring_until_the_focus_moves(cx: &mu
         Root::new(providers, window, cx)
     });
     let view = view.unwrap();
+    visual.update(|_, cx| opens_what_is_asked(&view, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "test".into(),
@@ -975,7 +1001,7 @@ fn going_back_to_the_list_with_a_key_shows_no_ring_until_the_focus_moves(cx: &mu
                     // The settings page takes Esc and asks the view to go back.
                     visual.simulate_keystrokes("escape");
                     visual.update(|window, cx| {
-                        assert!(view.update(cx, |view, cx| view.back_to_overview(window, cx)));
+                        view.update(cx, |view, cx| view.back_to_overview(window, cx));
                     });
                 }
                 let case = format!("{row}, {opened_with_pointer}, {back_button}");

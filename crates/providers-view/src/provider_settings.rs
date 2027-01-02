@@ -20,7 +20,7 @@ mod navigation;
 mod order;
 mod registrations;
 
-pub use navigation::AccountPageChanged;
+pub use navigation::{AccountPageAsk, AccountPageChanged};
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -34,6 +34,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
+use tern_core::Unique;
 use tern_protocol::provider_setup::{
     AuthInteraction, AuthMethod, AuthRespondInput, AuthResponse, AuthStartInput, BrowserAction,
     CredentialField, FlowInput, InstallCancelInput, InstallPhase, SetupInput,
@@ -42,8 +43,9 @@ use tern_protocol::server::ServerProvider;
 use tern_providers::accounts as provider_accounts;
 use tern_providers::claude_shown::AccountAsk;
 use tern_providers::provider_settings::{
-    self as settings, AccountAction, AccountLine, AuthMethodLabel, CodexMode, GoogleMode,
-    GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
+    self as settings, AccountAction, AccountLine, AccountPage, AuthMethodLabel, CodexMode,
+    GoogleMode, GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status,
+    Tone,
 };
 
 use crate::content::{Changed, Content};

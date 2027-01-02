@@ -8,8 +8,19 @@ pub struct AccountPageChanged;
 
 impl EventEmitter<AccountPageChanged> for ProvidersView {}
 
+/// What the user asks by the list and the pages. Whoever has the section says which page is
+/// open from then on ([`ProvidersView::follow_page`]).
+pub enum AccountPageAsk {
+    Open(AccountPage),
+    /// Goes back to the list from this one.
+    Close(Unique),
+}
+
+impl EventEmitter<AccountPageAsk> for ProvidersView {}
+
 pub(super) struct AccountNavigation {
-    pub(super) page: Option<Page>,
+    /// The page that is open, which is another one as it opens again.
+    pub(super) page: Option<(Unique, AccountPage)>,
     local: HashMap<String, FocusHandle>,
     overview: [FocusHandle; 3],
     back: FocusHandle,
@@ -19,29 +30,22 @@ pub(super) struct AccountNavigation {
     returned_to: Option<FocusHandle>,
 }
 
-#[derive(Clone)]
-pub(super) enum Page {
-    BuiltIn(Service),
-    Local { id: String, origin: String },
-}
-
-impl Page {
-    fn entry<'a>(
-        &self,
-        state: Option<&'a ProvidersState>,
-    ) -> Option<(&'a ProvidersState, &'a Value)> {
-        let Self::Local { id, origin } = self else {
-            return None;
-        };
-        let state = state
-            .filter(|s| s.local && s.connected && s.providers.is_some() && &s.origin == origin)?;
-        let entry = state.saved.get(id).filter(|entry| acp::local(entry))?;
-        Some((state, entry))
-    }
+/// The local agent that `page` is of, while the server on screen still has it.
+fn local_entry<'a>(
+    page: &AccountPage,
+    state: Option<&'a ProvidersState>,
+) -> Option<(&'a ProvidersState, &'a Value)> {
+    let AccountPage::Local { id, origin } = page else {
+        return None;
+    };
+    let state =
+        state.filter(|s| s.local && s.connected && s.providers.is_some() && &s.origin == origin)?;
+    let entry = state.saved.get(id).filter(|entry| acp::local(entry))?;
+    Some((state, entry))
 }
 
 struct Summary {
-    page: Page,
+    page: AccountPage,
     name: String,
     status: &'static str,
     tone: Tone,
@@ -198,50 +202,48 @@ impl ProvidersView {
         self.navigation.page.is_some()
     }
 
-    pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_account_page(Page::BuiltIn(Service::Claude), window, cx);
-    }
-
-    #[cfg(test)]
-    pub(super) fn show_account_page(
-        &mut self,
-        service: Service,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_account_page(Page::BuiltIn(service), window, cx);
-    }
-
-    pub fn reset_account_page(&mut self, cx: &mut Context<Self>) {
-        if self.navigation.page.take().is_some() {
+    /// Shows the page that is open by now, or the list.
+    pub fn follow_page(&mut self, page: Option<(Unique, AccountPage)>, cx: &mut Context<Self>) {
+        if self.navigation.page != page {
+            self.navigation.page = page;
             cx.emit(AccountPageChanged);
             cx.notify();
         }
     }
 
-    pub fn back_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(page) = self.navigation.page.as_ref() else {
-            return false;
+    /// Moves the focus to where a page goes back from, as one opens.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        self.navigation.back.focus(window, cx);
+    }
+
+    /// Asks to go back to the list, where the row of the page has the focus.
+    pub fn back_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((work, page)) = self.navigation.page.as_ref() else {
+            return;
         };
         let state = self.content.read(cx).providers();
         let focus = match page {
-            Page::BuiltIn(service) if state.is_some_and(|s| s.providers.is_some()) => {
+            AccountPage::BuiltIn(service) if state.is_some_and(|s| s.providers.is_some()) => {
                 &self.navigation.overview[slot(*service)]
             }
-            Page::Local { id, .. } if page.entry(state).is_some() => &self.navigation.local[id],
+            AccountPage::Local { id, .. } if local_entry(page, state).is_some() => {
+                &self.navigation.local[id]
+            }
             _ => &self.navigation.overview[slot(Service::Claude)],
         };
         focus.focus(window, cx);
+        cx.emit(AccountPageAsk::Close(*work));
         self.navigation.returned_to = Some(focus.clone());
-        self.reset_account_page(cx);
-        true
     }
 
-    fn open_account_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigation.page = Some(page);
-        self.navigation.back.focus(window, cx);
-        cx.emit(AccountPageChanged);
-        cx.notify();
+    fn open_account_page(
+        &mut self,
+        page: AccountPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_page(window, cx);
+        cx.emit(AccountPageAsk::Open(page));
     }
 
     pub(super) fn render_navigation(
@@ -250,13 +252,13 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(page) = &self.navigation.page {
+        if let Some((_, page)) = &self.navigation.page {
             match page {
-                Page::BuiltIn(service) => {
+                AccountPage::BuiltIn(service) => {
                     return self.render_account_page(*service, state, window, cx);
                 }
-                Page::Local { id, .. } => {
-                    if let Some((state, entry)) = page.entry(state) {
+                AccountPage::Local { id, .. } => {
+                    if let Some((state, entry)) = local_entry(page, state) {
                         return self.detail(
                             acp::label(entry).to_owned(),
                             [local_acp::agent(self, state, id, entry, cx)],
@@ -303,7 +305,7 @@ impl ProvidersView {
                     .map(|p| (pt(cx).model_count)(p.models.len()));
                 agents.push(self.overview_button(
                     Summary {
-                        page: Page::Local {
+                        page: AccountPage::Local {
                             id: id.clone(),
                             origin: state.origin.clone(),
                         },
@@ -383,7 +385,7 @@ impl ProvidersView {
         let count = (count > 0).then(|| (pt.accounts_count)(count));
         self.overview_button(
             Summary {
-                page: Page::BuiltIn(service),
+                page: AccountPage::BuiltIn(service),
                 name: name(service).into(),
                 status,
                 tone,
@@ -414,13 +416,13 @@ impl ProvidersView {
             .map(|row| row.handle(&name, cx).rounded(px(look::RADIUS_LG)));
         let theme = cx.theme();
         let (key, driver, focus, title) = match &page {
-            Page::BuiltIn(service) => (
+            AccountPage::BuiltIn(service) => (
                 format!("accounts-{}", service.driver()),
                 service.driver(),
                 &self.navigation.overview[slot(*service)],
                 (pt(cx).account_page_title)(&name),
             ),
-            Page::Local { id, .. } => (
+            AccountPage::Local { id, .. } => (
                 format!("local-agent-{id}"),
                 "acpRegistry",
                 &self.navigation.local[id],

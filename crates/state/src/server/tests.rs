@@ -45,6 +45,7 @@ mod seen;
 mod selection;
 mod sending;
 mod settings;
+mod settings_page;
 mod side_chats;
 mod sidebar;
 mod sign_in_here;

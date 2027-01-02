@@ -20,6 +20,7 @@ testing = []
 [dependencies]
 gpui-kit.workspace = true
 serde_json.workspace = true
+tern-core.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
 

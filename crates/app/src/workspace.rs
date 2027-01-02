@@ -812,6 +812,8 @@ impl Workspace {
         };
         self.surround_settings(cx);
         let given = self.stage.pages.given.clone();
+        let shown = self.state.settings_page().cloned();
+        given.update(cx, |given, _| given.show_page(shown));
         let providers = self.stage.pages.providers.clone();
         let tasks = self.stage.pages.tasks.clone();
         let backup = self.stage.pages.backup.clone();

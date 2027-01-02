@@ -50,6 +50,7 @@ mod seen;
 mod sending;
 mod server;
 mod settings;
+pub mod settings_page;
 mod setup_terminals;
 mod side_chats;
 mod sidebar;
@@ -105,6 +106,7 @@ pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     ServerStatus, TaskChoicesAsOf,
 };
+use settings_page::{OpenSettings, SettingsChange};
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use sidebar::{Click, FoundMessage, SidebarChange, SidebarPrefs};
@@ -223,6 +225,8 @@ pub enum Input {
     /// Whether the user has the thread panel show how much the thread uses now.
     ShowsResources(bool),
     Pages(PageChange),
+    /// The user does this on the settings page.
+    SettingsPage(SettingsChange),
     /// The server on screen sent its archived threads, or could not.
     ArchiveRead(Answer<ArchivedShellSnapshot>),
     /// Tern is held to its start screen for this, or no longer is.
@@ -822,6 +826,7 @@ pub struct Shown {
     pub trees: Option<Trees>,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
+    pub settings: Option<OpenSettings>,
     pub workflows: Option<ShownWorkflows>,
     /// The model picker on that page.
     pub step_agent: Option<StepAgent>,
@@ -1169,6 +1174,7 @@ impl State {
                 return out;
             }
             Input::Pages(change) => return self.change_pages(change),
+            Input::SettingsPage(change) => return self.change_settings(change),
             Input::ArchiveRead(answer) => self.archive_came(answer),
             Input::Locked(lock) => {
                 let mut out = Out::nothing();
@@ -1872,6 +1878,7 @@ impl State {
             trees: self.trees(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
+            settings: self.settings_page().cloned(),
             workflows: self.shown_workflows(),
             step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),

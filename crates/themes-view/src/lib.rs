@@ -19,6 +19,7 @@ use std::sync::Arc;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
+use tern_core::Unique;
 use tern_ui::theme::custom::{
     CustomTheme, Error as PaletteError, MAX_THEME_BYTES, Palette, import_theme,
 };
@@ -100,12 +101,27 @@ impl Panel {
     }
 }
 
+/// What the user asks by the section. Whoever has it says what is open there from then on
+/// ([`ThemesView::follow`]): a theme that is edited or taken in, or the question whether to
+/// delete one.
+pub enum ThemeAsk {
+    Open(Unique),
+    /// This is over.
+    Close(Unique),
+}
+
+impl EventEmitter<ThemeAsk> for ThemesView {}
+
 /// The Color themes section, which the settings page shows under
 /// Appearance.
 pub struct ThemesView {
     /// What the section reads from the app.
     app: Rc<dyn Host>,
     panel: Panel,
+    /// Names what the panel shows to whoever has the section. The list alone has none.
+    work: Option<Unique>,
+    /// What the user asked for, until it is open.
+    asked: Option<(Unique, Panel)>,
     error: Option<Error>,
     reading: Option<Task<()>>,
     import_change: Option<Subscription>,
@@ -123,35 +139,72 @@ impl ThemesView {
             ],
             app,
             panel: Panel::LIBRARY,
+            work: None,
+            asked: None,
             error: None,
             reading: None,
             import_change: None,
         }
     }
 
-    /// Returns whether Escape dismissed a local action.
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Whether the section still shows something that Escape closes.
+    pub fn dismissable(&self, cx: &App) -> bool {
+        self.panel.dismissable(&self.app.library(cx))
+    }
+
+    /// Goes back to the list, without what went wrong there.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Some(work) = self.work {
+            cx.emit(ThemeAsk::Close(work));
+        }
+        self.show_library(cx);
+    }
+
+    /// Forgets what went wrong, as the user goes elsewhere in the settings.
+    pub fn forget_error(&mut self, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn show_library(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         self.reading = None;
         self.import_change = None;
-        let dismissed = self.panel.dismissable(&self.app.library(cx));
         let editing = !matches!(self.panel, Panel::Library { .. });
         self.panel = Panel::LIBRARY;
+        self.work = None;
         if editing {
             self.app.clear_preview(cx.entity_id(), cx);
         }
         cx.notify();
-        dismissed
+    }
+
+    fn ask(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let work = Unique::fresh();
+        self.asked = Some((work, panel));
+        cx.emit(ThemeAsk::Open(work));
+    }
+
+    /// Goes on with what is open by now, and ends anything else.
+    pub fn follow(&mut self, open: Option<Unique>, cx: &mut Context<Self>) {
+        let asked = self.asked.take_if(|(work, _)| Some(*work) == open);
+        if let Some((work, panel)) = asked {
+            self.work = Some(work);
+            self.panel = panel;
+            self.preview(cx);
+            cx.notify();
+        } else if self.work.is_some() && self.work != open {
+            self.show_library(cx);
+        }
     }
 
     /// Asks `theme`'s row to confirm its deletion, in place of any other
     /// row's.
     fn confirm_delete(&mut self, theme: CustomTheme, cx: &mut Context<Self>) {
         self.error = None;
-        self.panel = Panel::Library {
-            deleting: Some(theme),
-        };
-        cx.notify();
+        let deleting = Some(theme);
+        self.ask(Panel::Library { deleting }, cx);
     }
 
     fn draft(&mut self) -> Option<&mut Draft> {
@@ -173,15 +226,17 @@ impl ThemesView {
             self.error = Some(Error::EditingElsewhere);
             // The user turned to another theme, so a row that asked to
             // confirm a deletion stops asking.
-            if let Panel::Library { deleting } = &mut self.panel {
-                *deleting = None;
+            if let Panel::Library { deleting } = &mut self.panel
+                && deleting.take().is_some()
+                && let Some(work) = self.work.take()
+            {
+                cx.emit(ThemeAsk::Close(work));
             }
         } else {
             let draft = Draft::new(theme, original, mode, window, cx);
-            self.panel = Panel::Edit(Box::new(draft));
             self.import_change = None;
             self.error = None;
-            self.preview(cx);
+            self.ask(Panel::Edit(Box::new(draft)), cx);
         }
         cx.notify();
     }
@@ -244,8 +299,8 @@ impl ThemesView {
             }
         }));
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.panel = Panel::Import(input);
         self.error = None;
+        self.ask(Panel::Import(input), cx);
         cx.notify();
     }
 

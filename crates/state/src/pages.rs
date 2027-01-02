@@ -8,6 +8,7 @@ use tern_scheduled::workflows::step_of;
 use tern_usage::limits::ResetStatus;
 
 use super::archive::Archive;
+use super::settings_page::OpenSettings;
 use super::{Out, State};
 
 /// A page that lies over the conversation, in the order they lie over one another. The
@@ -69,7 +70,7 @@ pub enum PageChange {
 /// The pages that outlast the server on screen.
 pub(super) struct OverServers {
     workflows: Option<Workflows>,
-    settings: Option<LayerId>,
+    settings: Option<(LayerId, OpenSettings)>,
     usage: Option<Usage>,
     /// What the user folded in the list of the workflows, which outlasts the page.
     folds: Folds,
@@ -189,7 +190,10 @@ impl State {
         }
         let id = LayerId::fresh();
         match layer {
-            Layer::Settings => self.window.pages_mut().settings = Some(id),
+            Layer::Settings => {
+                let page = OpenSettings::open(self.lock_reason().is_some());
+                self.window.pages_mut().settings = Some((id, page));
+            }
             Layer::Usage => self.window.pages_mut().usage = Some(Usage { id, reset: None }),
             Layer::Workflows => {
                 // The one that a thread has the place of comes back as it was.
@@ -275,12 +279,13 @@ impl State {
     }
 
     /// Holds tern to its start screen, or lets it go. The start screen has the place of what
-    /// is open but the settings, some of which work without Node: the window says whether
-    /// those stay.
+    /// is open but the settings, which stay on a section that works without Node.
     pub(super) fn lock(&mut self, lock: Option<NoNode>, out: &mut Out) {
         if lock.is_some() && self.lock_reason().is_none() {
             self.leave_page(out);
-            self.window.pages_mut().usage = None;
+            let pages = self.window.pages_mut();
+            pages.usage = None;
+            pages.settings.take_if(|(_, page)| !page.stays_locked());
             self.close_screen_window();
         }
         self.window.pages_mut().lock = lock;
@@ -299,7 +304,7 @@ impl State {
         let layers = [
             self.on_screen.page().map(OfServer::layer),
             workflows.map(|page| (Layer::Workflows, page.id)),
-            settings.map(|id| (Layer::Settings, id)),
+            settings.as_ref().map(|(id, _)| (Layer::Settings, *id)),
             usage.as_ref().map(|page| (Layer::Usage, page.id)),
         ];
         layers.into_iter().flatten()
@@ -313,6 +318,16 @@ impl State {
     pub fn layer_id(&self, layer: Layer) -> Option<LayerId> {
         let mut layers = self.layers();
         layers.find_map(|(open, id)| (open == layer).then_some(id))
+    }
+
+    /// The settings, while they are open.
+    pub fn settings_page(&self) -> Option<&OpenSettings> {
+        self.window.pages().settings.as_ref().map(|(_, page)| page)
+    }
+
+    pub(super) fn settings_page_mut(&mut self) -> Option<&mut OpenSettings> {
+        let settings = self.window.pages_mut().settings.as_mut();
+        settings.map(|(_, page)| page)
     }
 
     /// The page of the workflows, whether it is open or a thread has its place.

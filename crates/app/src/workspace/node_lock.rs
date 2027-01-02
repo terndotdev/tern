@@ -59,20 +59,13 @@ impl Workspace {
     }
 
     /// Closes the panels and what shows over the window, for the
-    /// start screen to take their place. The settings stay on a section that
-    /// opens without Node.
+    /// start screen to take their place.
     ///
     /// The thread on screen, what its composer holds and its panel with the
     /// files being edited are kept as they are, only not drawn, and show again
     /// once tern is let go. Nothing is sent to the server, so what runs there
     /// goes on.
     fn return_to_start(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.stage.pages.settings()
-            && !page.read(cx).stays_without_node()
-        {
-            page.update(cx, |page, cx| page.leave(cx));
-            self.change_pages(PageChange::Close(Layer::Settings), cx);
-        }
         self.stage.chrome.sidebar.dragged_width = None;
         if let Some(picker) = self.state.open_picker() {
             self.take(Input::PickerClosed(picker), cx);

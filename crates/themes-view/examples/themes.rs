@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use tern_themes_view::ThemesView;
 use tern_themes_view::testing::{self, FakeHost};
+use tern_themes_view::{ThemeAsk, ThemesView};
 use tern_ui::text;
 
 /// The window's content: the section, as wide as the settings page shows it.
@@ -55,9 +55,21 @@ fn main() {
                 window
                     .observe_window_appearance(|_, cx| FakeHost::refresh(cx))
                     .detach();
-                cx.new(|cx| Example {
-                    section: cx.new(|cx| ThemesView::new(Rc::new(FakeHost), cx)),
-                    scroll: ScrollHandle::new(),
+                cx.new(|cx| {
+                    let section = cx.new(|cx| ThemesView::new(Rc::new(FakeHost), cx));
+                    // What the user asks for is open, as no settings page says so here.
+                    cx.subscribe(&section, |_: &mut Example, section, ask, cx| {
+                        let open = match *ask {
+                            ThemeAsk::Open(work) => Some(work),
+                            ThemeAsk::Close(_) => None,
+                        };
+                        section.update(cx, |section, cx| section.follow(open, cx));
+                    })
+                    .detach();
+                    Example {
+                        section,
+                        scroll: ScrollHandle::new(),
+                    }
                 })
             })
             .unwrap_or_else(|error| {

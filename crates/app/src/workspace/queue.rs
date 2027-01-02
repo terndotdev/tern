@@ -650,6 +650,7 @@ impl Workspace {
                 trees,
                 docker,
                 archive,
+                settings,
                 workflows,
                 step_agent,
                 scheduled,
@@ -705,6 +706,9 @@ impl Workspace {
                 && let (Some((_, archive)), Some(page)) = (archive, self.stage.pages.archive())
             {
                 page.update(cx, |page, cx| page.show(archive.clone(), cx));
+            }
+            if *settings != self.shown.settings {
+                self.show_settings_page(settings.clone(), cx);
             }
             if *scheduled != self.shown.scheduled {
                 self.show_scheduled(cx);
