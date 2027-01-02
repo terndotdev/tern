@@ -9,7 +9,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EntityInputHandler as _, IntoElement,
     Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
-    div, point, px, rems, size,
+    div, point, px, size,
 };
 
 use super::{NumberSetting, PAUSE, all_saved, save_all, width};
@@ -539,10 +539,14 @@ fn a_step_is_as_large_as_the_row_says_and_ends_at_the_range(cx: &mut TestAppCont
 }
 
 #[test]
-fn the_field_is_as_wide_as_its_longest_number_needs() {
-    for short in [0, 9, 20, 99] {
-        assert_eq!(width(short), rems(2.75), "{short}");
+fn the_field_is_as_wide_for_one_digit_as_for_three_and_wider_from_four_on() {
+    for most in [0, 9, 20, 99, 240, 999] {
+        assert_eq!(width(most, px(16.)), px(47.), "{most}");
     }
-    let wider = [100, 1_000, 10_000, u32::MAX].map(|most| width(most).0);
-    assert!(rems(2.75).0 < wider[0] && wider.is_sorted_by(|a, b| a < b));
+    let wider = [1_000, 50_000].map(|most| width(most, px(16.)));
+    assert_eq!(wider, [px(56.), px(65.)]);
+    // The digits keep their room in the smallest and in the largest text.
+    for (rem, digits) in [(12., 20.25), (20., 33.75)] {
+        assert_eq!(width(240, px(rem)) - px(20.), px(digits));
+    }
 }

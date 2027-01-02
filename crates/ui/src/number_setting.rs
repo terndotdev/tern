@@ -274,12 +274,45 @@ impl Field {
 }
 
 impl RenderOnce for NumberSetting {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.laid_out(|parts, cx| {
+            look::setting_row_titled(parts.title, Some(parts.help), parts.control, cx)
+        })
+    }
+}
+
+/// What a row is made of, for a page whose rows have a look of their own.
+pub struct Parts {
+    /// The label, and the button back to the default beside it.
+    pub title: AnyElement,
+    /// The help, and why the last number was not saved.
+    pub help: AnyElement,
+    pub control: AnyElement,
+}
+
+/// A [`NumberSetting`] that `lay` lays out.
+#[derive(IntoElement)]
+pub struct LaidOut<F: FnOnce(Parts, &App) -> AnyElement + 'static> {
+    setting: NumberSetting,
+    lay: F,
+}
+
+impl NumberSetting {
+    /// The row as `lay` has it, in place of a settings page's own.
+    pub fn laid_out<F: FnOnce(Parts, &App) -> AnyElement + 'static>(self, lay: F) -> LaidOut<F> {
+        LaidOut { setting: self, lay }
+    }
+}
+
+impl<F: FnOnce(Parts, &App) -> AnyElement + 'static> RenderOnce for LaidOut<F> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let field = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
-            Field::new(&self, window, cx)
+        let Self { setting, lay } = self;
+        let field = window.use_keyed_state(setting.id.clone(), cx, |window, cx| {
+            Field::new(&setting, window, cx)
         });
-        field.update(cx, |field, cx| field.follow(self.value, window, cx));
-        let Self {
+        field.update(cx, |field, cx| field.follow(setting.value, window, cx));
+        let NumberSetting {
+            id,
             label,
             help,
             range,
@@ -287,7 +320,7 @@ impl RenderOnce for NumberSetting {
             unit,
             can_be_off,
             ..
-        } = self;
+        } = setting;
         let (input, value, number, not_saved) = {
             let field = field.read(cx);
             let (value, not_saved) = (field.value(), field.not_saved.clone());
@@ -308,7 +341,7 @@ impl RenderOnce for NumberSetting {
         );
         let entry = div()
             .debug_selector(|| "number-field".into())
-            .w(width(*range.end()))
+            .w(width(*range.end(), window.rem_size()))
             .capture_action(|_: &Paste, _, cx| {
                 let pasted = cx.read_from_clipboard().and_then(|item| item.text());
                 if pasted.is_some_and(|text| joins_lines(&text)) {
@@ -364,13 +397,12 @@ impl RenderOnce for NumberSetting {
             .children(unit.map(|unit| unit_of(number, unit, cx)))
             .children(switch);
         let title = h_flex().gap_1().child(label).children(reset);
-        let row = look::setting_row_titled(
-            title,
-            Some(help.into_any_element()),
-            control.into_any_element(),
-            cx,
-        );
-        div().id(self.id).w_full().child(row)
+        let parts = Parts {
+            title: title.into_any_element(),
+            help: help.into_any_element(),
+            control: control.into_any_element(),
+        };
+        div().id(id).w_full().child(lay(parts, cx))
     }
 }
 
@@ -397,10 +429,11 @@ fn joins_lines(text: &str) -> bool {
         .contains(['\r', '\n', '\t'])
 }
 
-/// How wide the field is for numbers up to `most`: 44px for two digits, as a
-/// small button with a short word, and as much more as each further digit takes.
-/// In rems, as the digits grow with the text size.
-fn width(most: u32) -> Rems {
+/// How wide the field is for numbers up to `most`, 47px until they have more than three digits, so
+/// that the fields of a page line up, and 9px more for each further one. Three digits do not fit in
+/// less: their width grows with the text size, `rem`, and what is around them does not, which is the
+/// frame, 8px on either side of the digits and the caret.
+fn width(most: u32, rem: Pixels) -> Pixels {
     let digits = most.max(1).ilog10() + 1;
-    rems(2.75 + 0.5625 * digits.saturating_sub(2) as f32)
+    px(20.) + rem * (0.5625 * digits.max(3) as f32)
 }
