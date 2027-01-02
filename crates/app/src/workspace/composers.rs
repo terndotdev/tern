@@ -112,6 +112,9 @@ impl Workspace {
             Ask::Dismiss(run) => asks(TalkAsk::Dismiss(run)),
             Ask::Attach => asks(TalkAsk::Attach),
             Ask::Pick => return self.pick_files(pane, place, window, cx),
+            Ask::OpenLink { href, other_way } => {
+                return self.open_link(&href, other_way, window, cx);
+            }
             Ask::Type { question, text } => answers(AnswerAsk::Type { question, text }),
             Ask::Leave {
                 question,

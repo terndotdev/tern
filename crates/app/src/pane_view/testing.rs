@@ -39,6 +39,11 @@ pub(super) fn no_tasks(cx: &mut App) -> Entity<Tasks> {
     cx.new(|_| Tasks::new(|choice, _, _| choice.selection()))
 }
 
+/// What a link offers where there is no window to open it in.
+pub(super) fn no_links() -> LinkItems {
+    Box::new(|_, _| Vec::new())
+}
+
 /// What the user does in the composer.
 impl PaneView {
     pub(crate) fn field(&self, cx: &App) -> Entity<TextareaState> {
@@ -76,7 +81,14 @@ impl PaneView {
     /// One with no window around it, over which nothing opens.
     pub(crate) fn alone(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let providers = cx.new(|_| Content::default());
-        Self::new(Sends::unheard(), &providers, &no_tasks(cx), window, cx)
+        Self::new(
+            Sends::unheard(),
+            &providers,
+            &no_tasks(cx),
+            no_links(),
+            window,
+            cx,
+        )
     }
 
     /// Sends the queued message that starts `run` now.

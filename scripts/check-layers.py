@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fails when a dependency between workspace crates breaks the layer rules, a
-crate outgrows its budget, its integration tests build more than one binary, or
-the window gains state outside tern-state.
+crate outgrows its budget, its integration tests build more than one binary, the
+window gains state outside tern-state, or the app gains a global.
 
 Every crate tags itself in its Cargo.toml:
 
@@ -39,6 +39,9 @@ only tern-core, tern-l10n, tern-protocol and the features' logic crates. The
 fields still to move are in scripts/old-state.txt, one `Struct.field` per line.
 That list only shrinks too: a field of those structs it does not name fails, and
 so do a listed field that is gone and one the base branch does not list.
+
+A global is state too, which anything can read past the window. The app has the
+ones named in GLOBALS, and only their files set one. Tests may have their own.
 """
 
 import json
@@ -89,6 +92,21 @@ OLD_STRUCTS = {
 }
 # Those whose last field moved, which the base branch's list can still name.
 MOVED_STRUCTS = ("Server", "ThreadView")
+# The globals of the app and the file under its src/ that holds each. None is what the window
+# knows: the preferences, a theme that is being edited, where the window was last, the session
+# that a crash report names, a benchmark under way, and the way in to the window with what the
+# menu bar says of it.
+APP = "crates/app"
+GLOBALS = {
+    "Followed": "crash_reports.rs",
+    "Last": "window_state.rs",
+    "OfWindow": "main.rs",
+    "Prefs": "prefs.rs",
+    "Preview": "prefs/themes.rs",
+    "UnderWay": "workspace/perf.rs",
+}
+IMPL_GLOBAL = re.compile(r"\bimpl\b[^{};]*?\bGlobal\s+for\s+(?:\w+\s*::\s*)*(\w+)")
+SETS_GLOBAL = re.compile(r"\b(?:set_global|default_global)\b")
 # The fields of OLD_STRUCTS that stay in the app: what Workspace is made of once it is Desk,
 # and what the settings page needs GPUI for.
 APP_FIELDS = {
@@ -472,6 +490,39 @@ def check_tests(name, folder):
     return problems
 
 
+def check_globals(crate, allowed):
+    """Returns the problems with the globals of the app at `crate`.
+
+    `allowed` has the file under `src/` of each global there may be.
+    """
+    src = os.path.join(crate, "src")
+    found, problems = set(), []
+    for path, code in sorted(crate_size.non_test_code(crate).items()):
+        file = os.path.relpath(path, src).replace(os.sep, "/")
+        for match in IMPL_GLOBAL.finditer(code):
+            name, line = match.group(1), code.count("\n", 0, match.start()) + 1
+            if allowed.get(name) == file:
+                found.add(name)
+            else:
+                problems.append(
+                    f"{APP}/src/{file}:{line}: {name} is a new global: what the window knows goes to {STATE}, "
+                    "and a view is given what it draws and asks by Sends (docs/state.md)"
+                )
+        if file not in allowed.values():
+            problems += [
+                f"{APP}/src/{file}:{line}: a global is set here: give the value to the view that "
+                "needs it, or set it in the file that holds it (docs/state.md)"
+                for line, text in enumerate(code.splitlines(), 1)
+                if SETS_GLOBAL.search(text)
+            ]
+    problems += [
+        f"{name} is no global of {APP}/src/{allowed[name]} any more; take it out of GLOBALS in "
+        "scripts/check-layers.py"
+        for name in sorted(set(allowed) - found)
+    ]
+    return problems
+
+
 FIELD = re.compile(
     r"\s*(?:#\[[^\]]*\]\s*)*(?:pub\s*(?:\([^)]*\)\s*)?)?(?:r#)?(\w+)\s*:(?!:)"
 )
@@ -596,6 +647,7 @@ def main():
     problems += check_state(packages)
     old_state = read_old_state()
     problems += check_old_state(read_old_fields(), old_state, base_old_state())
+    problems += check_globals(os.path.join(ROOT, *APP.split("/")), GLOBALS)
     for package in packages:
         problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
 

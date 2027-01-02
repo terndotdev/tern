@@ -7,8 +7,8 @@
 //! section that takes no server, and nothing else ([`Workspace::render_locked`]). The actions,
 //! drops and fields of the rest are not in the window then, so no shortcut,
 //! menu item or press reaches them, and none needs a check of its own. What is
-//! heard without the window asks [`is_locked`]: the actions of `main`, the menu
-//! bar, a clicked notification and the settings page.
+//! heard without the window asks [`crate::is_locked`], as the actions of `main` and the menu
+//! bar do. A clicked notification and the settings page go by the state.
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_connections_view::{front, node_lock};
@@ -19,17 +19,6 @@ use crate::state::FileChange;
 
 #[cfg(test)]
 mod tests;
-
-/// Whether tern is held to its start screen, for what is not the workspace's.
-pub(crate) struct NodeLock(bool);
-
-impl Global for NodeLock {}
-
-/// Whether nothing of tern works but its start screen and the settings that
-/// take no server.
-pub(crate) fn is_locked(cx: &App) -> bool {
-    cx.try_global::<NodeLock>().is_some_and(|lock| lock.0)
-}
 
 impl Workspace {
     /// Follows whether tern is held to its start screen, and says whether it
@@ -50,8 +39,8 @@ impl Workspace {
             // What had the focus before the settings opened is not drawn any
             // more, whether tern locks or lets go.
             self.stage.pages.forget_before();
-            cx.set_global(NodeLock(locked));
-            crate::set_menus(cx);
+            self.surround_settings(cx);
+            crate::set_locked(locked, cx);
             self.settle_focus(cx);
             cx.notify();
         }
@@ -59,20 +48,13 @@ impl Workspace {
     }
 
     /// Closes the panels and what shows over the window, for the
-    /// start screen to take their place. The settings stay on a section that
-    /// opens without Node.
+    /// start screen to take their place.
     ///
     /// The thread on screen, what its composer holds and its panel with the
     /// files being edited are kept as they are, only not drawn, and show again
     /// once tern is let go. Nothing is sent to the server, so what runs there
     /// goes on.
     fn return_to_start(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.stage.pages.settings()
-            && !page.read(cx).stays_without_node()
-        {
-            page.update(cx, |page, cx| page.leave(cx));
-            self.change_pages(PageChange::Close(Layer::Settings), cx);
-        }
         self.stage.chrome.sidebar.dragged_width = None;
         if let Some(picker) = self.state.open_picker() {
             self.take(Input::PickerClosed(picker), cx);
@@ -115,7 +97,7 @@ impl Workspace {
                 }
                 let this = workspace.read(cx);
                 match this.stage.pages.settings().cloned() {
-                    Some(page) => page.update(cx, |page, cx| page.keep_focus(window, cx)),
+                    Some(page) => page.update(cx, |page, cx| page.follow_lock(window, cx)),
                     None => this.stage.chrome.focus_handle.clone().focus(window, cx),
                 }
             });

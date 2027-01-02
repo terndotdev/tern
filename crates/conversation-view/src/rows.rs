@@ -34,7 +34,7 @@ mod relayout;
 mod texts;
 
 pub use build::{LiveOutput, Source, build};
-pub use context::{Kept, RowAsk, RowContext};
+pub use context::{Kept, RowAsk, RowContext, Titles};
 pub use images::{preload_opened, unfetched};
 pub use relayout::{Relayout, relayout};
 pub use texts::Texts;

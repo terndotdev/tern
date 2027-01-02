@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
-use tern_shortcuts_view::ShortcutsView;
 use tern_shortcuts_view::testing::{self, FakeHost};
+use tern_shortcuts_view::{RecordingAsk, ShortcutsView};
 use tern_ui::text;
 
 /// The window's content: the section, as wide as the settings page shows it.
@@ -57,6 +57,15 @@ fn main() {
                     let focus = cx.focus_handle();
                     let section = cx
                         .new(|cx| ShortcutsView::new(Rc::new(FakeHost), focus.clone(), window, cx));
+                    // What the user asks for is open, as no settings page says so here.
+                    cx.subscribe(&section, |_: &mut Example, section, ask, cx| {
+                        let open = match *ask {
+                            RecordingAsk::Open(work) => Some(work),
+                            RecordingAsk::Close(_) => None,
+                        };
+                        section.update(cx, |section, cx| section.follow(open, cx));
+                    })
+                    .detach();
                     Example {
                         focus,
                         section,

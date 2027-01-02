@@ -28,10 +28,10 @@ use tern_sidebar_view::footer::{Page, Shown};
 use tern_ui::text::ChosenLocale;
 
 use crate::state::WorkflowsChange;
+use crate::workspace::Workspace;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
-use crate::workspace::{Links, Workspace, thread_title};
 use crate::{OpenWorkflows, keymap};
 
 const OTHER: &str = "wss://other.invalid";
@@ -177,14 +177,14 @@ fn named_in_scratch(cx: &mut TestAppContext) {
         this.change_shell(|shell| shell.threads[0].title = title.into(), cx);
     });
     cx.update(|_, cx| {
-        cx.set_global(Links(workspace.downgrade()));
         let linked = |cx: &App| workspace.read(cx).listed_threads(cx);
         for (locale, title) in [
             (Locale::English, "Comparison: Is it slow?"),
             (Locale::Korean, "답변 비교: Is it slow?"),
         ] {
             cx.set_global(ChosenLocale(Some(locale)));
-            assert_eq!(thread_title(&id, cx).as_deref(), Some(title));
+            let its_own = workspace.read(cx).title_of(&id, cx);
+            assert_eq!(its_own.as_deref(), Some(title));
             assert_eq!(linked(cx)[0].title, title);
         }
     });
@@ -206,7 +206,6 @@ fn on_the_rows_in_scratch(cx: &mut TestAppContext) {
         this.add_server(&other, backend, Shell::default(), cx);
     });
     cx.update(|_, cx| {
-        cx.set_global(Links(workspace.downgrade()));
         let steps = |cx: &App| workspace.read(cx).listed_steps();
         let step = HashSet::from([ThreadId("a".into())]);
         assert_eq!(steps(cx), HashSet::new(), "the runs are on their way");

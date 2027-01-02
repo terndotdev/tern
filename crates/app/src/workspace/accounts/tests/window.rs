@@ -116,7 +116,6 @@ fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContex
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-        cx.set_global(Links(view.downgrade()));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });

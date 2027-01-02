@@ -7,6 +7,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
+use tern_core::Unique;
 use tern_providers::claude_shown::{AccountAsk, ShownAccounts};
 use tern_providers::claude_switch as switching;
 use tern_providers::testing;
@@ -14,7 +15,7 @@ use tern_providers_view::content::Content;
 use tern_providers_view::host::{Asks, ProvidersState, SetupState};
 use tern_providers_view::minutes_setting;
 use tern_providers_view::prefs::Prefs;
-use tern_providers_view::provider_settings::ProvidersView;
+use tern_providers_view::provider_settings::{AccountPageAsk, ProvidersView};
 use tern_ui::{Sends, text};
 
 /// The window's content: the section, as the settings page shows it, in a
@@ -137,12 +138,18 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 let scroll = ScrollHandle::new();
-                cx.new(|cx| Example {
-                    section: cx.new(|cx| {
-                        ProvidersView::new(content, minutes_setting::example, window, cx)
-                    }),
-                    scroll,
+                let section =
+                    cx.new(|cx| ProvidersView::new(content, minutes_setting::example, window, cx));
+                // What the user asks for is open, as no settings page says so here.
+                cx.subscribe(&section, |section, ask: &AccountPageAsk, cx| {
+                    let page = match ask {
+                        AccountPageAsk::Open(page) => Some((Unique::fresh(), page.clone())),
+                        AccountPageAsk::Close(_) => None,
+                    };
+                    section.update(cx, |section, cx| section.follow_page(page, cx));
                 })
+                .detach();
+                cx.new(|_| Example { section, scroll })
             })
             .unwrap_or_else(|error| {
                 eprintln!(

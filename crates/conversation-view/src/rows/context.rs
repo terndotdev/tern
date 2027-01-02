@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{Entity, Pixels, Point, SharedString};
 use tern_conversation::facts::Silence;
-use tern_protocol::ids::{RunId, RuntimeRequestId};
+use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
 use tern_ui::Sends;
 
 use crate::Uses;
@@ -24,10 +24,15 @@ use crate::steps::Need;
 /// streams in.
 pub type Kept = Rc<RefCell<HashMap<SharedString, (SharedString, Entity<TextViewState>)>>>;
 
+/// The titles of the threads that the rows and the queue name, as they are now. One that is no
+/// thread of this server has none.
+pub type Titles = Rc<HashMap<ThreadId, String>>;
+
 /// What the rows share.
 #[derive(Clone)]
 pub struct RowContext {
     pub uses: Arc<Uses>,
+    pub titles: Titles,
     /// Who hears what the user does.
     pub asks: Sends<RowAsk>,
     /// The images that the messages carry, as fetched.

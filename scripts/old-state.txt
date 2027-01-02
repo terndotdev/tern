@@ -2,6 +2,3 @@
 # line. A step of #1567 takes out the ones it moves. scripts/check-layers.py fails
 # on a field these structs gain, on a listed one that is gone and on one the base
 # branch does not list, so the list only shrinks.
-
-SettingsPage.chosen
-SettingsPage.shown

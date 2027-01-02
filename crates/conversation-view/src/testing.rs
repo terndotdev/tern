@@ -32,7 +32,7 @@ use crate::conversation::{Ask, Look};
 use crate::images::{Images, SentImage, SentImageRef, SentImages};
 use crate::message_chips::chip_link;
 use crate::queue;
-use crate::rows::{Kept, RowAsk, RowContext};
+use crate::rows::{Kept, RowAsk, RowContext, Titles};
 use crate::sent_images::ratio;
 use crate::user_messages::ScheduleLabels;
 
@@ -48,11 +48,6 @@ pub fn uses() -> Uses {
         counts: |additions, deletions, _| format!("+{additions} −{deletions}").into_any_element(),
         switch_account: Box::new(|_, _, _| None),
         mute_notices: |server, _, _| println!("Hide the notices of {server}"),
-        thread_title: |thread, _| {
-            let (sender, title) = SENDER;
-            (thread.as_str() == sender).then(|| title.to_owned())
-        },
-        open_thread: |thread, _, _| println!("Open the thread {}", thread.as_str()),
         task_title: Box::new(|task, _| {
             let (id, title) = TASK;
             (task.0 == id).then(|| title.to_owned())
@@ -69,12 +64,7 @@ pub fn uses() -> Uses {
         },
         show_mentions,
         size_label: |bytes, _| format!("{} KB", bytes.div_ceil(1024)),
-        open_link: |href, other_way, _, _| {
-            let way = if other_way { " the other way" } else { "" };
-            println!("Open the link {href}{way}");
-        },
-        link_items: |_, _| file_links::link_items(None, None, false),
-        act_on_link: |href, item, _, _| println!("{item:?} on {href}"),
+        link_items: Box::new(|_, _| file_links::link_items(None, None, false)),
     }
 }
 
@@ -101,10 +91,17 @@ pub const LOOK: Look = Look {
     rail: true,
 };
 
+/// The title of the one thread there is, whose agent sent a message.
+pub fn titles() -> Titles {
+    let (sender, title) = SENDER;
+    Rc::new(HashMap::from([(ThreadId(sender.into()), title.into())]))
+}
+
 /// What rows share that nothing opened yet, whose asks `asks` hears.
 pub fn row_context(asks: Sends<RowAsk>) -> RowContext {
     RowContext {
         uses: Arc::new(uses()),
+        titles: titles(),
         asks,
         images: Images::alone(SentImages::default()),
         folder: None,
@@ -128,6 +125,12 @@ pub fn tell(ask: &Ask) {
         Ask::Fork(thread, run) => println!("Fork {} from {}", thread.as_str(), run.as_str()),
         Ask::RunInTerminal(command) => println!("Run {command} in a terminal"),
         Ask::OpenAttachment(id, name) => println!("Open {name}, the attachment {id}"),
+        Ask::OpenThread(thread) => println!("Open the thread {}", thread.as_str()),
+        Ask::OpenLink { href, other_way } => {
+            let way = if *other_way { " the other way" } else { "" };
+            println!("Open the link {href}{way}");
+        }
+        Ask::ActOnLink(href, item) => println!("{item:?} on {href}"),
         Ask::ShowChanges(turn) => println!("Show what turn {turn} changed"),
         Ask::ChangeProjectFolder => println!("Change the project's folder"),
         Ask::McpSignIn(target, _) => println!("Sign in to {}", target.server),

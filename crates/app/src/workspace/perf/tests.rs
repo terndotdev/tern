@@ -77,7 +77,6 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.update(|_, cx| {
-        cx.set_global(crate::workspace::Links(workspace.downgrade()));
         cx.set_global(UnderWay::default());
     });
     // The real pointer rests where a page would show, and the system says so
@@ -88,11 +87,11 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     ask(&workspace, "open b", cx);
     assert_eq!(pointer(cx), OUTSIDE);
     cx.simulate_mouse_move(rest, None, Modifiers::default());
-    frame(cx);
+    frame(&workspace, cx);
     assert_eq!(pointer(cx), OUTSIDE);
     let texts: Vec<String> = (0..80).map(|at| format!("Answer {at}.")).collect();
     workspace.update(cx, |this, cx| answer(this, "b", &texts, cx));
-    frame(cx);
+    frame(&workspace, cx);
     // Filled at once, so nothing is left of what was asked.
     assert!(cx.update(|_, cx| UnderWay::take(cx).is_none()));
 
@@ -105,22 +104,22 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     let bottom = at(&workspace, cx);
     ask(&workspace, "scroll -120 5", cx);
     for _ in 0..5 {
-        frame(cx);
+        frame(&workspace, cx);
     }
     let up = at(&workspace, cx);
     // Five frames turned the wheel, and a sixth does not.
-    frame(cx);
+    frame(&workspace, cx);
     assert_eq!(at(&workspace, cx), up);
     assert_ne!(up, bottom);
     ask(&workspace, "scroll 60 10", cx);
     for _ in 0..10 {
-        frame(cx);
+        frame(&workspace, cx);
     }
     assert_eq!(at(&workspace, cx), bottom);
 
     ask(&workspace, "scroll -900 top", cx);
     for _ in 0..80 {
-        frame(cx);
+        frame(&workspace, cx);
     }
     let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
     assert!(view.read_with(cx, |view, cx| view.is_at_top(cx)));
@@ -135,9 +134,10 @@ fn ask(workspace: &Entity<Workspace>, request: &str, cx: &mut VisualTestContext)
 }
 
 /// Has the window draw its next frame, as the display asks for one.
-fn frame(cx: &mut VisualTestContext) {
+fn frame(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
-    cx.update(|window, cx| frame_drawn(Instant::now(), window, cx));
+    let workspace = workspace.downgrade();
+    cx.update(|window, cx| frame_drawn(&workspace, Instant::now(), window, cx));
     cx.run_until_parked();
 }

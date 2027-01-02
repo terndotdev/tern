@@ -17,7 +17,6 @@ use tern_connections_view::folder_change;
 use tern_connections_view::local::add_local_on_launch;
 use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
-use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
 use tern_conversation::file_open::{self, MediaKind};
 use tern_conversation_view::text::t as conversation_text;
@@ -111,6 +110,7 @@ mod file_refresh;
 mod file_saves;
 mod files;
 mod find;
+mod from_app;
 mod git;
 mod git_actions;
 mod git_status;
@@ -180,12 +180,9 @@ use text_selection::{TextPane, without_text};
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
-pub use file_saves::{
-    close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved, update_when_saved,
-};
+pub use file_saves::{finish_file_saves, leave_without_window};
+pub use from_app::{FromApp, hears};
 pub use mcp_sign_in::McpSignIns;
-pub(crate) use node_lock::{NodeLock, is_locked};
-pub use scheduled::{open_thread, thread_title};
 pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
 
@@ -228,7 +225,8 @@ impl Workspace {
         let listing = cx.new(|_| listing);
         let given = server_settings::given(&door, cx);
         let given = cx.new(|_| given);
-        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, window, cx));
+        let links = Self::link_items(cx);
+        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, links, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -288,8 +286,9 @@ impl Workspace {
             }
         });
         // The side chat pane's conversation, in the panel beside the thread.
+        let links = Self::link_items(cx);
         let side_view = cx.new(|cx| {
-            let mut view = PaneView::new(beside_asks, &providers, &tasks, window, cx);
+            let mut view = PaneView::new(beside_asks, &providers, &tasks, links, window, cx);
             view.set_side_pane(cx);
             view
         });
@@ -812,6 +811,8 @@ impl Workspace {
         };
         self.surround_settings(cx);
         let given = self.stage.pages.given.clone();
+        let shown = self.state.settings_page().cloned();
+        given.update(cx, |given, _| given.show_page(shown));
         let providers = self.stage.pages.providers.clone();
         let tasks = self.stage.pages.tasks.clone();
         let backup = self.stage.pages.backup.clone();
@@ -1332,51 +1333,16 @@ impl Render for Workspace {
                     .usage()
                     .map(|page| tern_usage_view::page::overlay(page, window, cx)),
             )
-            .children(crate::perf::frame_probe(perf::frame_drawn))
+            .children(crate::perf::frame_probe({
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a frame is drawn outside every update"
+                )]
+                let this = cx.weak_entity();
+                move |at, window, cx| perf::frame_drawn(&this, at, window, cx)
+            }))
             .into_any_element()
     }
-}
-
-/// Lets a link clicked in the conversation reach the workspace, which knows
-/// the thread's folder and where files open.
-pub struct Links(pub WeakEntity<Workspace>);
-
-impl Global for Links {}
-
-/// What the menu of a link in the conversation offers.
-pub fn link_menu(href: &str, cx: &App) -> Vec<LinkItem> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
-        .map_or_else(
-            || tern_conversation::file_links::link_items(None, None, false),
-            |workspace| workspace.read(cx).link_menu(href),
-        )
-}
-
-/// Does what an item of a link's menu says.
-pub fn act_on_link(href: &str, item: LinkItem, window: &mut Window, cx: &mut App) {
-    let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        return;
-    };
-    let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, cx| {
-        workspace.act_on_link(href, item, window, cx)
-    });
-}
-
-/// Opens a link clicked in the conversation or composer, a web page the
-/// other way from the user's choice when `other_way` (a shift-click).
-pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App) {
-    let Some(Links(workspace)) = cx.try_global::<Links>() else {
-        if thread_links::scheme_len(href.trim_start().as_bytes()).is_none() {
-            cx.open_url(href);
-        }
-        return;
-    };
-    let workspace = workspace.clone();
-    let _ = workspace.update(cx, |workspace, cx| {
-        workspace.open_link(href, other_way, window, cx)
-    });
 }
 
 /// What the sidebar says of `failure`.

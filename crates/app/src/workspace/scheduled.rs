@@ -117,7 +117,12 @@ impl Workspace {
     }
 
     /// Leaves the settings for `thread`, if it is still listed.
-    fn open_run_thread(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_run_thread(
+        &mut self,
+        thread: ThreadId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.shell().threads.iter().any(|row| row.id == thread) {
             return;
         }
@@ -125,11 +130,6 @@ impl Workspace {
         self.stage.chrome.focus_handle.focus(window, cx);
         self.select(Some(thread), cx);
     }
-}
-
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()
-        .and_then(|Links(workspace)| workspace.upgrade())
 }
 
 /// The branch a project's runs branch from, and whether its folder is in a
@@ -150,14 +150,9 @@ pub(super) fn pick_model(
     prefs::get(cx).model_options.selection(choice, current)
 }
 
-/// The title of `thread` on the server on screen, when the sidebar holds it.
-pub fn thread_title(thread: &ThreadId, cx: &App) -> Option<String> {
-    workspace(cx)?.read(cx).title_of(thread, cx)
-}
-
 impl Workspace {
-    /// The same, for the window itself.
-    fn title_of(&self, thread: &ThreadId, cx: &App) -> Option<String> {
+    /// The title of `thread` on the server on screen, when the sidebar holds it.
+    pub(super) fn title_of(&self, thread: &ThreadId, cx: &App) -> Option<String> {
         let row = self.servers().active()?.thread(thread)?;
         let title = workflows::shown_title(row, cx).trim().to_owned();
         (!title.is_empty()).then_some(title)
@@ -180,15 +175,6 @@ impl Workspace {
                 });
             }
         }
-    }
-}
-
-/// Leaves the settings for `thread`.
-pub fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
-    if let Some(workspace) = workspace(cx) {
-        workspace.update(cx, |workspace, cx| {
-            workspace.open_run_thread(thread, window, cx)
-        });
     }
 }
 

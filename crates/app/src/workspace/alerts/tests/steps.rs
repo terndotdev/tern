@@ -1,8 +1,8 @@
 //! Which requests of the agents that work on a run's steps show in the app, and
 //! what a click on one opens.
 
+use gpui_kit::App;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, Global};
 use serde_json::json;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::server::ServerSettings;
@@ -11,6 +11,7 @@ use tern_protocol::workflow::WorkflowRunStatus;
 use tern_scheduled::testing::{step_thread, subagent_thread};
 
 use super::*;
+use crate::workspace::{FromApp, hears};
 
 /// The alert of the thread that a step of `run-2` works in.
 const STEP: &str = "wss://other.invalid#step";
@@ -235,19 +236,14 @@ fn both_in_scratch(cx: &mut TestAppContext) {
     assert!(shows(cx));
 }
 
-/// The window that a press on a toast's button opens things in, as `main` has
-/// it.
-struct Window(Entity<Workspace>, AnyWindowHandle);
-
-impl Global for Window {}
-
-fn open_toast(key: &str, cx: &mut App) {
-    let Window(workspace, window) = cx.global::<Window>();
-    let (workspace, window) = (workspace.clone(), *window);
-    let opened = window.update(cx, |_, window, cx| {
-        workspace.update(cx, |this, cx| this.open_toast(key, window, cx));
+/// Has what comes from outside of every view reach the window, as `main` does.
+fn hear_from_outside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        crate::hear_outside(hears(workspace, window.window_handle()), cx);
+        let open = |key: &str, cx: &mut App| crate::tell(FromApp::Toast(key.to_owned()), cx);
+        toast::install(open, cx);
+        toast::set_main_window(window.window_handle(), cx);
     });
-    opened.unwrap();
 }
 
 #[test]
@@ -259,11 +255,7 @@ fn the_button_of_the_alert_opens_the_steps_thread() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn button_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_beside_step(cx);
-    cx.update(|window, cx| {
-        cx.set_global(Window(workspace.clone(), window.window_handle()));
-        toast::install(open_toast, cx);
-        toast::set_main_window(window.window_handle(), cx);
-    });
+    hear_from_outside(&workspace, cx);
     send(&workspace, 2, step(Some(("one", "command"))), cx);
     deliver(STEP, cx);
     cx.update(|window, cx| {
@@ -312,4 +304,40 @@ fn list_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(this.shown(), Shown::Thread);
         assert!(this.state.lists_workflows());
     });
+}
+
+#[test]
+fn what_comes_from_outside_of_every_view_reaches_the_window() {
+    run("outside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn outside_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_step(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        draw(cx);
+        workspace.read_with(cx, |this, _| {
+            (this.shown(), this.state.selected().map(|id| id.0.clone()))
+        })
+    };
+    let on = |shown, thread: &str| (shown, Some(thread.to_owned()));
+    // Nothing hears it before there is the window.
+    cx.update(|_, cx| {
+        crate::tell(FromApp::OpenSettings, cx);
+        crate::tell(FromApp::Toast(STEP.to_owned()), cx);
+    });
+    assert_eq!(shown(cx), on(Shown::Thread, "a"));
+
+    hear_from_outside(&workspace, cx);
+    cx.update(|_, cx| crate::tell(FromApp::OpenSettings, cx));
+    assert_eq!(shown(cx), on(Shown::Settings, "a"));
+    // What it is about is gone, so the user stays where they are.
+    let gone = STEP.replace("step", "gone");
+    cx.update(|_, cx| crate::tell(FromApp::Toast(gone), cx));
+    assert_eq!(shown(cx).0, Shown::Settings);
+    cx.update(|_, cx| crate::tell(FromApp::Toast(STEP.to_owned()), cx));
+    assert_eq!(shown(cx), on(Shown::Thread, "step"));
+    cx.update(|_, cx| crate::tell(FromApp::OpenScheduledTasks { new: false }, cx));
+    assert_eq!(shown(cx).0, Shown::Settings);
 }

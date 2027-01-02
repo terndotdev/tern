@@ -13,8 +13,8 @@ use tern_protocol::project::{READ_FILE, ReadFileResult};
 
 use crate::prefs;
 use crate::state::SaveChange;
+use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER};
-use crate::workspace::{Links, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -33,7 +33,6 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
     let (workspace, cx) = test_support::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.update(|_, cx| {
-        cx.set_global(Links(workspace.downgrade()));
         prefs::set_auto_save(false, cx);
         workspace.update(cx, |this, cx| {
             this.select(Some(ThreadId("a".into())), cx);
@@ -231,7 +230,7 @@ fn leave_in_scratch(cx: &mut TestAppContext) {
     assert!(tab_open(&workspace, cx));
 
     // Quitting asks, and Cancel stays.
-    assert!(!cx.update(|_, cx| crate::workspace::close_when_saved(cx)));
+    assert!(!workspace.update(cx, |this, cx| this.may_close(cx)));
     draw(cx);
     click("dialog-cancel", cx);
     assert_eq!(state(&workspace, cx), (Some("edited".into()), false));

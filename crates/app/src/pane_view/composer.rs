@@ -18,7 +18,6 @@ mod list_tests;
 pub(super) fn new(window: &mut Window, cx: &mut Context<PaneView>) -> Entity<Composer> {
     let uses = Uses {
         settings,
-        open_link: crate::workspace::open_link,
         open_models: |window, cx| window.dispatch_action(Box::new(ToggleModelPicker), cx),
     };
     let composer = cx.new(|cx| Composer::new(uses, window, cx));

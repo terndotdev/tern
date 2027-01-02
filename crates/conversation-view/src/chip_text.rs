@@ -188,7 +188,7 @@ pub fn chip_text_view(
     context: &RowContext,
     cx: &App,
 ) -> AnyElement {
-    let (images, uses) = (&context.images, context.uses.clone());
+    let (images, titles) = (&context.images, &context.titles);
     let theme = cx.theme();
     let cache = images.sent.borrow();
     let state = |attachment: &SharedString| cache.get(attachment).cloned();
@@ -221,9 +221,9 @@ pub fn chip_text_view(
             },
             MessageChip::Thread { thread, title } => ChipLook::Thread {
                 // The thread's own title, as it is now, as upstream's.
-                title: (uses.thread_title)(thread, cx)
-                    .map(SharedString::from)
-                    .unwrap_or_else(|| title.clone()),
+                title: titles
+                    .get(thread)
+                    .map_or_else(|| title.clone(), SharedString::from),
             },
             MessageChip::Mention { name } => ChipLook::Mention { name: name.clone() },
         })
@@ -237,15 +237,15 @@ pub fn chip_text_view(
             }
             MessageChip::File { .. } => true,
             // Only a thread of this server opens here.
-            MessageChip::Thread { thread, .. } => (uses.thread_title)(thread, cx).is_some(),
+            MessageChip::Thread { thread, .. } => titles.contains_key(thread),
             MessageChip::Mention { .. } => false,
         })
         .collect();
     let (chips, rows) = (text.chips.clone(), context.asks.clone());
-    let (asks, opens) = (images.asks.clone(), uses.clone());
+    let (asks, follows) = (images.asks.clone(), context.asks.clone());
     let on_click =
         Arc::new(
-            move |index: usize, window: &mut Window, cx: &mut App| match chips.get(index) {
+            move |index: usize, _: &mut Window, cx: &mut App| match chips.get(index) {
                 Some(MessageChip::Image { attachment, .. }) => {
                     let Some(at) = gallery.iter().position(|(image, _)| image == attachment) else {
                         return;
@@ -265,7 +265,8 @@ pub fn chip_text_view(
                     rows.send(RowAsk::Window(open), cx);
                 }
                 Some(MessageChip::Thread { thread, .. }) => {
-                    (opens.open_thread)(thread.clone(), window, cx)
+                    let open = Ask::OpenThread(thread.clone());
+                    rows.send(RowAsk::Window(open), cx);
                 }
                 Some(MessageChip::Mention { .. }) | None => {}
             },
@@ -287,8 +288,6 @@ pub fn chip_text_view(
     .selectable(false)
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))
-    .on_link_click(move |href, event, window, cx| {
-        message_menu::follow_link(&uses, href, event, window, cx)
-    })
+    .on_link_click(move |href, event, _, cx| message_menu::follow_link(&follows, href, event, cx))
     .into_any_element()
 }

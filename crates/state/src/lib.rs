@@ -34,6 +34,7 @@ mod files;
 mod for_window;
 mod git;
 mod google_sign_in;
+mod leaving;
 mod left_unsaved;
 mod notice;
 mod on_link;
@@ -50,6 +51,7 @@ mod seen;
 mod sending;
 mod server;
 mod settings;
+pub mod settings_page;
 mod setup_terminals;
 mod side_chats;
 mod sidebar;
@@ -86,6 +88,7 @@ pub use git::{
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
 };
 use jiff::Timestamp;
+pub use leaving::{Leave, LeaveChange, LeaveEffect, QUIT_WAIT};
 pub use left_unsaved::LeftUnsavedChange;
 pub use notice::Notice;
 use on_screen::OnScreen;
@@ -105,6 +108,7 @@ pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     ServerStatus, TaskChoicesAsOf,
 };
+use settings_page::{OpenSettings, SettingsChange};
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use sidebar::{Click, FoundMessage, SidebarChange, SidebarPrefs};
@@ -223,6 +227,8 @@ pub enum Input {
     /// Whether the user has the thread panel show how much the thread uses now.
     ShowsResources(bool),
     Pages(PageChange),
+    /// The user does this on the settings page.
+    SettingsPage(SettingsChange),
     /// The server on screen sent its archived threads, or could not.
     ArchiveRead(Answer<ArchivedShellSnapshot>),
     /// Tern is held to its start screen for this, or no longer is.
@@ -399,6 +405,8 @@ pub enum Input {
     CloseTabPress(Press),
     Git(GitChange),
     Saves(SaveChange),
+    /// tern is to end.
+    Leave(LeaveChange),
     Files(FileChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
@@ -485,6 +493,8 @@ pub enum Reply {
     /// A composer sent the message of [`Input::MessageRefused`]. This is the conversation to
     /// say so in, where that composer is still there.
     TakenBack(Option<Pane>),
+    /// Whether the window of [`LeaveChange::Closing`] can close at once.
+    Closes(bool),
 }
 
 impl Out {
@@ -774,6 +784,7 @@ pub enum Effect {
     Refocus(Refocus),
     Git(GitEffect),
     Save(SaveEffect),
+    Leave(LeaveEffect),
     /// A composer holds something else now.
     Compose(Compose),
     /// Something came back to this composer, which takes it once nothing is being composed
@@ -822,6 +833,7 @@ pub struct Shown {
     pub trees: Option<Trees>,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
+    pub settings: Option<OpenSettings>,
     pub workflows: Option<ShownWorkflows>,
     /// The model picker on that page.
     pub step_agent: Option<StepAgent>,
@@ -858,6 +870,8 @@ pub struct Wakes {
     file_notice: Option<Instant>,
     /// As a side chat that is not listed is given up.
     side_chat: Option<Instant>,
+    /// As tern ends though something is not saved yet.
+    leaving: Option<Instant>,
     /// As the notice of a usage limit above a composer reads differently.
     limit_notice: Option<Instant>,
     /// As a composer goes on from the question that a single choice was picked for.
@@ -880,6 +894,7 @@ impl Wakes {
             accounts,
             save,
             finishing,
+            leaving,
             file_notice,
             side_chat,
             limit_notice,
@@ -896,6 +911,7 @@ impl Wakes {
             accounts,
             save,
             finishing,
+            leaving,
             file_notice,
             side_chat,
             limit_notice,
@@ -983,6 +999,7 @@ impl State {
         self.follow_files(now, out);
         self.follow_finishing();
         self.follow_left_unsaved();
+        self.follow_leaving(now, out);
         self.follow_docker();
         self.follow_draft(out);
         self.follow_archive(out);
@@ -1169,6 +1186,7 @@ impl State {
                 return out;
             }
             Input::Pages(change) => return self.change_pages(change),
+            Input::SettingsPage(change) => return self.change_settings(change),
             Input::ArchiveRead(answer) => self.archive_came(answer),
             Input::Locked(lock) => {
                 let mut out = Out::nothing();
@@ -1437,6 +1455,7 @@ impl State {
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
             Input::Saves(change) => return self.change_saves(change, now),
+            Input::Leave(change) => return self.change_leaving(change, now),
             Input::Files(change) => return self.change_files(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
@@ -1872,6 +1891,7 @@ impl State {
             trees: self.trees(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
+            settings: self.settings_page().cloned(),
             workflows: self.shown_workflows(),
             step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),
@@ -1911,6 +1931,7 @@ impl State {
             accounts: self.window.claude().wakes(),
             save: self.file_saves().writers().filter_map(Writer::due).min(),
             finishing: self.finishing_until(),
+            leaving: self.window.leaving().until(),
             file_notice: self.file_notice().map(FileNotice::until),
             side_chat: self.on_screen.side_chats().until(),
             limit_notice: self.on_screen.talks().limit_changes(),

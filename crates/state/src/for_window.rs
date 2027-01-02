@@ -26,6 +26,7 @@ use super::clock::{Clock, Counts};
 use super::drafts::Composers;
 use super::file_saves::{Finishing, Writer};
 use super::files::FileNotice;
+use super::leaving::Leaving;
 use super::left_unsaved::LeftUnsaved;
 use super::notice::Notice;
 use super::pages::OverServers;
@@ -149,6 +150,7 @@ pub(super) struct ForWindow {
     file_saves: FileSaves<Writer>,
     /// The connections that the writes of removed servers still go by.
     finishing: Vec<Finishing>,
+    leaving: Leaving,
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
@@ -239,6 +241,7 @@ impl ForWindow {
             auto_save,
             file_saves: FileSaves::default(),
             finishing: Vec::new(),
+            leaving: Leaving::none(),
             opening_files: HashMap::new(),
             file_notice: None,
             open_picker: None,
@@ -284,6 +287,14 @@ impl ForWindow {
 
     pub(super) fn file_saves_mut(&mut self) -> &mut FileSaves<Writer> {
         &mut self.file_saves
+    }
+
+    pub(super) fn leaving(&self) -> &Leaving {
+        &self.leaving
+    }
+
+    pub(super) fn leaving_mut(&mut self) -> &mut Leaving {
+        &mut self.leaving
     }
 
     pub(super) fn finishing(&self) -> &[Finishing] {

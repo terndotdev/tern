@@ -10556,6 +10556,7 @@ version = "1.20261231.1"
 dependencies = [
  "gpui-kit",
  "serde_json",
+ "tern-core",
  "tern-l10n",
  "tern-shortcuts-view",
  "tern-ui",
@@ -10652,6 +10653,7 @@ dependencies = [
  "gpui-kit",
  "serde_json",
  "tempfile",
+ "tern-core",
  "tern-l10n",
  "tern-themes-view",
  "tern-ui",

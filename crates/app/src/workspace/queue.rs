@@ -521,6 +521,7 @@ impl Workspace {
             }
             Effect::FormAnswered { form, answer } => self.stage.pages.answer_form(form, *answer),
             Effect::Save(effect) => self.follow_save(effect),
+            Effect::Leave(effect) => self.follow_leaving(effect, cx),
             Effect::Compose(Compose { pane, text, files }) => {
                 let pictures = &self.stage.conversations.pictures;
                 let files = files.map(|files| pictures.take_back(files));
@@ -650,6 +651,7 @@ impl Workspace {
                 trees,
                 docker,
                 archive,
+                settings,
                 workflows,
                 step_agent,
                 scheduled,
@@ -705,6 +707,9 @@ impl Workspace {
                 && let (Some((_, archive)), Some(page)) = (archive, self.stage.pages.archive())
             {
                 page.update(cx, |page, cx| page.show(archive.clone(), cx));
+            }
+            if *settings != self.shown.settings {
+                self.show_settings_page(settings.clone(), cx);
             }
             if *scheduled != self.shown.scheduled {
                 self.show_scheduled(cx);

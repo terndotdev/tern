@@ -15,8 +15,8 @@ use tern_protocol::shell::{ProjectShell, RelationshipToParent};
 
 use crate::prefs;
 use crate::state::Layer;
+use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window, thread};
-use crate::workspace::{Links, Workspace};
 
 const AWAY: &str = "wss://away.invalid";
 const FILE: &str = "one.rs";
@@ -391,7 +391,6 @@ fn a_file_stays_closed_when_the_user_keeps_the_edits_on_screen() {
 fn kept_in_scratch(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.cx.update(|_, cx| {
-        cx.set_global(Links(desk.workspace.downgrade()));
         prefs::set_auto_save(false, cx);
     });
     desk.select("a");

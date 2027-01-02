@@ -328,6 +328,8 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use gpui_kit::component::h_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -494,7 +496,7 @@ mod tests {
                     changes: tool(),
                 }),
                 locked: false,
-                may_close: |_| true,
+                may_close: Rc::new(|_| true),
                 asks: top_bar::Asks::new(
                     Sends::unheard(),
                     Sends::unheard(),

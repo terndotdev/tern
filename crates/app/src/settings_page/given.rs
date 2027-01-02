@@ -18,9 +18,13 @@ use tern_scheduled::workflows::Failure;
 use tern_ui::Sends;
 use tokio::sync::oneshot;
 
+use crate::state::settings_page::{OpenSettings, SettingsChange};
+
 /// What the user changes by the settings, other than what tern keeps itself.
 #[derive(Default)]
 pub(crate) struct Asks {
+    /// Goes to a section, and opens or closes something there.
+    pub(crate) page: Sends<SettingsChange>,
     /// Changes the settings of the server on screen, which show the change once that server
     /// confirms it.
     pub(crate) update: Sends<SettingsPatch>,
@@ -42,6 +46,8 @@ pub(crate) struct Change {
 /// What is taken from the window each time that it draws.
 #[derive(Default)]
 pub(crate) struct Around {
+    /// Whether tern is held to its start screen, where only some sections open.
+    pub(crate) locked: bool,
     /// The server on screen, connected or not.
     pub(crate) server: Option<ServerKey>,
     /// Each server tern is connected to.
@@ -91,6 +97,8 @@ pub(crate) struct Changed;
 
 pub(crate) struct Given {
     asks: Asks,
+    /// Which section the page shows and what is open there, while there is the page.
+    page: Option<OpenSettings>,
     /// Those of the server on screen. Where it is paired again they stay until it sends its
     /// own, so they are not the ones in [`Offers`].
     settings: Option<ServerSettings>,
@@ -111,6 +119,7 @@ impl Given {
     pub(crate) fn new(asks: Asks) -> Self {
         Self {
             asks,
+            page: None,
             settings: None,
             around: Around::default(),
             details: Details::default(),
@@ -126,6 +135,14 @@ impl Given {
         cx.emit(Changed);
     }
 
+    pub(crate) fn show_page(&mut self, page: Option<OpenSettings>) {
+        self.page = page;
+    }
+
+    pub(crate) fn page(&self) -> Option<&OpenSettings> {
+        self.page.as_ref()
+    }
+
     pub(crate) fn surround(&mut self, around: Around) {
         self.around = around;
     }
@@ -137,6 +154,10 @@ impl Given {
     /// The settings of the server on screen, unknown until it sends them.
     pub(crate) fn settings(&self) -> Option<&ServerSettings> {
         self.settings.as_ref()
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.around.locked
     }
 
     pub(crate) fn runs_workflows(&self) -> bool {

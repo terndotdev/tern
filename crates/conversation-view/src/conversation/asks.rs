@@ -2,6 +2,7 @@
 
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{Entity, Pixels, Point, SharedString};
+use tern_conversation::file_links::LinkItem;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
@@ -47,6 +48,13 @@ pub enum Ask {
     RunInTerminal(String),
     /// The changes of a turn to show, by its turn count.
     ShowChanges(u64),
+    /// To open a thread of this server.
+    OpenThread(ThreadId),
+    /// To open a link, a web page or an HTML file the other way from the user's choice where
+    /// `other_way`, which is a click with Shift.
+    OpenLink { href: SharedString, other_way: bool },
+    /// To do what an item of a link's menu says.
+    ActOnLink(SharedString, LinkItem),
     /// An MCP server of the agent's to sign in to, from the notice that asked, with when that
     /// was raised.
     McpSignIn(McpSignInStartInput, Option<String>),

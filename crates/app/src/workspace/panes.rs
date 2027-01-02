@@ -120,6 +120,9 @@ impl Workspace {
                 self.open_mcp_sign_in(target, notice_at, window, cx);
             }
             Ask::Fetch(lacks) => self.fetch(lacks),
+            Ask::OpenThread(thread) => self.open_run_thread(thread, window, cx),
+            Ask::OpenLink { href, other_way } => self.open_link(&href, other_way, window, cx),
+            Ask::ActOnLink(href, item) => self.act_on_link(&href, item, window, cx),
         }
     }
 

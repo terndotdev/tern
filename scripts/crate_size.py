@@ -1,5 +1,6 @@
 """Counts a crate's non-test lines of Rust, for the budgets check-layers.py checks,
-and finds what only tests compile, for check-schema.py.
+and finds what only tests compile, for check-schema.py and the globals
+check-layers.py allows.
 
 Every line of the `.rs` files under `src/` counts, comments and blank lines
 included, except what only `cargo test` compiles: an item under `#[cfg(test)]`
@@ -134,13 +135,39 @@ def read(path):
     return total - sum(code.count("\n", *span) + 1 for span in spans), modules
 
 
-def non_test_lines(crate):
-    """The non-test lines of Rust under `src/` of the crate at `crate`."""
-    counts, tests = {}, []
+def files(crate):
+    """The `.rs` files under `src/` of the crate at `crate`."""
     for folder, _, names in os.walk(os.path.join(crate, "src")):
         for name in names:
             if name.endswith(".rs"):
-                path = os.path.join(folder, name)
-                counts[path], modules = read(path)
-                tests += modules
+                yield os.path.join(folder, name)
+
+
+def non_test_lines(crate):
+    """The non-test lines of Rust under `src/` of the crate at `crate`."""
+    counts, tests = {}, []
+    for path in files(crate):
+        counts[path], modules = read(path)
+        tests += modules
     return sum(lines for path, lines in counts.items() if not in_modules(path, tests))
+
+
+def non_test_code(crate):
+    """The code of each file under `src/` of the crate at `crate` that not only tests compile.
+
+    Comments, literals and the items for tests are spaces in it, and every line
+    and offset is kept.
+    """
+    codes, tests = {}, []
+    for path in files(crate):
+        with open(path, encoding="utf-8") as file:
+            source = file.read()
+        code = blank(source)
+        spans, modules = test_code(path, source, code)
+        tests += modules
+        if spans is None:
+            continue
+        for start, end in spans:
+            code = code[:start] + NOT_NEWLINE.sub(" ", code[start:end]) + code[end:]
+        codes[path] = code
+    return {path: code for path, code in codes.items() if not in_modules(path, tests)}

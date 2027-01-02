@@ -7,6 +7,8 @@
 //! terminal button only looks pressed, and the buttons in the body swap the
 //! thread for a new one, or for a page with a column of its own.
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Theme, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
@@ -88,7 +90,7 @@ impl Example {
 
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.shows == Shows::Page {
-            return top_bar::over_page(px(SIDEBAR), None, |_| true, cx);
+            return top_bar::over_page(px(SIDEBAR), None, Rc::new(|_| true), cx);
         }
         let new_thread = self.shows == Shows::NewThread;
         let theme = cx.theme();
@@ -152,7 +154,7 @@ impl Example {
                 },
             }),
             locked: false,
-            may_close: |_| true,
+            may_close: Rc::new(|_| true),
             asks: top_bar::Asks::new(
                 self.does(window, cx, |this, top_bar::ToggleSidebar, _| {
                     this.sidebar = !this.sidebar

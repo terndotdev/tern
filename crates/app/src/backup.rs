@@ -13,7 +13,8 @@ use tern_core::dirs;
 use tern_protocol::backup::*;
 
 use crate::settings_page::given::Given;
-use crate::workspace;
+use crate::state::Leave;
+use crate::workspace::FromApp;
 
 /// How the import went that this start took in, or why it is not finished.
 pub type Taken = Result<BackupOutcome, String>;
@@ -85,6 +86,6 @@ impl Host for ThisComputer {
     }
 
     fn restart(&self, cx: &mut App) {
-        workspace::restart_when_saved(cx);
+        crate::tell(FromApp::Leave(Leave::Restart), cx);
     }
 }

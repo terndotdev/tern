@@ -28,7 +28,7 @@ use tern_protocol::server::SettingsPatch;
 
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
-use crate::workspace;
+use crate::state::settings_page::{Left, Opened, Section, SettingsChange, What};
 use given::Given;
 use limits::ServerItem;
 use search::Searchable;
@@ -47,17 +47,20 @@ use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{DesktopDelivery, NotificationPermission};
 use tern_notifications_view::settings::Item as NotificationsItem;
 use tern_notifications_view::text::t as notifications_text;
+use tern_providers::provider_settings::{AccountPage, Service};
 use tern_providers_view::content::{Changed, Content};
 use tern_providers_view::limit_settings::{self, Item as LimitItem};
 use tern_providers_view::minutes_setting::Item as Minutes;
-use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
+use tern_providers_view::provider_settings::{AccountPageAsk, AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::content::Content as Tasks;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_scheduled_view::workflows::setting::{self as workflows_setting, WorkflowItem};
+use tern_shortcuts_view::RecordingAsk;
 use tern_sidebar_view::settings::Item as SidebarItem;
 use tern_sidebar_view::text::t as sidebar_text;
+use tern_themes_view::{ThemeAsk, ThemesView};
 use tern_thread_panel_view::performance::PerformanceView;
 use tern_thread_panel_view::text::t as thread_panel_text;
 use tern_ui::look::{self, Lucide, choices};
@@ -65,36 +68,6 @@ use tern_updater_view::updater;
 
 /// The page's key context, where Esc goes back to the app.
 pub const CONTEXT: &str = "Settings";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Section {
-    Appearance,
-    Chat,
-    Sidebar,
-    Files,
-    Browser,
-    Notifications,
-    Devices,
-    Power,
-    Integrations,
-    Backup,
-    SourceControl,
-    NewThreads,
-    LocalServer,
-    Performance,
-    ScheduledTasks,
-    /// Only there while the server runs workflows ([`Section::offered`]).
-    Workflows,
-    Providers,
-    Skills,
-    McpServers,
-    Hooks,
-    Ai,
-    UsageLimits,
-    Labs,
-    Shortcuts,
-    About,
-}
 
 /// One setting, or one row of the shortcuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,62 +138,19 @@ enum Item {
     Version,
 }
 
-impl Section {
-    const ALL: [Section; 25] = [
-        Section::Appearance,
-        Section::Chat,
-        Section::Sidebar,
-        Section::Files,
-        Section::Browser,
-        Section::Notifications,
-        Section::Devices,
-        Section::Power,
-        Section::Integrations,
-        Section::Backup,
-        Section::SourceControl,
-        Section::NewThreads,
-        Section::LocalServer,
-        Section::Performance,
-        Section::ScheduledTasks,
-        Section::Workflows,
-        Section::Providers,
-        Section::Skills,
-        Section::McpServers,
-        Section::Hooks,
-        Section::Ai,
-        Section::UsageLimits,
-        Section::Labs,
-        Section::Shortcuts,
-        Section::About,
-    ];
+/// What the page shows of a section.
+trait Shows {
+    fn title(self, cx: &App) -> &'static str;
+    /// The icon beside the section in the list, as Orca's.
+    fn icon(self) -> Lucide;
+    fn help(self, cx: &App) -> &'static str;
+    /// Whether the section's view draws its heading, as one whose add button
+    /// stands beside the help does.
+    fn heads_itself(self) -> bool;
+    fn items(self) -> Vec<Item>;
+}
 
-    /// The sections that open while tern is held to its start screen for want
-    /// of Node: where the Node path is, which shows first, and how tern looks
-    /// and the language it speaks, which take no server.
-    const WITHOUT_NODE: [Section; 2] = [Section::LocalServer, Section::Appearance];
-
-    /// Whether the section opens, `locked` saying whether tern is held to its
-    /// start screen. The list, what shows and whether the settings stay open
-    /// as tern locks all go by this.
-    fn opens(self, locked: bool) -> bool {
-        !locked || Self::WITHOUT_NODE.contains(&self)
-    }
-
-    /// The section, or the first one that opens in its place.
-    fn or_open(self, locked: bool) -> Section {
-        match self.opens(locked) {
-            true => self,
-            false => Self::WITHOUT_NODE[0],
-        }
-    }
-
-    /// The sections there are, in the list and for the search. How workflows
-    /// go shows only once the server runs them, which Labs turns on.
-    fn offered(workflows: bool) -> impl Iterator<Item = Section> {
-        let sections = Self::ALL.into_iter();
-        sections.filter(move |section| workflows || *section != Section::Workflows)
-    }
-
+impl Shows for Section {
     fn title(self, cx: &App) -> &'static str {
         let t = t(cx);
         match self {
@@ -252,7 +182,6 @@ impl Section {
         }
     }
 
-    /// The icon beside the section in the list, as Orca's.
     fn icon(self) -> Lucide {
         match self {
             Section::Appearance => Lucide::SunMoon,
@@ -314,8 +243,6 @@ impl Section {
         }
     }
 
-    /// Whether the section's view draws its heading, as one whose add button
-    /// stands beside the help does.
     fn heads_itself(self) -> bool {
         matches!(
             self,
@@ -609,10 +536,6 @@ pub struct SettingsPage {
     focus_handle: FocusHandle,
     search: Entity<InputState>,
     xcode: Entity<XcodeSetting>,
-    /// The section the user chose, shown while the search finds it.
-    chosen: Section,
-    /// The section drawn last.
-    shown: Option<Section>,
     docker_cli: Entity<DockerCliSetting>,
     node: Entity<NodeSetting>,
     /// The keyboard shortcuts section.
@@ -628,7 +551,7 @@ pub struct SettingsPage {
     backup: Entity<BackupView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
-    themes: Entity<tern_themes_view::ThemesView>,
+    themes: Entity<ThemesView>,
     /// Scrolls the shown section.
     scroll: ScrollHandle,
     /// Scrolls the account page independently of the provider list.
@@ -636,7 +559,7 @@ pub struct SettingsPage {
     /// The card under Appearance that stars tern on GitHub.
     star: Entity<StarCard>,
     performance: Entity<PerformanceView>,
-    _changes: [Subscription; 10],
+    _changes: [Subscription; 12],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -655,12 +578,9 @@ impl SettingsPage {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).settings_search));
         let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
-                if !this.search.read(cx).value().trim().is_empty() {
-                    this.new_threads
-                        .update(cx, |view, cx| view.set_project(None, cx));
-                }
-                this.dismiss_theme_editor(cx);
-                this.reset_provider_detail(cx);
+                let text = !this.search.read(cx).value().trim().is_empty();
+                this.themes.update(cx, ThemesView::forget_error);
+                this.change(SettingsChange::Typed { text }, cx);
                 cx.notify();
             }
         });
@@ -676,16 +596,6 @@ impl SettingsPage {
         });
         let server = cx.subscribe_in(&given, window, |this, _, _: &given::Changed, window, cx| {
             this.leave_hidden_section(window, cx);
-            cx.notify();
-        });
-        let lock = cx.observe_global_in::<workspace::NodeLock>(window, |this, window, cx| {
-            if workspace::is_locked(cx) {
-                // The section on screen stays as it is, without the search
-                // that may have found it, which is off now.
-                this.chosen = this.shown.unwrap_or(this.chosen).or_open(true);
-                this.search
-                    .update(cx, |search, cx| search.set_value("", window, cx));
-            }
             cx.notify();
         });
         let agents = cx.subscribe(&content, |_, _, changed, cx| match changed {
@@ -732,16 +642,36 @@ impl SettingsPage {
                 .set_offset(point(px(0.), px(0.)));
             cx.notify();
         });
-        let chosen = match workspace::is_locked(cx) {
-            true => Section::WITHOUT_NODE[0],
-            false => Section::Appearance,
-        };
+        let accounts = cx.subscribe(&providers, |this, _, ask: &AccountPageAsk, cx| {
+            let change = match ask {
+                AccountPageAsk::Open(page) => {
+                    SettingsChange::Open(Opened::new(What::Account(page.clone())))
+                }
+                AccountPageAsk::Close(work) => SettingsChange::Close(*work),
+            };
+            this.change(change, cx);
+        });
+        let recording = cx.subscribe(&shortcuts, |this, _, ask: &RecordingAsk, cx| {
+            let what = What::Recording;
+            let change = match *ask {
+                RecordingAsk::Open(work) => SettingsChange::Open(Opened { work, what }),
+                RecordingAsk::Close(work) => SettingsChange::Close(work),
+            };
+            this.change(change, cx);
+        });
+        let themes = themes::view(cx);
+        let theme = cx.subscribe(&themes, |this, _, ask: &ThemeAsk, cx| {
+            let what = What::Theme;
+            let change = match *ask {
+                ThemeAsk::Open(work) => SettingsChange::Open(Opened { work, what }),
+                ThemeAsk::Close(work) => SettingsChange::Close(work),
+            };
+            this.change(change, cx);
+        });
         Self {
             focus_handle,
             search,
             xcode,
-            chosen,
-            shown: Some(chosen),
             docker_cli,
             node,
             shortcuts,
@@ -755,7 +685,7 @@ impl SettingsPage {
             source_control: source_control::view(given.clone(), content.clone(), window, cx),
             new_threads: new_thread_defaults::view(&given, &content, cx),
             given,
-            themes: themes::view(cx),
+            themes,
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
             star,
@@ -769,37 +699,71 @@ impl SettingsPage {
                 delivery,
                 agents,
                 account_page,
+                accounts,
+                recording,
+                theme,
                 connecting,
-                lock,
             ],
         }
     }
 
-    /// Opens Claude Code's accounts from the thread's usage controls.
-    pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_theme_editor(cx);
-        self.chosen = Section::Providers;
-        self.cancel_recording(cx);
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
+    fn change(&self, change: SettingsChange, cx: &mut Context<Self>) {
+        let asks = self.given.read(cx).asks().page.clone();
+        asks.send(change, cx);
+    }
+
+    /// Goes on with the section that is chosen by now, and with what is open on it.
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
+        let page = self.given.read(cx).page();
+        let (work, what) = match page.and_then(|page| page.opened.clone()) {
+            Some(Opened { work, what }) => (Some(work), Some(what)),
+            None => (None, None),
+        };
+        let theme = work.filter(|_| matches!(what, Some(What::Theme)));
+        self.themes.update(cx, |view, cx| view.follow(theme, cx));
+        let recording = work.filter(|_| matches!(what, Some(What::Recording)));
+        self.shortcuts
+            .update(cx, |view, cx| view.follow(recording, cx));
+        let (account, project) = match what {
+            Some(What::Account(page)) => (Some(page), None),
+            Some(What::Project(project)) => (None, Some(project)),
+            Some(What::Theme | What::Recording) | None => (None, None),
+        };
         self.providers
-            .update(cx, |view, cx| view.show_claude_accounts(window, cx));
+            .update(cx, |view, cx| view.follow_page(work.zip(account), cx));
+        let project = project.map(new_thread_defaults::project);
+        self.new_threads
+            .update(cx, |view, cx| view.set_project(project, cx));
         cx.notify();
     }
 
-    fn reset_provider_detail(&self, cx: &mut App) {
-        self.providers.update(cx, ProvidersView::reset_account_page);
+    /// Goes to `section`, where this opens, and puts away what was searched for.
+    fn go(
+        &mut self,
+        section: Section,
+        opens: Option<What>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.themes.update(cx, ThemesView::forget_error);
+        self.change(SettingsChange::To { section, opens }, cx);
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Opens Claude Code's accounts from the thread's usage controls.
+    pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = What::Account(AccountPage::BuiltIn(Service::Claude));
+        self.go(Section::Providers, Some(accounts), window, cx);
+        self.providers
+            .update(cx, |view, cx| view.focus_page(window, cx));
     }
 
     /// Shows the scheduled tasks, and the form for a new one when `new`
     /// says so.
     pub fn show_scheduled_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_theme_editor(cx);
-        self.reset_provider_detail(cx);
-        self.chosen = Section::ScheduledTasks;
-        self.cancel_recording(cx);
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.go(Section::ScheduledTasks, None, window, cx);
         if new {
             // The workspace that asks is still being updated, and the form
             // reads it.
@@ -808,7 +772,6 @@ impl SettingsPage {
                 view.update(cx, |view, cx| view.open_form(None, window, cx))
             });
         }
-        cx.notify();
     }
 
     pub(crate) fn show_project_thread_defaults(
@@ -817,18 +780,9 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.chosen = Section::NewThreads;
-        self.dismiss_theme_editor(cx);
-        self.reset_provider_detail(cx);
-        self.cancel_recording(cx);
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
-        self.new_threads.update(cx, |view, cx| {
-            view.set_project(Some(new_thread_defaults::project(project)), cx)
-        });
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        let project = Some(What::Project(project));
+        self.show_section(Section::NewThreads, project, window, cx);
         self.focus(window, cx);
-        cx.notify();
     }
 
     pub(crate) fn project_thread_defaults_changed(&mut self, cx: &mut Context<Self>) {
@@ -842,15 +796,8 @@ impl SettingsPage {
     /// Shows the source control settings, where GitHub is connected. The
     /// GitHub star card asks again when it shows next.
     pub fn show_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_theme_editor(cx);
-        self.reset_provider_detail(cx);
-        self.cancel_recording(cx);
-        self.chosen = Section::SourceControl;
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.show_section(Section::SourceControl, None, window, cx);
         github_star::forget(cx);
-        cx.notify();
     }
 
     /// The server on screen, whose use the Performance section shows.
@@ -865,34 +812,37 @@ impl SettingsPage {
     }
 
     pub(crate) fn show_performance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_section(Section::Performance, window, cx);
+        self.show_section(Section::Performance, None, window, cx);
     }
 
     /// Shows the section with the workflows' switch.
     pub(crate) fn show_labs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_section(Section::Labs, window, cx);
+        self.show_section(Section::Labs, None, window, cx);
     }
 
-    fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_theme_editor(cx);
-        self.reset_provider_detail(cx);
-        self.cancel_recording(cx);
-        self.chosen = section;
-        self.search
-            .update(cx, |search, cx| search.set_value("", window, cx));
+    /// Goes to the top of `section`.
+    fn show_section(
+        &mut self,
+        section: Section,
+        opens: Option<What>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go(section, opens, window, cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
     }
 
     /// Goes to Labs, where workflows are turned on, from their section once it
     /// is not there any more: they were turned off, or another server shows.
     /// It stays there when the section comes back.
     fn leave_hidden_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workflows = self.given.read(cx).runs_workflows();
-        if Section::offered(workflows).any(|section| section == self.chosen) {
+        let given = self.given.read(cx);
+        let mut offered = Section::offered(given.runs_workflows());
+        let chosen = given.page().map(|page| page.chosen);
+        if chosen.is_none_or(|chosen| offered.any(|section| section == chosen)) {
             return;
         }
-        self.chosen = Section::Labs;
+        self.change(SettingsChange::Instead(Section::Labs), cx);
         self.scroll.set_offset(point(px(0.), px(0.)));
         // A control that had the focus is gone, and Esc still has to reach the
         // page.
@@ -900,12 +850,6 @@ impl SettingsPage {
         if !searching && self.focus_handle.contains_focused(window, cx) {
             self.focus(window, cx);
         }
-    }
-
-    /// Stops recording a shortcut, leaving it as it was.
-    fn cancel_recording(&self, cx: &mut App) {
-        self.shortcuts
-            .update(cx, |view, cx| view.cancel_recording(cx));
     }
 
     fn is_recording(&self, cx: &App) -> bool {
@@ -921,32 +865,29 @@ impl SettingsPage {
         self.focus_handle.contains_focused(window, cx)
     }
 
-    /// Takes focus, unless something of the page that is still drawn has it.
-    pub fn keep_focus(&self, window: &mut Window, cx: &mut App) {
+    /// Follows tern being held to its start screen or let go. Takes focus, unless something of
+    /// the page that is still drawn has it.
+    pub(crate) fn follow_lock(&self, window: &mut Window, cx: &mut Context<Self>) {
         let searching = self.search.focus_handle(cx).is_focused(window);
-        let gone = searching && workspace::is_locked(cx);
+        let locked = self.given.read(cx).is_locked();
+        if locked {
+            // The section on screen stays as it is, without the search
+            // that may have found it, which is off now.
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+        }
+        cx.notify();
+        let gone = searching && locked;
         if gone || !self.focus_handle.contains_focused(window, cx) {
             self.focus(window, cx);
         }
-    }
-
-    /// Whether the section on screen stays there while tern is held to its
-    /// start screen.
-    pub fn stays_without_node(&self) -> bool {
-        self.shown.is_some_and(|section| section.opens(true))
-    }
-
-    /// Ends what the page would leave behind, as it closes without the user.
-    pub fn leave(&self, cx: &mut App) {
-        self.dismiss_theme_editor(cx);
-        self.cancel_recording(cx);
     }
 
     /// Puts the cursor in the settings search with its text selected, as
     /// Cmd-F does on the page. The shortcuts' own search keeps it while it
     /// has it.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if workspace::is_locked(cx) {
+        if self.given.read(cx).is_locked() {
             return;
         }
         let shortcut_search = self.shortcuts.read(cx).search().clone();
@@ -985,35 +926,28 @@ impl SettingsPage {
         self.focus_search(window, cx);
     }
 
-    fn dismiss_theme_editor(&self, cx: &mut App) -> bool {
-        self.themes.update(cx, |view, cx| view.dismiss(cx))
-    }
-
-    /// Esc leaves the focused editor or detail page before closing Settings.
+    /// Leaves one thing at a time: the page last, for the app.
     fn escape(&mut self, _: &crate::CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_recording(cx) {
-            self.cancel_recording(cx);
-            return;
-        }
         let shortcut_search = self.shortcuts.read(cx).search().clone();
         let searching = [&self.search, &shortcut_search]
             .iter()
             .any(|search| search.focus_handle(cx).is_focused(window));
-        if searching {
-            self.focus_handle.focus(window, cx);
-            return;
+        let theme = self.themes.read(cx).dismissable(cx);
+        let page = self.given.read(cx).page();
+        match page.map(|page| page.left_by_escape(searching, theme)) {
+            Some(Left::Recording) => self
+                .shortcuts
+                .update(cx, |view, cx| view.cancel_recording(cx)),
+            Some(Left::Search) => self.focus_handle.focus(window, cx),
+            Some(Left::Theme) => {
+                self.themes.update(cx, ThemesView::dismiss);
+                self.focus_handle.focus(window, cx);
+            }
+            Some(Left::Account) => self
+                .providers
+                .update(cx, |view, cx| view.back_to_overview(window, cx)),
+            Some(Left::Settings) | None => cx.emit(SettingsEvent::Close),
         }
-        if self.dismiss_theme_editor(cx) {
-            self.focus_handle.focus(window, cx);
-            return;
-        }
-        if self
-            .providers
-            .update(cx, |view, cx| view.back_to_overview(window, cx))
-        {
-            return;
-        }
-        cx.emit(SettingsEvent::Close);
     }
 
     fn render_sections(
@@ -1024,7 +958,7 @@ impl SettingsPage {
     ) -> AnyElement {
         let t = t(cx);
         let theme = cx.theme();
-        let locked = workspace::is_locked(cx);
+        let locked = self.given.read(cx).is_locked();
         // As Orca's settings list: a muted heading over each group, and a
         // row per section with its icon, filled while it shows.
         let headings = groups(t).into_iter().filter_map(|(heading, sections)| {
@@ -1082,13 +1016,9 @@ impl SettingsPage {
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if section != Section::Appearance {
-                                            this.dismiss_theme_editor(cx);
+                                            this.themes.update(cx, ThemesView::forget_error);
                                         }
-                                        this.reset_provider_detail(cx);
-                                        this.chosen = section;
-                                        this.new_threads
-                                            .update(cx, |view, cx| view.set_project(None, cx));
-                                        this.cancel_recording(cx);
+                                        this.change(SettingsChange::Pick(section), cx);
                                         cx.notify();
                                     },
                                 ))
@@ -1130,8 +1060,7 @@ impl SettingsPage {
                             .hover(|this| {
                                 this.bg(look::hover_fill(cx)).text_color(theme.foreground)
                             })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.dismiss_theme_editor(cx);
+                            .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(SettingsEvent::Close);
                             }))
                             .child(Icon::new(IconName::ArrowLeft).size_4())
@@ -1380,9 +1309,15 @@ impl Render for SettingsPage {
             },
         );
         let found = search::find(&query, &searchable);
-        let locked = workspace::is_locked(cx);
-        let shown = search::shown(self.chosen.or_open(locked), &found);
-        self.shown = shown;
+        let locked = self.given.read(cx).is_locked();
+        let (chosen, drawn) = match self.given.read(cx).page() {
+            Some(page) => (page.chosen, page.drawn),
+            None => (Section::Appearance, None),
+        };
+        let shown = search::shown(chosen.or_open(locked), &found);
+        if shown != drawn {
+            self.change(SettingsChange::Drawn(shown), cx);
+        }
         self.performance.update(cx, |view, cx| {
             view.follow(shown == Some(Section::Performance), cx)
         });
@@ -1598,13 +1533,13 @@ pub(crate) struct Standing {
 impl SettingsPage {
     /// `page` is the page itself, which edits no theme: its section does.
     pub(crate) fn standing(&self, page: EntityId, cx: &App) -> Standing {
+        let drawn = self.given.read(cx).page().and_then(|page| page.drawn);
         Standing {
-            shown: self.shown.map(|section| format!("{section:?}")),
+            shown: drawn.map(|section| format!("{section:?}")),
             theme: prefs::themes::preview_in_use(page, cx),
             account: self.providers.read(cx).account_page_open(),
             recording: self.is_recording(cx),
-            project: self.shown == Some(Section::NewThreads)
-                && self.new_threads.read(cx).project_open(),
+            project: drawn == Some(Section::NewThreads) && self.new_threads.read(cx).project_open(),
             query: self.search.read(cx).value().to_string(),
             top: self.scroll.offset().y,
         }
@@ -1639,7 +1574,7 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 mod tests {
     use super::{
         ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Minutes,
-        Modifiers, Section, ServerItem, WorkflowItem, composer_settings, given, groups,
+        Modifiers, Section, ServerItem, Shows, WorkflowItem, composer_settings, given, groups,
         is_search_slash, search, searchable, themes,
     };
     use crate::l10n;

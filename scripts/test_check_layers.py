@@ -279,6 +279,65 @@ class OldState(unittest.TestCase):
                     check_layers.read_old_state()
 
 
+class Globals(unittest.TestCase):
+    ALLOWED = {"Prefs": "prefs.rs"}
+    PREFS = "struct Prefs;\nimpl Global for Prefs {}\nfn a() { cx.set_global(Prefs) }\n"
+
+    def check(self, **files):
+        files = {"prefs": self.PREFS, **files}
+        with tempfile.TemporaryDirectory() as folder:
+            for name, source in files.items():
+                path = Path(folder, "src", name.replace("__", "/") + ".rs")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+            return check_layers.check_globals(folder, self.ALLOWED)
+
+    def test_the_ones_named_pass_and_so_does_what_is_no_code(self):
+        said = '// impl Global for A {}\nfn a() { "cx.set_global(A)" }\n'
+        self.assertEqual(self.check(window=said), [])
+
+    def test_a_new_one_fails_wherever_it_is(self):
+        for source in (
+            "struct A;\n\nimpl Global for A {}\n",
+            "struct A;\n\nimpl gpui_kit::Global for A {}\n",
+            "struct A<T>(T);\n\nimpl<T: Any> Global for A<T> {}\n",
+        ):
+            with self.subTest(source):
+                problems = self.check(workspace__links=source)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("src/workspace/links.rs:3: A is a new global", problems[0])
+        problems = self.check(prefs=self.PREFS + "impl Global for A {}\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("src/prefs.rs:4: A is a new global", problems[0])
+
+    def test_one_of_the_same_name_in_another_file_fails(self):
+        problems = self.check(window="impl Global for Prefs {}\n")
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("src/window.rs:1: Prefs is a new global", problems[0])
+
+    def test_one_that_is_set_in_another_file_fails(self):
+        for how in ("cx.set_global(Prefs)", "cx.default_global::<Prefs>().0 = 1"):
+            with self.subTest(how):
+                problems = self.check(window=f"fn a() {{\n    {how};\n}}\n")
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("src/window.rs:2: a global is set here", problems[0])
+
+    def test_tests_may_have_their_own(self):
+        own = "struct A;\nimpl Global for A {}\nfn a() { cx.set_global(A) }\n"
+        problems = self.check(
+            window=f"#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod more {{ {own} }}\n",
+            window__tests=own,
+        )
+        self.assertEqual(problems, [])
+
+    def test_one_that_is_gone_is_to_be_taken_off_the_list(self):
+        for gone in ("", "#[cfg(test)]\nimpl Global for Prefs {}\n"):
+            with self.subTest(gone):
+                problems = self.check(prefs=gone)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("Prefs is no global of crates/app/src/prefs.rs", problems[0])
+
+
 class Pure(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

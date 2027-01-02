@@ -111,8 +111,6 @@ pub enum SaveChange {
     Reload(SaveTarget),
     /// The server answered [`Request::WriteFile`], or can no longer.
     Answered(SaveTarget, Answer<Wrote>),
-    /// tern is about to end, so with auto save on no edit waits any longer.
-    Ending,
 }
 
 /// What the window does as a file is saved or not.
@@ -211,7 +209,6 @@ impl State {
             SaveChange::Answered(target, answer) => {
                 self.end_write(target, answer, now, &mut out);
             }
-            SaveChange::Ending => self.save_all_left(now, &mut out),
         }
         out
     }

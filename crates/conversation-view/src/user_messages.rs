@@ -17,14 +17,16 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
 use tern_protocol::ids::{ScheduledTaskId, ThreadId};
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::Uses;
+use crate::conversation::Ask;
 use crate::find_marks::RowMarks;
 use crate::message_actions;
 use crate::rewind_dialog::Rewind;
-use crate::rows::{RowAsk, RowContext};
+use crate::rows::{RowAsk, RowContext, Titles};
 use crate::steps::Need;
 use crate::text::t;
 
@@ -127,7 +129,7 @@ pub fn message(
     let open = expanded.contains(id);
     let header = fold.map(|fold| {
         let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
-            sender_title(thread, title.clone(), *linked, uses, cx)
+            sender_title(thread, title.clone(), *linked, &context.titles)
         });
         let (asks, id) = (asks.clone(), id.clone());
         let folded = Folded {
@@ -153,7 +155,11 @@ pub fn message(
             fold,
             sender
                 .as_ref()
-                .map(|(thread, _, linked)| (thread.clone(), *linked)),
+                .filter(|(thread, _, linked)| !linked && context.titles.contains_key(thread))
+                .map(|(thread, _, _)| {
+                    let opens = asks.with(|thread| RowAsk::Window(Ask::OpenThread(thread)));
+                    (thread.clone(), opens)
+                }),
             uses,
             cx,
         )
@@ -336,14 +342,11 @@ pub fn sender_title(
     thread: &ThreadId,
     title: Option<SharedString>,
     linked: bool,
-    uses: &Uses,
-    cx: &App,
+    titles: &Titles,
 ) -> Option<SharedString> {
     title.or_else(|| {
-        (!linked)
-            .then(|| (uses.thread_title)(thread, cx))
-            .flatten()
-            .map(SharedString::from)
+        let title = titles.get(thread).filter(|_| !linked)?;
+        Some(title.into())
     })
 }
 
@@ -432,11 +435,11 @@ pub fn fold_header(id: SharedString, folded: Folded<'_>, uses: &Uses, cx: &App) 
 /// What opens the thread or the task a folded message came from, as
 /// upstream's muted `InlineButton`: the scheduled tasks for a schedule's
 /// prompt, the sender's thread for another agent's message while it is on
-/// this server. `sender` is the sender's thread and whether it is linked.
+/// this server, with what opens it.
 pub fn fold_source(
     id: SharedString,
     fold: Fold,
-    sender: Option<(ThreadId, bool)>,
+    sender: Option<(ThreadId, Sends<ThreadId>)>,
     uses: &Arc<Uses>,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -459,14 +462,11 @@ pub fn fold_source(
                 })
                 .into_any_element(),
         ),
-        Fold::Agent => sender
-            .filter(|(thread, linked)| !linked && (uses.thread_title)(thread, cx).is_some())
-            .map(|(thread, _)| {
-                let uses = uses.clone();
-                link(t(cx).open_sender_thread)
-                    .on_click(move |_, window, cx| (uses.open_thread)(thread.clone(), window, cx))
-                    .into_any_element()
-            }),
+        Fold::Agent => sender.map(|(thread, opens)| {
+            link(t(cx).open_sender_thread)
+                .on_click(move |_, _, cx| opens.send(thread.clone(), cx))
+                .into_any_element()
+        }),
     }
 }
 

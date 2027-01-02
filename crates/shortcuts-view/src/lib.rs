@@ -20,6 +20,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keybindings::{Binding, Command, Group, Keys, Overrides};
+use tern_core::Unique;
 use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide, SETTING_ROW_HEIGHT, SETTING_SHORT_ROW_HEIGHT};
 
@@ -73,9 +74,21 @@ pub fn rows(host: &dyn Host, cx: &App) -> Vec<Row> {
 
 /// The command whose shortcut the user is changing, and how far they got.
 struct Recording {
+    /// Names it to whoever has the section.
+    work: Unique,
     id: &'static str,
     state: RecordState,
 }
+
+/// What the user asks by the rows. Whoever has the section says which recording is open from
+/// then on ([`ShortcutsView::follow`]).
+pub enum RecordingAsk {
+    Open(Unique),
+    /// This one is over.
+    Close(Unique),
+}
+
+impl EventEmitter<RecordingAsk> for ShortcutsView {}
 
 enum RecordState {
     /// Waiting for keys.
@@ -107,6 +120,8 @@ pub struct ShortcutsView {
     found: Vec<usize>,
     /// The shortcut the user is changing.
     recording: Option<Recording>,
+    /// The one the user asked for, until it is open.
+    asked: Option<Recording>,
     /// Hears the keys pressed while a shortcut is recorded.
     _recorder: Option<Subscription>,
     _subscriptions: [Subscription; 2],
@@ -134,6 +149,7 @@ impl ShortcutsView {
             focus,
             search,
             recording: None,
+            asked: None,
             _recorder: None,
         }
     }
@@ -172,14 +188,36 @@ impl ShortcutsView {
             .join(", ")
     }
 
-    /// Records the next keys pressed as the shortcut of the command `id`.
+    /// Asks to record the next keys pressed as the shortcut of the command `id`.
     fn start_recording(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         // Typing goes to no field while keys are recorded.
         self.focus.focus(window, cx);
-        self.recording = Some(Recording {
-            id,
-            state: RecordState::Listening,
-        });
+        self.ask(id, RecordState::Listening, cx);
+    }
+
+    fn ask(&mut self, id: &'static str, state: RecordState, cx: &mut Context<Self>) {
+        let work = Unique::fresh();
+        self.asked = Some(Recording { work, id, state });
+        cx.emit(RecordingAsk::Open(work));
+    }
+
+    /// Goes on with the recording that is open by now, and ends any other.
+    pub fn follow(&mut self, open: Option<Unique>, cx: &mut Context<Self>) {
+        let is_open = |recording: &mut Recording| Some(recording.work) == open;
+        if self.recording.take_if(|one| !is_open(one)).is_some() {
+            self._recorder = None;
+            cx.notify();
+        }
+        if let Some(recording) = self.asked.take_if(is_open) {
+            if matches!(recording.state, RecordState::Listening) {
+                self.listen(cx);
+            }
+            self.recording = Some(recording);
+            cx.notify();
+        }
+    }
+
+    fn listen(&mut self, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         // Heard before any shortcut runs, so ⌘K is recorded, not obeyed.
         self._recorder = Some(cx.intercept_keystrokes(move |event, _, cx| {
@@ -187,15 +225,20 @@ impl ShortcutsView {
             let keystroke = event.keystroke.clone();
             let _ = view.update(cx, |view, cx| view.recorded(&keystroke, cx));
         }));
-        cx.notify();
     }
 
     /// Stops recording, leaving the shortcut as it was.
     pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
-        if self.recording.take().is_some() {
-            self._recorder = None;
-            cx.notify();
-        }
+        self.end_recording(cx);
+    }
+
+    /// The recording that was open and is over.
+    fn end_recording(&mut self, cx: &mut Context<Self>) -> Option<Recording> {
+        let recording = self.recording.take()?;
+        self._recorder = None;
+        cx.emit(RecordingAsk::Close(recording.work));
+        cx.notify();
+        Some(recording)
     }
 
     pub fn is_recording(&self) -> bool {
@@ -257,12 +300,8 @@ impl ShortcutsView {
                     .find(|command| command.id == id)
                     .and_then(Command::default_keys);
                 if let Some(keys) = default {
-                    self.recording = Some(Recording {
-                        id,
-                        state: RecordState::Taken(keys, taken),
-                    });
+                    self.ask(id, RecordState::Taken(keys, taken), cx);
                 }
-                cx.notify();
             }
         }
     }
@@ -271,13 +310,13 @@ impl ShortcutsView {
     /// commands that had them.
     fn replace(&mut self, cx: &mut Context<Self>) {
         let Some(Recording {
+            work: _,
             id,
             state: RecordState::Taken(keys, _),
-        }) = self.recording.take()
+        }) = self.end_recording(cx)
         else {
             return;
         };
-        self._recorder = None;
         let mut overrides = self.app.overrides(cx);
         if overrides
             .assign(self.app.commands(), id, Some(keys), true)

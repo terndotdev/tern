@@ -132,6 +132,7 @@ impl Conversation {
             editing: self.shown.editing.clone(),
             blocked: self.shown.asks,
             open: &self.queue_open,
+            titles: &self.titles,
             words: (self.uses.queue)(cx),
         };
         queue::queue(queue, &self.images, &self.queue_asks, &self.uses, cx)
@@ -144,6 +145,7 @@ impl Conversation {
             QueueAsk::Edit(run) => Ask::EditQueued(run),
             QueueAsk::CancelEdit => Ask::CancelEdit,
             QueueAsk::Remove(run) => Ask::CancelQueued(run),
+            QueueAsk::OpenThread(thread) => Ask::OpenThread(thread),
             QueueAsk::Fold(run) => {
                 self.toggle_queued(&run, cx);
                 cx.notify();

@@ -61,9 +61,6 @@ type SentPrompts = Rc<dyn Fn(&App) -> Vec<SharedString>>;
 #[derive(Clone, Copy)]
 pub struct Uses {
     pub settings: fn(&App) -> Settings,
-    /// Opens a link that the user clicked in the text, a web page the other way from their
-    /// choice when the flag says so.
-    pub open_link: fn(&str, bool, &mut Window, &mut App),
     /// Opens the model menu, as `/model` does.
     pub open_models: fn(&mut Window, &mut App),
 }
@@ -133,6 +130,12 @@ pub enum Ask {
     },
     /// It can take what came back to it.
     TakeDraft,
+    /// To open a link that the user clicked in the text, a web page the other way from their
+    /// choice where `other_way`.
+    OpenLink {
+        href: String,
+        other_way: bool,
+    },
 }
 
 impl Composer {

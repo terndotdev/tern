@@ -8,13 +8,17 @@
 use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
 use gpui_kit::*;
 use serde_json::json;
+use tern_core::Unique;
 use tern_protocol::provider_setup::{InstallPhase, InstallState};
+use tern_providers::provider_settings::{AccountPage, Service};
 use tern_providers::testing;
 use tern_providers_view::content::Content;
 use tern_providers_view::host::{ProvidersState, SetupState};
 use tern_providers_view::minutes_setting;
 use tern_providers_view::prefs::Prefs;
-use tern_providers_view::provider_settings::{ProvidersView, claude_sdk_install_alert};
+use tern_providers_view::provider_settings::{
+    AccountPageAsk, ProvidersView, claude_sdk_install_alert,
+};
 use tern_ui::text;
 
 const VERSION: &str = "0.3.321";
@@ -133,9 +137,19 @@ fn main() {
                 let section = cx.new(|cx| {
                     let mut section =
                         ProvidersView::new(content, minutes_setting::example, window, cx);
-                    section.show_claude_accounts(window, cx);
+                    let accounts = AccountPage::BuiltIn(Service::Claude);
+                    section.follow_page(Some((Unique::fresh(), accounts)), cx);
                     section
                 });
+                // What the user asks for is open, as no settings page says so here.
+                cx.subscribe(&section, |section, ask: &AccountPageAsk, cx| {
+                    let page = match ask {
+                        AccountPageAsk::Open(page) => Some((Unique::fresh(), page.clone())),
+                        AccountPageAsk::Close(_) => None,
+                    };
+                    section.update(cx, |section, cx| section.follow_page(page, cx));
+                })
+                .detach();
                 cx.new(|_| Example {
                     section,
                     scroll: ScrollHandle::new(),
