@@ -9,9 +9,15 @@ Every day is compared with v1.20261231.1 ([493682e16](https://github.com/terndot
 - The benchmarks: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 127 numbers ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), Apple M1 (Virtual), macos26 20261215.0569.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 - The app: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 43 numbers ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), Apple M1 (Virtual), macos26 20261215.0569.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 
-To be measured once more, so nothing is said of these yet:
+### Counts that rose, confirmed by a second run
 
-- [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a): `tern-conversation/conversation thread-stream/apply/allocated-bytes`, `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes`, `tern-protocol/decode thread-stream/values/allocated-bytes`, `tern-server/reads long-thread/bounded/steps`, `tern-server/startup ready/steps`
+| Count | Commits | Issue | Still there | Before | After |
+| --- | --- | --- | --- | ---: | ---: |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 881.43 kB | 881.48 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.18 MB | 3.18 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.55 kB | 56.65 kB |
 
 ### Counts that differ from the release
 
@@ -211,9 +217,15 @@ To be measured once more, so nothing is said of these yet:
 - The benchmarks: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 127 numbers ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), AMD EPYC 7763 64-Core Processor, ubuntu24 20261129.29.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 - The app: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 37 numbers, 6 without a number ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), AMD EPYC 9V45 96-Core Processor, ubuntu24 20261129.29.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 
-To be measured once more, so nothing is said of these yet:
+### Counts that rose, confirmed by a second run
 
-- [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a): `tern-conversation/conversation thread-stream/apply/allocated-bytes`, `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes`, `tern-protocol/decode thread-stream/values/allocated-bytes`, `tern-server/reads long-thread/bounded/steps`, `tern-server/startup ready/steps`
+| Count | Commits | Issue | Still there | Before | After |
+| --- | --- | --- | --- | ---: | ---: |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 884.75 kB | 884.80 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.19 MB | 3.19 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.57 kB | 56.66 kB |
 
 ### Counts that differ from the release
 
@@ -407,9 +419,15 @@ To be measured once more, so nothing is said of these yet:
 - The benchmarks: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 127 numbers ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), AMD64 Family 25 Model 17 Stepping 1, AuthenticAMD, win25-vs2026 20261213.340.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 - The app: 2027-01-02, [011dbb613](https://github.com/terndotdev/tern/commit/011dbb6133c9716493f82aaddb4479173e84fd5a), 43 numbers ([run](https://github.com/terndotdev/tern/actions/runs/53284389793)), AMD64 Family 26 Model 2 Stepping 1, AuthenticAMD, win25-vs2026 20261213.340.1, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1, beside v1.20261231.1
 
-To be measured once more, so nothing is said of these yet:
+### Counts that rose, confirmed by a second run
 
-- [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a): `tern-conversation/conversation thread-stream/apply/allocated-bytes`, `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes`, `tern-protocol/decode thread-stream/values/allocated-bytes`, `tern-server/reads long-thread/bounded/steps`, `tern-server/startup ready/steps`
+| Count | Commits | Issue | Still there | Before | After |
+| --- | --- | --- | --- | ---: | ---: |
+| `tern-server/startup ready/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 20,640 | 20,644 |
+| `tern-server/reads long-thread/bounded/steps` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 126,975 | 126,987 |
+| `tern-protocol/decode thread-stream/values/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 884.75 kB | 884.80 kB |
+| `tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 3.19 MB | 3.19 MB |
+| `tern-conversation/conversation thread-stream/apply/allocated-bytes` | [c512b6301...011dbb613](https://github.com/terndotdev/tern/compare/c512b63012137a02f646a55bf2d720ab931503bf...011dbb6133c9716493f82aaddb4479173e84fd5a) | - | yes | 56.57 kB | 56.66 kB |
 
 ### Counts that differ from the release
 

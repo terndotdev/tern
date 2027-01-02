@@ -10,25 +10,236 @@
  ],
  "format": 1,
  "issues": [],
- "rises": [],
+ "rises": [
+  {
+   "after": 56648.0,
+   "before": 56552.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "macOS",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 3180527.0,
+   "before": 3180383.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "macOS",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 881477.0,
+   "before": 881429.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-protocol/decode thread-stream/values/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "macOS",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 126987.0,
+   "before": 126975.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/reads long-thread/bounded/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "macOS",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 20644.0,
+   "before": 20640.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/startup ready/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "macOS",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 56664.0,
+   "before": 56568.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Linux",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 3193071.0,
+   "before": 3192927.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Linux",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 884797.0,
+   "before": 884749.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-protocol/decode thread-stream/values/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Linux",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 126987.0,
+   "before": 126975.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/reads long-thread/bounded/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "Linux",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 20644.0,
+   "before": 20640.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/startup ready/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "Linux",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 56664.0,
+   "before": 56568.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Windows",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 3193071.0,
+   "before": 3192927.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Windows",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 884797.0,
+   "before": 884749.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-protocol/decode thread-stream/values/allocated-bytes",
+   "over": null,
+   "run": "53305394730",
+   "system": "Windows",
+   "table": "Allocated bytes",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 126987.0,
+   "before": 126975.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/reads long-thread/bounded/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "Windows",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  },
+  {
+   "after": 20644.0,
+   "before": 20640.0,
+   "day": "2027-01-02",
+   "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+   "from_position": 1335,
+   "issue": null,
+   "name": "tern-server/startup ready/steps",
+   "over": null,
+   "run": "53305394730",
+   "system": "Windows",
+   "table": "Steps",
+   "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+   "to_position": 1394
+  }
+ ],
  "systems": {
   "Linux": {
-   "checks": [
-    {
-     "day": "2027-01-02",
-     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "from_position": 1335,
-     "names": [
-      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
-      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
-      "tern-protocol/decode thread-stream/values/allocated-bytes",
-      "tern-server/reads long-thread/bounded/steps",
-      "tern-server/startup ready/steps"
-     ],
-     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
-     "to_position": 1394
-    }
-   ],
+   "checks": [],
    "parts": {
     "compare": {
      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
@@ -793,11 +1004,11 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 56568.0
+      "value": 56664.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -844,11 +1055,11 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 3192927.0
+      "value": 3193071.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -1563,11 +1774,11 @@
     },
     "tern-protocol/decode thread-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 884749.0
+      "value": 884797.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -1652,11 +1863,11 @@
     },
     "tern-server/reads long-thread/bounded/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 126975.0
+      "value": 126987.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -2072,11 +2283,11 @@
     },
     "tern-server/startup ready/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 20640.0
+      "value": 20644.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -2726,22 +2937,7 @@
    }
   },
   "Windows": {
-   "checks": [
-    {
-     "day": "2027-01-02",
-     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "from_position": 1335,
-     "names": [
-      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
-      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
-      "tern-protocol/decode thread-stream/values/allocated-bytes",
-      "tern-server/reads long-thread/bounded/steps",
-      "tern-server/startup ready/steps"
-     ],
-     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
-     "to_position": 1394
-    }
-   ],
+   "checks": [],
    "parts": {
     "compare": {
      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
@@ -3496,11 +3692,11 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 56568.0
+      "value": 56664.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -3547,11 +3743,11 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 3192927.0
+      "value": 3193071.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -4261,11 +4457,11 @@
     },
     "tern-protocol/decode thread-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 884749.0
+      "value": 884797.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -4350,11 +4546,11 @@
     },
     "tern-server/reads long-thread/bounded/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 126975.0
+      "value": 126987.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -4770,11 +4966,11 @@
     },
     "tern-server/startup ready/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 20640.0
+      "value": 20644.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -5507,22 +5703,7 @@
    }
   },
   "macOS": {
-   "checks": [
-    {
-     "day": "2027-01-02",
-     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "from_position": 1335,
-     "names": [
-      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
-      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
-      "tern-protocol/decode thread-stream/values/allocated-bytes",
-      "tern-server/reads long-thread/bounded/steps",
-      "tern-server/startup ready/steps"
-     ],
-     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
-     "to_position": 1394
-    }
-   ],
+   "checks": [],
    "parts": {
     "compare": {
      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
@@ -6277,11 +6458,11 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 56552.0
+      "value": 56648.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -6328,11 +6509,11 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 3180383.0
+      "value": 3180527.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -7042,11 +7223,11 @@
     },
     "tern-protocol/decode thread-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 881429.0
+      "value": 881477.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -7131,11 +7312,11 @@
     },
     "tern-server/reads long-thread/bounded/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 126975.0
+      "value": 126987.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -7551,11 +7732,11 @@
     },
     "tern-server/startup ready/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 20640.0
+      "value": 20644.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
