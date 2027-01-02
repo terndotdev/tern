@@ -7,12 +7,27 @@
 //! governs how it reads.
 
 use tern_l10n::{Locale, by_platform, mac_or};
+use tern_protocol::thread::RuntimeRequestKind;
 
 use crate::side_chat::Blocked;
 
 /// The conversation's text in `locale`.
 pub fn text(locale: Locale) -> &'static Text {
     tern_l10n::pick(locale, &EN, &KO)
+}
+
+impl Text {
+    /// What an approval of this kind is called, and what its prompt names.
+    pub fn approval(&self, kind: RuntimeRequestKind) -> (&'static str, &'static str) {
+        match kind {
+            RuntimeRequestKind::Command => self.command_approval,
+            RuntimeRequestKind::FileChange => self.file_change_approval,
+            RuntimeRequestKind::FileRead => self.file_read_approval,
+            RuntimeRequestKind::Permission => self.permission_approval,
+            RuntimeRequestKind::McpElicitation => self.app_access_approval,
+            _ => self.other_approval,
+        }
+    }
 }
 
 pub struct Text {

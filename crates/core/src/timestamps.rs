@@ -26,15 +26,18 @@ pub fn clock(at: &ZonedDateTime, locale: Locale) -> String {
 /// "yesterday at" that time, or the date and time before that. The year shows
 /// only when it is not this year's. `None` when `at` does not parse.
 pub fn day_aware(at: &str, now: Timestamp, zone: &TimeZone, locale: Locale) -> Option<String> {
-    let at = at
-        .parse::<Timestamp>()
-        .ok()?
-        .to_zoned_datetime(zone.clone());
-    let now = now.to_zoned_datetime(zone.clone());
-    let time = clock(&at, locale);
+    let at = at.parse::<Timestamp>().ok()?;
+    let [at, now] = [at, now].map(|time| time.to_zoned_datetime(zone.clone()));
+    Some(day_aware_at(&at, &now, locale))
+}
+
+/// The same of two times by the clocks of where they show. A page has the offset of each from
+/// its browser, which knows the time zones, so the module goes without their table.
+pub fn day_aware_at(at: &ZonedDateTime, now: &ZonedDateTime, locale: Locale) -> String {
+    let time = clock(at, locale);
     let days = (now.date() - at.date()).get_days();
     let (month, day, year) = (at.month(), at.day(), at.year());
-    Some(match locale {
+    match locale {
         Locale::English if days <= 0 => time,
         Locale::English if days == 1 => format!("yesterday at {time}"),
         Locale::English if year == now.year() => format!("{month}/{day} {time}"),
@@ -43,7 +46,7 @@ pub fn day_aware(at: &str, now: Timestamp, zone: &TimeZone, locale: Locale) -> O
         Locale::Korean if days == 1 => format!("어제 {time}"),
         Locale::Korean if year == now.year() => format!("{month}월 {day}일 {time}"),
         Locale::Korean => format!("{year}년 {month}월 {day}일 {time}"),
-    })
+    }
 }
 
 /// `at`, a time to come, as a sentence says when something happens then:
