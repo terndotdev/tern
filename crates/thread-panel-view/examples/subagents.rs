@@ -116,7 +116,7 @@ impl Render for Example {
             }
             None => {
                 let tab = NewSubagentTab {
-                    title: "New subagent",
+                    title: "Subagent",
                     driver: None,
                     parent: Some("Refactor the settings page".into()),
                     mark,
