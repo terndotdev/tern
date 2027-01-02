@@ -43,14 +43,14 @@ fn found(this: &mut Workspace) -> Vec<String> {
 
 /// The window on a server that lists `a`, `b` and `c` in this order, with another server
 /// that lists `z`.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     cx: &'a mut VisualTestContext,
     /// The number of the last change of the rows.
     sequence: u64,
 }
 
-fn desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| {
         this.change_shell(|shell| shell.threads.push(thread("c")), cx);
@@ -61,14 +61,14 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_> {
         this.select(Some(id("a")), cx);
     });
     draw(cx);
-    Desk {
+    Scene {
         workspace,
         cx,
         sequence: 0,
     }
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// One update of the window, as a batch of a server's events is.
     fn update<R>(
         &mut self,
@@ -214,7 +214,7 @@ fn the_search_goes_along_to_another_server_and_a_late_answer_does_not_count() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn searched_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
-    let found = |desk: &mut Desk<'_>| desk.update(|this, _, _| found(this));
+    let found = |desk: &mut Scene<'_>| desk.update(|this, _, _| found(this));
     desk.search("needle");
     desk.receive([matched("needl", "b")]);
     assert_eq!(found(&mut desk), [""; 0]);
@@ -257,7 +257,7 @@ fn composed_in_scratch(cx: &mut TestAppContext) {
     });
     desk.receive([korean]);
     desk.search("");
-    let shows = |desk: &mut Desk<'_>| {
+    let shows = |desk: &mut Scene<'_>| {
         let mut shows = |id| desk.cx.debug_bounds(id).is_some();
         (shows("sidebar-thread-a"), shows("sidebar-thread-k"))
     };
@@ -281,7 +281,7 @@ fn a_thread_found_by_a_message_opens_with_find_at_that() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn found_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
-    let finds = |desk: &mut Desk<'_>| {
+    let finds = |desk: &mut Scene<'_>| {
         draw(desk.cx);
         desk.cx
             .update(|window, _| !window.find_all("find-next").is_empty())

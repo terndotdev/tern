@@ -24,14 +24,14 @@ fn id(id: &str) -> ThreadId {
 }
 
 /// The window with what its server was sent.
-struct Desk<'a, F> {
+struct Scene<'a, F> {
     workspace: Entity<Workspace>,
     sent: F,
     cx: &'a mut VisualTestContext,
 }
 
 /// Opens `a` on a server that lists `a`, `b` and `c`, in the sidebar's order.
-fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
+fn desk(cx: &mut TestAppContext) -> Scene<'_, impl FnMut() -> Vec<Command>> {
     let (workspace, cx) = open_window(cx);
     let (backend, sent) = Backend::record_dispatches();
     cx.update(|_, cx| {
@@ -47,14 +47,14 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_, impl FnMut() -> Vec<Command>> {
             );
         });
     });
-    Desk {
+    Scene {
         workspace,
         sent,
         cx,
     }
 }
 
-impl<F: FnMut() -> Vec<Command>> Desk<'_, F> {
+impl<F: FnMut() -> Vec<Command>> Scene<'_, F> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
@@ -333,7 +333,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
 
 /// Presses the shortcut that settles the thread on screen, and gives the
 /// command that went.
-fn press_settle<F: FnMut() -> Vec<Command>>(desk: &mut Desk<'_, F>) -> Command {
+fn press_settle<F: FnMut() -> Vec<Command>>(desk: &mut Scene<'_, F>) -> Command {
     desk.update(|this, _, cx| this.ask_of_shown(Ask::ToggleSettle, cx));
     let [settle] = desk.sent().try_into().expect("it goes once");
     settle
@@ -531,7 +531,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
             this.open_side_chat("a", "side", cx);
         });
         desk.sent();
-        let delete = |desk: &mut Desk<'_, _>| {
+        let delete = |desk: &mut Scene<'_, _>| {
             for _ in 0..2 {
                 desk.update(|this: &mut Workspace, _, cx| this.delete_side_chat(&id("side"), cx));
             }

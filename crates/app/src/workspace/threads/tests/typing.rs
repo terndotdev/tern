@@ -40,7 +40,7 @@ fn server(key: &str) -> ServerKey {
 }
 
 /// The window, with what its server was sent.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     sent: Box<dyn FnMut() -> Vec<RecordedSaid>>,
     cx: &'a mut VisualTestContext,
@@ -82,14 +82,14 @@ fn serve(
 }
 
 /// Opens `a` on a server that takes what it is sent.
-fn desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (workspace, cx) = open_window(cx);
     let sent = workspace.update(cx, |this, cx| {
         let sent = serve(this, cx);
         this.select(Some(id("a")), cx);
         sent
     });
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace,
         sent,
         cx,
@@ -98,7 +98,7 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_> {
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,
@@ -423,7 +423,7 @@ fn queue(queued: &[(&'static str, &'static str)]) -> Told {
 }
 
 /// Has the composer of `view` hold the queued message that starts `run`, to edit it.
-fn begin_edit(desk: &mut Desk<'_>, view: &Entity<PaneView>, run: &str) {
+fn begin_edit(desk: &mut Scene<'_>, view: &Entity<PaneView>, run: &str) {
     desk.draw();
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| {
@@ -441,7 +441,7 @@ fn question(name: &str) -> Value {
     })
 }
 
-/// The files `names` as [`Desk::holds`] gives them.
+/// The files `names` as [`Scene::holds`] gives them.
 fn files(names: &[&str]) -> Vec<(String, bool)> {
     let names = names.iter();
     names

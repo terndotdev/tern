@@ -62,7 +62,7 @@ impl Went {
     }
 }
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     /// The folder of each account that is not the default one.
     folders: HashMap<String, PathBuf>,
@@ -82,7 +82,7 @@ fn limits(used: f64) -> serde_json::Value {
 
 /// A window with accounts that have used that much, of which the first is the default one,
 /// and with the three servers, whose Claude runs in the accounts' homes.
-fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContext) -> Desk<'a> {
+fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContext) -> Scene<'a> {
     let scratch = PathBuf::from(std::env::var_os("TERN_TEST_CLAUDE_FILES").unwrap());
     assert_eq!(std::env::var_os("HOME").unwrap(), scratch.join("home"));
     assert_eq!(std::env::var("TERN_KEYCHAIN").unwrap(), "off");
@@ -119,7 +119,7 @@ fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContex
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace: workspace.unwrap(),
         folders,
         default_home,
@@ -150,7 +150,7 @@ fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContex
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// The config of a server whose Claude reports `limits`.
     fn config(&self, limits: Option<serde_json::Value>) -> ServerConfig {
         let mut config = serde_json::to_value(json!({
@@ -475,7 +475,7 @@ fn a_switch_by_hand_says_that_the_turns_running_go_on_until_they_ended() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn running_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(&[("one", 10.), ("two", 10.)], false, cx);
-    let running = |desk: &mut Desk| {
+    let running = |desk: &mut Scene| {
         let name = desk.shown(|shown| shown.running_notice.clone());
         name.map(|name| name.text)
     };

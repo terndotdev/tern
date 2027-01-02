@@ -18,14 +18,14 @@ fn questions_are_answered_one_after_the_other_with_their_files() {
 type Attached = (String, Vec<String>);
 
 /// The answers that went, with their files.
-fn answers(desk: &mut Desk<'_>) -> Vec<(Value, Vec<Attached>)> {
+fn answers(desk: &mut Scene<'_>) -> Vec<(Value, Vec<Attached>)> {
     let sent = sent_answers(desk).into_iter();
     sent.map(|(command, files)| (given(&command), files))
         .collect()
 }
 
 /// The commands that answer, with the files of each question.
-fn sent_answers(desk: &mut Desk<'_>) -> Vec<(Command, Vec<Attached>)> {
+fn sent_answers(desk: &mut Scene<'_>) -> Vec<(Command, Vec<Attached>)> {
     desk.cx.run_until_parked();
     let sent = (desk.sent)().into_iter();
     let answers = sent.filter_map(|sent| match sent {
@@ -51,21 +51,21 @@ fn asks(names: &[&str]) -> Told {
 }
 
 /// Presses the button back to the question before.
-fn go_back(desk: &mut Desk<'_>, view: &Entity<PaneView>) {
+fn go_back(desk: &mut Scene<'_>, view: &Entity<PaneView>) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| view.previous_question(window, cx));
     });
 }
 
 /// Chooses an option of the question shown.
-fn pick(desk: &mut Desk<'_>, view: &Entity<PaneView>, value: &str) {
+fn pick(desk: &mut Scene<'_>, view: &Entity<PaneView>, value: &str) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| view.option_clicked(value.into(), window, cx));
     });
 }
 
 /// Has the server refuse `command`.
-fn refuse(desk: &mut Desk<'_>, command: &Command) {
+fn refuse(desk: &mut Scene<'_>, command: &Command) {
     let refused = Event::CommandFailed(Refused::of(command), REFUSED.into());
     desk.update(|this, cx| receive(this, refused, cx));
 }
@@ -206,7 +206,7 @@ fn choice_in_scratch(cx: &mut TestAppContext) {
         questions: vec![(request, vec![question("first"), question("second")])],
         ..Told::default()
     };
-    let wait = |desk: &mut Desk<'_>, millis: u64| {
+    let wait = |desk: &mut Scene<'_>, millis: u64| {
         let wait = std::time::Duration::from_millis(millis);
         desk.cx.executor().advance_clock(wait);
         desk.draw();
@@ -356,7 +356,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     };
     desk.hears("a", [snapshot("a", &told)]);
     let request = |name: &str| RuntimeRequestId(name.into());
-    let respond = |desk: &mut Desk<'_>, name: &str| {
+    let respond = |desk: &mut Scene<'_>, name: &str| {
         view.update(desk.cx, |view, cx| {
             view.respond(request(name), ApprovalDecision::Accept, cx);
         });
@@ -371,7 +371,7 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
     let two = respond(&mut desk, "two").remove(0);
     view.update(desk.cx, |view, cx| view.stop(cx));
     desk.cx.run_until_parked();
-    let waits = |desk: &mut Desk<'_>| {
+    let waits = |desk: &mut Scene<'_>| {
         view.read_with(desk.cx, |view, cx| {
             let responding = ["one", "two"].map(|name| view.responding(&request(name), cx));
             (responding, view.stopping(cx))
@@ -401,7 +401,7 @@ fn pictures_in_scratch(cx: &mut TestAppContext) {
     desk.hears("a", [snapshot("a", &asks(&["first", "second"]))]);
     desk.type_in(&view, "Because");
     desk.attach(&view, "shot.png");
-    let held = |desk: &mut Desk<'_>| {
+    let held = |desk: &mut Scene<'_>| {
         let workspace = desk.workspace.clone();
         workspace.read_with(desk.cx, |this, _| this.stage.conversations.pictures.count())
     };
@@ -482,7 +482,7 @@ fn an_answer_stays_one_while_the_user_is_in_another_thread() {
 
 /// Has the conversation of `view` show another thread and then its own again, which the server
 /// sends as `told` says.
-fn leaves_and_comes_back(desk: &mut Desk<'_>, view: &Entity<PaneView>, told: &Told) {
+fn leaves_and_comes_back(desk: &mut Scene<'_>, view: &Entity<PaneView>, told: &Told) {
     if *view == desk.main() {
         desk.update(|this, cx| this.select(Some(id("b")), cx));
         desk.draw();
@@ -603,12 +603,12 @@ fn digits_in_scratch(cx: &mut TestAppContext) {
     };
     desk.hears("a", [snapshot("a", &told)]);
     desk.draw();
-    let picked = |desk: &mut Desk<'_>| {
+    let picked = |desk: &mut Scene<'_>| {
         desk.draw();
         let shown = desk.update(|this, _| this.talk_shown(Pane::Main).question.unwrap());
         shown.draft.map_or_else(Vec::new, |draft| draft.selected)
     };
-    let click = |desk: &mut Desk<'_>, name: &'static str| {
+    let click = |desk: &mut Scene<'_>, name: &'static str| {
         let at = desk.cx.debug_bounds(name).expect(name).center();
         desk.cx.simulate_click(at, Modifiers::none());
     };

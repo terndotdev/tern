@@ -94,7 +94,7 @@ fn messages(list: &[tern_git::stash::Stash]) -> Vec<String> {
     list.iter().map(|stash| stash.message.clone()).collect()
 }
 
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     cx: &'a mut VisualTestContext,
@@ -102,11 +102,11 @@ struct Desk<'a> {
 
 /// A window on the thread `a` in `repository`, where `b` works too, while `c` works in
 /// `other`.
-fn desk<'a>(repository: &Repository, other: &Path, cx: &'a mut TestAppContext) -> Desk<'a> {
+fn desk<'a>(repository: &Repository, other: &Path, cx: &'a mut TestAppContext) -> Scene<'a> {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
     let (backend, recorded) = Backend::record_git();
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace,
         recorded: Box::new(recorded),
         cx,
@@ -132,7 +132,7 @@ fn desk<'a>(repository: &Repository, other: &Path, cx: &'a mut TestAppContext) -
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// Does `update` as the user would, and has all that comes of it end.
     fn update<R>(
         &mut self,
@@ -421,7 +421,7 @@ fn shows_in_scratch(cx: &mut TestAppContext) {
     let [two, one] = &list[..] else {
         panic!("two stashes");
     };
-    let shown = |desk: &mut Desk| {
+    let shown = |desk: &mut Scene| {
         let panel = desk.read(|this| {
             this.views()
                 .unwrap()

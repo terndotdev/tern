@@ -42,7 +42,7 @@ fn server(key: &str) -> ServerKey {
 }
 
 /// The window, with what its server was sent.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     sent: Box<dyn FnMut() -> Vec<Command>>,
     cx: &'a mut VisualTestContext,
@@ -65,18 +65,18 @@ fn serve(this: &mut Workspace, cx: &mut Context<Workspace>) -> Box<dyn FnMut() -
 }
 
 /// Opens `a` on a server that lists `a` and `b`.
-fn desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (workspace, cx) = open_window(cx);
     let sent = workspace.update(cx, serve);
     cx.run_until_parked();
-    Desk {
+    Scene {
         workspace,
         sent,
         cx,
     }
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,

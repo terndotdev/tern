@@ -71,7 +71,7 @@ fn a_dialog_changes_the_server_it_opened_on() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn dialog_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     let (home, mut at_home) = Backend::record_calls();
     let (other, mut at_other) = Backend::record_calls();
     desk.act(|this, _, cx| {
@@ -82,7 +82,7 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
         this.receive(&server(OTHER), config(), cx);
     });
     desk.open_settings();
-    let to = |desk: &mut Desk, key: &str| {
+    let to = |desk: &mut Scene, key: &str| {
         desk.act(|this, _, cx| this.switch_to(&server(key), cx));
     };
     for listing in LISTINGS {

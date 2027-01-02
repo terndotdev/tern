@@ -18,7 +18,7 @@ use crate::workspace::test_support::draws;
 use crate::{keymap, prefs};
 
 /// Something the conversation shows that does not come with its thread's items.
-type Change = (&'static str, fn(&mut Desk<'_>));
+type Change = (&'static str, fn(&mut Scene<'_>));
 
 const CHANGES: [Change; 9] = [
     ("the model", |desk| {
@@ -78,7 +78,7 @@ const CHANGES: [Change; 9] = [
     }),
 ];
 
-impl Desk<'_> {
+impl Scene<'_> {
     /// Has the server send the thread `name` as `change` leaves it.
     fn changes_thread(&mut self, name: &str, change: impl FnOnce(&mut ThreadShell)) {
         self.update(|this, cx| {

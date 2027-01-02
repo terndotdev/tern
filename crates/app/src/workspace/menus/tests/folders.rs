@@ -13,13 +13,13 @@ use super::*;
 
 /// A window on a server whose projects can change folders, with another beside it, and what
 /// the first is asked.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     asked: Box<dyn FnMut() -> Vec<RecordedGit>>,
     cx: &'a mut VisualTestContext,
 }
 
-impl<'a> Desk<'a> {
+impl<'a> Scene<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
         let (workspace, cx) = open_window(cx);
         let (backend, asked) = Backend::record_git();
@@ -108,7 +108,7 @@ fn a_projects_folder_changes_on_the_server_the_dialog_was_opened_for() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn changed_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.change_folder();
     desk.list();
     desk.workspace
@@ -131,7 +131,7 @@ fn a_dialog_says_that_its_server_was_removed() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn removed_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.change_folder();
     desk.list();
     desk.remove();
@@ -148,7 +148,7 @@ fn a_folder_is_added_to_the_server_the_dialog_was_opened_for() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn added_in_scratch(cx: &mut TestAppContext) {
-    let mut desk = Desk::new(cx);
+    let mut desk = Scene::new(cx);
     desk.cx.update(|window, cx| {
         desk.workspace
             .update(cx, |this, cx| this.pick_project(window, cx))

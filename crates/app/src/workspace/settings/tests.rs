@@ -22,13 +22,13 @@ fn id(id: &str) -> ThreadId {
 
 /// A window on the thread `a` of a server with the models `one`, starred, and `two`,
 /// whose composer has the keys, and what that server is sent.
-struct Desk<'a> {
+struct Scene<'a> {
     workspace: Entity<Workspace>,
     sent: Box<dyn FnMut() -> Vec<Recorded>>,
     cx: &'a mut VisualTestContext,
 }
 
-fn desk(cx: &mut TestAppContext) -> Desk<'_> {
+fn desk(cx: &mut TestAppContext) -> Scene<'_> {
     let (workspace, cx) = open_window(cx);
     let (backend, sent) = Backend::record_requests();
     let model = |slug: &str| json!({ "slug": slug, "name": slug });
@@ -51,7 +51,7 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_> {
             this.select(Some(id("a")), cx);
         });
     });
-    let mut desk = Desk {
+    let mut desk = Scene {
         workspace,
         sent: Box::new(sent),
         cx,
@@ -62,7 +62,7 @@ fn desk(cx: &mut TestAppContext) -> Desk<'_> {
     desk
 }
 
-impl Desk<'_> {
+impl Scene<'_> {
     fn update<R>(
         &mut self,
         update: impl FnOnce(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>) -> R,
@@ -196,7 +196,7 @@ fn model_picker_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.open_picker(), None);
         assert!(desk.composer_has_keys());
     }
-    let pick = |desk: &mut Desk, name: &str| {
+    let pick = |desk: &mut Scene, name: &str| {
         desk.toggle(Picker::Model);
         desk.cx.simulate_input(name);
         desk.draw();
@@ -216,7 +216,7 @@ fn model_picker_in_scratch(cx: &mut TestAppContext) {
     assert!(desk.composer_has_keys() || desk.open_picker() == Some(Picker::Model));
     desk.press("escape");
     desk.press(primary_key!("2"));
-    let selected = |desk: &mut Desk| desk.update(|this, _, _| this.state.selected().cloned());
+    let selected = |desk: &mut Scene| desk.update(|this, _, _| this.state.selected().cloned());
     assert_eq!(selected(&mut desk), Some(id("b")));
     assert_eq!(desk.sent(), [] as [String; 0]);
 
@@ -238,7 +238,7 @@ fn a_picker_that_is_open_keeps_the_app_menu_closed() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn app_menu_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
-    let opens = |desk: &mut Desk| {
+    let opens = |desk: &mut Scene| {
         desk.update(|this, window, cx| {
             this.toggle_app_menu(&ToggleAppMenu, window, cx);
             let opens = this.stage.chrome.app_menu.is_some();
@@ -278,7 +278,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         this.change_shell(|shell| shell.threads.push(child), cx);
         this.open_subagent_tab(id("child"), cx);
     });
-    let pick = |desk: &mut Desk, name: &str| {
+    let pick = |desk: &mut Scene, name: &str| {
         desk.update(|this, window, cx| {
             let picker = this.stage.pickers.beside_model.clone();
             assert!(picker.update(cx, |picker, cx| picker.set_open(true, window, cx)));
