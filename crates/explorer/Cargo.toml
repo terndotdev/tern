@@ -19,6 +19,7 @@ testing = []
 
 [dependencies]
 serde_json.workspace = true
+tern-l10n.workspace = true
 tern-protocol.workspace = true
 
 [lints]

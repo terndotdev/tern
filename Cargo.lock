@@ -9430,6 +9430,7 @@ name = "tern-explorer"
 version = "1.20261231.1"
 dependencies = [
  "serde_json",
+ "tern-l10n",
  "tern-protocol",
 ]
 
