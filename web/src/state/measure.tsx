@@ -47,8 +47,15 @@ function timed(times: number, work: (turn: number) => void) {
 function open() {
 	const opening = { origin: "ws://server.example", korean: false, folded: [] };
 	const nothing = () => {};
-	const carries = { call: nothing, pair: nothing, fold: nothing };
-	const desk = new Desk(opening, { ...carries, again: nothing });
+	const desk = new Desk(opening, {
+		call: nothing,
+		page: nothing,
+		stream: nothing,
+		stop: nothing,
+		pair: nothing,
+		fold: nothing,
+		again: nothing,
+	});
 	desk.ask({ kind: "signedIn" });
 	return desk;
 }

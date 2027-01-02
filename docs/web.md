@@ -495,8 +495,14 @@ with both clocks, and gives a `Turn`:
 - **The cards in sight that changed.** The page says which rows it shows, and
   `State::sidebar_card` says what each of these has. So what a change costs does not grow
   with the number of threads.
+- **The conversation of the thread on screen**: what stands in its place while it is empty,
+  whether it has earlier rows, and the rows that changed. `tern_conversation::reading` says
+  which rows there are, for the desktop as well. What a step has to show crosses only while
+  it is open.
 - **The calls to make to the server**, each with a number. Its answer comes back by that
-  number, and the state takes it in. So the page knows no method by name.
+  number, and the state takes it in. So the page knows no method by name. What to follow comes
+  the same way, each item and the end go back by the number, and a connection that comes back is
+  asked for all of it anew. A page of earlier rows comes over HTTP and not by a call.
 - **When to look again**, for the times on screen and what waits.
 - **The names of what the state asked for that the page does not do yet**, which it
   writes to the console. Nothing is dropped unseen. The page does what is asked once
@@ -514,6 +520,8 @@ changed, and draws those in sight.
   as well, so a new event is answered once.
 - **A page is on no computer of tern's.** `Launch::computer` is `None`, so no server counts as
   on it, not even one at a loopback address, and there are no Claude accounts.
+- **Times of day** go by the browser's time zone, whose offset the module asks for at each time
+  it writes. So it goes without the table of all time zones, which is 93 KB (gzip).
 - **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
   comes worded with the row, and the few words that stand by themselves as `Words`. What only
   the web client says, such as how to install it, is in `web/src/status.ts`, the words of
@@ -532,6 +540,18 @@ Only when the next state breaks too, or within a minute, does the connection lin
 with a button that tries again. A search that broke the state is left out of the next one.
 What the module only cannot read, such as an item of a newer server, it skips, as the desktop
 does.
+
+### What a session may ask
+
+A page pairs for `orchestration:read` and `orchestration:operate`. Opening a thread has the
+state ask for these, which a session that only reads may all have: the thread itself, a step
+in full, a running command's output, the branch of a folder, how short the computer runs, and a
+new reading of the usage limits. It may not stream how a provider's sign-in stands
+(`followSetup`), which takes `providers:manage`. The page shows nothing of that yet, so it does
+not ask ([#1906](https://github.com/terndotdev/tern/issues/1906)).
+
+The screen of the conversation does not draw these rows yet. It follows its thread by itself,
+so `web/src/session.ts` leaves that one stream out until it does.
 
 ### Build it
 
@@ -639,6 +659,18 @@ opening, with either version.
 | 50 other rows come in sight | 0.2 to 0.3 ms | 0.1 to 0.2 ms |
 | Until a change is drawn, in the median | the next frame (17 ms) | the next frame (17 ms) |
 
+**One input of a conversation**, measured on 2027-01-03 in Node 26 on the same Mac, without what
+draws it. The last answer grows, and the other rows stay:
+
+| | The first time | Each change, in the median |
+| --- | --- | --- |
+| 200 items | 11 ms | 0.5 ms |
+| 1,000 items | 6 ms | 0.7 ms |
+| 3,000 items | 13 ms | 2.1 ms |
+
+The first of them has the module still being compiled. A browser and a phone are measured with
+the screen.
+
 The number of threads no longer matters: with every row and card worked out anew, a
 change took 2.8 to 5.2 ms in Chromium and 2.7 to 2.9 ms in WebKit with 1,021 rows.
 
@@ -655,11 +687,12 @@ one. WebKit does not say what scripts hold. The page was never held up for more 
 | The module, small before fast (`opt-level = "s"`), which the script builds | 1.97 MB | 765 KB | 570 KB |
 | The same later that day, with #1951 to #1979 | 2.01 MB | 789 KB | 581 KB |
 | With the web client on it (#1901) | 2.04 MB | 802 KB | 590 KB |
-| The same for the least size (`"z"`) | 1.68 MB | 657 KB | |
+| With the conversation (#1901) | 3.21 MB | 1,240 KB | 889 KB |
+| For the least size (`"z"`), before the conversation | 1.68 MB | 657 KB | |
 | The module a day before, without the steps of #1567 from #1576 to #1583 | 1.58 MB | 598 KB | 446 KB |
 | The scripts of this page, for comparison | 306 KB | 97 KB | |
 
-**Its limit is 850 KB with gzip.** `scripts/check-web-module.mjs` holds it, and CI fails
+**Its limit is 1,300 KB with gzip.** `scripts/check-web-module.mjs` holds it, and CI fails
 over it ([CI](ci.md#jobs)). When what makes the module larger is worth it, raise the limit in
 the same pull request.
 
@@ -680,10 +713,13 @@ were. Before `wasm-opt`, by function:
 | Libraries, with Rust's own | 306 KB | 308 KB |
 | Texts and tables | 291 KB | 297 KB |
 
-**It will grow on.** #1584 and #1585 move the conversation and the settings, which
-#1894 wants on the page as well. In a trial of the day before, the conversation's timeline
-and Markdown added 300 KB (gzip). Nobody has tried the settings. Mermaid diagrams would have
-added over 1 MB more, and are [a module of their own](#mermaid-diagrams) for that.
+**Why the conversation added 431 KB (gzip),** about 2 s of slow 4G on a first opening. Most of it
+reads what a server sends of a thread, whose items are of many kinds, and works out its rows. What
+reads Markdown is 119 KB of it. The names of an answer's links go by that, as on the desktop.
+
+**It will grow on.** The settings (#1585) are to come, and nobody has tried them. Mermaid
+diagrams would have added over 1 MB more, and are [a module of their own](#mermaid-diagrams) for
+that.
 
 **What can make it smaller**, none of it done here:
 
@@ -763,8 +799,7 @@ opens, searches and measures without an error.
 | The menu of a row, and picking several | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each. `tern-web` takes pinning and settling already | [#1902](https://github.com/terndotdev/tern/issues/1902) |
 | The user's grouping, order and card layout | the preferences. The page has the defaults | [#1902](https://github.com/terndotdev/tern/issues/1902) |
 | The dot of an alert that the user has not seen | `Input::Unseen`, which goes by what was notified | [#1906](https://github.com/terndotdev/tern/issues/1906) |
-| The branch a thread's folder is on, which shows with another layout than the default | `git`, which the state asks for and the page only names | the rest of [#1901](https://github.com/terndotdev/tern/issues/1901) |
-| The mark of a thread that weighs on the computer | `watch`, which the state asks for and the page only names | the rest of [#1901](https://github.com/terndotdev/tern/issues/1901) |
+| The mark of a thread that weighs on the computer | `pressure` of `tern_sidebar::shown`. The state has what the server says of it, and a card has no place for it | the rest of [#1901](https://github.com/terndotdev/tern/issues/1901) |
 
 ### The decision
 

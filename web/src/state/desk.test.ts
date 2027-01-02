@@ -4,6 +4,7 @@ import type {
 	wire$Ask as Ask,
 	wire$Call as Call,
 	wire$Row as Row,
+	wire$Talk as Talk,
 	wire$Turn as Turn,
 } from "./generated";
 
@@ -16,7 +17,12 @@ const nothing: Turn = {
 	noneMatch: null,
 	pair: null,
 	cards: [],
+	talk: null,
+	said: null,
 	calls: [],
+	pages: [],
+	streams: [],
+	ended: [],
 	wake: 1e9,
 	left: [],
 };
@@ -33,6 +39,14 @@ const thread = (id: string): Row => ({
 	working: false,
 	lines: 1,
 });
+const loading: Talk = {
+	thread: "a",
+	blank: { kind: "loading" },
+	closed: null,
+	older: { kind: "nothing" },
+};
+/** What a state has the page follow as it goes to a thread. */
+const follows: Call = { number: 7, method: "follows", input: null };
 const asks: Call = { number: 1, method: "asks", input: null };
 
 /** What a real state says to these. */
@@ -43,7 +57,13 @@ function turnOf(input: Ask | { kind: "shell" | "answer" }): Partial<Turn> {
 		case "disconnected":
 			return { link: { kind: "disconnected", reason: input.reason } };
 		case "go":
-			return { place: { thread: input.thread ?? null, open: null } };
+			return input.thread
+				? {
+						place: { thread: input.thread, open: null },
+						talk: loading,
+						streams: [follows],
+					}
+				: { place: { thread: null, open: null }, ended: [follows.number] };
 		case "search":
 			return input.query ? { calls: [asks] } : {};
 		case "shell":
@@ -59,6 +79,7 @@ function turnOf(input: Ask | { kind: "shell" | "answer" }): Partial<Turn> {
 					},
 				},
 				list: { start: 0, removed: 0, rows: [thread("a")] },
+				talk: loading,
 			};
 		default:
 			return {};
@@ -91,6 +112,12 @@ vi.mock("./pkg/tern_web.js", () => {
 			return this.input("shell", turnOf({ kind: "shell" }));
 		}
 		answer = () => this.input("answer", {});
+		streamed = (_: number, item: string) =>
+			this.input("streamed", {
+				talk: { ...loading, blank: null },
+				said: { start: 0, removed: 0, rows: [JSON.parse(item)] },
+			});
+		ended = () => this.input("ended", {});
 		free() {
 			this.gone = true;
 		}
@@ -109,6 +136,9 @@ async function desk(carries: Partial<Carries> = {}) {
 		pair: none,
 		fold: none,
 		again: none,
+		page: none,
+		stream: none,
+		stop: none,
 		...carries,
 	});
 }
@@ -238,4 +268,43 @@ it("does not begin anew forever where each state breaks by itself a little later
 	page.ask({ kind: "woke" });
 	expect(told).toHaveLength(2);
 	expect(page.view().link).toEqual({ kind: "disconnected", reason: "broken" });
+});
+
+/** One on a thread, and the last that it was told to follow. */
+async function onThread(stop = vi.fn()) {
+	const streams: { item: (item: unknown) => void; end: () => void }[] = [];
+	const page = await desk({
+		stream: (_, item, end) => streams.push({ item, end }),
+		stop,
+	});
+	page.ask({ kind: "signedIn" });
+	page.ask({ kind: "go", thread: "a" });
+	return { page, streams, stop };
+}
+
+it("follows what the state names, and no more once that is over", async () => {
+	const { page, streams, stop } = await onThread();
+	streams[0].item("one");
+	expect(page.view()).toMatchObject({ said: ["one"], talk: { blank: null } });
+	page.ask({ kind: "go", thread: null });
+	expect(stop).toHaveBeenCalledWith(follows.number);
+	streams[0].end();
+	expect(told[0].slice(-2)).toEqual(["go", "ended"]);
+});
+
+it("keeps the conversation until the next state has its thread", async () => {
+	const { page, streams, stop } = await onThread();
+	streams[0].item("one");
+	breaksAt = "woke";
+	breaksFor = 1;
+	page.ask({ kind: "woke" });
+	expect(stop).toHaveBeenCalledWith(follows.number);
+	expect(streams).toHaveLength(2);
+	page.shell(item("all"));
+	expect(page.view()).toMatchObject({ said: ["one"], talk: { blank: null } });
+	// What the first followed is nobody's now.
+	streams[0].item("late");
+	expect(told[1]).not.toContain("streamed");
+	streams[1].item("two");
+	expect(page.view().said).toEqual(["two"]);
 });

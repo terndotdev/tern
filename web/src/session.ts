@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import {
 	ConnectionError,
+	earlierRows,
 	endSession,
 	pair,
 	sessionKey,
@@ -122,9 +123,13 @@ export class Session {
 	private held = signedOut;
 	private stored: string | null = null;
 	private exchange?: AbortController;
+	/** Ends what is fetched with the session as that ends. */
+	private leaves = new AbortController();
 	private client?: ReconnectingRpc;
 	private line?: Line;
 	private streams: (() => void)[] = [];
+	/** What the state has the page follow, by the numbers it gave. */
+	private readonly followed = new Map<number, () => void>();
 	private readonly listeners = new Set<() => void>();
 
 	constructor(korean: boolean) {
@@ -148,6 +153,41 @@ export class Session {
 						console.error(`${call.method} failed:`, error);
 						answer();
 					});
+			},
+			page: ({ thread, cursor }, answer) => {
+				const { token } = this.held;
+				if (!token) answer();
+				else
+					earlierRows(thread, cursor, token, this.leaves.signal).then(
+						answer,
+						(error) => {
+							console.error("Earlier rows did not come:", error);
+							answer();
+						},
+					);
+			},
+			stream: (call, item, end) => {
+				// The screen of the conversation still follows its thread by itself, and would
+				// have the server send all of it twice.
+				if (call.method === "orchestration.subscribeThread") return;
+				const stop = this.line?.rpc.subscribe(
+					// As with a call, the state names the method and reads what comes.
+					call.method as "orchestration.subscribeCommandOutput",
+					call.input as never,
+					item,
+					(error) => {
+						// The link says that the connection is gone.
+						if (error?.kind === "closed") return;
+						this.followed.delete(call.number);
+						console.error(`${call.method} ended:`, error);
+						end();
+					},
+				);
+				if (stop) this.followed.set(call.number, stop);
+			},
+			stop: (stream) => {
+				this.followed.get(stream)?.();
+				this.followed.delete(stream);
 			},
 			pair: (code) => void this.exchangeCode(code),
 			fold: (groups) => {
@@ -291,6 +331,8 @@ export class Session {
 	private end(problem: string | null) {
 		this.client?.stop();
 		this.client = undefined;
+		this.leaves.abort();
+		this.leaves = new AbortController();
 		this.drop();
 		this.desk.ask({ kind: "signedOut" });
 		// The form works after a state that could not be brought back too.
@@ -323,6 +365,7 @@ export class Session {
 	private drop() {
 		this.line = undefined;
 		this.streams = [];
+		this.followed.clear();
 		if (this.held.rpc) this.hold({ ...this.held, rpc: undefined });
 	}
 

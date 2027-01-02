@@ -9,8 +9,11 @@ import type {
 	wire$Form as Form,
 	wire$Link as Link,
 	wire$Opening as Opening,
+	wire$Page as Page,
 	wire$Place as Place,
 	wire$Row as Row,
+	wire$Talk as Talk,
+	wire$TalkRow as TalkRow,
 	wire$Turn as Turn,
 	wire$Words as Words,
 } from "./generated";
@@ -33,12 +36,23 @@ export type View = {
 	rows: readonly Row[];
 	/** The search leaves no thread. */
 	noneMatch: boolean;
+	/** The conversation of the thread on screen. */
+	talk: Talk;
+	said: readonly TalkRow[];
 };
 
 /** What the state has the page do. */
 export type Carries = {
 	/** Asks the server. What that says goes to `answer`, or nothing where it does not. */
 	call: (call: Call, answer: (said?: unknown) => void) => void;
+	/** Fetches earlier rows of a conversation, which go to `answer` as what a call gets does. */
+	page: (page: Page, answer: (said?: unknown) => void) => void;
+	/**
+	 * Follows this until `stop` of its number, or the connection ends. Each item goes to `item`,
+	 * and `end` hears that the server ended it.
+	 */
+	stream: (call: Call, item: (item: unknown) => void, end: () => void) => void;
+	stop: (stream: number) => void;
 	/** Exchanges this code for a session. */
 	pair: (code: string) => void;
 	/** Keeps which groups are folded, for the next time the page opens. */
@@ -59,6 +73,13 @@ const nothing: View = {
 	place: { thread: null, open: null },
 	rows: [],
 	noneMatch: false,
+	talk: {
+		thread: null,
+		blank: { kind: "loading" },
+		closed: null,
+		older: { kind: "nothing" },
+	},
+	said: [],
 };
 
 /**
@@ -76,7 +97,11 @@ export class Desk {
 	private shown = nothing;
 	/** What showed as the last state broke, while the next has no threads yet. */
 	private before?: View;
+	/** The conversation that showed then, until the next has the thread. */
+	private kept?: Pick<View, "talk" | "said">;
 	private brokeAt = Number.NEGATIVE_INFINITY;
+	/** What the page follows for the state there is. */
+	private readonly streams = new Set<number>();
 	/** Of the threads that were in sight. Only those in sight now are as they should be. */
 	private readonly cards = new Map<string, Card>();
 	private readonly listeners = new Set<() => void>();
@@ -201,15 +226,23 @@ export class Desk {
 			() => this.ask({ kind: "woke" }),
 			Math.max(0, turn.wake - performance.now()),
 		);
-		const { form, link, place, list, noneMatch } = turn;
+		const { form, link, place, list, noneMatch, talk, said } = turn;
 		for (const card of turn.cards) this.cards.set(card.thread, card);
-		if (form || link || place || list || noneMatch !== null)
+		if (form || link || place || list || noneMatch !== null || talk || said)
 			this.now = {
 				form: form ?? this.now.form,
 				link: link ?? this.now.link,
 				place: place ?? this.now.place,
 				rows: list ? spliced(this.now.rows, list) : this.now.rows,
 				noneMatch: noneMatch ?? this.now.noneMatch,
+				talk: talk ?? this.now.talk,
+				said: said
+					? [
+							...this.now.said.slice(0, said.start),
+							...said.rows,
+							...this.now.said.slice(said.start + said.removed),
+						]
+					: this.now.said,
 			};
 		if (this.now.link.kind === "connected") this.before = undefined;
 		this.publish(turn.cards.length > 0);
@@ -218,17 +251,53 @@ export class Desk {
 			this.carries.fold(turn.folded);
 		}
 		const { core } = this;
+		// The numbers of a state that broke are nobody's now.
+		const ours =
+			<T extends unknown[]>(take: (...said: T) => void) =>
+			(...said: T) => {
+				if (core === this.core) take(...said);
+			};
 		for (const call of turn.calls)
-			this.carries.call(call, (said) => {
-				// The numbers of a state that broke are nobody's now.
-				if (core === this.core) this.answer(call, said);
-			});
+			this.carries.call(
+				call,
+				ours((said?: unknown) => this.answer(call.number, said)),
+			);
+		for (const page of turn.pages)
+			this.carries.page(
+				page,
+				ours((said?: unknown) => this.answer(page.number, said)),
+			);
+		for (const stream of turn.ended) this.stop(stream);
+		for (const stream of turn.streams) {
+			this.streams.add(stream.number);
+			this.carries.stream(
+				stream,
+				ours((item: unknown) => this.streamed(stream.number, item)),
+				ours(() => this.streamEnded(stream.number)),
+			);
+		}
 		if (turn.pair !== null) this.carries.pair(turn.pair);
 	}
 
-	private answer(call: Call, said?: unknown) {
+	private answer(number: number, said?: unknown) {
 		const text = said === undefined ? undefined : JSON.stringify(said);
-		this.take((core, now, time) => core.answer(call.number, text, now, time));
+		this.take((core, now, time) => core.answer(number, text, now, time));
+	}
+
+	private streamed(number: number, item: unknown) {
+		this.take((core, now, time) =>
+			core.streamed(number, JSON.stringify(item), now, time),
+		);
+	}
+
+	private streamEnded(number: number) {
+		this.streams.delete(number);
+		this.take((core, now, time) => core.ended(number, now, time));
+	}
+
+	private stop(stream: number) {
+		this.streams.delete(stream);
+		this.carries.stop(stream);
 	}
 
 	private publish(cards = false) {
@@ -248,12 +317,22 @@ export class Desk {
 				link: link.kind === "loading" ? { kind: "connected" } : link,
 			};
 		} else if (same && !cards) return;
+		if (this.kept) {
+			const { blank, thread } = this.now.talk;
+			// It is nowhere for a moment, before it hears where the user was.
+			const comes =
+				blank?.kind === "loading" &&
+				(thread === null || thread === this.kept.talk.thread);
+			if (comes) this.shown = { ...this.shown, ...this.kept };
+			else this.kept = undefined;
+		}
 		for (const listener of this.listeners) listener();
 	}
 
 	/** Puts another state in the place of the one that broke, unless that one was such. */
 	private replace() {
 		clearTimeout(this.timer);
+		for (const stream of this.streams) this.stop(stream);
 		const was = this.shown;
 		const time = performance.now();
 		const again = this.before !== undefined || time - this.brokeAt < soon;
@@ -266,12 +345,14 @@ export class Desk {
 			console.error(error);
 			this.ended = "broken";
 			this.before = undefined;
+			this.kept = undefined;
 			this.now = { ...was, link: { kind: "disconnected", reason: broken } };
 			this.publish();
 			return;
 		}
 		const { signedIn, link, active, query, sight } = { ...this.told };
 		this.before = signedIn ? was : undefined;
+		this.kept = signedIn ? { talk: was.talk, said: was.said } : undefined;
 		this.now = nothing;
 		const asks: Ask[] = [{ kind: "active", active }];
 		if (was.form.problem !== null)
@@ -289,4 +370,4 @@ export class Desk {
 	}
 }
 
-export type { Card, Row, Words };
+export type { Card, Row, Talk, TalkRow, Words };
