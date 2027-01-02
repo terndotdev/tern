@@ -1,0 +1,26 @@
+[package]
+name = "tern-mermaid"
+description = "Mermaid diagrams: the SVG a diagram's source draws in the theme's colors, for the app and, as a module of its own, for a page in a browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "foundation"
+
+[dependencies]
+selkie-rs.workspace = true
+serde.workspace = true
+unicode-width.workspace = true
+
+# What only a page needs. The renderer uses `uuid`, which in a browser takes its
+# random numbers from a feature that is off by default.
+[target.'cfg(target_family = "wasm")'.dependencies]
+serde_json.workspace = true
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

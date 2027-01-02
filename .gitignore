@@ -10,3 +10,4 @@ __pycache__/
 /web/e2e-results
 /web/dist-state
 /web/src/state/pkg
+/web/src/mermaid/pkg

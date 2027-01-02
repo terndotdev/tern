@@ -26,6 +26,7 @@ on:
       - "crates/app/build.rs"
       - "crates/app/windows/**"
       - "packaging/linux/**"
+      - "scripts/build-web-module"
       - "scripts/build-web-state"
       - "scripts/bundle-*.sh"
       - "scripts/check-linux-installation.sh"

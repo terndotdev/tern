@@ -98,8 +98,9 @@ EVERYTHING = (*EVERY_CRATE, MACOS)
 # The crate whose tests need Node and whose smoke run common-bridge makes.
 SERVER = "tern-server"
 # What common-wasm builds for a browser, each with the crates under it: tern-web,
-# which a page loads, and what tern-web does not use until its pages are there.
-BROWSER = ("tern-web", "tern-listings")
+# which a page loads, tern-mermaid, which one will load with its first diagram, and
+# what tern-web does not use until its pages are there.
+BROWSER = ("tern-web", "tern-mermaid", "tern-listings")
 # The one of them that the web client runs on.
 PAGE = "tern-web"
 
@@ -128,6 +129,8 @@ WORKSPACE = ("Cargo.toml", "Cargo.lock")
 # where `*` also matches `/`.
 RULES = [
     (("web/src/protocol/generated.ts", "web/src/state/generated.ts"), (LINT, WEB, BRIDGE)),
+    # The page's end of the module that draws diagrams, which common-wasm checks with the two.
+    (("web/src/mermaid/*",), (WEB, BRIDGE, WASM)),
     (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
     # The marks of agents, which both clients draw.
     (("crates/providers-view/assets/providers/*",), (LINT, CRATE, WEB, BRIDGE)),
@@ -174,7 +177,12 @@ RULES = [
     # How the browser's build is tested.
     (("scripts/wasm-test-runner.mjs",), (WASM,)),
     # How it is made, and what makes it.
-    (("scripts/build-web-state", "scripts/fetch-web-tools.sh"), (WASM, WEB, BRIDGE)),
+    (
+        ("scripts/build-web-module", "scripts/build-web-state", "scripts/fetch-web-tools.sh"),
+        (WASM, WEB, BRIDGE),
+    ),
+    # The module that draws diagrams, which only common-wasm makes, and its limit.
+    (("scripts/build-web-mermaid", "scripts/check-mermaid-module.mjs"), (WASM,)),
     # The limit to its size, which common-web-module checks.
     (("scripts/check-web-module.mjs",), (WEB,)),
     # Every build of the web client for a package.

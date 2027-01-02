@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{DevicePixels, SvgRenderer, SvgSize, TestAppContext, size};
-use tern_conversation::mermaid::{Palette, render};
+use tern_mermaid::{Palette, render};
 use usvg::fontdb::{Database, Family, Query};
 use usvg::{Group, Node, Paint};
 

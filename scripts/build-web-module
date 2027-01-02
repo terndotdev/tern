@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Builds a crate into a WebAssembly module that a page of web/ loads, with the script that
+# wasm-bindgen writes for it. scripts/build-web-state and scripts/build-web-mermaid say which.
+#
+# It takes Rust and adds the wasm32-unknown-unknown target to it. The two other programs come
+# from scripts/fetch-web-tools.sh, once into the target folder. WASM_BINDGEN and WASM_OPT name
+# others. wasm-bindgen has to be of the version that Cargo.lock names.
+#
+# usage: scripts/build-web-module <crate> <folder>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/cargo-path.sh
+
+crate=${1:?usage: scripts/build-web-module <crate> <folder>}
+out=${2:?usage: scripts/build-web-module <crate> <folder>}
+name=${crate//-/_}
+
+# Windows may have the second name alone.
+python="$(command -v python3 || command -v python)"
+built=$(cargo metadata --format-version 1 --no-deps --locked |
+	"$python" -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+tools="$built/web-tools-$(cksum < scripts/fetch-web-tools.sh | cut -d ' ' -f 1)"
+bindgen=${WASM_BINDGEN:-$tools/wasm-bindgen/wasm-bindgen}
+opt=${WASM_OPT:-$tools/binaryen/bin/wasm-opt}
+# Whether the program at the path is there, which on Windows ends in .exe.
+there() { [[ -x "$1" || -x "$1.exe" ]]; }
+if { [[ -z "${WASM_BINDGEN:-}" ]] && ! there "$bindgen"; } ||
+	{ [[ -z "${WASM_OPT:-}" ]] && ! there "$opt"; }; then
+	# The folder can be there without them: CI's cache of the target folder brings it back empty.
+	rm -rf "${tools:?}"
+	mkdir -p "$built"
+	scripts/fetch-web-tools.sh "$tools"
+fi
+version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+# The module and the program must be of one version, which it says less plainly itself.
+if [[ $("$bindgen" --version) != "wasm-bindgen $version" ]]; then
+	echo "$bindgen is $("$bindgen" --version), but Cargo.lock has $version. Set WASM_BINDGEN to that version." >&2
+	exit 1
+fi
+# A Rust without rustup has the target or says that it is missing.
+if command -v rustup >/dev/null; then
+	rustup target add wasm32-unknown-unknown
+fi
+
+# Small before fast, as a phone loads it: the sizes and times of each are in docs/web.md. These are
+# given here and not as a profile, since seed-target.py compares the profiles of Cargo.toml.
+"$python" scripts/cargo-slot cargo rustc -p "$crate" --lib --crate-type cdylib --locked \
+	--target wasm32-unknown-unknown --release \
+	--config "profile.release.opt-level=${TERN_WEB_OPT_LEVEL:-\"s\"}" \
+	--config 'profile.release.lto="fat"' \
+	--config 'profile.release.panic="abort"' \
+	--config 'profile.release.strip="debuginfo"'
+
+"$bindgen" --target web --no-typescript --out-dir "$out" --out-name "$name" \
+	"$built/wasm32-unknown-unknown/release/$name.wasm"
+
+module="$out/${name}_bg.wasm"
+# What rustc turns on for this target and no more. wasm-opt would else write forms that
+# today's browsers do not read.
+"$opt" -Os --strip-debug --strip-producers \
+	--mvp-features --enable-bulk-memory --enable-bulk-memory-opt --enable-multivalue \
+	--enable-mutable-globals --enable-nontrapping-float-to-int \
+	--enable-reference-types --enable-call-indirect-overlong --enable-sign-ext \
+	"$module" -o "$module.opt"
+mv "$module.opt" "$module"
+wc -c "$module"

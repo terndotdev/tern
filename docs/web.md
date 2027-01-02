@@ -284,7 +284,9 @@ browser client. To install from another device, use an HTTPS address in front
 of [the remote listener](server.md#the-remote-listener). Ways to reach it from
 outside the local network are compared in [Remote access](remote-access.md).
 
-Each build caches only its public, content-hashed scripts, styles, icons and module.
+Each build caches only its public, content-hashed scripts, styles, icons and module. What
+draws [Mermaid diagrams](#mermaid-diagrams) is left out (`web/vite.config.ts`), as it loads with
+the first diagram and would hold up the first opening for all.
 The starting page always comes from the server, so the next online launch
 uses the new build after a server upgrade. If the server is unreachable,
 a previously opened app shows a retry screen. Pairing, live threads and
@@ -299,7 +301,8 @@ under it build for `wasm32-unknown-unknown`, and the client runs on that build
 ([The boundary](#the-boundary)).
 `tern-listings`, the rules of the Pull Requests and Issues pages, builds for it
 too, ahead of the pages that will use it
-([#1905](https://github.com/terndotdev/tern/issues/1905)).
+([#1905](https://github.com/terndotdev/tern/issues/1905)), and so does `tern-mermaid`, as
+[a module of its own](#mermaid-diagrams).
 
 What a browser cannot run is left out of it by
 `#[cfg(not(target_family = "wasm"))]`, with the crates only that needs, so no
@@ -319,7 +322,7 @@ rule stands in by an empty one:
   local ACP agent's path (`tern-providers`), and how much tern itself uses
   (`tern-thread-panel`)
 
-`tern-state` uses none of these. Its tests and those of `tern-web`,
+`tern-state` uses none of these. Its tests and those of `tern-web`, `tern-mermaid`,
 `tern-listings`, `tern-scheduled` and `tern-usage` pass in the browser's build as
 they do natively, and [CI](ci.md#jobs) runs them there. Only the tests of
 `tern-scheduled` that play a server on a real socket stay native. To run them
@@ -328,8 +331,8 @@ here, with `wasm-bindgen` of the version in `Cargo.lock`:
 ```sh
 rustup target add wasm32-unknown-unknown
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/scripts/wasm-test-runner.mjs"
-WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web -p tern-listings -p tern-scheduled \
-  -p tern-usage --lib --target wasm32-unknown-unknown
+WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web -p tern-mermaid -p tern-listings \
+  -p tern-scheduled -p tern-usage --lib --target wasm32-unknown-unknown
 ```
 
 `std::time::Instant::now()` panics in a browser, so the shared crates take
@@ -537,8 +540,8 @@ were. Before `wasm-opt`, by function:
 
 **It will grow on.** #1584 and #1585 move the conversation and the settings, which
 #1894 wants on the page as well. In a trial of the day before, the conversation's timeline
-and Markdown added 300 KB (gzip) and Mermaid diagrams over 1 MB more. Nobody has tried the
-settings.
+and Markdown added 300 KB (gzip). Nobody has tried the settings. Mermaid diagrams would have
+added over 1 MB more, and are [a module of their own](#mermaid-diagrams) for that.
 
 **What can make it smaller**, none of it done here:
 
@@ -551,7 +554,50 @@ settings.
   that. The code for the second way is about 200 KB before `wasm-opt`. Reading the kind
   first and then the text would spare most of it and some time with each snapshot. This is
   an estimate.
-- **Mermaid as a module of its own**, which loads with the first diagram.
+
+### Mermaid diagrams
+
+What draws them, `tern-mermaid` (`crates/mermaid`), takes a text and the theme's colors and
+gives an SVG, and keeps nothing. So it is a module beside `tern-web`, which loads with the
+first diagram. `tern-state` and the crates under it do not use it, so `tern-web` holds none of
+it. Which code of a message is a diagram they do say (`tern_conversation::mermaid`).
+
+`scripts/build-web-mermaid` builds it into `web/src/mermaid/pkg`, with the programs that
+[`build-web-state`](#build-it) takes. `drawDiagram` in `web/src/mermaid/draw.ts` is the page's end
+of it. No screen calls it yet, so no build of the client holds the module. The conversation
+([#1903](https://github.com/terndotdev/tern/issues/1903)) will, and `scripts/bundle-web.sh` has
+to build the module from then on.
+
+**It runs in a worker**, which starts with the first diagram, for three reasons:
+
+- **Time.** A flowchart of 500 steps in a row takes 0.7 s, one of 2,000 tangled lines 37 s, and
+  one whose group has a line to itself never ends. In the page each would stop the tab. After
+  10 s the page drops the worker and shows the diagram as its code.
+- **Failures.** The renderer panics on some diagrams, such as a Gantt chart whose task takes a
+  trillion days. The desktop catches that. A browser's build cannot, and its module is of no
+  use after one. The page drops the worker, and the next diagram starts another.
+- **Loading.** The page is not held up while the browser compiles the module.
+
+| | As it is | gzip | Brotli |
+| --- | --- | --- | --- |
+| Small before fast (`opt-level = "s"`), which the script builds | 3.88 MB | 1,119 KB | 766 KB |
+| For the least size (`"z"`) | 3.01 MB | 908 KB | 652 KB |
+| `tern-web` of the same day, for comparison | 2.05 MB | 797 KB | 594 KB |
+
+On slow 4G its 1.1 MB take about 6 s, in which the rest of the client works. `"z"` would take
+off one second, and draws a large flowchart 40 to 60% slower. Diagrams of the size in these docs take
+1 to 8 ms with either, and the first one 20 to 60 ms, on a Mac with Apple silicon in Node.
+**Its limit is 1,200 KB with gzip**, which `scripts/check-mermaid-module.mjs` holds in CI. The
+same script draws with the module as built.
+
+**What differs from the desktop.** The renderer names a commit without an `id` by the system's
+clock, which Rust has none of in a browser. There `tern-mermaid` writes such names into the
+source first (`commits.rs`), so they look the same but stay the same each time.
+
+**What showing one still needs.** The SVG can hold what anyone wrote, so it is to be shown as a
+picture and not put into the page. The policy's `img-src 'self'` refuses a picture made from a
+text in the page (`blob:`), so the change that shows diagrams has to allow that or find another
+way.
 
 ### On an iPhone
 

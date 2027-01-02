@@ -14,6 +14,7 @@ on:
       - ".github/workflows/ci-windows-package.yml"
       - "crates/app/build.rs"
       - "crates/app/windows/**"
+      - "scripts/build-web-module"
       - "scripts/build-web-state"
       - "scripts/bundle-web.sh"
       - "scripts/bundle-windows.sh"
