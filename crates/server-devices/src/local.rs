@@ -16,11 +16,11 @@ use serde_json::Value;
 
 use self::android::{Android, AndroidSdk};
 use self::hub::Hub;
-use self::ios::{Helpers, Ios, Keyboards};
+use self::ios::{Helpers, Ios, Keyboards, LanguageHelpers};
 use crate::host::{
     Detail, DeviceHost, DeviceTool, HostKind, HostSummary, HostTask, Inventory, unavailable,
 };
-use crate::hub::HubReady;
+use crate::hub::{HubCommands, HubReady};
 use crate::process::Processes;
 use crate::{AgentBinding, Device, DevicePlatform, HostStatus, LOCAL_HOST_ID, Session};
 
@@ -54,6 +54,7 @@ pub(crate) struct LocalHost {
     agent: agent::Agent,
     android: Android,
     ios: Ios,
+    languages: Arc<LanguageHelpers>,
 }
 
 impl LocalHost {
@@ -63,6 +64,11 @@ impl LocalHost {
             hub: Hub::new(base, processes),
             android: Android,
             ios: Ios,
+            languages: LanguageHelpers::new(
+                base.join("userdata/device/keyboard-language")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
         }
     }
 
@@ -147,6 +153,11 @@ impl DeviceHost for LocalHost {
     fn detail<'a>(&'a self, device: &'a Device) -> HostTask<'a, Detail> {
         Box::pin(async {
             let (_, commands) = self.hub.operations().await?;
+            // The panel reads this as it shows the device, before anyone types there.
+            if device.platform == DevicePlatform::Ios && device.booted {
+                let processes: Arc<dyn HubCommands> = commands.processes.clone();
+                self.languages.prepare(&processes, &device.id).await;
+            }
             self.platform(device.platform)
                 .detail(&commands, device)
                 .await
@@ -170,8 +181,9 @@ impl DeviceHost for LocalHost {
     ) -> HostTask<'a, ()> {
         Box::pin(async {
             let (_, commands) = self.hub.operations().await?;
+            let processes: Arc<dyn HubCommands> = commands.processes.clone();
             ios::simulator(&commands, device)
-                .set_keyboard_language(language, known)
+                .switch_keyboard_language(&self.languages, &processes, language, known)
                 .await
         })
     }
@@ -207,7 +219,7 @@ impl DeviceHost for LocalHost {
 
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {
-            tokio::join!(self.agent.stop(), self.hub.stop());
+            tokio::join!(self.agent.stop(), self.hub.stop(), self.languages.stop());
         })
     }
 }

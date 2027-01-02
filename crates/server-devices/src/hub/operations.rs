@@ -75,6 +75,13 @@ pub trait HubCommands: Send + Sync {
         let _ = (program, args, input, limits);
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
+
+    /// Starts `program` to talk with over its standard input and output. It is stopped
+    /// when the child is dropped.
+    fn open(&self, program: &str, args: &[&str]) -> std::io::Result<tokio::process::Child> {
+        let _ = (program, args);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

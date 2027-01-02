@@ -31,6 +31,17 @@ On Linux and Windows the desktop client uses a local FFmpeg executable to decode
 
 The emulator host separately needs an FFmpeg build with the `libx264` encoder. Installing it only on a remote host leaves the client without a decoder. When live video is unavailable, input stops and the screenshot button still requests a PNG from the host.
 
+## The simulators' language helper
+
+An iOS simulator types in the computer's language ([ui.md](ui.md), "Device"). Programs started for each switch take about a second, and iOS has none that stays and takes requests. So tern-server compiles a small one and keeps it in each simulator in use.
+
+- **What it is:** `crates/server-devices/src/local/ios/language/helper.c`, which tern-server carries as source. It reads a simulator's keyboards and switches between them, and does nothing else. tern ships no program for it.
+- **When and with what:** as a simulator shows for the first time, tern-server runs `xcrun --sdk iphonesimulator clang` on the Mac that has the simulators, this one or one over SSH. It takes under a second. Switches meanwhile go the slower way.
+- **Where it is kept:** `userdata/device/keyboard-language` under the server's base folder, or `~/.tern/device/hosts/<host>/keyboard-language` on a Mac over SSH, in a folder only the user can open. The file's name has the source's hash, so a new source is compiled anew and the old file goes. Each start checks that the folder and the file are the user's own, no links, and closed to others.
+- **When it cannot be compiled,** as before Xcode's license is agreed to, tern says nothing on screen and uses the slower way until tern-server starts again. tern-server's log says why. One that was compiled and then fails is started again, after a pause that grows from 5 seconds to 10 minutes.
+- **When it ends:** with tern-server or the SSH connection, with the simulator, when device support is turned off, and after ten minutes without a request.
+- **To remove it,** quit tern and delete that folder. tern compiles it again when a simulator is next used.
+
 ## The Claude Agent SDK
 
 tern does not ship `@anthropic-ai/claude-agent-sdk`. Claude Code's adapter finds it in this order:

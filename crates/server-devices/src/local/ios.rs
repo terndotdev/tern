@@ -16,7 +16,7 @@ use crate::hub::{HubCommands, ProcessLimits};
 use crate::process::{Processes, executable};
 use crate::{Device, DevicePlatform};
 
-pub(crate) use language::{Keyboards, is_language};
+pub(crate) use language::{Keyboards, LanguageHelpers, is_language};
 
 const NOT_MAC: &str = "iOS Simulators need macOS with Xcode.";
 const NO_XCRUN: &str = "Xcode command line tools were not found.";
