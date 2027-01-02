@@ -4,7 +4,7 @@ Use this page to test a branch on a Windows 11 x86_64 PC without developer tools
 
 ## Get the build
 
-The **CI: Windows package** workflow (`.github/workflows/ci-windows-package.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
+The **CI: Windows package** workflow (`.github/workflows/ci-windows-package.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter, the [web client](web.md#served-by-tern-server) in `web\dist` and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
 
 - It runs by itself on a pull request that changes how the folder or installer is made.
 - For any other branch, run it by hand: `gh workflow run ci-windows-package.yml --ref <branch>`, or **Run workflow** in Actions.
@@ -23,7 +23,7 @@ The same workflow keeps a separate `tern-windows-installer-test` artifact for 14
 
 1. **Install Node.** The zip holds no Node, which tern needs to run its server. Install the LTS from [nodejs.org](https://nodejs.org) with its default options. An existing Node 18.14 or later works too.
 2. **Download the artifact.** Sign in to GitHub, open the workflow run and download `tern-windows-x86_64` at the bottom of its page.
-3. **Extract it.** Right-click the zip, choose "Extract All…", and keep the files together: `tern.exe` looks for `tern-server.exe` and `bridge` beside itself, and does not run from inside the zip.
+3. **Extract it.** Right-click the zip, choose "Extract All…", and keep the files together: `tern.exe` looks for `tern-server.exe` and `bridge` beside itself, and does not run from inside the zip. The server looks for `web` there too.
 4. **Start `tern.exe`.**
 	- SmartScreen says "Windows protected your PC", since the program is not signed and few people have run it. Choose "More info", then "Run anyway". It asks once per download.
 	- Smart App Control, when it is on, blocks the program with no way to allow only this one. Check it under Windows Security, "App & browser control", "Smart App Control settings". The build runs only where it is off. Do not turn it off on a PC that needs it: it guards every app, and Windows may not let you turn it on again without a reset.
