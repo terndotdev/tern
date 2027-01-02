@@ -355,30 +355,97 @@ fn a_project_goes_where_the_user_says_and_shares_no_folder() {
 #[test]
 fn a_thread_without_a_project_gets_a_folder_to_go_on_in() {
     let al = als();
-    let folder = |computer: &Computer| computer.base.join("scratch").join("2026-12-24-hi-t1");
+    let old_folder = al.base.join("scratch").join("2026-12-24-hi-t1");
+    let promoted = al
+        .home
+        .join(".tern")
+        .join("scratch")
+        .join("2026-12-24-app-p2");
+    al.database()
+        .execute(
+            "INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, \
+             created_at, updated_at) VALUES ('p2', 'Promoted App', ?1, '[]', 'x', 'x')",
+            [promoted.display().to_string()],
+        )
+        .unwrap();
     al.database()
         .execute(
             "UPDATE orchestration_v2_projection_threads \
              SET payload_json = json_set(payload_json, '$.worktreePath', ?1)",
-            [folder(&al).display().to_string()],
+            [old_folder.display().to_string()],
         )
         .unwrap();
     let exported = al.export("a.tern-backup").unwrap();
     let bo = computer("bo", "tern");
+    let bo_scratch = bo
+        .home
+        .join(".tern")
+        .join("scratch")
+        .join("2026-12-24-hi-t1");
+    let bo_promoted = bo
+        .home
+        .join(".tern")
+        .join("scratch")
+        .join("2026-12-24-app-p2");
     let preview = bo.inspect(&exported.path).unwrap();
+    // A project promoted from a scratch thread is an ordinary project, not hidden like No project.
+    assert!(
+        preview
+            .projects
+            .iter()
+            .any(|project| project.title == "Promoted App"
+                && project.to == bo_promoted.display().to_string()),
+        "{:?}",
+        preview.projects
+    );
     bo.backup.import(&everything_of(&preview)).unwrap();
-    assert!(!folder(&bo).exists());
+    assert!(!bo_scratch.exists());
     assert_eq!(bo.start().outcome.unwrap().error, None);
     let path = "SELECT json_extract(payload_json, '$.worktreePath') \
                 FROM orchestration_v2_projection_threads";
-    assert_eq!(Path::new(&bo.text(path)), folder(&bo));
-    assert!(folder(&bo).is_dir());
+    assert_eq!(Path::new(&bo.text(path)), bo_scratch);
+    assert!(bo_scratch.is_dir());
+    // Promoted projects are not given an empty scratch thread folder by backup restore.
+    assert!(!bo_promoted.exists());
     // What it does there stays when the same file is taken in again.
-    fs::write(folder(&bo).join("notes.md"), "mine").unwrap();
+    fs::write(bo_scratch.join("notes.md"), "mine").unwrap();
     let preview = bo.inspect(&exported.path).unwrap();
     bo.backup.import(&everything_of(&preview)).unwrap();
     assert_eq!(bo.start().outcome.unwrap().error, None);
-    assert!(folder(&bo).join("notes.md").is_file());
+    assert!(bo_scratch.join("notes.md").is_file());
+}
+
+// The user took a backup in again on the same computer, and the thread has to find the files it
+// made in the folder of an earlier tern, not an empty one in the new place.
+#[test]
+fn a_thread_without_a_project_keeps_its_earlier_folder_on_the_same_computer() {
+    let al = als();
+    let scratch = al.base.join("scratch");
+    let folder = scratch.join("2026-12-24-hi-t1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("notes.md"), "mine").unwrap();
+    al.database()
+        .execute(
+            "UPDATE orchestration_v2_projection_threads \
+             SET payload_json = json_set(payload_json, '$.worktreePath', ?1)",
+            [folder.display().to_string()],
+        )
+        .unwrap();
+    let exported = al.export("a.tern-backup").unwrap();
+    let take_in = || {
+        let preview = al.inspect(&exported.path).unwrap();
+        al.backup.import(&everything_of(&preview)).unwrap();
+        assert_eq!(al.start().outcome.unwrap().error, None);
+        let path = "SELECT json_extract(payload_json, '$.worktreePath') \
+                    FROM orchestration_v2_projection_threads";
+        assert_eq!(Path::new(&al.text(path)), folder);
+    };
+    take_in();
+    assert!(folder.join("notes.md").is_file());
+    // Without its folder it gets an empty one there, as no agent starts in one that is gone.
+    fs::remove_dir_all(&folder).unwrap();
+    take_in();
+    assert!(folder.is_dir());
 }
 
 #[test]

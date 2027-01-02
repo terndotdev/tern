@@ -156,7 +156,7 @@ fn what_another_os_calls_its_places_does_not_stay_in_the_settings() {
                       FROM orchestration_v2_projection_threads";
         let folder = PathBuf::from(bo.text(folder));
         assert!(folder.is_dir(), "{}", folder.display());
-        let made: Vec<_> = fs::read_dir(bo.base.join("scratch"))
+        let made: Vec<_> = fs::read_dir(bo.home.join(".tern").join("scratch"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
