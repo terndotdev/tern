@@ -10,7 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use tern_protocol::server::{AuthStatus, ServerConfig, ServerProvider};
 use tern_protocol::shell::ThreadShell;
 
-use crate::claude_accounts::{AccountError, Accounts, Home};
+use crate::claude_accounts::{Account, AccountError, Accounts, Home};
 use crate::claude_folders as folders;
 use crate::claude_sign_in;
 use crate::provider_settings::{self, Service};
@@ -163,6 +163,33 @@ impl Homes {
         }
     }
 
+    /// The account whose home `home_path` is, as an instance is saved with
+    /// it, `None` for its own.
+    pub fn account_in<'a>(
+        &self,
+        accounts: &'a Accounts,
+        home_path: Option<&str>,
+    ) -> Option<&'a Account> {
+        let folder = home_path.and_then(|path| self.profile(path));
+        let home = folder.map_or(Home::Default, |folder| Home::Profile { folder });
+        let mut accounts = accounts.accounts.iter();
+        accounts.find(|account| account.home == home)
+    }
+
+    /// Whether the server of `config` finds the original Claude instance
+    /// signed out in the accounts' homes, whatever its `.claude.json` names:
+    /// that goes on naming the account whose sign-in expired.
+    pub fn finds_signed_out(&self, config: &ServerConfig) -> bool {
+        let instance = Service::Claude.default_instance();
+        provider_settings::provider(&config.providers, instance).is_some_and(|provider| {
+            let auth = provider.auth.as_ref().map(|auth| auth.status);
+            provider.enabled
+                && is_claude_provider(provider)
+                && auth == Some(AuthStatus::Unauthenticated)
+                && self.shares_sign_in(provider, config)
+        })
+    }
+
     /// The config files to watch while Claude runs with `home_path`.
     pub fn watched(&self, home_path: Option<&str>) -> Watched {
         Watched {
@@ -274,14 +301,22 @@ impl Homes {
 /// The home the original Claude instance of `config` is saved with, `None`
 /// for its own.
 pub fn saved_home(config: &ServerConfig) -> Option<String> {
-    let instance = Service::Claude.default_instance();
+    home_of(config, Service::Claude.default_instance())
+}
+
+/// [`saved_home`] for `instance`.
+pub fn home_of(config: &ServerConfig, instance: &str) -> Option<String> {
     provider_settings::home_path(config.settings.provider_instances.get(instance))
 }
 
 /// The Claude Code binary of the original instance of `config`: the one the
 /// user set, else the one the server found.
 pub fn binary(config: &ServerConfig) -> Option<String> {
-    let instance = Service::Claude.default_instance();
+    binary_of(config, Service::Claude.default_instance())
+}
+
+/// [`binary`] for `instance`.
+pub fn binary_of(config: &ServerConfig, instance: &str) -> Option<String> {
     provider_settings::run_binary(
         config.settings.provider_instances.get(instance),
         provider_settings::provider(&config.providers, instance),
@@ -404,6 +439,46 @@ mod tests {
             moved(homes(Some(" /Users/me/work "))),
             ["in-a-folder", "own-home"]
         );
+    }
+
+    #[test]
+    fn claude_is_found_signed_out_only_in_the_accounts_homes() {
+        let signed_out = || json!({ "status": "unauthenticated" });
+        let found = |saved: Value, auth: Value| {
+            homes(None).finds_signed_out(&config(&[("claudeAgent", saved, auth)]))
+        };
+        assert!(found(json!({}), signed_out()));
+        assert!(found(
+            in_home("~/tern/claude-profiles/account-1"),
+            signed_out()
+        ));
+        assert!(!found(in_home("/Users/me/work"), signed_out()));
+        assert!(!found(json!({}), signed_in("me@example.com")));
+        // Not checked yet.
+        assert!(!found(json!({}), json!({ "status": "unknown" })));
+        assert!(!found(json!({}), json!(null)));
+    }
+
+    #[test]
+    fn a_home_is_the_account_that_was_signed_in_to_it() {
+        let identity = |id: &str| Identity {
+            id: id.to_owned(),
+            email: None,
+            organization: None,
+        };
+        let mut accounts = Accounts::default();
+        accounts.add_in_folder(&identity("b"), "account-b");
+        let found = |accounts: &Accounts, path: Option<&str>| {
+            let account = homes(None).account_in(accounts, path)?.id.clone();
+            Some(account)
+        };
+        assert_eq!(found(&accounts, None), None);
+        accounts.default_signed_in(Some(&identity("a")));
+        assert_eq!(found(&accounts, None).as_deref(), Some("a"));
+        let path = |name| format!("/Users/me/tern/claude-profiles/{name}");
+        let of = |name| found(&accounts, Some(&path(name)));
+        assert_eq!(of("account-b").as_deref(), Some("b"));
+        assert_eq!(of("account-gone"), None);
     }
 
     #[test]

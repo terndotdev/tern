@@ -187,7 +187,9 @@ impl State {
         let environment = || server.config()?.environment.as_ref();
         let command = instead.unwrap_or_else(|| install::command(environment()).to_owned());
         let name = format!("claude-install-{}", time.as_millisecond());
-        let terminal = SetupTerminal::new(key.clone(), name, self.setup_folder(), command);
+        let instance = Service::Claude.default_instance().to_owned();
+        let folder = self.setup_folder();
+        let terminal = SetupTerminal::new(key.clone(), instance, name, folder, command);
         *self.window.claude_install_mut() = Some(Installing::new(terminal));
     }
 

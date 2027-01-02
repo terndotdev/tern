@@ -320,7 +320,7 @@ impl State {
                     computer.accounts = prefs;
                 }
             }
-            AccountChange::Asked(ask) => self.ask_of_accounts(ask, now, &mut out),
+            AccountChange::Asked(ask) => self.ask_of_accounts(ask, (now, time), &mut out),
             AccountChange::StepEnded(answer) => self.step_ended(answer, now, time, &mut out),
             AccountChange::Saved { signed_in, failed } => {
                 let claude = self.window.claude_mut();
@@ -343,11 +343,17 @@ impl State {
         out
     }
 
-    fn ask_of_accounts(&mut self, ask: AccountAsk, now: Instant, out: &mut Out) {
+    fn ask_of_accounts(
+        &mut self,
+        ask: AccountAsk,
+        (now, time): (Instant, Timestamp),
+        out: &mut Out,
+    ) {
         match ask {
             AccountAsk::Check => self.check_accounts(out),
             AccountAsk::Switch(to) => self.switch_account(to, Vec::new(), Why::Hand, out),
             AccountAsk::Add => self.add_account(None, out),
+            AccountAsk::SignInHere { instance } => self.sign_in_here(&instance, time),
             AccountAsk::SignInAgain(account) => self.add_account(Some(&account), out),
             AccountAsk::CancelAdding => self.cancel_adding(now, out),
             AccountAsk::FinishAdding(choice) => self.finish_adding(choice, out),
@@ -606,6 +612,23 @@ impl State {
         self.window.claude().list.as_ref()
     }
 
+    /// The account Claude runs with, while the server on screen finds it signed out. Right
+    /// after a switch that server may still tell of the folder that was left.
+    fn found_signed_out(&self) -> Option<&str> {
+        let claude = self.window.claude();
+        if claude.home_written.waits() || !self.is_here(self.servers.active_key()?) {
+            return None;
+        }
+        let config = self.servers.active()?.config()?;
+        let homes = claude.homes()?;
+        if !homes.finds_signed_out(config) {
+            return None;
+        }
+        let home = claude_homes::saved_home(config);
+        let account = homes.account_in(claude.list.as_ref()?, home.as_deref())?;
+        Some(&account.id)
+    }
+
     /// The account `id` as a notice names it.
     fn shown_account(&self, id: &str) -> ShownName {
         let account = self.claude_accounts().and_then(|list| list.get(id));
@@ -637,6 +660,7 @@ impl State {
                 .map(|list| list.accounts.clone())
                 .unwrap_or_default(),
             signed_in: claude.signed_in.clone(),
+            signed_out: self.found_signed_out().map(str::to_owned),
             local,
             busy: claude.step.is_some(),
             error: claude.error.clone(),

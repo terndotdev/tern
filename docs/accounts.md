@@ -18,13 +18,25 @@ tern keeps several Claude accounts, each signed in with Claude Code's own `claud
 | The folders on disk, what links them to the default home, and signing one out | `crates/providers/src/claude_profiles.rs` |
 | A running session moving to another folder | `crates/server-claude/src/adapter/session.rs` |
 
-## Where Claude Code keeps its sign-in on macOS
+## Where Claude Code keeps its sign-in
 
-Read from Claude Code 2.1.332.
+On macOS, read from Claude Code 2.1.332.
 
 - **The config folder** is `~/.claude`, or `CLAUDE_CONFIG_DIR`. It holds the user's settings, skills and the like, and the sessions under `projects/`.
 - **The credential** is in the login Keychain, under a service named for the config folder: `Claude Code-credentials`, with a hash of the folder after it when `CLAUDE_CONFIG_DIR` is set. So two folders hold two sign-ins that never touch each other. tern leaves these items alone.
-- **The identity** is `oauthAccount` in `.claude.json`: `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`. It names the account (`accountUuid`, `emailAddress`) and its organization (`organizationUuid`, `organizationName`), and is no credential. tern only reads it, to know which account a folder is signed in to.
+- **The identity** is `oauthAccount` in `.claude.json`: `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`. It names the account (`accountUuid`, `emailAddress`) and its organization (`organizationUuid`, `organizationName`), and is no credential. tern only reads it, to know which account a folder is signed in to. It goes on naming the account after the sign-in expired, so only the server's check says whether the sign-in works.
+
+On the other systems, the credential is `.credentials.json` in the config folder. On Windows, Claude Code can keep it in Credential Manager instead, under the same kind of name as on macOS (read from the Windows build of 2.1.296, not in its documentation). Both are apart for each folder.
+
+**What is not apart by `CLAUDE_CONFIG_DIR`**, and what tern does so that `claude auth logout` in a folder it made signs out that folder alone (`claude_profiles::logout`):
+
+| What | When it would reach the user's own sign-in | What tern does |
+| --- | --- | --- |
+| A login shell on macOS and Linux | The user's profile exports `CLAUDE_CONFIG_DIR`, which takes the place of the one the shell was started with. | The command sets the folder itself, after the profile was read. |
+| A Claude Console sign-in without an API key | Claude Code keeps it in `ANTHROPIC_CONFIG_DIR`, by default `~/.config/anthropic` or `%APPDATA%\Anthropic`, and signing in or out in any folder removes it. | `ANTHROPIC_CONFIG_DIR` names the folder too, for the sign-in and the sign-out. |
+| `CLAUDE_SECURESTORAGE_CONFIG_DIR` | It names one place for the sign-ins of every folder. | The sign-out runs without it. Adding an account is not apart then, since the server's Claude Code has it too: leave it unset. |
+
+`claude auth logout` also asks Anthropic to revoke the refresh token of its folder. Whether that ends another sign-in to the same account is not known.
 
 ## How Orca does it
 
@@ -65,10 +77,15 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
 - **Adding an account from the app.** "계정 추가" in Claude Code's card (`tern_providers::claude_add`):
   1. Make a new folder and link what it shares.
   2. Open a terminal on the server with Claude Code's environment (`terminal.attach` with `providerInstanceId`, under upstream's onboarding thread `onboarding-agent-setup`) and type `claude auth login` with `CLAUDE_CONFIG_DIR` set to the folder, with the binary the user set, else the one the server says it runs (`binaryPath`), which is a full path when Anthropic's installer left it off `PATH`. The CLI opens the browser, and the user picks the account there.
-  3. When the folder's `.claude.json` names an account, the terminal closes and the account is kept. One the list kept as needing sign-in keeps its name and place. One already signed in elsewhere is not added twice: tern signs the new folder out, removes it and says so.
+  3. When the folder's `.claude.json` names an account, the terminal closes and the account is kept. One the list kept as needing sign-in keeps its name and place. One already signed in elsewhere is not added twice: tern signs the new folder out, removes it, and says which account it was and how to reach another one, as the browser may go straight to the account it knows.
   4. tern asks whether to switch to it or stay. Nothing about the account in use changed until then.
   - Cancelling, or the shell ending first, removes the folder. One that had signed in by then is kept as added.
   - When tern quits on the way, the next start settles the folder it left (`claude_accounts::settle_leftovers` in the app): an account signed in to it is kept, and a folder with none goes.
+- **Signing in again where Claude runs.** "로그인" on Claude Code's card, which shows while the server finds Claude signed out, makes no folder. It runs `claude auth login` in the home of that card's instance (`claude_add::sign_in_here_command`), so the account keeps its name, place, limits and sessions:
+  - The folder can name the account all along, so the sign-in is over when its shell ends, which the command has it do once the CLI succeeded. Stopping it changes nothing of the folder. Either way the servers check the sign-in again past their cache.
+  - In Claude Code's own home, the command sets no `CLAUDE_CONFIG_DIR`: with `~/.claude` named there, Claude Code looks for another credential and another `.claude.json`.
+  - Another account than before becomes the default one in the default home, as with the CLI. In a folder tern made, that account is signed out again and tern says so. The folder stays, since Claude runs in it.
+- **Signed out while in use.** The server can find Claude signed out (`unauthenticated`) while `.claude.json` still names the account. Its row then says "로그인 필요" instead of "사용 중" and leads to the card's "로그인" (`Homes::finds_signed_out`). Right after a switch the row waits until the server's settings show the new home, so the account before is not taken for it.
 - **Switching.** tern links what is missing, sets the Claude instance's `homePath` in the settings of each connected server on this Mac to the account's folder, or back to the user's own home for the default account, and asks the server to check its Claude providers again past its cache (`refreshModels`). It writes no credential and no `.claude.json`. The account in use is the one the folder Claude runs with names, so a `homePath` the user sets themselves counts too.
 - **Removing.** tern runs `claude auth logout` with the account's folder, so Claude Code removes the sign-in it keeps, and deletes the folder once its `.claude.json` names no account. The links go, never what they point to. When the sign-out fails, the account stays and the row says why. The account in use, one a turn from before a switch still runs on, and the default account cannot be removed.
 - **Accounts kept before they had folders** ("Moving from the old sign-ins" below) need signing in again once.

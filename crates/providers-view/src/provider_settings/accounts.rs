@@ -3,7 +3,8 @@
 //! the default one, a handle to drag it to another place, a switch, or a
 //! sign-in for one that needs it, and a menu to rename or remove it, then
 //! whether tern switches on a usage limit and whether it goes back up the
-//! order. "Add Account" signs a new folder in to another account in a
+//! order. The account in use says so only while the server finds it signed
+//! in; else it leads to the card's own sign-in. "Add Account" signs a new folder in to another account in a
 //! terminal on the server, then asks whether to switch to it
 //! ([`tern_providers::claude_add`]).
 
@@ -45,14 +46,36 @@ fn can_add_accounts(content: &Content) -> bool {
     })
 }
 
-/// What an account step's failure says.
-pub fn describe(error: &AccountError, cx: &App) -> String {
+/// What an account step's failure says, by the accounts as they show now.
+fn describe(error: &AccountError, shown: &ShownAccounts, cx: &App) -> AnyElement {
     let at = at(cx);
-    match error {
+    let text = match error {
+        AccountError::AlreadyKept { account } => {
+            let kept = shown.accounts.iter().find(|kept| kept.id == *account);
+            // One that was removed since has no name any more.
+            let (name, email) = kept.map_or((account.as_str(), None), |kept| {
+                (kept.name(), kept.email_name())
+            });
+            // The card's sign-in is there only then, and is no other account's.
+            let again = shown.signed_out.as_ref() == Some(account);
+            return v_flex()
+                .child(email::text_with(&(at.error_already_kept)(name), email))
+                .child(at.error_already_kept_add)
+                .when(again, |this| {
+                    this.child(look::with_code(at.error_already_kept_again, cx))
+                })
+                .into_any_element();
+        }
+        AccountError::SignedInToAnother { other } => {
+            let says = (at.error_signed_in_to_another)(&other.text);
+            return v_flex()
+                .child(email::text_with(&says, other.email()))
+                .child(at.error_signed_in_to_another_help)
+                .into_any_element();
+        }
         AccountError::NeedsSignIn => at.error_needs_sign_in.to_owned(),
         AccountError::AlreadyActive => at.error_already.to_owned(),
         AccountError::Unknown => at.error_unknown.to_owned(),
-        AccountError::AlreadyKept => at.error_already_kept.to_owned(),
         AccountError::InUse => at.error_in_use.to_owned(),
         AccountError::StillRunning => at.error_still_running.to_owned(),
         AccountError::DefaultHome => at.error_default.to_owned(),
@@ -60,6 +83,29 @@ pub fn describe(error: &AccountError, cx: &App) -> String {
         AccountError::NoServer => at.error_no_server.to_owned(),
         AccountError::LogoutFailed(error) => (at.error_logout)(error),
         AccountError::Failed(error) => (at.error_failed)(error),
+    };
+    look::with_code(&text, cx).into_any_element()
+}
+
+/// Whether Claude runs with an account.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    No,
+    Active,
+    /// It does, but the server finds the account signed out.
+    SignedOut,
+}
+
+impl Use {
+    fn of(account: &Account, shown: &ShownAccounts) -> Self {
+        let is = |id: &Option<String>| id.as_deref() == Some(account.id.as_str());
+        if is(&shown.signed_out) {
+            Self::SignedOut
+        } else if is(&shown.signed_in) {
+            Self::Active
+        } else {
+            Self::No
+        }
     }
 }
 
@@ -117,7 +163,7 @@ struct DraggedAccount {
 #[derive(Clone)]
 struct DraggedRow {
     account: Account,
-    active: bool,
+    used: Use,
     check: Check,
     width: Pixels,
 }
@@ -138,7 +184,7 @@ impl Render for DraggedRow {
             .child(grip(theme.foreground))
             .child(h_flex().flex_1().min_w_0().py_3().pr_4().child(summary(
                 &self.account,
-                self.active,
+                self.used,
                 self.check,
                 None,
                 cx,
@@ -207,13 +253,7 @@ pub(super) fn account_badge(color: Hsla, text: &'static str) -> Div {
 /// An account's name, whether it is in use, who it is and its limits, with
 /// what the refresh says about them. `name` takes the name's place, as the
 /// field it is renamed in.
-fn summary(
-    account: &Account,
-    active: bool,
-    check: Check,
-    name: Option<AnyElement>,
-    cx: &App,
-) -> Div {
+fn summary(account: &Account, used: Use, check: Check, name: Option<AnyElement>, cx: &App) -> Div {
     let at = at(cx);
     let locale = tern_ui::text::locale(cx);
     let theme = cx.theme();
@@ -227,13 +267,17 @@ fn summary(
             .child(email::name(account.name(), account.email_name().is_some()))
             .into_any_element()
     });
-    let badge = if active {
-        Some(account_badge(theme.success, at.in_use))
-    } else if !account.signed_in() {
-        Some(account_badge(theme.warning, at.needs_sign_in))
-    } else {
-        None
+    let badge = match used {
+        Use::Active => Some(account_badge(theme.success, at.in_use)),
+        Use::No if account.signed_in() => None,
+        Use::SignedOut | Use::No => Some(account_badge(theme.warning, at.needs_sign_in)),
     };
+    let signed_out = (used == Use::SignedOut).then(|| {
+        div()
+            .text_xs()
+            .text_color(theme.warning)
+            .child(look::with_code(at.signed_out_in_use, cx))
+    });
     // The default account's folder is Claude Code's own, which is why it
     // has no Remove.
     let default = (account.home == Home::Default).then(|| {
@@ -343,6 +387,7 @@ fn summary(
                 .children(badge)
                 .children(default),
         )
+        .children(signed_out)
         .when(!who.is_empty(), |this| {
             let email = account.label.as_ref().and(account.email.as_deref());
             this.child(
@@ -455,7 +500,7 @@ impl ClaudeAccountsView {
             div()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(look::with_code(&describe(error, cx), cx))
+                .child(describe(error, shown, cx))
         });
         let info_with = |text: AnyElement| {
             h_flex()
@@ -528,7 +573,11 @@ impl ClaudeAccountsView {
             .small()
             .icon(Lucide::UserPlus)
             .label(at.add)
-            .tooltip(at.add_help)
+            .tooltip(if shown.signed_out.is_some() {
+                at.add_help_signed_out
+            } else {
+                at.add_help
+            })
             .loading(matches!(
                 adding.map(|shown| &shown.adding.phase),
                 Some(Phase::Preparing)
@@ -560,7 +609,7 @@ impl ClaudeAccountsView {
     ) -> AnyElement {
         let at = at(cx);
         let theme = cx.theme();
-        let active = shown.signed_in.as_deref() == Some(account.id.as_str());
+        let used = Use::of(account, shown);
 
         let renaming = self
             .renaming
@@ -568,13 +617,13 @@ impl ClaudeAccountsView {
             .filter(|(id, _)| *id == account.id)
             .map(|(_, input)| Input::new(input).small().w(px(240.)).into_any_element());
         let check = Check::of(account, shown);
-        let summary = summary(account, active, check, renaming, cx);
+        let summary = summary(account, used, check, renaming, cx);
 
         let id = account.id.clone();
         let content = self.content.read(cx);
         let (adding, can_add) = (content.adding().is_some(), can_add_accounts(content));
         let asks = &content.asks().accounts;
-        let switch = (!active).then(|| {
+        let switch = (used == Use::No).then(|| {
             let id = id.clone();
             if account.signed_in() {
                 Button::new(("switch-account", index))
@@ -602,7 +651,7 @@ impl ClaudeAccountsView {
             }
         });
         // Neither the account in use nor the default one is removed.
-        let removable = !active && account.home != Home::Default;
+        let removable = used == Use::No && account.home != Home::Default;
         let menu_view = cx.weak_entity();
         let (menu_account, menu_asks) = (account.clone(), asks.clone());
         let menu = Button::new(("account-menu", index))
@@ -639,7 +688,7 @@ impl ClaudeAccountsView {
         };
         let preview = DraggedRow {
             account: account.clone(),
-            active,
+            used,
             check,
             width: self.list_width.get(),
         };
@@ -739,6 +788,7 @@ fn render_adding(shown: &AddShown, asks: &Sends<AccountAsk>, cx: &App) -> AnyEle
         (Phase::SigningIn, terminal) => {
             let signing_in = match &adding.again {
                 Some(again) => email::text_with(&(at.signing_in_again)(&again.text), again.email()),
+                None if adding.here => div().child(at.signing_in_here).into_any_element(),
                 None => div().child(at.signing_in).into_any_element(),
             };
             frame()
@@ -962,3 +1012,6 @@ impl Render for ClaudeAccountsView {
             .child(return_to_higher)
     }
 }
+
+#[cfg(test)]
+mod tests;

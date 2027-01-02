@@ -31,6 +31,13 @@ pub enum AccountStep {
         folder: String,
         binary: String,
     },
+    /// Sees that `folder`, which Claude runs in and the user signed in to again, is still
+    /// the one of `account`. Another account is signed out of it with `binary`.
+    KeepAccountIn {
+        folder: String,
+        account: String,
+        binary: String,
+    },
     /// Readies the folder of the account `to`, for Claude to run there and no longer
     /// with `active`.
     Switch {
@@ -83,6 +90,8 @@ enum Then {
     Keep(String),
     /// The account of a stopped sign-in may be kept.
     Settle,
+    /// The servers look at the sign-in that the user renewed where Claude runs.
+    Recheck,
     /// Claude runs with `to`, and `resume` goes on there.
     Switch {
         to: String,
@@ -98,6 +107,14 @@ enum Then {
 pub(super) enum Waiting {
     Keep { folder: String, binary: String },
     Settle { folder: String, binary: String },
+    KeepAccountIn(SignedInHere),
+}
+
+/// The folder of an account that Claude runs in, which the user signed in to again.
+pub(super) struct SignedInHere {
+    pub(super) folder: String,
+    pub(super) account: String,
+    pub(super) binary: String,
 }
 
 impl State {
@@ -134,6 +151,19 @@ impl State {
             }
             Some(Waiting::Settle { folder, binary }) => {
                 (AccountStep::Settle { folder, binary }, Then::Settle)
+            }
+            Some(Waiting::KeepAccountIn(here)) => {
+                let SignedInHere {
+                    folder,
+                    account,
+                    binary,
+                } = here;
+                let step = AccountStep::KeepAccountIn {
+                    folder,
+                    account,
+                    binary,
+                };
+                (step, Then::Recheck)
             }
             None => return,
         };
@@ -199,6 +229,7 @@ impl State {
             (Then::Settle, Stepped::Kept(_) | Stepped::Done) => {
                 self.reread_limits(now, time, out);
             }
+            (Then::Recheck, Stepped::Done) => self.recheck_sign_ins(out),
             (Then::Switch { to, resume, why }, Stepped::Ready(home)) => {
                 self.run_claude_in(&home, to, resume, why, (now, time), out);
             }
@@ -220,6 +251,7 @@ impl State {
                 Then::SignIn
                 | Then::Keep(_)
                 | Then::Settle
+                | Then::Recheck
                 | Then::Switch { .. }
                 | Then::Move
                 | Then::Remove(_)
@@ -249,6 +281,10 @@ impl State {
                 self.reread_limits(now, time, out);
             }
             Then::Settle => {}
+            Then::Recheck => {
+                log(format!("signing in again failed: {error:?}"), out);
+                self.recheck_sign_ins(out);
+            }
             Then::Switch { .. } | Then::Move | Then::Rename | Then::Remove(_) => {
                 log(format!("an account step failed: {error:?}"), out);
             }

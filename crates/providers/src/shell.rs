@@ -64,6 +64,15 @@ impl Shell {
             Self::PowerShell => format!("$env:{name}={value}; {command}"),
         }
     }
+
+    /// `command`, after which the shell ends if it succeeded. One that failed
+    /// leaves the terminal open with what it said.
+    pub fn then_exit(self, command: &str) -> String {
+        match self {
+            Self::Posix => format!("{command} && exit"),
+            Self::PowerShell => format!("{command}; if ($LASTEXITCODE -eq 0) {{ exit }}"),
+        }
+    }
 }
 
 #[cfg(test)]

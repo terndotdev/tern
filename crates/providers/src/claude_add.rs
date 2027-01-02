@@ -14,7 +14,7 @@ use std::path::Path;
 use tern_protocol::server::ServerConfig;
 
 use crate::claude_folders;
-use crate::claude_homes;
+use crate::claude_homes::{self, Homes};
 use crate::provider_settings::{self, Service};
 use crate::shell::Shell;
 
@@ -28,7 +28,36 @@ pub fn sign_in_command(config: Option<&ServerConfig>, folder: &Path) -> Option<S
     let shell = Shell::of(config.and_then(|config| config.environment.as_ref()));
     let binary = config.and_then(claude_homes::binary);
     let login = provider_settings::login_command(Service::Claude, binary.as_deref(), shell)?;
-    Some(claude_folders::in_folder(folder, &login, shell))
+    Some(claude_folders::in_own_folder(folder, &login, shell))
+}
+
+/// What the terminal runs to sign in again where `instance` of `config` runs
+/// Claude, after which its shell ends.
+///
+/// The folder may name the account all along, so only the end of the shell
+/// says that the user signed in. An instance with no home of its own gets no
+/// `CLAUDE_CONFIG_DIR`: Claude Code takes `~/.claude` named there for another
+/// folder than the one it uses by itself, with another sign-in.
+pub fn sign_in_here_command(
+    config: &ServerConfig,
+    homes: &Homes,
+    instance: &str,
+) -> Option<String> {
+    let shell = Shell::of(config.environment.as_ref());
+    let binary = claude_homes::binary_of(config, instance);
+    let login = provider_settings::login_command(Service::Claude, binary.as_deref(), shell)?;
+    let login = match claude_homes::home_of(config, instance) {
+        None => login,
+        Some(path) => {
+            let folder = claude_folders::expand(&path, &homes.home);
+            if homes.profile(&path).is_some() {
+                claude_folders::in_own_folder(&folder, &login, shell)
+            } else {
+                claude_folders::in_folder(&folder, &login, shell)
+            }
+        }
+    };
+    Some(shell.then_exit(&login))
 }
 
 /// Where adding an account is.
@@ -60,6 +89,8 @@ pub struct AddClaude {
     again: Option<String>,
     /// The folder the sign-in runs in, once made.
     folder: Option<String>,
+    /// Whether it runs where Claude does, which needs no folder.
+    here: bool,
     phase: Phase,
 }
 
@@ -69,8 +100,23 @@ impl AddClaude {
         Self {
             again: again.map(str::to_owned),
             folder: None,
+            here: false,
             phase: Phase::Preparing,
         }
+    }
+
+    /// Starts signing in again where Claude runs, which was signed in to
+    /// `account`, if tern knows which. It ends with the sign-in's shell.
+    pub fn here(account: Option<&str>) -> Self {
+        Self {
+            here: true,
+            phase: Phase::SigningIn,
+            ..Self::start(account)
+        }
+    }
+
+    pub fn is_here(&self) -> bool {
+        self.here
     }
 
     pub fn phase(&self) -> &Phase {
@@ -119,8 +165,8 @@ impl AddClaude {
 
     /// Stops adding, and returns the folder to settle: kept when it names an
     /// account by then, else removed. `None` while it is still being made,
-    /// since it goes once made, and once it named an account, since that one
-    /// is being kept.
+    /// since it goes once made, once it named an account, since that one is
+    /// being kept, and where Claude runs, whose folder stays.
     pub fn cancelled(self) -> Option<String> {
         self.folder.filter(|_| self.phase == Phase::SigningIn)
     }
@@ -149,7 +195,61 @@ impl AddClaude {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn signing_in_again_runs_in_the_folder_claude_runs_in_and_ends_the_shell() {
+        let config = |os: &str, home: Option<&str>| -> ServerConfig {
+            serde_json::from_value(json!({
+                "environment": { "environmentId": "e", "platform": { "os": os } },
+                "providers": [],
+                "settings": { "providerInstances": {
+                    "claudeAgent": { "driver": "claudeAgent", "config": { "homePath": home } },
+                    "work": { "driver": "claudeAgent", "config": {
+                        "homePath": "/work", "binaryPath": "/bin/other" } }
+                } }
+            }))
+            .unwrap()
+        };
+        let homes = Homes {
+            home: "/me".into(),
+            profiles: Some("/me/tern/claude-profiles".into()),
+            ..Homes::default()
+        };
+        let command = |config: &ServerConfig, instance: &str| {
+            sign_in_here_command(config, &homes, instance).unwrap()
+        };
+        // Claude Code finds its own folder itself.
+        let own = config("darwin", None);
+        assert_eq!(command(&own, "claudeAgent"), "claude auth login && exit");
+        assert_eq!(
+            command(&config("windows", None), "claudeAgent"),
+            "claude auth login; if ($LASTEXITCODE -eq 0) { exit }"
+        );
+        assert_eq!(
+            command(&own, "work"),
+            "CLAUDE_CONFIG_DIR='/work' /bin/other auth login && exit"
+        );
+        let folder = "/me/tern/claude-profiles/account-1";
+        assert_eq!(
+            command(&config("darwin", Some(folder)), "claudeAgent"),
+            format!(
+                "CLAUDE_CONFIG_DIR='{folder}' ANTHROPIC_CONFIG_DIR='{folder}' \
+                 claude auth login && exit"
+            )
+        );
+    }
+
+    #[test]
+    fn signing_in_where_claude_runs_has_no_folder_to_settle() {
+        let here = AddClaude::here(Some("a"));
+        assert!(here.is_here());
+        assert_eq!(here.phase(), &Phase::SigningIn);
+        assert_eq!((here.again(), here.folder()), (Some("a"), None));
+        assert_eq!(here.cancelled(), None);
+    }
 
     #[test]
     fn signs_in_once_the_folder_is_made_and_ends_when_it_names_an_account() {
