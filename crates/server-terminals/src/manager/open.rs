@@ -13,10 +13,7 @@ use crate::util::{LockExt, now_iso};
 use super::error::TerminalError;
 use super::input::{OpenInput, ResizeInput};
 use super::session::{SessionKey, SessionState, SessionStatus};
-use super::{
-    DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_HISTORY_LINE_LIMIT, DEFAULT_SNAPSHOT_HISTORY_BYTES,
-    TerminalManager,
-};
+use super::{DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_SNAPSHOT_HISTORY_BYTES, TerminalManager};
 
 const DEFAULT_OPEN_ROWS: u16 = 30;
 const DEFAULT_OPEN_COLS: u16 = 120;
@@ -157,9 +154,10 @@ impl TerminalManager {
 
         if !exists {
             self.flush_persist(&key).await;
+            let lines = self.line_limit();
             let inherited = self
                 .history_store
-                .load(&input.thread_id, &input.terminal_id)
+                .load(&input.thread_id, &input.terminal_id, lines)
                 .map_err(|err| TerminalError::History {
                     operation: "read",
                     thread_id: input.thread_id.clone(),
@@ -168,10 +166,10 @@ impl TerminalManager {
                 })?;
             let neutralized = neutralize_inherited_history(
                 &inherited.value(),
-                DEFAULT_HISTORY_LINE_LIMIT,
+                lines,
                 DEFAULT_HISTORY_BYTE_LIMIT.min(DEFAULT_SNAPSHOT_HISTORY_BYTES),
             );
-            let mut history = History::new(DEFAULT_HISTORY_LINE_LIMIT, DEFAULT_HISTORY_BYTE_LIMIT);
+            let mut history = History::new(lines, DEFAULT_HISTORY_BYTE_LIMIT);
             history.append(&neutralized);
 
             let cols = cols.unwrap_or(DEFAULT_OPEN_COLS);

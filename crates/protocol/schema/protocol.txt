@@ -2823,6 +2823,7 @@ type server::ServerSettings (read) = {
   antigravitySilenceLimitMinutes?: u32 | null (read by `setting`)
   agentSilenceNoticeMinutes?: u32 | null (read by `setting`)
   pullRequestWatchCommentLimit?: u32 | null (read by `setting`)
+  terminalScrollbackLines?: u32 | null (read by `setting`)
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2854,6 +2855,7 @@ type server::SettingsPatch (written) = {
   antigravitySilenceLimitMinutes?: u32
   agentSilenceNoticeMinutes?: u32
   pullRequestWatchCommentLimit?: u32
+  terminalScrollbackLines?: u32
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>

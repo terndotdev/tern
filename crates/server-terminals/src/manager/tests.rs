@@ -30,10 +30,20 @@ fn manager_in(dir: &Path) -> Arc<TerminalManager> {
 /// [`manager_in`], with `shell` set as the user's. A split paste gets as long as anything else in
 /// the tests until its next write.
 fn manager_with_shell(dir: &Path, shell: Option<String>) -> Arc<TerminalManager> {
+    manager_with(dir, shell, None)
+}
+
+/// [`manager_with_shell`], with the server's `settings`.
+fn manager_with(
+    dir: &Path,
+    shell: Option<String>,
+    settings: Option<Arc<Settings>>,
+) -> Arc<TerminalManager> {
     let mut environment = scratch_home(&dir.join("home"));
     environment.push(("TERN_TERMINAL_SHELL".to_owned(), shell));
     let ports = PortDiscovery::new();
-    TerminalManager::with_paste_timeout(dir.join("logs"), None, ports, environment, WAIT).unwrap()
+    TerminalManager::with_paste_timeout(dir.join("logs"), settings, ports, environment, WAIT)
+        .unwrap()
 }
 
 /// The Bash that comes with Git for Windows, which is in a folder of its own.

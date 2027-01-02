@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tern_server_store::settings::Settings;
+use tern_server_store::settings::{Settings, limits};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -51,7 +51,6 @@ use self::persist::{PersistCommand, spawn_persist_worker};
 use self::session::{SessionKey, SessionState};
 use self::subprocess::QuietState;
 
-pub const DEFAULT_HISTORY_LINE_LIMIT: usize = 5_000;
 pub const DEFAULT_HISTORY_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 pub const DEFAULT_SNAPSHOT_HISTORY_BYTES: usize = 512 * 1024;
 
@@ -140,11 +139,7 @@ impl TerminalManager {
             };
         }
         let moved_home = home_directory(&base_env) != own_home;
-        let history_store = Arc::new(HistoryStore::new(
-            logs_dir,
-            DEFAULT_HISTORY_LINE_LIMIT,
-            DEFAULT_HISTORY_BYTE_LIMIT,
-        )?);
+        let history_store = Arc::new(HistoryStore::new(logs_dir, DEFAULT_HISTORY_BYTE_LIMIT)?);
         let (persist_tx, persist_rx) = mpsc::unbounded_channel();
         let manager = Arc::new(Self {
             history_store,
@@ -175,6 +170,13 @@ impl TerminalManager {
         let _ = manager.self_weak.set(Arc::downgrade(&manager));
         manager.ensure_workers_started();
         Ok(manager)
+    }
+
+    /// How many lines a terminal opened now keeps, as the user set it. Long lines reach
+    /// [`DEFAULT_HISTORY_BYTE_LIMIT`] first.
+    fn line_limit(&self) -> usize {
+        let settings = self.settings.as_ref().map(|settings| settings.current());
+        limits::TERMINAL_SCROLLBACK.always(&settings.unwrap_or_default()) as usize
     }
 
     fn ensure_workers_started(&self) {

@@ -377,7 +377,10 @@ impl Section {
             ],
             Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
-            Section::Performance => vec![Item::Server(ServerItem::Agents(Minutes::StopIdle))],
+            Section::Performance => vec![
+                Item::Server(ServerItem::Agents(Minutes::StopIdle)),
+                Item::Server(ServerItem::TerminalLines),
+            ],
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
             Section::Workflows => WorkflowItem::SECTION.map(Item::Workflows).to_vec(),
             Section::Providers => vec![
@@ -1714,6 +1717,7 @@ mod tests {
         );
         let notice = (Section::Ai, ServerItem::Agents(Minutes::SayNoResponse));
         let watch = (Section::SourceControl, ServerItem::WatchComments);
+        let lines = (Section::Performance, ServerItem::TerminalLines);
         for (locale, queries) in [
             (
                 tern_l10n::Locale::English,
@@ -1728,6 +1732,8 @@ mod tests {
                     ("antigravity agy", antigravity),
                     ("responding", notice),
                     ("bot", watch),
+                    ("scrollback", lines),
+                    ("history", lines),
                 ],
             ),
             (
@@ -1745,6 +1751,8 @@ mod tests {
                     ("응답 없음", notice),
                     ("지켜보기", watch),
                     ("감시", watch),
+                    ("스크롤", lines),
+                    ("기록", lines),
                 ],
             ),
         ] {

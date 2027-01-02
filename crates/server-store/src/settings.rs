@@ -77,6 +77,7 @@ const APPLIED: &[&str] = &[
     limits::ANTIGRAVITY_SILENCE.key,
     limits::SILENCE_NOTICE.key,
     limits::WATCH_COMMENTS.key,
+    limits::TERMINAL_SCROLLBACK.key,
     background_activity::PROVIDER_CHECKS,
     background_activity::GIT_FETCH,
 ];

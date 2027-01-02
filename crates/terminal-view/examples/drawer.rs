@@ -60,6 +60,7 @@ impl Example {
                         FOLDER.into(),
                         None,
                         Backend::unconnected(),
+                        None,
                         cx,
                     );
                     let snapshot = tern_terminal::testing::snapshot(thread, id);

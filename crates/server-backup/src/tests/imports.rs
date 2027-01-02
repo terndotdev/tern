@@ -295,6 +295,7 @@ fn settings_that_say_little_arrive_as_they_are() {
             "antigravitySilenceLimitMinutes": 30,
             "agentSilenceNoticeMinutes": 5,
             "pullRequestWatchCommentLimit": 3,
+            "terminalScrollbackLines": 2_000,
             "backgroundActivity": {
                 "profile": "custom", "baseProfile": "balanced",
                 "overrides": { "providerHealthRefreshInterval": 600_000 },

@@ -1,6 +1,7 @@
 //! History persistence, clearing and shutdown.
 
 use super::*;
+use crate::buffer::History;
 
 #[tokio::test]
 async fn shutdown_flushes_unpersisted_exited_and_running_history() {
@@ -59,6 +60,38 @@ async fn shutdown_flushes_unpersisted_exited_and_running_history() {
 }
 
 #[tokio::test]
+async fn a_terminal_has_as_many_of_its_last_lines_as_are_set_when_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::open(dir.path().join("settings.json"));
+    let shell = cfg!(windows).then(git_bash);
+    let manager = manager_with(dir.path(), shell, Some(settings.clone()));
+    let lines: String = (1..=12_000).map(|line| format!("line-{line}\n")).collect();
+    let mut history = History::new(20_000, 1024 * 1024);
+    history.append(&lines);
+    // Each terminal is opened after the number was set, or not yet.
+    for (terminal, set, kept) in [("a", None, 10_000), ("b", Some(1_000), 1_000)] {
+        if let Some(set) = set {
+            let patch = json!({ "patch": { limits::TERMINAL_SCROLLBACK.key: set } });
+            settings.update(&patch).await.unwrap();
+        }
+        manager
+            .history_store
+            .persist("t-lines", terminal, &history, None)
+            .unwrap();
+        let opened = manager
+            .open(open_input("t-lines", terminal, dir.path()))
+            .await
+            .unwrap();
+        let shown = opened["history"].as_str().unwrap();
+        // Its shell can have written a line or two already.
+        let count = shown.matches("line-").count();
+        assert!((kept - 5..=kept).contains(&count), "{count} of {kept}");
+        assert!(shown.contains("line-12000\n"));
+    }
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn persist_now_and_flush_persist_do_not_duplicate_history() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager_in(dir.path());
@@ -84,7 +117,10 @@ async fn persist_now_and_flush_persist_do_not_duplicate_history() {
         async move { m2.flush_persist(&k2).await }
     );
     r1.unwrap();
-    let loaded = manager.history_store.load("t-dup", "term-dup").unwrap();
+    let loaded = manager
+        .history_store
+        .load("t-dup", "term-dup", 100)
+        .unwrap();
     let text = loaded.value();
     assert_eq!(text.matches("unique-line-1").count(), 1);
     assert_eq!(text.matches("unique-line-2").count(), 1);

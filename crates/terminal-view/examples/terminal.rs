@@ -37,6 +37,7 @@ fn main() {
                         "/tmp/project".into(),
                         None,
                         Backend::unconnected(),
+                        None,
                         cx,
                     );
                     let snapshot = tern_terminal::testing::snapshot(thread, "term-1");
