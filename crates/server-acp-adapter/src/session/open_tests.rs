@@ -13,6 +13,7 @@ use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tokio::sync::mpsc;
 
 use super::handler::Handler;
+use super::tests::SILENCE_NOTICE;
 use super::{Session, open};
 use crate::{AcpHost, SelfInvocation};
 
@@ -25,6 +26,7 @@ pub(super) fn session(input: Value, runtimes: usize) -> (Arc<Session>, Vec<FakeA
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        silence_notice: Arc::new(|| SILENCE_NOTICE),
         drivers: Vec::new(),
     });
     let (sink, _events) = mpsc::channel(1024);

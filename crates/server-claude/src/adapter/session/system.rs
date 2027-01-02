@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::failure::{
-    PROVIDER_RETRY_BUDGET_MS, ProviderFailureInput, ProviderFailureItemContext,
-    make_provider_failure, make_provider_retry_turn_item,
+    ProviderFailureInput, ProviderFailureItemContext, make_provider_failure,
+    make_provider_retry_turn_item,
 };
 use tern_server_provider::{ids, schema};
 use tokio::task::AbortHandle;
@@ -197,12 +197,15 @@ impl Session {
     fn watch_stall(&self, turn: &ActiveTurn, stall: Stall) -> AbortHandle {
         let session = self.this.clone();
         let provider_turn_id = turn.provider_turn_id.clone();
+        let budget = self.host.retry_budget();
         let wait = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(PROVIDER_RETRY_BUDGET_MS)).await;
+            tokio::time::sleep(budget).await;
             // Only the wait can be cancelled: once it fires, the stop runs to its end.
             tokio::spawn(async move {
                 if let Some(session) = session.upgrade() {
-                    session.fail_stalled_turn(&provider_turn_id, stall).await;
+                    session
+                        .fail_stalled_turn(&provider_turn_id, stall, budget)
+                        .await;
                 }
             });
         });
@@ -210,8 +213,8 @@ impl Session {
     }
 
     /// `failStalledTurn`: stops Claude, which ends the turn as failed even when Claude does not
-    /// confirm it.
-    async fn fail_stalled_turn(&self, provider_turn_id: &str, stall: Stall) {
+    /// confirm it. The stall lasted `budget`.
+    async fn fail_stalled_turn(&self, provider_turn_id: &str, stall: Stall, budget: Duration) {
         let input = {
             let mut state = self.lock();
             let Some(turn) = state
@@ -240,7 +243,7 @@ impl Session {
                     code: Some("claude_request_unanswered"),
                     message: Some(&format!(
                         "Claude sent nothing for {} minutes. The API or a gateway in front of it is not responding.",
-                        PROVIDER_RETRY_BUDGET_MS / 60_000
+                        budget.as_secs() / 60
                     )),
                     retryable: Some(false),
                     ..ProviderFailureInput::default()

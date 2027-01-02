@@ -19,9 +19,6 @@ use super::Session;
 use super::state::State;
 use super::watchdog::WatchedPrompt;
 
-/// How long a prompt goes without an answer before the agent counts as silent.
-pub(super) const SILENCE_LIMIT: Duration = Duration::from_secs(2 * 60);
-
 /// Whether an update is a message or a thought of whitespace alone, which shows nothing: an
 /// agent that only retries can send one line break at each try.
 pub(super) fn is_blank_text(update: &Value) -> bool {
@@ -58,8 +55,10 @@ impl Session {
         self.report_on_session(state, "silentSince", since);
     }
 
-    /// Reports the agent silent once `watched` went without an answer for [`SILENCE_LIMIT`].
-    /// Between its looks it holds nothing of the session, which may close meanwhile.
+    /// Reports the agent silent once `watched` went without an answer for as long as the user
+    /// has it ([`AcpHost::silence_notice`](crate::AcpHost)). A change of that holds from the next
+    /// look, also for a turn under way. Between its looks it holds nothing of the session, which
+    /// may close meanwhile.
     pub(super) async fn watch_silence(session: Weak<Self>, watched: WatchedPrompt) {
         loop {
             let look_again = {
@@ -71,7 +70,8 @@ impl Session {
                     return;
                 };
                 let now = Instant::now();
-                let due = turn.last_answer_at + SILENCE_LIMIT;
+                let limit = (session.host.silence_notice)();
+                let due = turn.last_answer_at + limit;
                 if due > now {
                     due
                 } else {
@@ -81,7 +81,7 @@ impl Session {
                         let silent = now - turn.last_answer_at;
                         session.report_silence(&mut state, Some(&ago(silent)));
                     }
-                    now + SILENCE_LIMIT
+                    now + limit
                 }
             };
             tokio::time::sleep_until(look_again).await;

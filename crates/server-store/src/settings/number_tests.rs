@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::Settings;
 use super::background_activity::{GIT_FETCH, PROVIDER_CHECKS, resolve};
-use super::limits::SETTLE;
+use super::limits;
+
+const SETTLE: &str = limits::SETTLE.key;
 
 #[tokio::test]
 async fn a_thread_settles_after_days_in_the_range_or_never() {
@@ -55,6 +57,79 @@ fn more_days_than_there_are_count_as_the_most_and_what_is_no_number_of_them_as_t
         assert_eq!(settings.current()[SETTLE], days, "{written}");
         assert_eq!(settings.current()["workflowsEnabled"], true);
         assert_eq!(std::fs::read_to_string(settings.path()).unwrap(), file);
+    }
+}
+
+/// The agents', whose defaults are what these times were before there was a setting.
+#[tokio::test]
+async fn each_number_keeps_to_its_range_and_only_some_can_be_off() {
+    for (key, default, least, most, can_be_off) in [
+        ("idleAgentReleaseMinutes", 2, 1, 240, true),
+        ("claudeRetryLimitMinutes", 10, 5, 180, false),
+        ("antigravitySilenceLimitMinutes", 15, 5, 180, false),
+        ("agentSilenceNoticeMinutes", 2, 1, 60, false),
+        ("pullRequestWatchCommentLimit", 10, 1, 100, false),
+    ] {
+        let (_dir, settings) = settings(json!({}));
+        assert_eq!(settings.current()[key], default, "{key}");
+        for number in [least, most] {
+            let patch = json!({ "patch": { key: number } });
+            let changed = settings.update(&patch).await.unwrap();
+            assert_eq!(changed[key], number, "{key}");
+            assert_eq!(Settings::open(settings.path()).current()[key], number);
+        }
+        let off = settings.update(&json!({ "patch": { key: null } })).await;
+        let kept = if can_be_off { Value::Null } else { json!(most) };
+        assert_eq!(off.is_ok(), can_be_off, "{key}");
+        assert_eq!(settings.current()[key], kept, "{key}");
+        for refused in [json!(least - 1), json!(most + 1), json!(5.5), json!("5")] {
+            let patch = json!({ "patch": { key: refused } });
+            let error = settings.update(&patch).await.unwrap_err();
+            let why = format!("{key} must be a whole number from {least} to {most}");
+            assert!(
+                error["cause"].as_str().unwrap().starts_with(&why),
+                "{error}"
+            );
+            assert_eq!(settings.current()[key], kept, "{key}");
+        }
+        // Back at the default, the file says nothing of it.
+        settings
+            .update(&json!({ "patch": { key: default } }))
+            .await
+            .unwrap();
+        assert_eq!(file(&settings), json!({}), "{key}");
+    }
+}
+
+#[test]
+fn a_number_in_an_edited_file_counts_as_the_nearest_it_can_mean() {
+    for number in limits::ALL {
+        let (least, most) = number.limit.range.clone().into_inner();
+        let default = number.limit.default;
+        for (written, means) in [
+            (json!(most + 1), most),
+            (json!(1e300), most),
+            (json!(f64::from(least) + 0.5), least + 1),
+            (json!(least - 1), default),
+            (json!(-1), default),
+            (json!("10"), default),
+            (json!([10]), default),
+        ] {
+            let (_dir, settings) = settings(json!({ number.key: written }));
+            assert_eq!(
+                settings.current()[number.key],
+                means,
+                "{} {written}",
+                number.key
+            );
+        }
+        let (_dir, settings) = settings(json!({ number.key: null }));
+        let means = if number.can_be_off {
+            Value::Null
+        } else {
+            json!(default)
+        };
+        assert_eq!(settings.current()[number.key], means, "{}", number.key);
     }
 }
 

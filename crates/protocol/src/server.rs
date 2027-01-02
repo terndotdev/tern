@@ -359,6 +359,27 @@ pub struct ServerSettings {
     /// every so many milliseconds, which tern's server does not.
     #[serde(default, deserialize_with = "crate::source_control::setting")]
     pub automatic_git_fetch_interval: Option<u32>,
+    /// How many minutes after its turn ended an agent is stopped
+    /// ([`crate::limits::IDLE_AGENT_MINUTES`]), `Some(None)` for never. `None`
+    /// on servers where it cannot be set, as the four below.
+    #[serde(default, deserialize_with = "number_or_off")]
+    pub idle_agent_release_minutes: Option<Option<u32>>,
+    /// How long a failing turn of Claude goes on
+    /// ([`crate::limits::CLAUDE_RETRY_MINUTES`]).
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub claude_retry_limit_minutes: Option<u32>,
+    /// How long a silent turn of Antigravity goes on
+    /// ([`crate::limits::ANTIGRAVITY_SILENCE_MINUTES`]).
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub antigravity_silence_limit_minutes: Option<u32>,
+    /// When a conversation says that its agent does not answer
+    /// ([`crate::limits::SILENCE_NOTICE_MINUTES`]).
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub agent_silence_notice_minutes: Option<u32>,
+    /// How many wakes by comments alone end a pull request's watch
+    /// ([`crate::limits::WATCH_COMMENT_WAKES`]).
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub pull_request_watch_comment_limit: Option<u32>,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -555,6 +576,17 @@ pub struct SettingsPatch {
     /// 0, or [`crate::limits::GIT_FETCH_MILLIS`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic_git_fetch_interval: Option<u32>,
+    /// `Some(None)` turns it off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_agent_release_minutes: Option<Option<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_retry_limit_minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_silence_limit_minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_silence_notice_minutes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request_watch_comment_limit: Option<u32>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]

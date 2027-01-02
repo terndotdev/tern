@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
@@ -38,6 +39,9 @@ impl McpSessions for TernMcp {
         })
     }
 }
+
+/// Where a test that is about the retry budget writes it in its [`Entry`].
+pub(super) const RETRY_MINUTES: &str = "retryMinutes";
 
 /// The instance's settings as the server holds them now, which a test may
 /// change, as a Claude account switch does.
@@ -86,6 +90,11 @@ impl ClaudeHost for Host {
 
     fn idle_compaction(&self, _instance_id: &str) -> String {
         "onReturn".into()
+    }
+
+    fn retry_budget(&self) -> Duration {
+        let minutes = self.entry.lock().unwrap()[RETRY_MINUTES].as_u64();
+        Duration::from_secs(60 * minutes.unwrap_or(10))
     }
 
     fn usage_limits(&self, _instance_id: &str, report: Value) {

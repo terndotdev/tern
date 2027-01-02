@@ -45,9 +45,6 @@ use crate::js::{SPACE_CLASS, utf16_len};
 pub const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH: usize = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH: usize = 128;
 const DEFAULT_PROVIDER_FAILURE_MESSAGE: &str = "Provider turn failed.";
-/// `PROVIDER_RETRY_BUDGET_MS`: the longest a turn may stay in provider retries before the
-/// adapter stops it as failed.
-pub const PROVIDER_RETRY_BUDGET_MS: u64 = 10 * 60 * 1000;
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails
 // identically.

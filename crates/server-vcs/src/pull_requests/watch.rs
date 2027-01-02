@@ -6,7 +6,8 @@
 //! checks still running when they passed), checks waiting for a maintainer, new comments or
 //! reviews from someone else, a conflict, a rebase the base requires, a removal from the merge
 //! queue, and a head with no checks after fifteen minutes on a host that always reports checks.
-//! Ten comment-only wakes in a row end it, so two bots cannot wake each other forever.
+//! As many comment-only wakes in a row as the user set (`pullRequestWatchCommentLimit`) end it, so
+//! two bots cannot wake each other forever.
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -14,8 +15,6 @@ use std::sync::LazyLock;
 
 use super::{APP_NAME, date_parse, js_round, markup::snippet, utf16_prefix};
 
-/// `PULL_REQUEST_WATCH_WAKE_LIMIT`: consecutive comment-only wakes before the watch ends.
-pub const WAKE_LIMIT: i64 = 10;
 /// `PULL_REQUEST_WATCH_NO_CHECKS_MS`: how long a head may go without a check.
 pub const NO_CHECKS_MS: f64 = 15.0 * 60_000.0;
 const LISTED_ITEMS: usize = 10;
@@ -323,8 +322,15 @@ fn js_max(values: impl IntoIterator<Item = f64>) -> f64 {
 }
 
 /// `evaluatePullRequestWatch`: what a read tells the watch, and the watch after it. `remarks` is
-/// `None` when the read could not establish every comment.
-pub fn evaluate(watch: &Watch, detail: &Detail, remarks: Option<&[Remark]>, now: i64) -> Report {
+/// `None` when the read could not establish every comment. `wake_limit` is how many wakes in a row
+/// by comments alone end the watch (`PULL_REQUEST_WATCH_WAKE_LIMIT`).
+pub fn evaluate(
+    watch: &Watch,
+    detail: &Detail,
+    remarks: Option<&[Remark]>,
+    now: i64,
+    wake_limit: u32,
+) -> Report {
     let now_ms = now as f64;
     let mut changes = Vec::new();
     // A read without a head says nothing about pushes, so it keeps the last known one.
@@ -640,7 +646,7 @@ pub fn evaluate(watch: &Watch, detail: &Detail, remarks: Option<&[Remark]>, now:
             checks_pending: Some(checks_pending),
             until: watch.until.clone(),
         },
-        exhausted: comments_only && wakes >= WAKE_LIMIT,
+        exhausted: comments_only && wakes >= i64::from(wake_limit),
     }
 }
 
@@ -831,8 +837,15 @@ pub fn message(
     }
     lines.push(String::new());
     lines.push(if report.exhausted {
+        // As many as there were: more than the limit, if that was lowered meanwhile.
+        let wakes = report.next.wakes;
+        let updates = if wakes == 1 {
+            "a comment-only update".to_owned()
+        } else {
+            format!("{wakes} comment-only updates in a row")
+        };
         format!(
-            "{APP_NAME} stopped watching after {WAKE_LIMIT} comment-only updates in a row. Call watch_pull_request to watch it again."
+            "{APP_NAME} stopped watching after {updates}. Call watch_pull_request to watch it again."
         )
     } else {
         watching_closing()
@@ -989,6 +1002,7 @@ mod tests {
             &detail(vec![check("ci", "pending")]),
             Some(&[]),
             NOW,
+            10,
         );
         assert!(first.changes.is_empty());
         assert_eq!(first.next.checks_pending, Some(true));
@@ -997,6 +1011,7 @@ mod tests {
             &detail(vec![check("ci", "failure")]),
             Some(&[]),
             NOW,
+            10,
         );
         assert_eq!(
             failed.changes,
@@ -1007,6 +1022,7 @@ mod tests {
             &detail(vec![check("ci", "success")]),
             Some(&[]),
             NOW,
+            10,
         );
         assert_eq!(
             passed.changes,
@@ -1019,8 +1035,7 @@ mod tests {
 
     #[test]
     fn comment_wakes_stop_at_the_limit() {
-        let mut watch = evaluate(&fresh_watch(), &detail(vec![]), Some(&[]), NOW).next;
-        watch.wakes = WAKE_LIMIT - 1;
+        let mut watch = evaluate(&fresh_watch(), &detail(vec![]), Some(&[]), NOW, 10).next;
         let remark = Remark {
             id: "c1".into(),
             author: Some("reviewer".into()),
@@ -1031,12 +1046,26 @@ mod tests {
             path: None,
             review_state: None,
         };
-        let report = evaluate(&watch, &detail(vec![]), Some(&[remark]), NOW);
-        assert!(report.exhausted);
-        let wake = message(12, "https://x/pull/12", "main", Some("abcdef1234"), &report);
-        assert!(
-            wake.text
-                .contains("stopped watching after 10 comment-only updates")
-        );
+        for (wakes, limit, ends) in [
+            (9, 10, Some("after 10 comment-only updates in a row.")),
+            (8, 10, None),
+            (0, 1, Some("after a comment-only update.")),
+            (98, 100, None),
+            // The limit was lowered since the last one.
+            (7, 3, Some("after 8 comment-only updates in a row.")),
+        ] {
+            watch.wakes = wakes;
+            let remarks = [remark.clone()];
+            let report = evaluate(&watch, &detail(vec![]), Some(&remarks), NOW, limit);
+            assert_eq!(report.exhausted, ends.is_some(), "{wakes} of {limit}");
+            let wake = message(12, "https://x/pull/12", "main", Some("abcdef1234"), &report);
+            let ended = wake.text.contains("stopped watching");
+            assert_eq!(ended, ends.is_some(), "{wakes} of {limit}");
+            assert!(
+                ends.is_none_or(|ends| wake.text.contains(ends)),
+                "{}",
+                wake.text
+            );
+        }
     }
 }

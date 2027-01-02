@@ -290,6 +290,11 @@ fn settings_that_say_little_arrive_as_they_are() {
         // The limits the user set, one of them turned off.
         json!({
             "sidebarAutoSettleAfterDays": null,
+            "idleAgentReleaseMinutes": null,
+            "claudeRetryLimitMinutes": 45,
+            "antigravitySilenceLimitMinutes": 30,
+            "agentSilenceNoticeMinutes": 5,
+            "pullRequestWatchCommentLimit": 3,
             "backgroundActivity": {
                 "profile": "custom", "baseProfile": "balanced",
                 "overrides": { "providerHealthRefreshInterval": 600_000 },

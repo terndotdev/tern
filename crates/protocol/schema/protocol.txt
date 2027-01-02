@@ -2818,6 +2818,11 @@ type server::ServerSettings (read) = {
   sidebarAutoSettleAfterDays?: u32 | null | null (read by `number_or_off`)
   providerHealthRefreshInterval?: u32 | null (read by `setting`)
   automaticGitFetchInterval?: u32 | null (read by `setting`)
+  idleAgentReleaseMinutes?: u32 | null | null (read by `number_or_off`)
+  claudeRetryLimitMinutes?: u32 | null (read by `setting`)
+  antigravitySilenceLimitMinutes?: u32 | null (read by `setting`)
+  agentSilenceNoticeMinutes?: u32 | null (read by `setting`)
+  pullRequestWatchCommentLimit?: u32 | null (read by `setting`)
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2844,6 +2849,11 @@ type server::SettingsPatch (written) = {
   sidebarAutoSettleAfterDays?: u32 | null
   providerHealthRefreshInterval?: u32
   automaticGitFetchInterval?: u32
+  idleAgentReleaseMinutes?: u32 | null
+  claudeRetryLimitMinutes?: u32
+  antigravitySilenceLimitMinutes?: u32
+  agentSilenceNoticeMinutes?: u32
+  pullRequestWatchCommentLimit?: u32
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>

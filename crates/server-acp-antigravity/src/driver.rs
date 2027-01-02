@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use tern_server_acp_core::flavor::{Flavor, FlavorDriver, LocalInstance};
@@ -30,6 +31,9 @@ pub struct AntigravityFlavorDriver {
     /// an additional directory while it holds a hook: agy reads the `.agents/hooks.json` in it as
     /// a workspace's. `None` where there is none.
     pub custom_hooks_root: Option<PathBuf>,
+    /// How long a prompt may show no progress before tern stops it, as the settings have it now.
+    /// agy can leave a prompt open without updates.
+    pub silence_limit: Arc<dyn Fn() -> Duration + Send + Sync>,
 }
 
 impl FlavorDriver for AntigravityFlavorDriver {
@@ -55,6 +59,7 @@ impl FlavorDriver for AntigravityFlavorDriver {
             self.host.clone(),
             self.attachments_dir.display().to_string(),
             self.server_version.clone(),
+            self.silence_limit.clone(),
         )
         .with_custom_skills(self.custom_skills_root.clone())
         .with_custom_hooks(self.custom_hooks_root.clone());

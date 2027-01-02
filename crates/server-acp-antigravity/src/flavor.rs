@@ -61,8 +61,6 @@ use super::{
 /// `postSettleCommandHold.timeout`: agy sometimes loses the end of a background command, which
 /// would hold the turn forever; this still leaves long commands room.
 const COMMAND_HOLD: Duration = Duration::from_secs(30 * 60);
-/// `promptInactivityTimeout`: agy can leave a prompt open without updates.
-const PROMPT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Antigravity's flavor for one instance.
 pub(crate) struct Antigravity {
@@ -81,6 +79,8 @@ pub(crate) struct Antigravity {
     custom_skills_root: Option<PathBuf>,
     /// [`AntigravityFlavorDriver::custom_hooks_root`](super::driver::AntigravityFlavorDriver).
     custom_hooks_root: Option<PathBuf>,
+    /// [`AntigravityFlavorDriver::silence_limit`](super::driver::AntigravityFlavorDriver).
+    silence_limit: Arc<dyn Fn() -> Duration + Send + Sync>,
     clock: turn_outcome::Clock,
 }
 
@@ -91,6 +91,7 @@ impl Antigravity {
         host: Arc<dyn AntigravityHost>,
         attachments_dir: String,
         client_version: String,
+        silence_limit: Arc<dyn Fn() -> Duration + Send + Sync>,
     ) -> Self {
         Self {
             instance_id: instance_id.to_owned(),
@@ -102,6 +103,7 @@ impl Antigravity {
             client_version,
             custom_skills_root: None,
             custom_hooks_root: None,
+            silence_limit,
             clock: turn_outcome::system_clock(),
         }
     }
@@ -567,7 +569,7 @@ impl Flavor for Antigravity {
     }
 
     fn prompt_inactivity_timeout(&self) -> Option<Duration> {
-        Some(PROMPT_INACTIVITY_TIMEOUT)
+        Some((self.silence_limit)())
     }
 
     fn harness_name(&self) -> Option<&'static str> {

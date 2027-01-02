@@ -1,8 +1,8 @@
 //! What letting go of a provider session decides, ported from `ProviderSessionManager.ts`.
 //!
-//! - **Idle release.** A session is released after it stayed idle for `idleTimeoutFor`: 2
-//!   minutes for a driver with native resume, 30 for one without, such as the ACP agents, or the
-//!   time the server set for every driver (`idle_timeout`).
+//! - **Idle release.** A session is released after it stayed idle for as long as the user set, and
+//!   for 30 minutes at least when its driver has no native resume, such as the ACP agents
+//!   (`idle_timeout`, upstream's `idleTimeoutFor`).
 //! - **The record.** A released session is recorded `stopped`, without its startup phase, since
 //!   when its agent was silent or its last error (`released`).
 //! - **Requests.** The approvals and questions it asked that nobody answered expire, no longer
@@ -25,29 +25,29 @@ use super::domain::Domain;
 
 type Record = Map<String, Value>;
 
-/// `DEFAULT_IDLE_TIMEOUT_MS`.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// `NO_NATIVE_RESUME_IDLE_TIMEOUT_MS`: a released session comes back as a summary of the
-/// thread, so it stays longer.
-pub const NO_NATIVE_RESUME_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-
 /// Whether the session, as its adapter reports it, resumes its native thread.
 pub fn supports_native_resume(reported: &Record) -> bool {
     reported["capabilities"]["turns"]["supportsNativeResume"] == true
 }
 
-/// `idleTimeoutFor`: how long an idle session stays. The time the server set wins; else
-/// `native_resume`, asked only then, says whether the session resumes its native thread. Never
-/// shorter than a millisecond.
-pub fn idle_timeout(set: Option<Duration>, native_resume: impl FnOnce() -> bool) -> Duration {
-    set.unwrap_or_else(|| {
-        if native_resume() {
-            IDLE_TIMEOUT
-        } else {
-            NO_NATIVE_RESUME_IDLE_TIMEOUT
-        }
-    })
-    .max(Duration::from_millis(1))
+/// The least a session stays idle that comes back as a summary of its thread
+/// (`NO_NATIVE_RESUME_IDLE_TIMEOUT_MS`).
+const UNRESUMABLE_MINUTES: u32 = 30;
+
+/// `idleTimeoutFor`: how long an idle session stays when the user has agents stopped after
+/// `minutes`, `None` for good. `native_resume`, asked only when it matters, says whether the
+/// session resumes its native thread. One that does not stays longer.
+pub fn idle_timeout(
+    minutes: Option<u32>,
+    native_resume: impl FnOnce() -> bool,
+) -> Option<Duration> {
+    let minutes = minutes?;
+    let minutes = if minutes >= UNRESUMABLE_MINUTES || native_resume() {
+        minutes
+    } else {
+        UNRESUMABLE_MINUTES
+    };
+    Some(Duration::from_secs(u64::from(minutes) * 60))
 }
 
 /// `writeReleasedSessionEvents`' payload: the session as it opened, stopped.

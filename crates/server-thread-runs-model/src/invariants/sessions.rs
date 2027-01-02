@@ -1,10 +1,9 @@
-//! Invariants for `turns::sessions`: an idle session stays for the time the server set, else for
-//! as long as its driver's resume allows, a released session is recorded stopped with nothing of
+//! Invariants for `turns::sessions`: an idle session stays for the time the user set, and longer
+//! when its driver cannot resume it, a released session is recorded stopped with nothing of
 //! its startup left, an unanswered request expires with only its stored node and item
 //! cancelled, a released process's task list is cleared and only the open tool calls it started
 //! are interrupted, and a model change reaches only the turn it was queued for.
 
-use std::cell::Cell;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -12,8 +11,8 @@ use serde_json::{Map, Value, json};
 
 use super::{CASES, Draw};
 use crate::turns::sessions::{
-    IDLE_TIMEOUT, NO_NATIVE_RESUME_IDLE_TIMEOUT, cleared_tasks, expired, idle_timeout,
-    interrupted_tool_call, released, started_before, supports_native_resume, targets_running_turn,
+    cleared_tasks, expired, idle_timeout, interrupted_tool_call, released, started_before,
+    supports_native_resume, targets_running_turn,
 };
 
 type Record = Map<String, Value>;
@@ -27,10 +26,10 @@ fn record(value: Value) -> Record {
 }
 
 #[test]
-fn invariant_an_idle_session_stays_as_set_else_as_long_as_its_resume_allows() {
+fn invariant_an_idle_session_stays_as_the_user_set_and_longer_when_it_cannot_resume() {
     let mut draw = Draw::new(0x5E55_0001);
     for _ in 0..CASES {
-        let set = (draw.below(2) == 0).then(|| Duration::from_micros(draw.below(5_000) as u64));
+        let minutes = (draw.below(4) > 0).then(|| 1 + draw.below(240) as u32);
         let resumes = draw.below(2) == 0;
         // Only a report that says `true` resumes.
         let resume = if resumes {
@@ -41,22 +40,14 @@ fn invariant_an_idle_session_stays_as_set_else_as_long_as_its_resume_allows() {
         };
         let reported =
             record(json!({ "capabilities": { "turns": { "supportsNativeResume": resume } } }));
-        let asked = Cell::new(false);
-        let timeout = idle_timeout(set, || {
-            asked.set(true);
-            supports_native_resume(&reported)
-        });
-        // The time the server set wins, and then the session's report is not read.
-        assert_eq!(asked.get(), set.is_none());
-        let expected = set.unwrap_or(if resumes {
-            IDLE_TIMEOUT
-        } else {
-            NO_NATIVE_RESUME_IDLE_TIMEOUT
-        });
-        assert_eq!(timeout, expected.max(Duration::from_millis(1)));
-        assert!(timeout >= Duration::from_millis(1));
+        let timeout = idle_timeout(minutes, || supports_native_resume(&reported));
+        let expected = minutes.map(|minutes| if resumes { minutes } else { minutes.max(30) });
+        let expected = expected.map(|minutes| Duration::from_secs(u64::from(minutes) * 60));
+        assert_eq!(timeout, expected, "{minutes:?}, {resumes}");
     }
-    assert!(IDLE_TIMEOUT < NO_NATIVE_RESUME_IDLE_TIMEOUT);
+    // As long as before there was a setting.
+    let after = |resumes| idle_timeout(Some(2), || resumes).map(|timeout| timeout.as_secs() / 60);
+    assert_eq!([after(true), after(false)], [Some(2), Some(30)]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! When the provider session says that the agent does not answer, and when it stops saying so.
 //! Time is tokio's paused clock.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -13,8 +13,9 @@ use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
 use tokio::time::Instant;
 
-use super::silence::{SILENCE_LIMIT, is_blank_text};
-use super::tests::{Harness, opened_with, start};
+use super::silence::is_blank_text;
+use super::tests::{Harness, SILENCE_NOTICE, host, opened_on, opened_with, start};
+use crate::AcpHost;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -60,11 +61,11 @@ impl Harness {
     /// Takes the report that the agent is silent, which comes as the limit is over and not
     /// before, and counts from `answered`.
     async fn falls_silent(&mut self, answered: Instant) {
-        let left = (answered + SILENCE_LIMIT).saturating_duration_since(Instant::now());
+        let left = (answered + SILENCE_NOTICE).saturating_duration_since(Instant::now());
         assert_eq!(self.silence_within(left - SECOND).await, None, "too early");
         let since = self.silence_within(2 * SECOND).await;
         let since = since.expect("a report").expect("silent");
-        let limit = SignedDuration::try_from(SILENCE_LIMIT).unwrap();
+        let limit = SignedDuration::try_from(SILENCE_NOTICE).unwrap();
         // The report holds the computer's time, which goes on by itself.
         let off = Timestamp::now().duration_since(since) - limit;
         assert!(off.abs() < SignedDuration::from_secs(60), "{off:?} off");
@@ -91,11 +92,29 @@ async fn an_agent_that_does_not_answer_is_silent_until_something_arrives() {
     start(&mut harness, "hi", "full-access").await;
     harness.falls_silent(Instant::now()).await;
     // Said once, however long it lasts.
-    assert_eq!(harness.silence_within(5 * SILENCE_LIMIT).await, None);
+    assert_eq!(harness.silence_within(5 * SILENCE_NOTICE).await, None);
     harness.writes("agent_message_chunk", "Hello").await;
     assert_eq!(harness.silence_within(SECOND).await, Some(None));
     // It can fall silent again in the same turn.
     harness.falls_silent(Instant::now()).await;
+}
+
+/// What the user sets holds for the turn under way, from the next look at it.
+#[tokio::test(start_paused = true)]
+async fn another_time_until_the_notice_holds_for_the_turn_under_way() {
+    let notice = Arc::new(Mutex::new(SILENCE_NOTICE));
+    let asked = notice.clone();
+    let host = Arc::new(AcpHost {
+        silence_notice: Arc::new(move || *asked.lock().unwrap()),
+        ..Arc::into_inner(host()).expect("a host of its own")
+    });
+    let initialize = json!({ "protocolVersion": 1, "agentCapabilities": {} });
+    let mut harness = opened_on("full-access", initialize, Arc::new(Generic), host).await;
+    start(&mut harness, "hi", "full-access").await;
+    *notice.lock().unwrap() = 5 * SILENCE_NOTICE;
+    let early = harness.silence_within(5 * SILENCE_NOTICE - SECOND).await;
+    assert_eq!(early, None);
+    assert!(harness.silence_within(2 * SECOND).await.flatten().is_some());
 }
 
 /// An agent whose provider refused every request sent one line break at each of its retries, so
@@ -105,13 +124,13 @@ async fn whitespace_alone_neither_puts_silence_off_nor_ends_it() {
     let mut harness = opened("full-access", Arc::new(Generic)).await;
     start(&mut harness, "hi", "full-access").await;
     let started = Instant::now();
-    assert_eq!(harness.silence_within(SILENCE_LIMIT / 2).await, None);
+    assert_eq!(harness.silence_within(SILENCE_NOTICE / 2).await, None);
     harness.writes("agent_message_chunk", "\n").await;
     harness.writes("agent_thought_chunk", " \n\t").await;
     harness.falls_silent(started).await;
     harness.writes("agent_message_chunk", "\n").await;
     harness.writes("agent_thought_chunk", "\n").await;
-    assert_eq!(harness.silence_within(SILENCE_LIMIT).await, None);
+    assert_eq!(harness.silence_within(SILENCE_NOTICE).await, None);
     harness.writes("agent_thought_chunk", "Hm").await;
     assert_eq!(harness.silence_within(SECOND).await, Some(None));
 }
@@ -143,7 +162,7 @@ async fn an_agent_is_not_silent_while_a_tool_or_a_subagent_runs() {
         let mut harness = opened("full-access", Arc::new(Tasks)).await;
         start(&mut harness, "look", "full-access").await;
         harness.calls("tool_call", kind, "in_progress").await;
-        assert_eq!(harness.silence_within(5 * SILENCE_LIMIT).await, None);
+        assert_eq!(harness.silence_within(5 * SILENCE_NOTICE).await, None);
         harness.calls("tool_call_update", kind, "completed").await;
         harness.falls_silent(Instant::now()).await;
         // What it starts next ends its silence as well.
@@ -172,7 +191,7 @@ async fn an_agent_is_not_silent_while_its_request_waits_for_the_user() {
     harness.agent.send(request).await.unwrap();
     assert_eq!(harness.silence_within(SECOND).await, Some(None));
     let request = harness.next("runtime_request.updated").await;
-    assert_eq!(harness.silence_within(5 * SILENCE_LIMIT).await, None);
+    assert_eq!(harness.silence_within(5 * SILENCE_NOTICE).await, None);
     let answering = tokio::spawn({
         let session = harness.runtime.session.clone();
         let answer = json!({ "requestId": request["runtimeRequest"]["id"], "decision": "accept" });
@@ -238,7 +257,7 @@ async fn silence_ends_with_the_turn_however_that_ends() {
         let session = harness.runtime.session.clone();
         assert!(!session.lock().provider_session.contains_key("silentSince"));
         // Between turns there is nothing to answer.
-        assert_eq!(harness.next_within("none", 5 * SILENCE_LIMIT).await, None);
+        assert_eq!(harness.next_within("none", 5 * SILENCE_NOTICE).await, None);
         assert!(!session.lock().provider_session.contains_key("silentSince"));
     }
 }
