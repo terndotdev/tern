@@ -231,7 +231,7 @@ fn a_row_keeps_what_is_searched_for_and_every_other_way_empties_it() {
 fn search_in_scratch(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     desk.open_settings();
-    for (way, section, _) in WAYS {
+    for (way, section, opens) in WAYS {
         desk.go(Way::Row("Appearance"));
         desk.act(|this, window, cx| page(this, cx, |page, cx| page.show_labs(window, cx)));
         // Every section has it in its texts.
@@ -243,6 +243,7 @@ fn search_in_scratch(cx: &mut TestAppContext) {
             Way::Asked(_) => "",
         };
         assert_eq!(stands.query, kept, "{section}");
+        assert_eq!(stands.opened(), Vec::from_iter(opens), "{section}");
         assert_eq!(stands.shown.as_deref(), Some(section));
     }
 }
