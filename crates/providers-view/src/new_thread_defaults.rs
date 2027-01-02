@@ -26,7 +26,7 @@ use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers_interface::modes;
 use tern_ui::look::{self, Lucide};
 
-use crate::host::ProvidersShown;
+use crate::content::{Content, on_providers};
 use crate::text::choice_name;
 
 pub use text::{Text, text};
@@ -188,7 +188,7 @@ pub struct NewThreadsView {
 }
 
 impl NewThreadsView {
-    pub fn new(app: Rc<dyn Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Rc<dyn Host>, content: &Entity<Content>, cx: &mut Context<Self>) -> Self {
         let settings = app.observe(cx);
         Self {
             app,
@@ -198,7 +198,7 @@ impl NewThreadsView {
             saving: false,
             error: false,
             _settings: settings,
-            _providers: cx.observe_global::<ProvidersShown>(|_, cx| cx.notify()),
+            _providers: on_providers(content, cx, |_, cx| cx.notify()),
         }
     }
 

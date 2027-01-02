@@ -7,6 +7,7 @@ use super::super::Call;
 use super::super::tests::{Fake, connect, open as open_agent};
 use super::super::text::text;
 use super::{Opened, SkillFile};
+use crate::content::Content;
 
 /// A file with a key tern does not know of, and lines that end as Windows
 /// ends them.
@@ -16,8 +17,12 @@ const FILE: &str =
 fn open_file<'a>(
     app: &Rc<Fake>,
     cx: &'a mut TestAppContext,
-) -> (Entity<SkillFile>, &'a mut VisualTestContext) {
-    let (skills, cx) = open_agent(app, &["review"], cx);
+) -> (
+    Entity<SkillFile>,
+    Entity<Content>,
+    &'a mut VisualTestContext,
+) {
+    let (skills, content, cx) = open_agent(app, &["review"], cx);
     let file = cx.update(|window, cx| {
         let skill = GlobalSkillInput {
             instance_id: "codex".into(),
@@ -28,7 +33,7 @@ fn open_file<'a>(
         cx.new(|cx| SkillFile::new(skills, skill, true, read, window, cx))
     });
     cx.run_until_parked();
-    (file, cx)
+    (file, content, cx)
 }
 
 /// Types `text` over the whole file.
@@ -56,7 +61,7 @@ fn a_file_is_saved_whole_over_the_one_that_was_read(cx: &mut TestAppContext) {
         file: FILE.into(),
         ..Fake::default()
     });
-    let (file, cx) = open_file(&app, cx);
+    let (file, _, cx) = open_file(&app, cx);
     // Nothing to save.
     save(&file, cx);
     assert!(app.asked.borrow().is_empty());
@@ -76,7 +81,7 @@ fn what_is_written_stays_when_it_cannot_be_saved(cx: &mut TestAppContext) {
         file: FILE.into(),
         ..Fake::default()
     });
-    let (file, cx) = open_file(&app, cx);
+    let (file, content, cx) = open_file(&app, cx);
     let error = |file: &Entity<SkillFile>, cx: &VisualTestContext| {
         file.read_with(cx, |file, _| file.error.clone())
     };
@@ -94,7 +99,7 @@ fn what_is_written_stays_when_it_cannot_be_saved(cx: &mut TestAppContext) {
 
     // A notification can show another server while the dialog is open.
     app.asked.borrow_mut().clear();
-    cx.update(|_, cx| connect("two", &["review"], cx));
+    cx.update(|_, cx| connect(&content, "two", &["review"], cx));
     save(&file, cx);
     assert!(app.asked.borrow().is_empty());
     assert_eq!(error(&file, cx).as_deref(), Some(t.disconnected));

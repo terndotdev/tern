@@ -223,7 +223,7 @@ impl ProvidersView {
         let Some(page) = self.navigation.page.as_ref() else {
             return false;
         };
-        let state = cx.try_global::<ProvidersShown>().and_then(|s| s.0.as_ref());
+        let state = self.content.read(cx).providers();
         let focus = match page {
             Page::BuiltIn(service) if state.is_some_and(|s| s.providers.is_some()) => {
                 &self.navigation.overview[slot(*service)]
@@ -370,7 +370,7 @@ impl ProvidersView {
             _ => (pt.status_disconnected, Tone::Neutral),
         };
         let claude_count = if service == Service::Claude {
-            let shown = host::accounts_shown(cx);
+            let shown = self.content.read(cx).accounts();
             if shown.loading {
                 0
             } else {

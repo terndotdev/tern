@@ -144,9 +144,9 @@ impl Example {
                 selected,
                 position,
             } => {
-                let (rows, uses) = (self.context.asks.clone(), self.context.uses);
+                let (rows, uses) = (self.context.asks.clone(), self.context.uses.clone());
                 let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
-                    message_menu::menu(menu, &target, link.as_ref(), &selected, &rows, uses, cx)
+                    message_menu::menu(menu, &target, link.as_ref(), &selected, &rows, &uses, cx)
                 });
                 let over = self.over.clone();
                 over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
@@ -282,7 +282,7 @@ impl Render for Page {
                 editing: example.editing.clone(),
                 blocked: false,
                 open: &example.queue_open,
-                words: (testing::USES.queue)(cx),
+                words: (context.uses.queue)(cx),
             },
             &context.images,
             &Sends::new(
@@ -291,7 +291,7 @@ impl Render for Page {
                 |ask| ask,
                 Example::take_queue_ask,
             ),
-            &testing::USES,
+            &context.uses,
             cx,
         );
         let older = older::status(

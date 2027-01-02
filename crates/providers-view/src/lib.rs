@@ -8,6 +8,7 @@
 
 pub mod account_switch;
 mod agent_row;
+pub mod content;
 pub mod custom_hooks;
 pub mod custom_skills;
 pub mod effort;

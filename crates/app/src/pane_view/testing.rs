@@ -70,7 +70,8 @@ impl PaneView {
 
     /// One with no window around it, over which nothing opens.
     pub(crate) fn alone(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new(Sends::unheard(), window, cx)
+        let providers = cx.new(|_| Content::default());
+        Self::new(Sends::unheard(), &providers, window, cx)
     }
 
     /// Sends the queued message that starts `run` now.

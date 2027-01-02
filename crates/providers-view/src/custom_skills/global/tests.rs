@@ -16,7 +16,8 @@ use tokio::sync::oneshot;
 use super::super::{Answer as SavedAnswer, Host, SkillsView};
 use super::text::text;
 use super::{AgentSkills, Answer, Call, Found, TextAnswer};
-use crate::host::{AccountServer, ProvidersShown, ProvidersState};
+use crate::content::Content;
+use crate::host::{AccountServer, ProvidersState};
 
 /// A call the server got, and what answers it.
 type Asked = (Call, oneshot::Sender<Result<GlobalSkills, RpcError>>);
@@ -99,22 +100,20 @@ fn skills(names: &[&str]) -> GlobalSkills {
 }
 
 /// Shows the server at `origin`, whose Codex lists the skills `names`.
-pub(super) fn connect(origin: &str, names: &[&str], cx: &mut App) {
+pub(super) fn connect(content: &Entity<Content>, origin: &str, names: &[&str], cx: &mut App) {
     let mut providers = testing::providers();
     providers.retain(|provider| provider.instance_id == "codex");
     providers[0].skills = names
         .iter()
         .map(|name| serde_json::from_value(json!({"name": name, "enabled": true})).unwrap())
         .collect();
-    ProvidersShown::publish(
-        ProvidersState {
-            origin: origin.into(),
-            connected: true,
-            providers: Some(providers),
-            ..Default::default()
-        },
-        cx,
-    );
+    let state = ProvidersState {
+        origin: origin.into(),
+        connected: true,
+        providers: Some(providers),
+        ..Default::default()
+    };
+    content.update(cx, |content, cx| content.show_providers(Some(state), cx));
 }
 
 /// The skills of the Codex on the server "one", which has listed `names`.
@@ -122,20 +121,26 @@ pub(super) fn open<'a>(
     app: &Rc<Fake>,
     names: &[&str],
     cx: &'a mut TestAppContext,
-) -> (Entity<AgentSkills>, &'a mut VisualTestContext) {
-    cx.update(|cx| {
+) -> (
+    Entity<AgentSkills>,
+    Entity<Content>,
+    &'a mut VisualTestContext,
+) {
+    let content = cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
-        connect("one", names, cx);
+        let content = cx.new(|_| Content::default());
+        connect(&content, "one", names, cx);
+        content
     });
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
     let opened = cx.update(|_, cx| {
-        let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
-        let server = AccountServer::new(state, Some("codex"));
-        cx.new(|cx| AgentSkills::new(app.clone(), "codex".into(), server, cx))
+        let server = AccountServer::new(content.read(cx).providers().unwrap(), Some("codex"));
+        let (app, content) = (app.clone(), content.clone());
+        cx.new(|cx| AgentSkills::new(app, content, "codex".into(), server, cx))
     });
     assert!(matches!(app.answer(names, cx), Call::List(_)));
-    (opened, cx)
+    (opened, content, cx)
 }
 
 fn names(skills: &Entity<AgentSkills>, cx: &VisualTestContext) -> Vec<String> {
@@ -152,9 +157,9 @@ fn names(skills: &Entity<AgentSkills>, cx: &VisualTestContext) -> Vec<String> {
 #[gpui_kit::test]
 fn a_list_asked_for_before_a_change_does_not_undo_what_it_shows(cx: &mut TestAppContext) {
     let app = Rc::new(Fake::default());
-    let (skills, cx) = open(&app, &["review", "deploy"], cx);
+    let (skills, content, cx) = open(&app, &["review", "deploy"], cx);
     // The agent's row lists others now, so the folders are read again.
-    cx.update(|_, cx| connect("one", &["review"], cx));
+    cx.update(|_, cx| connect(&content, "one", &["review"], cx));
     let skill = GlobalSkillInput {
         instance_id: "codex".into(),
         folder: "/home/me/.codex/skills".into(),
@@ -173,7 +178,7 @@ fn a_list_asked_for_before_a_change_does_not_undo_what_it_shows(cx: &mut TestApp
 #[gpui_kit::test]
 fn a_refused_deletion_says_why_and_reads_the_folders_again(cx: &mut TestAppContext) {
     let app = Rc::new(Fake::default());
-    let (skills, cx) = open(&app, &["review"], cx);
+    let (skills, _, cx) = open(&app, &["review"], cx);
     skills.update(cx, |skills, cx| {
         skills.delete(skills.input("/home/me/.codex/skills", "review"), cx)
     });
@@ -189,12 +194,12 @@ fn a_refused_deletion_says_why_and_reads_the_folders_again(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn an_agents_skills_close_when_another_server_shows(cx: &mut TestAppContext) {
     let app = Rc::new(Fake::default());
-    let (_, cx) = open(&app, &[], cx);
-    let view = cx.update(|_, cx| cx.new(|cx| SkillsView::new(app.clone(), cx)));
+    let (_, content, cx) = open(&app, &[], cx);
+    let view = cx.update(|_, cx| cx.new(|cx| SkillsView::new(app.clone(), content.clone(), cx)));
     view.update(cx, |view, cx| view.toggle("codex", cx));
-    cx.update(|_, cx| connect("one", &["review"], cx));
+    cx.update(|_, cx| connect(&content, "one", &["review"], cx));
     assert!(view.read_with(cx, |view, _| view.open.contains_key("codex")));
     // The other server's Codex goes by the same name.
-    cx.update(|_, cx| connect("two", &["review"], cx));
+    cx.update(|_, cx| connect(&content, "two", &["review"], cx));
     assert!(view.read_with(cx, |view, _| view.open.is_empty()));
 }

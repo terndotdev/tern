@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{Entity, Pixels, Point, SharedString};
@@ -26,7 +27,7 @@ pub type Kept = Rc<RefCell<HashMap<SharedString, (SharedString, Entity<TextViewS
 /// What the rows share.
 #[derive(Clone)]
 pub struct RowContext {
-    pub uses: &'static Uses,
+    pub uses: Arc<Uses>,
     /// Who hears what the user does.
     pub asks: Sends<RowAsk>,
     /// The images that the messages carry, as fetched.

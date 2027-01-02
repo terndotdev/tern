@@ -7,6 +7,8 @@
 //! message opens its menu itself as the button comes up, once the link had
 //! its say.
 
+use std::sync::Arc;
+
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
@@ -123,7 +125,7 @@ pub fn menu(
     link: Option<&SharedString>,
     selected: &str,
     asks: &Sends<RowAsk>,
-    uses: &'static Uses,
+    uses: &Arc<Uses>,
     cx: &App,
 ) -> PopupMenu {
     let t = t(cx);
@@ -148,7 +150,7 @@ pub fn menu(
                 LinkItem::OpenThread => t.link_open_thread,
                 LinkItem::CopyLink => t.copy_link,
             };
-            let href = href.clone();
+            let (href, uses) = (href.clone(), uses.clone());
             menu = menu.item(
                 PopupMenuItem::new(label)
                     .on_click(move |_, window, cx| (uses.act_on_link)(&href, item, window, cx)),

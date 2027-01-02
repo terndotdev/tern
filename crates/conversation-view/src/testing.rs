@@ -42,39 +42,41 @@ use crate::steps::{
 
 /// What stands for the other features, which are not there: what would open
 /// elsewhere prints, and what they draw is plain text.
-pub static USES: Uses = Uses {
-    changes: |_| HashMap::new(),
-    counts: |additions, deletions, _| format!("+{additions} −{deletions}").into_any_element(),
-    switch_account: |_, _, _| None,
-    mute_notices: |server, _, _| println!("Hide the notices of {server}"),
-    thread_title: |thread, _| {
-        let (sender, title) = SENDER;
-        (thread.as_str() == sender).then(|| title.to_owned())
-    },
-    open_thread: |thread, _, _| println!("Open the thread {}", thread.as_str()),
-    task_title: |task, _| {
-        let (id, title) = TASK;
-        (task.0 == id).then(|| title.to_owned())
-    },
-    open_scheduled_tasks: |_, _| println!("Open the scheduled tasks"),
-    schedule_labels: |_| ScheduleLabels {
-        message: "Automation",
-        open_task: "Open task",
-    },
-    queue: |_| queue::Words {
-        labels: QUEUE_LABELS,
-        steer_shortcut: Some("⌘↵".to_owned()),
-        edit_shortcut: Some("⌥↑".to_owned()),
-    },
-    show_mentions,
-    size_label: |bytes, _| format!("{} KB", bytes.div_ceil(1024)),
-    open_link: |href, other_way, _, _| {
-        let way = if other_way { " the other way" } else { "" };
-        println!("Open the link {href}{way}");
-    },
-    link_items: |_, _| file_links::link_items(None, None, false),
-    act_on_link: |href, item, _, _| println!("{item:?} on {href}"),
-};
+pub fn uses() -> Uses {
+    Uses {
+        changes: |_| HashMap::new(),
+        counts: |additions, deletions, _| format!("+{additions} −{deletions}").into_any_element(),
+        switch_account: Box::new(|_, _, _| None),
+        mute_notices: |server, _, _| println!("Hide the notices of {server}"),
+        thread_title: |thread, _| {
+            let (sender, title) = SENDER;
+            (thread.as_str() == sender).then(|| title.to_owned())
+        },
+        open_thread: |thread, _, _| println!("Open the thread {}", thread.as_str()),
+        task_title: |task, _| {
+            let (id, title) = TASK;
+            (task.0 == id).then(|| title.to_owned())
+        },
+        open_scheduled_tasks: |_, _| println!("Open the scheduled tasks"),
+        schedule_labels: |_| ScheduleLabels {
+            message: "Automation",
+            open_task: "Open task",
+        },
+        queue: |_| queue::Words {
+            labels: QUEUE_LABELS,
+            steer_shortcut: Some("⌘↵".to_owned()),
+            edit_shortcut: Some("⌥↑".to_owned()),
+        },
+        show_mentions,
+        size_label: |bytes, _| format!("{} KB", bytes.div_ceil(1024)),
+        open_link: |href, other_way, _, _| {
+            let way = if other_way { " the other way" } else { "" };
+            println!("Open the link {href}{way}");
+        },
+        link_items: |_, _| file_links::link_items(None, None, false),
+        act_on_link: |href, item, _, _| println!("{item:?} on {href}"),
+    }
+}
 
 /// What the queue says, in the composer's words.
 const QUEUE_LABELS: queue::Labels = queue::Labels {
@@ -102,7 +104,7 @@ pub const LOOK: Look = Look {
 /// What rows share that nothing opened yet, whose asks `asks` hears.
 pub fn row_context(asks: Sends<RowAsk>) -> RowContext {
     RowContext {
-        uses: &USES,
+        uses: Arc::new(uses()),
         asks,
         images: Images::alone(SentImages::default()),
         folder: None,

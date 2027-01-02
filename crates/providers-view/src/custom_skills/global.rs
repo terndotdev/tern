@@ -28,9 +28,10 @@ use tern_providers::global_skills::Refusal;
 use tern_ui::look::{self, Lucide};
 use tokio::sync::oneshot;
 
+use super::Host;
 use super::form::{self, SkillForm, Target};
-use super::{Host, providers};
-use crate::host::{AccountServer, ProvidersShown};
+use crate::content::{Content, listed, on_providers};
+use crate::host::AccountServer;
 use text::text;
 
 /// What tern asks of a server about an agent's own global skills. It answers
@@ -69,6 +70,7 @@ enum Found {
 /// the server says the agent's skills changed.
 pub(super) struct AgentSkills {
     app: Rc<dyn Host>,
+    content: Entity<Content>,
     instance: String,
     /// The connection and the agent they were read from. Nothing here goes to
     /// another.
@@ -90,6 +92,7 @@ impl AgentSkills {
     /// The skills of `instance`, read from `server`.
     pub(super) fn new(
         app: Rc<dyn Host>,
+        content: Entity<Content>,
         instance: String,
         server: AccountServer,
         cx: &mut Context<Self>,
@@ -103,7 +106,8 @@ impl AgentSkills {
             listed: Vec::new(),
             deleting: HashSet::new(),
             error: None,
-            _observe: cx.observe_global::<ProvidersShown>(Self::follow),
+            _observe: on_providers(&content, cx, Self::follow),
+            content,
         };
         if let Some(provider) = skills.provider(cx) {
             skills.listed = provider.skills.clone();
@@ -119,7 +123,7 @@ impl AgentSkills {
     }
 
     fn provider<'a>(&self, cx: &'a App) -> Option<&'a ServerProvider> {
-        providers(cx)?
+        listed(&self.content, cx)?
             .iter()
             .find(|provider| provider.instance_id == self.instance)
     }
@@ -243,8 +247,9 @@ impl AgentSkills {
     }
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (app, target) = (self.app.clone(), Target::Agent(cx.entity()));
-        let form = cx.new(|cx| SkillForm::new(app, target, window, cx));
+        let (app, content) = (self.app.clone(), self.content.clone());
+        let target = Target::Agent(cx.entity());
+        let form = cx.new(|cx| SkillForm::new(app, content, target, window, cx));
         form::open(form, window, cx);
     }
 

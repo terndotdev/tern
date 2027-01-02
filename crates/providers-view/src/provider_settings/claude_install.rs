@@ -20,9 +20,13 @@ use crate::text::t;
 /// did not find, with no path the user set: titled Claude Code, since it is
 /// about the CLI and not the sign-in, with the consent and its buttons, or the
 /// install under way.
-pub(super) fn account_row(state: &ProvidersState, cx: &App) -> AnyElement {
+pub(super) fn account_row(
+    state: &ProvidersState,
+    install: Option<&InstallShown>,
+    cx: &App,
+) -> AnyElement {
     let pt = pt(cx);
-    let Some(install) = host::claude_install_shown(cx) else {
+    let Some(install) = install else {
         let consent = (pt.claude_code_install_consent)(state.server_name.as_deref());
         // The command stays off the card; copying it shows what will run.
         let controls = h_flex()
@@ -106,7 +110,7 @@ fn cancel_button(cx: &App) -> Button {
 }
 
 /// The installer's terminal in a bordered box.
-fn terminal(install: InstallShown, cx: &App) -> AnyElement {
+fn terminal(install: &InstallShown, cx: &App) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .w_full()
@@ -119,7 +123,9 @@ fn terminal(install: InstallShown, cx: &App) -> AnyElement {
             div()
                 .h(px(256.))
                 .w_full()
-                .when_some(install.terminal, |this, terminal| this.child(terminal)),
+                .when_some(install.terminal.clone(), |this, terminal| {
+                    this.child(terminal)
+                }),
         )
         .into_any_element()
 }

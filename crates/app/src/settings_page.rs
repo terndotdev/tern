@@ -46,7 +46,7 @@ use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{DesktopDelivery, NotificationPermission};
 use tern_notifications_view::settings::Item as NotificationsItem;
 use tern_notifications_view::text::t as notifications_text;
-use tern_providers_view::host::{AccountsShown, ProvidersShown};
+use tern_providers_view::content::{Changed, Content};
 use tern_providers_view::limit_settings::{self, Item as LimitItem};
 use tern_providers_view::minutes_setting::Item as Minutes;
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
@@ -633,13 +633,14 @@ pub struct SettingsPage {
     /// The card under Appearance that stars tern on GitHub.
     star: Entity<StarCard>,
     performance: Entity<PerformanceView>,
-    _changes: [Subscription; 11],
+    _changes: [Subscription; 10],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `content` has the providers of the server on screen and the Claude accounts.
+    pub fn new(content: Entity<Content>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).settings_search));
         let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -676,8 +677,11 @@ impl SettingsPage {
             }
             cx.notify();
         });
-        let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
-        let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
+        let agents = cx.subscribe(&content, |_, _, changed, cx| match changed {
+            Changed::Providers | Changed::Accounts => cx.notify(),
+            // Only the section of the agents shows these, and it draws itself again.
+            Changed::Adding | Changed::Installing => {}
+        });
         let star = cx.new(|cx| {
             let host = github_star::Host {
                 local_backend: workspace::local_backend,
@@ -706,7 +710,7 @@ impl SettingsPage {
         let shortcuts = shortcuts::view(focus_handle.clone(), window, cx);
         let git_cli = cx.new(|cx| GitCliSetting::new(window, cx));
         let scroll = ScrollHandle::new();
-        let providers = cx.new(|cx| ProvidersView::new(window, cx));
+        let providers = cx.new(|cx| ProvidersView::new(content.clone(), window, cx));
         let account_page = cx.subscribe(&providers, |this, _, _: &AccountPageChanged, cx| {
             this.provider_detail_scroll
                 .set_offset(point(px(0.), px(0.)));
@@ -728,12 +732,12 @@ impl SettingsPage {
             git_cli,
             scheduled: cx.new(ScheduledTasksView::new),
             providers,
-            skills: custom_skills::view(cx),
+            skills: custom_skills::view(&content, cx),
             mcp_servers: mcp_servers::view(cx),
-            hooks: custom_hooks::view(cx),
+            hooks: custom_hooks::view(&content, cx),
             backup: crate::backup::view(cx),
-            source_control: source_control::view(window, cx),
-            new_threads: new_thread_defaults::view(cx),
+            source_control: source_control::view(content.clone(), window, cx),
+            new_threads: new_thread_defaults::view(&content, cx),
             themes: themes::view(cx),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
@@ -746,9 +750,8 @@ impl SettingsPage {
                 checked,
                 asking,
                 delivery,
-                usage_providers,
+                agents,
                 account_page,
-                accounts,
                 connecting,
                 lock,
             ],

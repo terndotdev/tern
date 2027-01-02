@@ -7,6 +7,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Subscription};
 use tern_backend::Backend;
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_protocol::shell::ProjectShell;
+use tern_providers_view::content::Content;
 use tern_providers_view::new_thread_defaults::{ActiveServer, Host, NewThreadsView, Project};
 
 use crate::workspace::{self, ServerSettingsShown};
@@ -14,8 +15,8 @@ use crate::workspace::{self, ServerSettingsShown};
 pub(crate) use tern_providers_view::new_thread_defaults::text;
 
 /// The section on the active server.
-pub(super) fn view(cx: &mut App) -> Entity<NewThreadsView> {
-    cx.new(|cx| NewThreadsView::new(Rc::new(WorkspaceHost), cx))
+pub(super) fn view(content: &Entity<Content>, cx: &mut App) -> Entity<NewThreadsView> {
+    cx.new(|cx| NewThreadsView::new(Rc::new(WorkspaceHost), content, cx))
 }
 
 /// `project` as the section names it: by its server's origin.

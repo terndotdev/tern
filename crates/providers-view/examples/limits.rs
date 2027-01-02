@@ -21,7 +21,7 @@ use tern_providers::claude_shown::ShownAccounts;
 use tern_providers::testing;
 use tern_providers::usage_access::{self, Ask, Source, Subject};
 use tern_providers::usage_limits::ProviderChoices;
-use tern_providers_view::host::AccountsShown;
+use tern_providers_view::content::Content;
 use tern_providers_view::limits::{self, Host, Section};
 use tern_providers_view::prefs::Prefs;
 use tern_ui::look;
@@ -39,6 +39,7 @@ struct Example {
     server: FakeServer,
     /// What the last reset did.
     notice: Option<String>,
+    accounts: Entity<Content>,
 }
 
 /// How the fake server answers when the user allows usage access.
@@ -90,6 +91,7 @@ impl Example {
             server: SERVER,
             providers: &self.providers,
             choices: self.choices.clone(),
+            accounts: &self.accounts,
             connected: true,
             refreshing: false,
         }
@@ -269,12 +271,14 @@ fn main() {
                 save_auto_switch_claude: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
-            cx.set_global(AccountsShown(ShownAccounts {
+            let accounts = ShownAccounts {
                 accounts: testing::claude_accounts(Timestamp::now()),
                 signed_in: Some(testing::SIGNED_IN.into()),
                 local: true,
                 ..ShownAccounts::default()
-            }));
+            };
+            let content = cx.new(|_| Content::default());
+            content.update(cx, |content, cx| content.show_accounts(accounts, cx));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -293,6 +297,7 @@ fn main() {
                         example: cx.weak_entity(),
                     }),
                     server: FakeServer::Saves,
+                    accounts: content,
                     notice: None,
                 })
             })

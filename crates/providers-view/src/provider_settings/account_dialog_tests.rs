@@ -1,20 +1,26 @@
-use super::{AccountServer, ProvidersShown, ProvidersState, ProvidersView, Service, add_account};
+use super::{AccountServer, Content, ProvidersState, ProvidersView, Service, add_account};
 use crate::host::Host;
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{App, AppContext as _, Empty, Global, TestAppContext, px, size};
+use gpui_kit::{App, AppContext as _, Empty, Entity, Global, TestAppContext, px, size};
 use std::cell::{Cell, RefCell};
 
-#[derive(Default)]
-struct Writes(RefCell<Vec<String>>);
+/// The servers that were on screen as something was written, and where the one is that is.
+struct Writes(RefCell<Vec<String>>, Entity<Content>);
 impl Global for Writes {}
 
 fn record(cx: &App) {
-    let origin = &cx.global::<ProvidersShown>().0.as_ref().unwrap().origin;
-    cx.global::<Writes>().0.borrow_mut().push(origin.clone());
+    let Writes(writes, content) = cx.global::<Writes>();
+    let origin = &content.read(cx).providers().unwrap().origin;
+    writes.borrow_mut().push(origin.clone());
 }
 
-fn show(origin: &str, connected: bool, loaded: bool, cx: &mut App) {
-    ProvidersShown::publish(
+fn publish(content: &Entity<Content>, state: ProvidersState, cx: &mut App) {
+    content.update(cx, |content, cx| content.show_providers(Some(state), cx));
+}
+
+fn show(content: &Entity<Content>, origin: &str, connected: bool, loaded: bool, cx: &mut App) {
+    publish(
+        content,
         ProvidersState {
             origin: origin.into(),
             connected,
@@ -41,11 +47,12 @@ thread_local! {
     static ASKED: Cell<usize> = const { Cell::new(0) };
 }
 
-fn init(cx: &mut TestAppContext) {
+fn init(cx: &mut TestAppContext) -> Entity<Content> {
     cx.update(|cx| {
+        let content = cx.new(|_| Content::default());
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
-        cx.set_global(Writes::default());
+        cx.set_global(Writes(RefCell::default(), content.clone()));
         cx.set_global(Host {
             save_provider_instance: |_, _, cx| record(cx),
             account_request: |_, _, cx| {
@@ -72,12 +79,13 @@ fn init(cx: &mut TestAppContext) {
                 crate::minutes_setting::example(item, cx)
             },
         });
-    });
+        content
+    })
 }
 
 #[gpui_kit::test]
 fn account_dialogs_only_write_to_the_server_that_opened_them(cx: &mut TestAppContext) {
-    init(cx);
+    let content = init(cx);
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
     cx.simulate_resize(size(px(960.), px(800.)));
     cx.run_until_parked();
@@ -97,8 +105,8 @@ fn account_dialogs_only_write_to_the_server_that_opened_them(cx: &mut TestAppCon
             Action::Add(Service::Codex),
         ] {
             cx.update(|window, cx| {
-                show("one", true, true, cx);
-                let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+                show(&content, "one", true, true, cx);
+                let state = content.read(cx).providers().unwrap();
                 let server = AccountServer::new(
                     state,
                     match action {
@@ -129,7 +137,7 @@ fn account_dialogs_only_write_to_the_server_that_opened_them(cx: &mut TestAppCon
             });
             cx.run_until_parked();
             // A notification can change the active server while the window keeps its dialog.
-            cx.update(|_, cx| show(origin, connected, loaded, cx));
+            cx.update(|_, cx| show(&content, origin, connected, loaded, cx));
             cx.run_until_parked();
             assert!(cx.debug_bounds("dialog-0").is_some());
             cx.simulate_keystrokes("enter");
@@ -157,30 +165,28 @@ fn account_dialogs_only_write_to_the_server_that_opened_them(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn account_target_expires_on_reconnection_or_replacement(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        let content = cx.new(|_| Content::default());
         let target = |cx: &mut App| {
-            show("one", true, true, cx);
-            AccountServer::new(
-                cx.global::<ProvidersShown>().0.as_ref().unwrap(),
-                Some("work"),
-            )
+            show(&content, "one", true, true, cx);
+            AccountServer::new(content.read(cx).providers().unwrap(), Some("work"))
         };
         let old = target(cx);
-        show("one", false, true, cx);
+        show(&content, "one", false, true, cx);
         let connected = target(cx);
         assert!(old.current(cx).is_none());
         let mut state = connected.current(cx).unwrap().clone();
         state
             .saved
             .insert("other".into(), serde_json::json!({"driver":"codex"}));
-        ProvidersShown::publish(state.clone(), cx);
+        publish(&content, state.clone(), cx);
         assert!(connected.current(cx).is_some());
         state.saved.remove("work");
-        ProvidersShown::publish(state, cx);
+        publish(&content, state, cx);
         let restored = target(cx);
         assert!(connected.current(cx).is_none());
         let mut state = restored.current(cx).unwrap().clone();
         state.saved["work"]["displayName"] = serde_json::json!("Replacement");
-        ProvidersShown::publish(state, cx);
+        publish(&content, state, cx);
         assert!(restored.current(cx).is_none());
     });
 }
@@ -188,17 +194,18 @@ fn account_target_expires_on_reconnection_or_replacement(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn picker_rechecks_the_server_and_method_for_both_buttons(cx: &mut TestAppContext) {
     use gpui_kit::base::test_support;
-    init(cx);
+    let content = init(cx);
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
     cx.simulate_resize(size(px(960.), px(800.)));
-    let view = cx.update(|window, cx| cx.new(|cx| ProvidersView::new(window, cx)));
+    let view = cx.update(|window, cx| cx.new(|cx| ProvidersView::new(content.clone(), window, cx)));
     let publish = |origin: &str, name: &str, cx: &mut App| {
         let auth = serde_json::from_value(serde_json::json!({
             "instanceId":"work","phase":"idle",
             "methods":[{"id":"chatgpt-profile:test","name":name,"canRemove":true}]
         }))
         .unwrap();
-        ProvidersShown::publish(
+        publish(
+            &content,
             ProvidersState {
                 origin: origin.into(),
                 connected: true,
@@ -266,7 +273,7 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
         oneshot::Sender<Result<(), String>>,
     );
     impl Global for Pending {}
-    init(cx);
+    let content = init(cx);
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
     cx.simulate_resize(size(px(960.), px(800.)));
     for (origin, success, enter) in [
@@ -286,9 +293,8 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
                 }
                 Some(answer)
             };
-            show("one", true, true, cx);
-            let server =
-                AccountServer::new(cx.global::<ProvidersShown>().0.as_ref().unwrap(), None);
+            show(&content, "one", true, true, cx);
+            let server = AccountServer::new(content.read(cx).providers().unwrap(), None);
             add_account::open(server, Service::Codex, window, cx);
         });
         cx.run_until_parked();
@@ -326,7 +332,7 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
                     install: None,
                 },
             );
-            ProvidersShown::publish(state, cx);
+            publish(&content, state, cx);
             reply
         });
         cx.run_until_parked();
@@ -360,8 +366,12 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
     }
 }
 
-fn publish_overview(visual: &mut gpui_kit::VisualTestContext, state: &ProvidersState) {
-    visual.update(|_, cx| ProvidersShown::publish(state.clone(), cx));
+fn publish_overview(
+    content: &Entity<Content>,
+    visual: &mut gpui_kit::VisualTestContext,
+    state: &ProvidersState,
+) {
+    visual.update(|_, cx| publish(content, state.clone(), cx));
     visual.run_until_parked();
 }
 
@@ -388,8 +398,9 @@ fn overview_count(
 fn codex_overview_counts_registrations_and_separate_homes_once(cx: &mut TestAppContext) {
     use serde_json::json;
 
-    init(cx);
-    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    let content = init(cx);
+    let (_, visual) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), window, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "fake-server".into(),
@@ -411,7 +422,7 @@ fn codex_overview_counts_registrations_and_separate_homes_once(cx: &mut TestAppC
         json!({"methodId":"fake-b","displayName":"Second","active":false,"canSelect":false}),
     ];
     let mut check = |state: &ProvidersState, expected: &str| {
-        publish_overview(visual, state);
+        publish_overview(&content, visual, state);
         overview_count(visual, Service::Codex, "Codex accounts", expected);
     };
 
@@ -451,22 +462,23 @@ fn codex_overview_counts_registrations_and_separate_homes_once(cx: &mut TestAppC
 fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppContext) {
     use serde_json::json;
 
-    init(cx);
-    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    let content = init(cx);
+    let (_, visual) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), window, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "fake-server".into(),
         connected: true,
         ..Default::default()
     };
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     visual.update(|window, _| {
         use gpui_kit::base::test_support::find;
         assert!(find(window, &[], &"accounts-codex".into()).is_none());
         assert!(find(window, &[], &"accounts-antigravity".into()).is_none());
     });
     let mut check = |state: &ProvidersState, expected: &str| {
-        publish_overview(visual, state);
+        publish_overview(&content, visual, state);
         overview_count(visual, Service::Google, "Antigravity accounts", expected);
     };
     state.providers = Some(tern_providers::testing::providers());
@@ -501,28 +513,29 @@ fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppCont
         cx.set_global(tern_ui::text::ChosenLocale(Some(tern_l10n::Locale::Korean)));
         assert_eq!(super::maker(Service::Google, cx), "Google");
     });
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     overview_count(visual, Service::Google, "Antigravity 계정", "계정 1개");
 }
 
 #[gpui_kit::test]
 fn claude_overview_counts_listed_accounts_in_both_languages(cx: &mut TestAppContext) {
-    use crate::host::AccountsShown;
     use tern_providers::claude_shown::ShownAccounts;
     use tern_ui::text::ChosenLocale;
 
-    init(cx);
-    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    let content = init(cx);
+    let (_, visual) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), window, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut accounts = tern_providers::testing::claude_accounts(jiff::Timestamp::UNIX_EPOCH);
     let show = |visual: &mut gpui_kit::VisualTestContext, accounts: Vec<_>, loading, locale| {
         visual.update(|_, cx| {
             cx.set_global(ChosenLocale(Some(locale)));
-            cx.set_global(AccountsShown(ShownAccounts {
+            let shown = ShownAccounts {
                 accounts,
                 loading,
                 ..Default::default()
-            }));
+            };
+            content.update(cx, |content, cx| content.show_accounts(shown, cx));
         });
         visual.run_until_parked();
     };
@@ -550,9 +563,9 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
     use crate::host::AccountRequest;
     use gpui_kit::base::test_support;
     use serde_json::json;
-    init(cx);
+    let content = init(cx);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut view = ProvidersView::new(window, cx);
+        let mut view = ProvidersView::new(content.clone(), window, cx);
         view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
         view
     });
@@ -565,7 +578,8 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
                 {"methodId":"chatgpt-profile:oaiapp_b","displayName":"same@example.test · Connection 2","active":false,"canSelect":true}
             ]);
         }
-        ProvidersShown::publish(
+        publish(
+            &content,
             ProvidersState {
                 origin: origin.into(),
                 connected: true,
@@ -608,7 +622,7 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
     cx.update(|window, cx| {
         assert!(test_support::find(window, &[], &button.into()).is_none());
         publish("one", true, cx);
-        let state = super::shown(cx).unwrap();
+        let state = content.read(cx).providers().unwrap().clone();
         let server = AccountServer::new(&state, Some("codex"));
         let row = state.setup["codex"]
             .auth
@@ -647,7 +661,7 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
         assert!(!view.read(cx).busy.contains("codex"));
         assert!(view.read(cx).errors.contains_key("codex"));
         assert!(
-            super::shown(cx).unwrap().setup["codex"]
+            content.read(cx).providers().unwrap().setup["codex"]
                 .auth
                 .as_ref()
                 .unwrap()
@@ -667,7 +681,7 @@ fn adding_google_requests_a_managed_instance(cx: &mut TestAppContext) {
     struct Added(RefCell<Option<(String, Value)>>);
     impl Global for Added {}
 
-    init(cx);
+    let content = init(cx);
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
     cx.simulate_resize(size(px(960.), px(800.)));
     cx.update(|window, cx| {
@@ -679,8 +693,8 @@ fn adding_google_requests_a_managed_instance(cx: &mut TestAppContext) {
             *cx.global::<Added>().0.borrow_mut() = Some((id, settings));
             Some(tokio::sync::oneshot::channel().1)
         };
-        show("one", true, true, cx);
-        let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+        show(&content, "one", true, true, cx);
+        let state = content.read(cx).providers().unwrap();
         add_account::open(AccountServer::new(state, None), Service::Google, window, cx);
     });
     cx.run_until_parked();
@@ -715,15 +729,15 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
     use serde_json::json;
     use tern_protocol::usage_limits::CHATGPT_USAGE_URL;
 
-    init(cx);
+    let content = init(cx);
     let (_, visual) = cx.add_window_view(|window, cx| {
-        let mut view = ProvidersView::new(window, cx);
+        let mut view = ProvidersView::new(content.clone(), window, cx);
         view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
         view
     });
     visual.simulate_resize(size(px(680.), px(1100.)));
     visual.update(|_, cx| {
-        ProvidersShown::publish(ProvidersState {
+        publish(&content, ProvidersState {
             connected: true,
             providers: Some(tern_providers::testing::providers()),
             saved: [("codex".into(), json!({"driver":"codex","config":{"setupMode":"managed"}}))]
@@ -756,7 +770,7 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
 /// The server has one time for all accounts of an agent, so one card alone asks for it.
 #[gpui_kit::test]
 fn an_agents_page_has_the_time_its_turns_are_stopped_after_once(cx: &mut TestAppContext) {
-    init(cx);
+    let content = init(cx);
     cx.update(|cx| {
         cx.set_global(crate::prefs::Prefs {
             auto_switch_claude: false,
@@ -766,7 +780,7 @@ fn an_agents_page_has_the_time_its_turns_are_stopped_after_once(cx: &mut TestApp
         })
     });
     let (root, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| ProvidersView::new(window, cx));
+        let view = cx.new(|cx| ProvidersView::new(content.clone(), window, cx));
         Root::new(view, window, cx)
     });
     let view = root.read_with(cx, |root, _| root.view().clone());
@@ -803,7 +817,7 @@ fn an_agents_page_has_the_time_its_turns_are_stopped_after_once(cx: &mut TestApp
                 saved: saved.clone(),
                 ..Default::default()
             };
-            ProvidersShown::publish(state, cx);
+            publish(&content, state, cx);
             view.update(cx, |view, cx| view.show_account_page(service, window, cx));
             window.refresh();
         });
@@ -821,8 +835,9 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
     use gpui_kit::base::test_support::find;
     use serde_json::json;
 
-    init(cx);
-    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    let content = init(cx);
+    let (_, visual) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), window, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "test".into(),
@@ -840,7 +855,7 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
             }),
         );
     }
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     let click = |visual: &mut gpui_kit::VisualTestContext, id: &'static str| {
         let at =
             visual.update(|window, _| find(window, &[], &id.into()).unwrap().bounds().center());
@@ -867,14 +882,14 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
     click(visual, "back-to-providers");
     click(visual, "local-agent-first");
     state.saved.remove("first");
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     visual.update(|window, _| {
         assert!(find(window, &[], &"local-agent-second".into()).is_some());
         assert!(find(window, &[], &"local-agent-first".into()).is_none());
     });
     click(visual, "local-agent-second");
     state.local = false;
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     visual.update(|window, _| {
         assert!(find(window, &[], &"local-agent-second".into()).is_none());
         assert!(find(window, &[], &"acp-edit-second".into()).is_none());
@@ -914,10 +929,10 @@ fn going_back_to_the_list_with_a_key_shows_no_ring_until_the_focus_moves(cx: &mu
         })
     }
 
-    init(cx);
+    let content = init(cx);
     let mut view = None;
     let (_, visual) = cx.add_window_view(|window, cx| {
-        let providers = cx.new(|cx| ProvidersView::new(window, cx));
+        let providers = cx.new(|cx| ProvidersView::new(content.clone(), window, cx));
         view = Some(providers.clone());
         Root::new(providers, window, cx)
     });
@@ -937,7 +952,7 @@ fn going_back_to_the_list_with_a_key_shows_no_ring_until_the_focus_moves(cx: &mu
             "config":{"source":"local","commandPath":"/fake/agent"}
         }),
     );
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
 
     // Each row, with the control that Tab goes to from it and the key that
     // comes back from there.
@@ -989,7 +1004,7 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
     use gpui_kit::base::test_support::find;
     use serde_json::json;
 
-    init(cx);
+    let content = init(cx);
     cx.update(|cx| {
         cx.set_global(AccountOrderPrefs {
             orders: Default::default(),
@@ -999,7 +1014,8 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
             },
         })
     });
-    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    let (_, visual) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), window, cx));
     visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "test".into(),
@@ -1021,10 +1037,10 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
     );
     state.saved.insert("z".into(), agent.clone());
     let grip = "reorder-acpRegistry/local-z";
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     assert!(visual.debug_bounds(grip).is_none());
     state.saved.insert("a".into(), agent.clone());
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     let point = visual.debug_bounds(grip).unwrap().center();
     assert!(
         visual
@@ -1033,7 +1049,7 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
     );
     let check = |visual: &mut gpui_kit::VisualTestContext, expected: &[&str]| {
         visual.update(|window, cx| {
-            let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+            let state = content.read(cx).providers().unwrap();
             assert_eq!(super::order::local_agents(state, cx), expected);
             assert!(find(window, &[], &"back-to-providers".into()).is_none());
             assert!(cx.global::<Writes>().0.borrow().is_empty());
@@ -1050,23 +1066,24 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
     check(visual, &["a", "z"]);
     state.saved["z"]["displayName"] = json!("Renamed");
     state.saved.insert("new".into(), agent);
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     check(visual, &["a", "z", "new"]);
     state.origin = "another".into();
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     check(visual, &["z", "a", "new"]);
     state.origin = "test".into();
     state.saved.shift_remove("z");
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     check(visual, &["a", "new"]);
     state.local = false;
-    publish_overview(visual, &state);
+    publish_overview(&content, visual, &state);
     check(visual, &[]);
 }
 
 #[gpui_kit::test]
 fn a_terminal_action_expires_when_the_server_or_configured_cli_changes(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        let content = cx.new(|_| Content::default());
         let mut state = ProvidersState {
             connected: true,
             local: true,
@@ -1082,20 +1099,18 @@ fn a_terminal_action_expires_when_the_server_or_configured_cli_changes(cx: &mut 
                     "driver": id, "config": {"binaryPath": "first"}
                 }),
             );
-            ProvidersShown::publish(state.clone(), cx);
+            publish(&content, state.clone(), cx);
             let target = |cx: &App| {
-                AccountServer::local_agent(
-                    cx.global::<ProvidersShown>().0.as_ref().unwrap(),
-                    Some(id),
-                )
+                AccountServer::local_agent(content.read(cx).providers().unwrap(), Some(id))
             };
             let old = target(cx);
             assert!(old.current(cx).is_some());
             state.saved[id]["config"]["binaryPath"] = "second".into();
-            ProvidersShown::publish(state.clone(), cx);
+            publish(&content, state.clone(), cx);
             assert!(old.current(cx).is_none());
             let current = target(cx);
-            ProvidersShown::publish(
+            publish(
+                &content,
                 ProvidersState {
                     local: false,
                     origin: "fake-remote".into(),

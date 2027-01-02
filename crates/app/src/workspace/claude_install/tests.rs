@@ -10,7 +10,6 @@ use tern_protocol::terminal::AttachEvent;
 use tern_providers::claude_add::TERMINAL_THREAD;
 use tern_providers::claude_install::Phase;
 use tern_providers_interface::provider_status::CLAUDE_CLI_MISSING;
-use tern_providers_view::host::claude_install_shown;
 
 use super::{cancel_claude_install, check_claude_install, install_claude_code};
 use crate::workspace::{Links, Workspace, test_support};
@@ -32,10 +31,10 @@ fn config(found: bool) -> Event {
     Event::Config(serde_json::from_value(config).unwrap())
 }
 
-fn phase(cx: &mut VisualTestContext) -> Option<Phase> {
+fn phase(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Phase> {
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        let shown = claude_install_shown(cx)?;
+    workspace.read_with(cx, |this, cx| {
+        let shown = this.stage.pages.providers.read(cx).installing()?;
         assert!(shown.terminal.is_some());
         Some(shown.phase)
     })
@@ -76,37 +75,37 @@ fn install_in_scratch(cx: &mut TestAppContext) {
         this.add_server(&other, backend, Shell::default(), cx);
     });
     receive(false, cx);
-    assert_eq!(phase(cx), None);
+    assert_eq!(phase(&workspace, cx), None);
 
     act(install_claude_code, cx);
-    assert_eq!(phase(cx), Some(Phase::Running));
+    assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     let first = workspace.read_with(cx, |this, _| terminal(this));
     act(install_claude_code, cx);
-    assert_eq!(phase(cx), Some(Phase::Running));
+    assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     assert_eq!(workspace.read_with(cx, |this, _| terminal(this)), first);
     // The server looks as the shell ends. The fake one drops the question, as a connection
     // that ends does, and lists none still.
     end_shell(&workspace, cx);
-    assert_eq!(phase(cx), Some(Phase::NotFound));
+    assert_eq!(phase(&workspace, cx), Some(Phase::NotFound));
 
     // The card is the server's that it runs on.
     workspace.update(cx, |this, cx| this.switch_to(&other, cx));
-    assert_eq!(phase(cx), None);
+    assert_eq!(phase(&workspace, cx), None);
     workspace.update(cx, |this, cx| this.switch_to(&here, cx));
-    assert_eq!(phase(cx), Some(Phase::NotFound));
+    assert_eq!(phase(&workspace, cx), Some(Phase::NotFound));
 
     // It starts over in another terminal, and ends however Claude Code got there.
     act(install_claude_code, cx);
-    assert_eq!(phase(cx), Some(Phase::Running));
+    assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     act(check_claude_install, cx);
-    assert_eq!(phase(cx), Some(Phase::NotFound));
+    assert_eq!(phase(&workspace, cx), Some(Phase::NotFound));
     receive(true, cx);
-    assert_eq!(phase(cx), None);
+    assert_eq!(phase(&workspace, cx), None);
 
     receive(false, cx);
     act(install_claude_code, cx);
-    assert_eq!(phase(cx), Some(Phase::Running));
+    assert_eq!(phase(&workspace, cx), Some(Phase::Running));
     act(cancel_claude_install, cx);
-    assert_eq!(phase(cx), None);
+    assert_eq!(phase(&workspace, cx), None);
     assert!(workspace.read_with(cx, |this, _| this.state.failure().is_none()));
 }

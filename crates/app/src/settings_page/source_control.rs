@@ -7,19 +7,26 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use tern_backend::Backend;
 use tern_git_view::source_control::{Host, SourceControlView};
 use tern_protocol::server::{ServerProvider, ServerSettings};
-use tern_providers_view::host::ProvidersShown;
+use tern_providers_view::content::{self, Content};
 
 use crate::workspace::{ServerSettingsShown, source_control_backend};
 
 pub(super) use tern_git_view::source_control::text;
 
 /// The section on the active server.
-pub(super) fn view(window: &mut Window, cx: &mut App) -> Entity<SourceControlView> {
-    cx.new(|cx| SourceControlView::new(Rc::new(WorkspaceHost), window, cx))
+pub(super) fn view(
+    content: Entity<Content>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SourceControlView> {
+    let host = Rc::new(WorkspaceHost { content });
+    cx.new(|cx| SourceControlView::new(host, window, cx))
 }
 
 /// The section's way to the workspace's active server.
-struct WorkspaceHost;
+struct WorkspaceHost {
+    content: Entity<Content>,
+}
 
 impl Host for WorkspaceHost {
     fn backend(&self, cx: &App) -> Option<(String, Backend)> {
@@ -31,17 +38,13 @@ impl Host for WorkspaceHost {
     }
 
     fn providers<'a>(&self, cx: &'a App) -> Option<&'a [ServerProvider]> {
-        cx.try_global::<ProvidersShown>()?
-            .0
-            .as_ref()?
-            .providers
-            .as_deref()
+        content::listed(&self.content, cx)
     }
 
     fn observe(&self, cx: &mut Context<SourceControlView>) -> Vec<Subscription> {
         vec![
             cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify()),
-            cx.observe_global::<ProvidersShown>(|_, cx| cx.notify()),
+            content::on_providers(&self.content, cx, |_, cx| cx.notify()),
         ]
     }
 }

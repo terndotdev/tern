@@ -2,7 +2,7 @@
 //! (`serverSettings.customSkills`), listed, added, edited and deleted, and
 //! the skills each of the active server's agents finds, with the agent's own
 //! global ones to edit (`global`). The settings page shows it and puts its
-//! functions in a [`Host`]; the agents come from [`ProvidersShown`].
+//! functions in a [`Host`]; the agents come from a [`Content`].
 
 mod form;
 mod global;
@@ -24,7 +24,8 @@ use tern_providers::global_skills::manages;
 use tern_ui::look::{self, Lucide};
 use tokio::sync::oneshot;
 
-use crate::host::{AccountServer, ProvidersShown};
+use crate::content::{self, Content, on_providers};
+use crate::host::AccountServer;
 use global::AgentSkills;
 
 pub use global::{Answer as GlobalAnswer, Call as GlobalCall, TextAnswer as GlobalTextAnswer};
@@ -58,19 +59,11 @@ pub trait Host {
     fn observe(&self, cx: &mut Context<SkillsView>) -> Vec<Subscription>;
 }
 
-/// The active server's agents, once it listed them.
-fn providers(cx: &App) -> Option<&[ServerProvider]> {
-    cx.try_global::<ProvidersShown>()?
-        .0
-        .as_ref()?
-        .providers
-        .as_deref()
-}
-
 /// The Skills section, which the settings page shows.
 pub struct SkillsView {
     /// What the section reads from the app.
     app: Rc<dyn Host>,
+    content: Entity<Content>,
     /// Skills with a change on its way, whose controls wait for it.
     busy: HashSet<String>,
     /// Why the last change failed.
@@ -81,15 +74,16 @@ pub struct SkillsView {
 }
 
 impl SkillsView {
-    pub fn new(app: Rc<dyn Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Rc<dyn Host>, content: Entity<Content>, cx: &mut Context<Self>) -> Self {
         let mut observe = app.observe(cx);
-        observe.push(cx.observe_global::<ProvidersShown>(|this, cx| {
+        observe.push(on_providers(&content, cx, |this, cx| {
             // Another server, or an agent set up anew, has other skills.
             this.open.retain(|_, skills| skills.read(cx).is_current(cx));
             cx.notify();
         }));
         Self {
             app,
+            content,
             busy: HashSet::new(),
             error: None,
             open: HashMap::new(),
@@ -99,8 +93,9 @@ impl SkillsView {
 
     /// Opens the form for a new skill, or to edit the one saved as `name`.
     fn open_form(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let (app, target) = (self.app.clone(), form::Target::Tern(name));
-        let form = cx.new(|cx| form::SkillForm::new(app, target, window, cx));
+        let (app, content) = (self.app.clone(), self.content.clone());
+        let target = form::Target::Tern(name);
+        let form = cx.new(|cx| form::SkillForm::new(app, content, target, window, cx));
         form::open(form, window, cx);
     }
 
@@ -111,13 +106,13 @@ impl SkillsView {
         if self.open.remove(instance).is_some() {
             return;
         }
-        let shown = cx.try_global::<ProvidersShown>();
-        let Some(state) = shown.and_then(|shown| shown.0.as_ref()) else {
+        let Some(state) = self.content.read(cx).providers() else {
             return;
         };
         let server = AccountServer::new(state, Some(instance));
-        let (app, id) = (self.app.clone(), instance.to_owned());
-        let skills = cx.new(|cx| AgentSkills::new(app, id, server, cx));
+        let (app, content) = (self.app.clone(), self.content.clone());
+        let id = instance.to_owned();
+        let skills = cx.new(|cx| AgentSkills::new(app, content, id, server, cx));
         self.open.insert(instance.to_owned(), skills);
     }
 
@@ -262,7 +257,7 @@ impl SkillsView {
     ) -> AnyElement {
         let t = text(cx);
         let theme = cx.theme();
-        let rows: Vec<AnyElement> = match providers(cx) {
+        let rows: Vec<AnyElement> = match content::listed(&self.content, cx) {
             None => vec![
                 div()
                     .py_2p5()

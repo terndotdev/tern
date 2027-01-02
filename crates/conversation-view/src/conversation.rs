@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
@@ -70,7 +71,7 @@ pub struct Setup {
     pub look: Look,
     /// The MCP startup notices that the user hid.
     pub muted_notices: MutedNotices,
-    pub uses: &'static Uses,
+    pub uses: Arc<Uses>,
     /// Who hears what the user asks of an image.
     pub images: Sends<ImageAsk>,
     /// Where the keys go as find closes, which is the composer.
@@ -80,7 +81,7 @@ pub struct Setup {
 
 /// The open thread, its rows and what is open in them.
 pub struct Conversation {
-    uses: &'static Uses,
+    uses: Arc<Uses>,
     look: Look,
     asks: Sends<Ask>,
     /// What the user does in its rows comes back to it.
@@ -540,7 +541,7 @@ impl Conversation {
         let closing = work_log::closing_answers(&entries);
         if let (Some(find), Some(searched)) = (&mut self.find, searched) {
             let searched = &entries[..searched.min(entries.len())];
-            find.read_rows(searched, self.uses, self.locale);
+            find.read_rows(searched, &self.uses, self.locale);
         }
         let shown = work_log::rows(
             entries,
@@ -563,7 +564,7 @@ impl Conversation {
             shown,
             Source {
                 old: &self.rows,
-                uses: self.uses,
+                uses: &self.uses,
                 thread: projection.map(|projection| &projection.thread.id),
                 rewinds: &rewinds,
                 closing: &closing,
@@ -701,7 +702,7 @@ impl Conversation {
     /// What its rows are drawn with now.
     pub fn row_context(&self) -> RowContext {
         RowContext {
-            uses: self.uses,
+            uses: self.uses.clone(),
             asks: self.row_asks.clone(),
             images: self.images.clone(),
             folder: self.folder.clone(),

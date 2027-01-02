@@ -34,7 +34,7 @@ use crate::{Uses, chip_text};
 pub struct Source<'a> {
     /// The rows on screen, whose texts are used again.
     pub old: &'a [Row],
-    pub uses: &'static Uses,
+    pub uses: &'a Uses,
     /// The thread that the rows are of, once it is there.
     pub thread: Option<&'a ThreadId>,
     /// The turn count a rewind to before each of the user's messages goes to.

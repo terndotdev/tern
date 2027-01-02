@@ -11,6 +11,7 @@ use tern_protocol::global_skills::{
 };
 use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
 use tern_protocol::skills::CustomSkill;
+use tern_providers_view::content::Content;
 use tern_providers_view::custom_skills::{
     Answer, GlobalAnswer, GlobalCall, GlobalTextAnswer, Host, SkillsView,
 };
@@ -20,8 +21,8 @@ use crate::workspace::{self, ServerSettingsShown, source_control_backend};
 pub(super) use tern_providers_view::custom_skills::text;
 
 /// The section on the active server.
-pub(super) fn view(cx: &mut App) -> Entity<SkillsView> {
-    cx.new(|cx| SkillsView::new(Rc::new(WorkspaceHost), cx))
+pub(super) fn view(content: &Entity<Content>, cx: &mut App) -> Entity<SkillsView> {
+    cx.new(|cx| SkillsView::new(Rc::new(WorkspaceHost), content.clone(), cx))
 }
 
 /// The section's way to the workspace's active server.

@@ -5,6 +5,7 @@
 //! starts.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -106,7 +107,7 @@ pub fn queue(
     queue: Queue<'_>,
     images: &Images,
     asks: &Sends<QueueAsk>,
-    uses: &'static Uses,
+    uses: &Arc<Uses>,
     cx: &App,
 ) -> AnyElement {
     let Queue {

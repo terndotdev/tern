@@ -10,10 +10,16 @@ use jiff::{Timestamp, ToSpan as _};
 use tern_providers::claude_shown::ShownAccounts;
 use tern_providers::claude_switch as switching;
 use tern_providers::testing;
-use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState, SetupState};
+use tern_providers_view::content::Content;
+use tern_providers_view::host::{Host, ProvidersState, SetupState};
 use tern_providers_view::prefs::Prefs;
 use tern_providers_view::provider_settings::ProvidersView;
 use tern_ui::text;
+
+/// What the section shows, for the functions that the example gives it.
+struct OnScreen(Entity<Content>);
+
+impl Global for OnScreen {}
 
 /// The window's content: the section, as the settings page shows it, in a
 /// page that scrolls.
@@ -74,7 +80,7 @@ fn main() {
                     )
                 })
                 .collect();
-            cx.set_global(ProvidersShown(Some(ProvidersState {
+            let state = ProvidersState {
                 connected: true,
                 local: true,
                 providers: Some(providers),
@@ -83,7 +89,7 @@ fn main() {
                     config.settings.provider_instances
                 }),
                 ..ProvidersState::default()
-            })));
+            };
             // The accounts not in use were read three hours ago.
             let mut accounts = testing::claude_accounts(Timestamp::now());
             let earlier = (Timestamp::now() - 3.hours()).to_string();
@@ -94,12 +100,18 @@ fn main() {
                     limits.checked_at.clone_from(&earlier);
                 }
             }
-            cx.set_global(AccountsShown(ShownAccounts {
+            let shown = ShownAccounts {
                 accounts,
                 signed_in: Some(testing::SIGNED_IN.into()),
                 local: true,
                 ..ShownAccounts::default()
-            }));
+            };
+            let content = cx.new(|_| Content::default());
+            content.update(cx, |content, cx| {
+                content.show_providers(Some(state), cx);
+                content.show_accounts(shown, cx);
+            });
+            cx.set_global(OnScreen(content.clone()));
             cx.set_global(Host {
                 save_provider_instance: |_, _, _| {},
                 account_request: |_, _, _| None,
@@ -111,8 +123,11 @@ fn main() {
                 cancel_adding_claude: |_| {},
                 finish_adding_claude: |_, _| {},
                 move_claude_account: |id, slot, cx| {
-                    cx.update_global::<AccountsShown, _>(|shown, _| {
-                        switching::move_account(&mut shown.0.accounts, &id, slot);
+                    let OnScreen(content) = cx.global::<OnScreen>();
+                    content.clone().update(cx, |content, cx| {
+                        let mut shown = content.accounts().clone();
+                        switching::move_account(&mut shown.accounts, &id, slot);
+                        content.show_accounts(shown, cx);
                     });
                 },
                 rename_claude_account: |_, _, _| {},
@@ -137,7 +152,7 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 let scroll = ScrollHandle::new();
                 cx.new(|cx| Example {
-                    section: cx.new(|cx| ProvidersView::new(window, cx)),
+                    section: cx.new(|cx| ProvidersView::new(content, window, cx)),
                     scroll,
                 })
             })

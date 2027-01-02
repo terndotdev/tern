@@ -17,6 +17,7 @@ use tern_protocol::server::ServerConfig;
 use tern_protocol::shell::ProjectShell;
 use tern_providers::models::{self, ModelChoice};
 use tern_providers::testing;
+use tern_providers_view::content::Content;
 use tern_providers_view::new_thread_defaults::{ActiveServer, Host, NewThreadsView, Project};
 use tern_ui::text;
 
@@ -113,10 +114,11 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
+                let content = cx.new(|_| Content::default());
                 cx.new(|cx| Example {
-                    server: cx.new(|cx| NewThreadsView::new(Rc::new(FakeHost), cx)),
+                    server: cx.new(|cx| NewThreadsView::new(Rc::new(FakeHost), &content, cx)),
                     project: cx.new(|cx| {
-                        let mut view = NewThreadsView::new(Rc::new(FakeHost), cx);
+                        let mut view = NewThreadsView::new(Rc::new(FakeHost), &content, cx);
                         view.set_project(Some(shown), cx);
                         view
                     }),

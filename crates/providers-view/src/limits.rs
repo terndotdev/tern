@@ -21,6 +21,7 @@ use tern_providers::usage_limits::{self, LimitsState, ProviderChoices, ProviderL
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
+use crate::content::Content;
 use crate::text::{LimitsStrings, t};
 use crate::usage::{PaceMark, provider_icon, window_row};
 
@@ -38,6 +39,8 @@ pub struct Section<'a> {
     pub server: &'a str,
     pub providers: &'a [ServerProvider],
     pub choices: ProviderChoices,
+    /// Where the Claude accounts are that the user can switch to.
+    pub accounts: &'a Entity<Content>,
     /// Whether the server is connected, so a refresh can reach it.
     pub connected: bool,
     /// Whether a refresh the user asked for is under way.
@@ -127,7 +130,7 @@ pub fn section(state: &Section<'_>, host: &Rc<dyn Host>, cx: &App) -> Option<Any
             .children(
                 shown
                     .iter()
-                    .map(|item| provider_limits(item, host, reorder_on, cx)),
+                    .map(|item| provider_limits(item, state.accounts, host, reorder_on, cx)),
             )
             .into_any_element()
     };
@@ -146,6 +149,7 @@ pub fn section(state: &Section<'_>, host: &Rc<dyn Host>, cx: &App) -> Option<Any
 /// there are none.
 fn provider_limits(
     item: &ProviderLimits<'_>,
+    accounts: &Entity<Content>,
     host: &Rc<dyn Host>,
     reorder_on: Option<&str>,
     cx: &App,
@@ -186,7 +190,7 @@ fn provider_limits(
     };
     // Claude's limits are the account's, so its line offers another one.
     let switch = (item.driver == Some(CLAUDE))
-        .then(|| crate::switch::switch_control("thread-limits", false, cx))
+        .then(|| crate::switch::switch_control("thread-limits", false, accounts, cx))
         .flatten();
     let heading = look::thread_panel_row(
         div()

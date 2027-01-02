@@ -13,6 +13,7 @@
 //! do it in.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
@@ -190,11 +191,6 @@ fn turn_changes(projection: &ThreadProjection) -> HashMap<&TurnItemId, Changes> 
     .collect()
 }
 
-static USES: Uses = Uses {
-    changes: turn_changes,
-    ..testing::USES
-};
-
 /// The conversation, with no composer under it.
 struct Example {
     conversation: Entity<Conversation>,
@@ -202,11 +198,15 @@ struct Example {
 
 impl Example {
     fn new(snapshot: ThreadStreamItem, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let uses = Uses {
+            changes: turn_changes,
+            ..testing::uses()
+        };
         let setup = Setup {
             scroller: cx.new(|cx| ScrollerState::new(0, cx)),
             look: testing::LOOK,
             muted_notices: MutedNotices::default(),
-            uses: &USES,
+            uses: Arc::new(uses),
             images: Sends::unheard(),
             home: cx.focus_handle(),
             on_read: Box::new(|_, _| {}),

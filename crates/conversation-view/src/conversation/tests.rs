@@ -20,7 +20,7 @@ use super::rail::{GRACE, REST};
 use super::{Ask, Conversation, Fetch, Look, Setup};
 use crate::find::Find;
 use crate::steps::Need;
-use crate::testing::{self, USES};
+use crate::testing;
 
 mod gestures;
 mod pointing;
@@ -48,7 +48,7 @@ impl View {
             scroller: cx.new(|cx| ScrollerState::new(0, cx)),
             look: LOOK,
             muted_notices: Default::default(),
-            uses: &USES,
+            uses: Arc::new(testing::uses()),
             images: Sends::unheard(),
             home: cx.focus_handle(),
             on_read: Box::new(|_, _| {}),

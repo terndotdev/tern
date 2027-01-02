@@ -41,6 +41,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::thread_links::{self, ThreadLink};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
+use tern_providers_view::content::Content as ProvidersContent;
 use tern_providers_view::model_picker::ModelPicker;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
 use tern_scheduled_view::step_bar;
@@ -222,7 +223,8 @@ impl Workspace {
         let door = Door::new(window, cx);
         let asks = |pane| door.sending(move |ask| (pane, ask), Self::take_ask, cx);
         let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
-        let pane_view = cx.new(|cx| PaneView::new(asks, window, cx));
+        let providers = cx.new(|_| ProvidersContent::default());
+        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -283,7 +285,7 @@ impl Workspace {
         });
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
-            let mut view = PaneView::new(beside_asks, window, cx);
+            let mut view = PaneView::new(beside_asks, &providers, window, cx);
             view.set_side_pane(cx);
             view
         });
@@ -386,7 +388,7 @@ impl Workspace {
                     area: Default::default(),
                     _main_changes: main_changes,
                 },
-                pages: stage::Pages::new(cx),
+                pages: stage::Pages::new(providers, cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -810,7 +812,8 @@ impl Workspace {
         let Some(id) = self.open_layer(Layer::Settings, window, cx) else {
             return;
         };
-        let page = cx.new(|cx| SettingsPage::new(window, cx));
+        let providers = self.stage.pages.providers.clone();
+        let page = cx.new(|cx| SettingsPage::new(providers, window, cx));
         let closes = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             SettingsEvent::Close => this.close_settings(window, cx),
         });
