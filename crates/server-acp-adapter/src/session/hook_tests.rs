@@ -134,6 +134,7 @@ fn host_with(path: &std::path::Path) -> Arc<AcpHost> {
         invocation: base.invocation.clone(),
         mcp: base.mcp.clone(),
         resolve_attachment_path: Arc::new(move |_| Some(path.clone())),
+        silence_notice: base.silence_notice.clone(),
         drivers: Vec::new(),
     })
 }

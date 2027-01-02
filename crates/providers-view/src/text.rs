@@ -84,7 +84,15 @@ pub struct Text {
     /// The label of how often the server checks its agents, what it does, and
     /// words it is also found by.
     pub setting_check_every: [&'static str; 3],
-    /// What it counts, for one and for more.
+    /// The same of when an agent with nothing to do is stopped.
+    pub setting_stop_idle: [&'static str; 3],
+    pub setting_stop_failing_claude: [&'static str; 3],
+    pub setting_stop_silent_antigravity: [&'static str; 3],
+    /// Under the last one where Antigravity has more than one account.
+    pub holds_for_every_account: &'static str,
+    /// And of when a conversation says that its agent does not respond.
+    pub setting_say_no_response: [&'static str; 3],
+    /// What they count, for one and for more.
     pub minutes: [&'static str; 2],
     /// What a path field shows while tern finds the binary itself.
     pub automatic: &'static str,
@@ -642,6 +650,27 @@ static EN: Text = Text {
         "Reads sign-ins, models and limits again while you use tern. Less often, limits lag behind. More often, it uses more battery. Up to 60, 5 by default.",
         "refresh interval status usage limit health poll minutes battery",
     ],
+    setting_stop_idle: [
+        "Stop idle agents",
+        "Stops an agent after its turn to free memory. Shorter delays the next reply. Agents that can't resume stay at least 30. 2 by default, up to 240.",
+        "automatic release unload quit idle agent process memory ram performance minutes",
+    ],
+    setting_stop_failing_claude: [
+        "Stop failing turns",
+        "Stops a turn that only retries or gets no response. Shorter can cut off a slow reply. 10 by default, up to 180.",
+        "claude retry error outage api timeout stuck turn minutes",
+    ],
+    setting_stop_silent_antigravity: [
+        "Stop silent turns",
+        "Stops a turn that makes no progress and restarts the agent. Shorter can cut off one that thinks for long. 15 by default, up to 180.",
+        "antigravity agy timeout hang stuck inactive no response restart minutes",
+    ],
+    holds_for_every_account: "Applies to every Antigravity account.",
+    setting_say_no_response: [
+        "Show when an agent isn't responding",
+        "Shown in the conversation, for Antigravity and ACP agents. The turn goes on. 2 by default, up to 60.",
+        "silent silence notice no answer response stuck acp agy minutes",
+    ],
     minutes: ["minute", "minutes"],
     automatic: "Automatic",
 };
@@ -964,6 +993,27 @@ static KO: Text = Text {
         "에이전트 상태 확인 간격",
         "tern을 쓰는 동안 로그인, 모델, 사용량 한도를 다시 확인해요. 길면 한도가 늦게 바뀌고 짧으면 배터리를 더 써요. 최대 60분, 기본값은 5분이에요.",
         "새로고침 주기 간격 사용량 한도 상태 분 배터리 refresh interval usage limit",
+    ],
+    setting_stop_idle: [
+        "에이전트 자동 종료",
+        "턴이 끝난 에이전트를 종료해 메모리를 비워요. 줄이면 다음 답이 늦어져요. 대화를 이어받지 못하는 에이전트는 30분 이상 유지해요. 기본 2분, 최대 240분이에요.",
+        "쉬는 유휴 대기 프로세스 램 성능 분 idle memory release",
+    ],
+    setting_stop_failing_claude: [
+        "오류 턴 자동 중지",
+        "다시 시도만 하거나 응답이 없으면 중지해요. 줄이면 느린 답도 끊길 수 있어요. 기본 10분, 최대 180분이에요.",
+        "claude 클로드 응답 없음 실패 재시도 장애 시간 초과 멈춤 분 retry timeout outage api",
+    ],
+    setting_stop_silent_antigravity: [
+        "무응답 턴 자동 중지",
+        "진행이 없으면 턴을 중지하고 에이전트를 다시 시작해요. 줄이면 오래 생각하는 턴도 끊길 수 있어요. 기본 15분, 최대 180분이에요.",
+        "antigravity 안티그래비티 agy 응답 없음 멈춤 먹통 시간 초과 재시작 분 timeout stuck silent",
+    ],
+    holds_for_every_account: "모든 Antigravity 계정에 적용돼요.",
+    setting_say_no_response: [
+        "무응답 표시",
+        "Antigravity와 ACP 에이전트가 응답하지 않으면 대화에 표시해요. 턴은 계속돼요. 기본 2분, 최대 60분이에요.",
+        "응답 없음 응답이 없는 에이전트 알리기 멈춤 먹통 분 agy silent notice response",
     ],
     minutes: ["분", "분"],
     automatic: "자동",

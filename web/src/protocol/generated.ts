@@ -1697,6 +1697,11 @@ export type server$ServerSettings = {
   "sidebarAutoSettleAfterDays"?: number | null;
   "providerHealthRefreshInterval"?: number | null;
   "automaticGitFetchInterval"?: number | null;
+  "idleAgentReleaseMinutes"?: number | null;
+  "claudeRetryLimitMinutes"?: number | null;
+  "antigravitySilenceLimitMinutes"?: number | null;
+  "agentSilenceNoticeMinutes"?: number | null;
+  "pullRequestWatchCommentLimit"?: number | null;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1721,6 +1726,11 @@ export type server$SettingsPatch = {
   "sidebarAutoSettleAfterDays"?: number | null;
   "providerHealthRefreshInterval"?: number;
   "automaticGitFetchInterval"?: number;
+  "idleAgentReleaseMinutes"?: number | null;
+  "claudeRetryLimitMinutes"?: number;
+  "antigravitySilenceLimitMinutes"?: number;
+  "agentSilenceNoticeMinutes"?: number;
+  "pullRequestWatchCommentLimit"?: number;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;

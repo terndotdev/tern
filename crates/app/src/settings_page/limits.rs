@@ -8,6 +8,7 @@ use gpui_kit::*;
 use tern_connections::servers::ServerKey;
 use tern_protocol::limits::{GIT_FETCH_MILLIS, MINUTE_MILLIS};
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
+use tern_providers_view::minutes_setting::{Item as Minutes, Shown};
 use tern_ui::look;
 use tern_ui::number_setting::Save;
 
@@ -19,10 +20,12 @@ use crate::workspace::{self, server_settings};
 pub(super) enum ServerItem {
     /// After how long without activity a thread settles.
     SettleAfter,
-    /// How often the agents are checked.
-    CheckAgents,
+    /// How long the server waits on its agents.
+    Agents(Minutes),
     /// Whether a Git status fetches from the remote first.
     FetchRemotes,
+    /// How many wakes by comments alone end the watch of a pull request.
+    WatchComments,
 }
 
 /// What a server says of an item.
@@ -42,8 +45,9 @@ impl ServerItem {
     pub(super) fn texts(self, cx: &App) -> [&'static str; 3] {
         match self {
             Self::SettleAfter => tern_sidebar_view::settings::settle_texts(cx),
-            Self::CheckAgents => tern_providers_view::check_setting::texts(cx),
+            Self::Agents(item) => item.texts(cx),
             Self::FetchRemotes => tern_git_view::fetch_setting::texts(cx),
+            Self::WatchComments => tern_git_view::watch_setting::texts(cx),
         }
     }
 
@@ -52,20 +56,42 @@ impl ServerItem {
         let Some((settings, config)) = settings.zip(config) else {
             return Said::NotYet;
         };
-        if !config.supports_limit_settings() {
-            return Said::TooOld;
-        }
-        let said = match self {
-            Self::SettleAfter => settings.sidebar_auto_settle_after_days.map(Said::Number),
-            Self::CheckAgents => settings.provider_health_refresh_interval.map(|interval| {
-                // An edited file can have part of a minute, which counts as a whole one.
-                Said::Number(Some(interval.div_ceil(MINUTE_MILLIS)))
-            }),
-            Self::FetchRemotes => settings
-                .automatic_git_fetch_interval
-                .map(|interval| Said::Switch(interval != 0)),
+        // tern's own are there only where they can be set.
+        let own =
+            |number: Option<u32>| number.map_or(Said::TooOld, |number| Said::Number(Some(number)));
+        // Upstream has these too, so older servers say them and refuse a change.
+        let upstreams = |said: Option<Said>| {
+            if config.supports_limit_settings() {
+                said.unwrap_or(Said::NotYet)
+            } else {
+                Said::TooOld
+            }
         };
-        said.unwrap_or(Said::NotYet)
+        match self {
+            Self::SettleAfter => {
+                upstreams(settings.sidebar_auto_settle_after_days.map(Said::Number))
+            }
+            Self::Agents(Minutes::CheckAgents) => {
+                upstreams(settings.provider_health_refresh_interval.map(|interval| {
+                    // An edited file can have part of a minute, which counts as a whole one.
+                    Said::Number(Some(interval.div_ceil(MINUTE_MILLIS)))
+                }))
+            }
+            Self::FetchRemotes => upstreams(
+                settings
+                    .automatic_git_fetch_interval
+                    .map(|interval| Said::Switch(interval != 0)),
+            ),
+            Self::Agents(Minutes::StopIdle) => settings
+                .idle_agent_release_minutes
+                .map_or(Said::TooOld, Said::Number),
+            Self::Agents(Minutes::StopFailingClaude) => own(settings.claude_retry_limit_minutes),
+            Self::Agents(Minutes::StopSilentAntigravity) => {
+                own(settings.antigravity_silence_limit_minutes)
+            }
+            Self::Agents(Minutes::SayNoResponse) => own(settings.agent_silence_notice_minutes),
+            Self::WatchComments => own(settings.pull_request_watch_comment_limit),
+        }
     }
 
     /// The change to `number`, or to off.
@@ -73,18 +99,25 @@ impl ServerItem {
         let mut patch = SettingsPatch::default();
         match self {
             Self::SettleAfter => patch.sidebar_auto_settle_after_days = Some(number),
-            Self::CheckAgents => {
+            Self::Agents(Minutes::CheckAgents) => {
                 let interval = number.map(|minutes| minutes.saturating_mul(MINUTE_MILLIS));
                 patch.provider_health_refresh_interval = interval;
             }
             Self::FetchRemotes => patch.automatic_git_fetch_interval = Some(number.unwrap_or(0)),
+            Self::Agents(Minutes::StopIdle) => patch.idle_agent_release_minutes = Some(number),
+            Self::Agents(Minutes::StopFailingClaude) => patch.claude_retry_limit_minutes = number,
+            Self::Agents(Minutes::StopSilentAntigravity) => {
+                patch.antigravity_silence_limit_minutes = number
+            }
+            Self::Agents(Minutes::SayNoResponse) => patch.agent_silence_notice_minutes = number,
+            Self::WatchComments => patch.pull_request_watch_comment_limit = number,
         }
         patch
     }
 }
 
-/// `item`'s row, over what the active server says of it.
-pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
+/// What the active server says of `item`, and where a change of it goes.
+fn shown(item: ServerItem, cx: &App) -> (ElementId, Said, Save) {
     let config = workspace::new_thread_settings(cx).map(|(_, config, _)| config);
     let said = item.said(super::server_settings(cx), config);
     let server = server_settings::active(cx);
@@ -101,12 +134,39 @@ pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
             })
         })
     });
+    (id, said, save)
+}
+
+/// Why there is nothing to set.
+fn why_not(said: Said, cx: &App) -> &'static str {
+    match said {
+        Said::TooOld => t(cx).sleep_unsupported,
+        _ => tern_providers_view::text::t(cx).limits.setting_unknown,
+    }
+}
+
+/// How long the active server waits on its agents for `item`.
+pub(crate) fn agent_minutes(item: Minutes, cx: &App) -> Shown {
+    let (id, said, save) = shown(ServerItem::Agents(item), cx);
+    let minutes = match said {
+        Said::Number(minutes) => Ok(minutes),
+        said => Err(why_not(said, cx)),
+    };
+    Shown { id, minutes, save }
+}
+
+/// `item`'s row, over what the active server says of it.
+pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
+    if let ServerItem::Agents(item) = item {
+        return item.row(agent_minutes(item, cx), cx);
+    }
+    let (id, said, save) = shown(item, cx);
     match (item, said) {
         (ServerItem::SettleAfter, Said::Number(days)) => {
             tern_sidebar_view::settings::settle_row(id, days, save, cx)
         }
-        (ServerItem::CheckAgents, Said::Number(Some(minutes))) => {
-            tern_providers_view::check_setting::row(id, minutes, save, cx)
+        (ServerItem::WatchComments, Said::Number(Some(wakes))) => {
+            tern_git_view::watch_setting::row(id, wakes, save, cx)
         }
         (ServerItem::FetchRemotes, Said::Switch(on)) => {
             let save = move |on: bool, cx: &mut App| {
@@ -117,16 +177,8 @@ pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
         }
         (_, said) => {
             let [label, ..] = item.texts(cx);
-            let why = match said {
-                Said::TooOld => t(cx).sleep_unsupported,
-                _ => tern_providers_view::text::t(cx).limits.setting_unknown,
-            };
-            look::setting_row(
-                label,
-                Some(look::with_code(why, cx)),
-                Empty.into_any_element(),
-                cx,
-            )
+            let why = Some(look::with_code(why_not(said, cx), cx));
+            look::setting_row(label, why, Empty.into_any_element(), cx)
         }
     }
 }
@@ -138,12 +190,33 @@ mod tests {
     use tern_protocol::server::{ServerConfig, ServerSettings};
 
     // Not all of it: GPUI has a `test` of its own.
-    use super::{Said, ServerItem};
+    use super::{Minutes, Said, ServerItem};
 
+    /// Upstream has these too.
     const ITEMS: [ServerItem; 3] = [
         ServerItem::SettleAfter,
-        ServerItem::CheckAgents,
+        ServerItem::Agents(Minutes::CheckAgents),
         ServerItem::FetchRemotes,
+    ];
+
+    const OWN: [(ServerItem, &str); 5] = [
+        (
+            ServerItem::Agents(Minutes::StopIdle),
+            "idleAgentReleaseMinutes",
+        ),
+        (
+            ServerItem::Agents(Minutes::StopFailingClaude),
+            "claudeRetryLimitMinutes",
+        ),
+        (
+            ServerItem::Agents(Minutes::StopSilentAntigravity),
+            "antigravitySilenceLimitMinutes",
+        ),
+        (
+            ServerItem::Agents(Minutes::SayNoResponse),
+            "agentSilenceNoticeMinutes",
+        ),
+        (ServerItem::WatchComments, "pullRequestWatchCommentLimit"),
     ];
 
     fn config(takes_changes: bool) -> ServerConfig {
@@ -209,6 +282,25 @@ mod tests {
         }
     }
 
+    /// The servers that take a change of upstream's settings alone do not have tern's own.
+    #[test]
+    fn terns_own_are_set_where_the_server_has_them() {
+        let config = config(true);
+        for (item, key) in OWN {
+            let said = |sent| item.said(Some(&settings(sent)), Some(&config));
+            assert_eq!(said(json!({ key: 20 })), Said::Number(Some(20)), "{key}");
+            assert_eq!(said(json!({})), Said::TooOld, "{key}");
+            assert_eq!(item.said(None, None), Said::NotYet, "{key}");
+            let change = serde_json::to_value(item.change(Some(20))).unwrap();
+            assert_eq!(change, json!({ key: 20 }));
+        }
+        let [(idle, key), ..] = OWN;
+        let off = settings(json!({ key: null }));
+        assert_eq!(idle.said(Some(&off), Some(&config)), Said::Number(None));
+        let change = serde_json::to_value(idle.change(None)).unwrap();
+        assert_eq!(change, json!({ key: null }));
+    }
+
     #[test]
     fn a_change_names_its_setting_alone_in_the_servers_unit() {
         let sent = |item: ServerItem, number| serde_json::to_value(item.change(number)).unwrap();
@@ -224,7 +316,7 @@ mod tests {
                 json!({ "sidebarAutoSettleAfterDays": null }),
             ),
             (
-                ServerItem::CheckAgents,
+                ServerItem::Agents(Minutes::CheckAgents),
                 Some(2),
                 json!({ "providerHealthRefreshInterval": 120_000 }),
             ),

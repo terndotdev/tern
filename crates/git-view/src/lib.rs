@@ -22,6 +22,7 @@ pub mod stash;
 pub mod stash_list;
 pub mod text;
 pub mod thread_panel;
+pub mod watch_setting;
 
 gpui_kit::actions!(
     tern,

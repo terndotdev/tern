@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use serde_json::Value;
 use tern_server_acp_adapter::{AcpAdapter, AcpHost, SelfInvocation};
@@ -23,6 +24,7 @@ use tern_server_provider::{EventSink, ProviderAdapter, Registry};
 use tern_server_provider::{custom_hooks, custom_skills};
 use tern_server_providers::drivers::claude::ClaudeInstance;
 use tern_server_providers::drivers::codex::adapter_hooks;
+use tern_server_store::settings::limits::{self, Number};
 
 use super::providers::Started;
 use super::{Own, bridge};
@@ -118,7 +120,15 @@ fn instance_entry(settings: &Value, defaults: &[&str], instance_id: &str) -> Opt
         })
 }
 
+/// The minutes `number` has in the settings now. Its default once the server closes, when nothing
+/// goes by it any more.
+fn minutes(settings: &Weak<super::Settings>, number: &Number) -> Duration {
+    let settings = settings.upgrade().map(|settings| settings.current());
+    number.minutes(&settings.unwrap_or_default())
+}
+
 fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) -> AcpHost {
+    let (notice, silence) = (Arc::downgrade(&own.settings), Arc::downgrade(&own.settings));
     let settings = Arc::downgrade(&own.settings);
     let attachments_dir = own.assets.attachments_dir().to_owned();
     let defaults = started.registry.default_instances();
@@ -148,12 +158,14 @@ fn acp_host(own: &Arc<Own>, environment: &HostEnvironment, started: &Started) ->
         resolve_attachment_path: Arc::new(move |attachment: &Value| {
             super::assets::names::resolve(&attachments_dir, attachment)
         }),
+        silence_notice: Arc::new(move || minutes(&notice, &limits::SILENCE_NOTICE)),
         drivers: vec![Arc::new(AntigravityFlavorDriver {
             host: started.antigravity.sessions(),
             attachments_dir: own.assets.attachments_dir().into(),
             server_version: crate::store::baseline::SERVER_VERSION.to_owned(),
             custom_skills_root: Some(custom_skills::root(&own.state_dir())),
             custom_hooks_root: Some(custom_hooks::root(&own.state_dir())),
+            silence_limit: Arc::new(move || minutes(&silence, &limits::ANTIGRAVITY_SILENCE)),
         })],
     }
 }
@@ -279,6 +291,10 @@ impl ClaudeHost for OwnClaude {
             .upgrade()
             .map_or(Value::Null, |settings| settings.current());
         idle_compaction(&current, instance_id)
+    }
+
+    fn retry_budget(&self) -> Duration {
+        minutes(&self.settings, &limits::CLAUDE_RETRY)
     }
 }
 

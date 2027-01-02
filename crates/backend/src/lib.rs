@@ -385,7 +385,7 @@ enum Request {
     /// A feature's work on its state at the start of this connection and
     /// each one after.
     OnConnect(Connect),
-    UpdateSettings(UpdateSettingsInput),
+    UpdateSettings(Box<UpdateSettingsInput>),
     RefreshLimits,
     RefreshProviders(Option<String>),
     RefreshProvider(RefreshProvidersInput, oneshot::Sender<Result<(), String>>),
@@ -675,7 +675,7 @@ impl Backend {
             std::iter::from_fn(|| received.try_recv().ok())
                 .filter_map(|request| match request {
                     Request::Dispatch(command, _, _) => Some(Recorded::Dispatch(command)),
-                    Request::UpdateSettings(input) => Some(Recorded::Settings(Box::new(input))),
+                    Request::UpdateSettings(input) => Some(Recorded::Settings(input)),
                     Request::RecheckSignIn(instance) => Some(Recorded::RecheckSignIn(instance)),
                     Request::RefreshLimits => Some(Recorded::RefreshLimits),
                     Request::CheckClaudeAccount(input, reply) => {
@@ -932,21 +932,21 @@ impl Backend {
     /// [`Event::Settings`], and a failure as [`Event::CommandFailed`].
     pub fn update_settings(&self, patch: SettingsPatch) {
         let input = UpdateSettingsInput::patch(patch);
-        let _ = self.requests.send(Request::UpdateSettings(input));
+        let _ = self.requests.send(Request::UpdateSettings(Box::new(input)));
     }
 
     /// Saves one provider instance's settings, whole. The settings arrive
     /// as [`Event::Settings`], and a failure as [`Event::CommandFailed`].
     pub fn save_provider_instance(&self, instance: &str, settings: serde_json::Value) {
         let input = UpdateSettingsInput::upsert_instance(instance, settings);
-        let _ = self.requests.send(Request::UpdateSettings(input));
+        let _ = self.requests.send(Request::UpdateSettings(Box::new(input)));
     }
 
     /// Forgets one provider instance's settings. The settings arrive as
     /// [`Event::Settings`], and a failure as [`Event::CommandFailed`].
     pub fn remove_provider_instance(&self, instance: &str) {
         let input = UpdateSettingsInput::remove_instance(instance);
-        let _ = self.requests.send(Request::UpdateSettings(input));
+        let _ = self.requests.send(Request::UpdateSettings(Box::new(input)));
     }
 
     /// Follows these provider instances' sign-in and install, as

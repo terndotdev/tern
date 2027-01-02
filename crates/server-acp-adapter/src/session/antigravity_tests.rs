@@ -24,7 +24,7 @@ use tern_server_provider::mcp_sessions::NoMcpSessions;
 use tern_server_provider::{AdapterError, EventSink};
 use tokio::sync::mpsc;
 
-use super::tests::{Harness, Opening, host, turn};
+use super::tests::{Harness, Opening, SILENCE_NOTICE, host, turn};
 use super::with_usage_limit;
 use crate::{AcpAdapter, AcpHost, SelfInvocation, resolve_instance};
 
@@ -67,6 +67,9 @@ fn agy_folder() -> tempfile::TempDir {
     dir
 }
 
+/// How long a prompt of these tests may show no progress.
+const SILENCE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
 fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityFlavorDriver {
     AntigravityFlavorDriver {
         host,
@@ -74,6 +77,7 @@ fn driver(host: Arc<dyn AntigravityHost>) -> AntigravityFlavorDriver {
         server_version: "1.2.3".into(),
         custom_skills_root: None,
         custom_hooks_root: None,
+        silence_limit: Arc::new(|| SILENCE_LIMIT),
     }
 }
 
@@ -82,6 +86,26 @@ fn flavor(dir: &Path) -> Arc<dyn Flavor> {
         .instance("agy", &entry(dir, "existing"), &server_environment(dir))
         .unwrap();
     flavor
+}
+
+/// A session keeps its flavor, so each prompt asks again.
+#[test]
+fn a_prompt_may_be_silent_for_as_long_as_the_user_has_it_now() {
+    let dir = agy_folder();
+    let limit = Arc::new(Mutex::new(SILENCE_LIMIT));
+    let asked = limit.clone();
+    let driver = AntigravityFlavorDriver {
+        silence_limit: Arc::new(move || *asked.lock().unwrap()),
+        ..driver(Arc::new(NoAntigravityHost))
+    };
+    let (entry, environment) = (
+        entry(dir.path(), "existing"),
+        server_environment(dir.path()),
+    );
+    let (_, flavor) = driver.instance("agy", &entry, &environment).unwrap();
+    assert_eq!(flavor.prompt_inactivity_timeout(), Some(SILENCE_LIMIT));
+    *limit.lock().unwrap() = 2 * SILENCE_LIMIT;
+    assert_eq!(flavor.prompt_inactivity_timeout(), Some(2 * SILENCE_LIMIT));
 }
 
 fn policy(dir: &Path) -> Value {
@@ -161,6 +185,7 @@ fn each_driver_runs_with_its_own_flavor_and_a_registry_agent_does_not_run() {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        silence_notice: Arc::new(|| SILENCE_NOTICE),
         drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let generic = json!({
@@ -429,6 +454,7 @@ async fn the_users_agy_starts_with_its_environment_and_a_sign_in_link_on_stderr_
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        silence_notice: Arc::new(|| SILENCE_NOTICE),
         drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);
@@ -842,6 +868,7 @@ async fn an_agent_that_speaks_acp_v2_fails_to_open_with_why() {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        silence_notice: Arc::new(|| SILENCE_NOTICE),
         drivers: vec![Arc::new(driver(Arc::new(NoAntigravityHost)))],
     };
     let (sink, _events): (EventSink, _) = mpsc::channel(1024);

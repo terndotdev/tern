@@ -19,6 +19,9 @@ use tokio::sync::mpsc;
 use super::{AcpSessionRuntime, Session, open};
 use crate::{AcpHost, SelfInvocation};
 
+/// How long the agents of the tests go without an answer before it is said.
+pub(super) const SILENCE_NOTICE: Duration = Duration::from_secs(2 * 60);
+
 pub(super) fn host() -> Arc<AcpHost> {
     Arc::new(AcpHost {
         instance: Arc::new(|_| None),
@@ -27,6 +30,7 @@ pub(super) fn host() -> Arc<AcpHost> {
         invocation: SelfInvocation::default(),
         mcp: Arc::new(NoMcpSessions),
         resolve_attachment_path: Arc::new(|_| None),
+        silence_notice: Arc::new(|| SILENCE_NOTICE),
         drivers: Vec::new(),
     })
 }

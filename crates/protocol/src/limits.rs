@@ -26,6 +26,44 @@ pub const PROVIDER_CHECK_MINUTES: Limit = Limit {
     default: 5,
 };
 
+/// How many minutes after its turn ended an agent is stopped
+/// (`idleAgentReleaseMinutes`), which can be turned off. The
+/// server keeps one that cannot resume its conversation for longer.
+pub const IDLE_AGENT_MINUTES: Limit = Limit {
+    range: 1..=240,
+    default: 2,
+};
+
+/// For how many minutes Claude may only retry, or send nothing, before its
+/// turn is stopped (`claudeRetryLimitMinutes`). A long conversation can take
+/// more than a minute to its first answer, so the least is well over that.
+pub const CLAUDE_RETRY_MINUTES: Limit = Limit {
+    range: 5..=180,
+    default: 10,
+};
+
+/// For how many minutes Antigravity may make no progress before its turn is
+/// stopped (`antigravitySilenceLimitMinutes`).
+pub const ANTIGRAVITY_SILENCE_MINUTES: Limit = Limit {
+    range: 5..=180,
+    default: 15,
+};
+
+/// After how many minutes without an answer a conversation says so of an agent
+/// over ACP (`agentSilenceNoticeMinutes`). Its turn goes on.
+pub const SILENCE_NOTICE_MINUTES: Limit = Limit {
+    range: 1..=60,
+    default: 2,
+};
+
+/// How many times in a row comments alone may wake the agent that watches a
+/// pull request, before the watch ends (`pullRequestWatchCommentLimit`). It
+/// cannot be turned off, or two bots could wake each other forever.
+pub const WATCH_COMMENT_WAKES: Limit = Limit {
+    range: 1..=100,
+    default: 10,
+};
+
 pub const MINUTE_MILLIS: u32 = 60_000;
 
 /// What `automaticGitFetchInterval` is while the server fetches from remotes,

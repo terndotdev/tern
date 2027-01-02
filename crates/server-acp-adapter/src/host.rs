@@ -2,6 +2,7 @@
 //! attachment paths and the drivers with a flavor of their own.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use tern_server_acp_core::flavor::{AttachmentPath, FlavorDriver};
@@ -15,6 +16,9 @@ pub type InstanceSettings = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 
 /// The ids of the models the provider registry lists for an instance now.
 pub type ListedModels = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
+/// A time the user can set, as the settings have it now.
+pub type SetTime = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// What the server lends the adapter.
 pub struct AcpHost {
@@ -32,6 +36,9 @@ pub struct AcpHost {
     pub mcp: Arc<dyn McpSessions>,
     /// `resolveAttachmentPath`: an attachment's saved path.
     pub resolve_attachment_path: AttachmentPath,
+    /// How long an agent goes without an answer before its conversation says so, asked at each
+    /// look.
+    pub silence_notice: SetTime,
     /// The drivers with a flavor of their own, asked in order for an instance that is not
     /// `acpRegistry`'s.
     pub drivers: Vec<Arc<dyn FlavorDriver>>,

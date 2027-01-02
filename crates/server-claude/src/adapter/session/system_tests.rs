@@ -6,7 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
 
-use super::tests::{Harness, harness};
+use super::state::ActiveTurn;
+use super::tests::{Harness, RETRY_MINUTES, harness};
 use super::turn_tests::{DEADLINE, of_type, prompt, success, turn_input, until_terminal};
 
 async fn started(text: &str) -> Harness {
@@ -176,10 +177,23 @@ async fn a_retry_recovers_once_the_api_answers_and_a_failed_turn_carries_it() {
     assert_eq!(retries.len(), 4);
 }
 
-/// The events once the retry budget passed, up to the turn's end.
-async fn after_the_budget(harness: &mut Harness) -> Vec<Value> {
+/// The events once the retry budget of `minutes` passed, and not before, up to the turn's end.
+async fn after_the_budget(harness: &mut Harness, minutes: u64) -> Vec<Value> {
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(10 * 60 + 1)).await;
+    tokio::time::advance(Duration::from_secs(minutes * 60 - 1)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let goes_on = |turn: &ActiveTurn| turn.retry_budget_failure.is_none();
+    assert!(
+        harness
+            .session
+            .lock()
+            .active_turn
+            .as_ref()
+            .is_some_and(goes_on)
+    );
+    tokio::time::advance(Duration::from_secs(2)).await;
     let mut events = Vec::new();
     loop {
         // Claude never confirms the stop, so tern waits out its own timeouts too.
@@ -200,7 +214,18 @@ async fn after_the_budget(harness: &mut Harness) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_request_nothing_answers_fails_the_turn() {
-    let mut harness = started("hello").await;
+    fails_unanswered(started("hello").await, 10).await;
+}
+
+/// It can be set while the session is open.
+#[tokio::test]
+async fn a_request_nothing_answers_fails_the_turn_after_as_long_as_the_user_set() {
+    let harness = started("hello").await;
+    harness.entry.lock().unwrap()[RETRY_MINUTES] = json!(45);
+    fails_unanswered(harness, 45).await;
+}
+
+async fn fails_unanswered(mut harness: Harness, minutes: u64) {
     harness
         .sdk
         .query(0)
@@ -220,10 +245,15 @@ async fn a_request_nothing_answers_fails_the_turn() {
     {
         tokio::task::yield_now().await;
     }
-    let events = after_the_budget(&mut harness).await;
+    let events = after_the_budget(&mut harness, minutes).await;
     let terminal = of_type(&events, "turn.terminal")[0];
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "claude_request_unanswered");
+    let message = terminal["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("nothing for {minutes} minutes")),
+        "{message}"
+    );
     assert!(harness.sdk.query(0).unwrap().sent().unwrap().contains(
         &crate::pipe::fake::Sent::Control(crate::pipe::Control::Interrupt)
     ));
@@ -246,7 +276,7 @@ async fn a_turn_retrying_past_the_budget_is_stopped_and_fails() {
     })
     .await
     .expect("the retry's row shows");
-    let events = after_the_budget(&mut harness).await;
+    let events = after_the_budget(&mut harness, 10).await;
     let terminal = of_type(&events, "turn.terminal")[0];
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["retryable"], false);

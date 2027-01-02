@@ -8,8 +8,9 @@
 //!   so the session is then released: closed in the bridge, with no record, since no thread is
 //!   attached to it any more.
 //! - **Idle release.** Once a session's turn ends it is released after it stayed idle for
-//!   `idleTimeoutFor`: 30 minutes for a driver without native resume, such as the ACP agents,
-//!   2 minutes for the others. A turn that starts on it first keeps it. The release writes
+//!   `idleTimeoutFor`: as long as the user set (`idleAgentReleaseMinutes`), and 30 minutes at
+//!   least for a driver without native resume, such as the ACP agents. A change of that holds for
+//!   the sessions idle by then too. A turn that starts on it first keeps it. The release writes
 //!   `provider-session.updated` with the session `stopped` for its thread, then closes it.
 //! - **Titles.** A rename asks the session that holds the thread's active provider thread to
 //!   take the title, when its driver has `applyThreadTitle`.
@@ -36,7 +37,9 @@ use std::time::Duration;
 use jiff::Timestamp;
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 use super::batch::Batch;
 use super::schemas;
@@ -44,6 +47,7 @@ use super::start::write_events;
 use super::subagents::{self, Dying};
 use super::write::{Domain, Writer};
 use super::{Session, Turns};
+use crate::settings::limits;
 use crate::threads::thread::iso;
 use crate::unwind::caught;
 use tern_server_provider::{Operation, SessionRuntime};
@@ -110,8 +114,8 @@ impl Session {
 }
 
 impl Turns {
-    /// Sets how long an idle session stays before it is released, for every driver; the
-    /// harness's runs use it to see a release without waiting half an hour.
+    /// Sets how long an idle session stays before it is released, for every driver and whatever
+    /// the settings say; the harness's runs use it to see a release without waiting half an hour.
     pub fn set_session_idle_timeout(&self, timeout: Duration) {
         match self.idle_timeout.lock() {
             Ok(mut configured) => *configured = Some(timeout),
@@ -119,17 +123,22 @@ impl Turns {
         }
     }
 
-    fn idle_timeout(&self, session: &Session) -> Duration {
+    /// How long the session stays idle as it is set now, `None` until something else ends it.
+    fn idle_timeout(&self, session: &Session) -> Option<Duration> {
         let set = match self.idle_timeout.lock() {
             Ok(configured) => *configured,
             Err(_) => {
                 tracing::error!(
-                    "the provider idle timeout configuration is poisoned; using the default"
+                    "the provider idle timeout configuration is poisoned; using the settings"
                 );
                 None
             }
         };
-        decide::idle_timeout(set, || match session.reported() {
+        if set.is_some() {
+            return set;
+        }
+        let minutes = limits::IDLE_AGENTS.of(&self.settings());
+        decide::idle_timeout(minutes, || match session.reported() {
             Ok(payload) => decide::supports_native_resume(&payload),
             Err(error) => {
                 tracing::warn!(session = session.id, %error);
@@ -162,11 +171,31 @@ impl Turns {
             tokio::spawn(async move { turns.write_release(&thread_id, &session).await });
             return;
         }
-        let timeout = self.idle_timeout(session);
         let turns = Arc::downgrade(self);
         let (thread_id, held) = (thread_id.to_owned(), Arc::downgrade(session));
+        let since = Instant::now();
+        // Before the time is first read, so that no change of it is missed.
+        let mut changes = self.subscribe_settings();
         let release = tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
+            loop {
+                let timeout = match (turns.upgrade(), held.upgrade()) {
+                    (Some(turns), Some(session)) => turns.idle_timeout(&session),
+                    _ => return,
+                };
+                let over = async {
+                    match timeout {
+                        Some(timeout) => tokio::time::sleep_until(since + timeout).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = over => break,
+                    // Any change, or more than it kept: what holds now is read again.
+                    change = changes.recv() => if matches!(change, Err(RecvError::Closed)) {
+                        return;
+                    },
+                }
+            }
             if let (Some(turns), Some(session)) = (turns.upgrade(), held.upgrade()) {
                 turns.release_if_still_idle(&thread_id, &session).await;
             }
@@ -1031,6 +1060,140 @@ mod tests {
             };
             assert!(error.contains("close registry is poisoned"));
         }
+    }
+
+    /// A session whose turn just ended, on the paused clock.
+    struct Idle {
+        _dir: tempfile::TempDir,
+        settings: Arc<crate::settings::Settings>,
+        turns: Arc<Turns>,
+        provider: Arc<FakeProvider>,
+        session: Arc<Session>,
+    }
+
+    impl Idle {
+        /// With agents stopped after `minutes`, `None` for never.
+        async fn after(minutes: Option<u64>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let settings = crate::settings::Settings::open(dir.path().join("settings.json"));
+            let turns = Turns::new(
+                Arc::new(crate::db::Database::open(dir.path()).unwrap()),
+                settings.clone(),
+                Arc::default(),
+            );
+            let provider = Arc::new(FakeProvider::default());
+            let registry = Registry::new().route("codex", provider.clone());
+            assert!(turns.adapters.set(Arc::new(registry)).is_ok());
+            let thread = json!({
+                "providerSessionId": "s",
+                "status": "idle",
+                "nativeThreadRef": { "nativeId": "native" },
+                "nativeMetadata": null,
+            });
+            let thread = thread.as_object().unwrap();
+            let session = turns.session("t", thread, "codex", &Value::Null, &Value::Null);
+            let session = session.await.unwrap();
+            let idle = Self {
+                _dir: dir,
+                settings,
+                turns,
+                provider,
+                session,
+            };
+            idle.set(minutes).await;
+            idle.turns.mark_idle("t", &idle.session);
+            idle
+        }
+
+        async fn set(&self, minutes: Option<u64>) {
+            let patch = json!({ "patch": { limits::IDLE_AGENTS.key: minutes } });
+            self.settings.update(&patch).await.unwrap();
+        }
+
+        /// Whether the session is released within `minutes` from now.
+        async fn released_within(&self, minutes: f64) -> bool {
+            let wait = Duration::from_secs_f64(minutes * 60.0);
+            tokio::time::timeout(wait, self.provider.closing.notified())
+                .await
+                .is_ok()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_session_is_released_after_as_long_as_is_set() {
+        for minutes in [2, 45] {
+            let idle = Idle::after(Some(minutes)).await;
+            assert!(!idle.released_within(minutes as f64 - 0.1).await);
+            assert!(idle.released_within(0.2).await, "{minutes}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shorter_time_holds_for_a_session_idle_by_then() {
+        let idle = Idle::after(Some(240)).await;
+        assert!(!idle.released_within(60.0).await);
+        // What it was idle for counts, so not yet.
+        idle.set(Some(90)).await;
+        assert!(!idle.released_within(29.9).await);
+        assert!(idle.released_within(0.2).await);
+
+        let idle = Idle::after(Some(240)).await;
+        assert!(!idle.released_within(60.0).await);
+        idle.set(Some(2)).await;
+        assert!(idle.released_within(0.1).await, "its time is long over");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_longer_time_holds_for_a_session_idle_by_then() {
+        let idle = Idle::after(Some(2)).await;
+        assert!(!idle.released_within(1.0).await);
+        idle.set(Some(10)).await;
+        assert!(!idle.released_within(8.9).await);
+        assert!(idle.released_within(0.2).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turned_off_the_release_waits_until_it_is_on_again() {
+        let idle = Idle::after(Some(2)).await;
+        assert!(!idle.released_within(1.0).await);
+        idle.set(None).await;
+        assert!(!idle.released_within(600.0).await);
+        idle.set(Some(2)).await;
+        assert!(idle.released_within(0.1).await);
+
+        // The turn ended while it was off.
+        let idle = Idle::after(None).await;
+        assert!(!idle.released_within(5.0).await);
+        idle.set(Some(10)).await;
+        assert!(!idle.released_within(4.9).await);
+        assert!(idle.released_within(0.2).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_setting_does_not_start_the_wait_anew() {
+        let idle = Idle::after(Some(2)).await;
+        for on in [true, false] {
+            assert!(!idle.released_within(0.9).await);
+            let patch = json!({ "patch": { "workflowsEnabled": on } });
+            idle.settings.update(&patch).await.unwrap();
+        }
+        assert!(!idle.released_within(0.1).await);
+        assert!(idle.released_within(0.2).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_keeps_its_session_whatever_is_set_meanwhile() {
+        let idle = Idle::after(Some(240)).await;
+        assert!(!idle.released_within(60.0).await);
+        // The time is over at once, and the turn starts before the release has its go.
+        idle.set(Some(1)).await;
+        idle.turns.mark_busy(&idle.session).unwrap();
+        assert!(!idle.released_within(600.0).await);
+        // It counts from the end of that turn.
+        idle.set(Some(5)).await;
+        idle.turns.mark_idle("t", &idle.session);
+        assert!(!idle.released_within(4.9).await);
+        assert!(idle.released_within(0.2).await);
     }
 
     #[tokio::test]

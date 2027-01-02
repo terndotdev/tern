@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -83,4 +84,8 @@ pub trait ClaudeHost: Send + Sync {
     /// `resolveIdleCompaction`: the instance's idle compaction mode (`off`, `onReturn` or
     /// `beforeCacheExpires`), its own or the server's.
     fn idle_compaction(&self, instance_id: &str) -> String;
+
+    /// How long a turn may only retry, or wait on a request nothing answers, before it is stopped
+    /// as failed (`PROVIDER_RETRY_BUDGET_MS`). Read as such a wait starts.
+    fn retry_budget(&self) -> Duration;
 }

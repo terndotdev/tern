@@ -71,7 +71,12 @@ const APPLIED: &[&str] = &[
     new_thread_defaults::ENFORCE_FOR_AGENTS,
     workflow_autonomy::SETTING,
     workflow_agent_limit::SETTING,
-    limits::SETTLE,
+    limits::SETTLE.key,
+    limits::IDLE_AGENTS.key,
+    limits::CLAUDE_RETRY.key,
+    limits::ANTIGRAVITY_SILENCE.key,
+    limits::SILENCE_NOTICE.key,
+    limits::WATCH_COMMENTS.key,
     background_activity::PROVIDER_CHECKS,
     background_activity::GIT_FETCH,
 ];
@@ -198,6 +203,9 @@ impl Settings {
             workflow_agent_limit::SETTING.to_owned(),
             json!(DEFAULT_WORKFLOW_AGENT_LIMIT),
         );
+        for number in limits::ALL {
+            defaults.insert(number.key.to_owned(), json!(number.limit.default));
+        }
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let mut file = read(&path);
         let settings = Arc::new(Self {
@@ -311,7 +319,9 @@ impl Settings {
         // What the file says of it means nothing.
         settings[workflow_autonomy::SETTING] = json!(WorkflowAutonomy::default());
         settings[workflow_agent_limit::SETTING] = json!(workflow_agent_limit::of(&settings));
-        settings[limits::SETTLE] = limits::settle_after(&settings);
+        for number in limits::ALL {
+            settings[number.key] = json!(number.of(&settings));
+        }
         background_activity::say(&mut settings);
         idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
@@ -494,9 +504,11 @@ impl Settings {
             let limit = workflow_agent_limit::checked(limit).map_err(|cause| invalid(&cause))?;
             self.set(&mut file, workflow_agent_limit::SETTING, json!(limit));
         }
-        if let Some(days) = patch.get(limits::SETTLE) {
-            let days = limits::checked_settle_after(days).map_err(|cause| invalid(&cause))?;
-            self.set(&mut file, limits::SETTLE, days);
+        for number in limits::ALL {
+            if let Some(asked) = patch.get(number.key) {
+                let asked = number.checked(asked).map_err(|cause| invalid(&cause))?;
+                self.set(&mut file, number.key, asked);
+            }
         }
         for (key, value) in
             background_activity::changes(&current, &patch).map_err(|cause| invalid(&cause))?

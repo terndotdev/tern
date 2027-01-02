@@ -216,8 +216,8 @@ pub static EN: Strings = Strings {
     sleep_unsupported: "Update the server to use this setting.",
     section_ai: "AI",
     section_ai_help: mac_or(
-        "Prompt suggestions, skills, follow-ups and the Mac app tab for agents",
-        "Prompt suggestions, skills and follow-ups",
+        "Prompt suggestions, skills, follow-ups, agents that don't respond and the Mac app tab for agents",
+        "Prompt suggestions, skills, follow-ups and agents that don't respond",
     ),
     section_labs: "Labs",
     section_labs_help: "Features that are still taking shape",
@@ -333,8 +333,8 @@ pub static KO: Strings = Strings {
     sleep_unsupported: "서버를 업데이트하면 이 설정을 사용할 수 있어요.",
     section_ai: "AI",
     section_ai_help: mac_or(
-        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지, 에이전트의 Mac 앱 조작",
-        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지",
+        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지, 무응답 표시, 에이전트의 Mac 앱 조작",
+        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지, 무응답 표시",
     ),
     section_labs: "실험실",
     section_labs_help: "아직 다듬고 있는 기능이에요",

@@ -37,6 +37,7 @@ use super::Threads;
 use super::command::{Command, Kind};
 use super::pull_request_sync::{LinkedThread, linked_threads, reference, terminal_run};
 use super::watches::{WakeDraft, WatchEntry, WatchSync, wake_message};
+use tern_server_store::settings::limits;
 use tern_server_vcs::pull_requests::watch::{
     Change, Detail, NO_CHECKS_MS, Remark, Wake, Watch, combine, end_message, evaluate, message,
 };
@@ -735,8 +736,15 @@ impl PullRequestWatches {
         let remarks: Option<Vec<Remark>> =
             remarks.map(|remarks| remarks.iter().filter_map(Remark::read).collect());
         let base_branch = detail["baseBranch"].as_str().unwrap_or_default();
+        let wake_limit = limits::WATCH_COMMENTS.always(&self.threads.settings());
         for target in &group.targets {
-            let report = evaluate(&target.watch, &parsed, remarks.as_deref(), now as i64);
+            let report = evaluate(
+                &target.watch,
+                &parsed,
+                remarks.as_deref(),
+                now as i64,
+                wake_limit,
+            );
             let result = self
                 .settle_report(group, target, report, base_branch, held)
                 .await;

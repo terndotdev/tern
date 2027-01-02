@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use tern_server_claude::adapter::{ClaudeAdapter, ClaudeHost};
 use tern_server_claude::homes::Homes;
@@ -66,6 +67,10 @@ impl ClaudeHost for Host {
 
     fn idle_compaction(&self, _: &str) -> String {
         "off".to_owned()
+    }
+
+    fn retry_budget(&self) -> Duration {
+        Duration::from_secs(10 * 60)
     }
 }
 
