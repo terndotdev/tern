@@ -7,7 +7,7 @@ use tern_connections::servers::ServerKey;
 use tern_core::{RpcError, Shell};
 use tern_protocol::command::WorkspaceStrategy;
 use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::project::ENSURE_SCRATCH;
+use tern_protocol::project::{CREATE_FROM_THREAD, ENSURE_SCRATCH};
 use tern_protocol::shell::ShellStreamItem;
 
 use crate::prefs::{self, Language};
@@ -267,4 +267,29 @@ fn renamed_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| prefs::set_language(Language::English, cx));
     cx.run_until_parked();
     assert_eq!(title(cx).as_deref(), Some("No project"));
+}
+
+#[test]
+fn a_thread_that_cannot_become_a_project_says_why() {
+    run("turned_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn turned_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut calls, cx) = open(cx);
+    workspace.update(cx, |this, cx| {
+        this.turn_thread_into_project(ServerKey(SERVER.into()), ThreadId("a".into()), cx);
+    });
+    let asked = calls().into_iter();
+    let mut asked = asked.filter(|call| call.method == CREATE_FROM_THREAD);
+    let call = asked.next().expect("the window asked");
+    assert_eq!(call.input, json!({ "threadId": "a" }));
+    let busy = "\"b\" is still working. Finish or stop it first.";
+    call.answer(Err(RpcError::Failed(json!({ "message": busy }))));
+    cx.run_until_parked();
+    workspace.update(cx, |this, cx| {
+        let said = this.state.failure().unwrap().reason.clone();
+        assert_eq!(said, (t(cx).could_not_turn_into_project)(busy));
+    });
 }

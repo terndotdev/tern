@@ -17,6 +17,7 @@
 //! `ensure` makes this server's own No project when a client or an agent first asks for one.
 
 pub mod ensure;
+pub mod promote;
 
 use std::collections::HashMap;
 use std::io;

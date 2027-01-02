@@ -297,6 +297,13 @@ impl Server {
         self.no_project_folder().is_some()
     }
 
+    /// Whether this server can turn a No project thread into a project
+    /// (`projects.createFromThread`).
+    pub fn supports_turn_into_project(&self) -> bool {
+        self.config()
+            .is_some_and(tern_protocol::server::ServerConfig::supports_turn_into_project)
+    }
+
     /// Whether it forks side chats, once it said what it can.
     pub fn forks_side_chats(&self) -> Option<bool> {
         let environment = self.config()?.environment.as_ref();

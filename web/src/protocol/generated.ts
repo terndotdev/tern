@@ -79,6 +79,7 @@ export type ProtocolMethods = {
   "previewAutomation.report": { input: preview_automation$ReportInput; result: void; };
   "previewAutomation.respond": { input: preview_automation$RespondInput; result: void; };
   "previewAutomation.subscribeRequests": { input: void; result: preview_automation$RequestItem; };
+  "projects.createFromThread": { input: project$CreateFromThreadInput; result: project$CreateFromThreadResult; };
   "projects.ensureScratch": { input: void; result: project$EnsureScratchResult; };
   "projects.listEntries": { input: project$ListEntriesInput; result: project$ListEntriesResult; };
   "projects.mutate": { input: project$ProjectMutation; result: project$ChangedFolder; };
@@ -1138,6 +1139,8 @@ export type project$ContentMatch = {
   "lineContent": string;
   "matchRanges": Array<project$MatchRange>;
 };
+export type project$CreateFromThreadInput = { "threadId": ids$ThreadId; };
+export type project$CreateFromThreadResult = { "projectId": ids$ProjectId; };
 export type project$EnsureScratchResult = { "projectId": ids$ProjectId; };
 export type project$EntryKind = "file" | "directory";
 export type project$FolderChange = {
@@ -1559,6 +1562,7 @@ export type server$EnvironmentCapabilities = {
   "workflowRunEditing"?: boolean;
   "coordination"?: boolean;
   "limitSettings"?: boolean;
+  "threadProjectFromScratch"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;

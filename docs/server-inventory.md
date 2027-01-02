@@ -158,7 +158,7 @@ tern's server answers one orchestration method upstream has not, so it is not co
 | `agentSessions.scan` | unary | `orchestration:read` | web | Reads other agents' session files on disk | Not ported | — |
 | `assets.persistChatAttachments` | unary | `orchestration:operate` | web | Writes chat attachments into the attachments folder | Not ported | — |
 | `attachments.delete` | unary | `orchestration:operate` | web, MCP: attachment (`tern_attachment_discard`) | Deletes a pending attachment | Not ported | — |
-| `projects.createFromThread` | unary | `orchestration:operate` | web | Writes a project from a scratch thread and moves the thread | Not ported | — |
+| `projects.createFromThread` | unary | `orchestration:operate` | tern (app, backend), web | Promotes a scratch thread's folder into a project in place and moves its threads and scheduled tasks (`thread.project.adopt-folder`) | Rust | #1978 (done) |
 | `projects.createNew` | unary | `orchestration:operate` | web, MCP: project (`tern_project_create`) | Writes a project and makes its folder | Not ported | — |
 | `projects.writeFile` | unary | `filesystem:write` | tern (app), web | Writes a file under `cwd` in a folder the server knows; refreshes its index for a new file | Rust | #421 (done) |
 | `shell.openInEditor` | unary | `orchestration:operate` | tern (app), web | Launches an editor or the file manager on the server's machine; reads no stored state (`crates/server/src/own/editors.rs`, which also fills the config's `availableEditors`) | Rust | #421 (done) |

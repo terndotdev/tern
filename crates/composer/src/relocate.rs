@@ -1,14 +1,15 @@
 //! Moving a thread to another project, and so another folder.
 //!
 //! No server moves a running provider session to a new folder, and upstream's
-//! clients no longer move a thread between projects: the command that let a
-//! thread join a project rooted at its folder, `thread.project.adopt-folder`,
-//! is internal at the baseline (`OrchestrationV2InternalCommand`), and only
-//! the server's "Turn into project" for a No project thread sends it. So a
-//! thread continues in a new thread of the target project, whose first
-//! message attaches the old one as a thread reference, which the agent reads
-//! with `tern_thread_read`, as upstream's thread chips do (`threadContextRecord`
-//! in `upstream/packages/shared/src/composerContextReferences.ts`).
+//! clients no longer move a thread between projects: `thread.project.adopt-folder`
+//! is an internal command (`OrchestrationV2InternalCommand`) that only the
+//! server's "Turn into project" (`projects.createFromThread`, now in
+//! `tern-server-projects`) sends to adopt a No project thread's folder in place.
+//! Moving a thread to another project continues it in a new thread of the target
+//! project, whose first message attaches the old one as a thread reference,
+//! which the agent reads with `tern_thread_read`, as upstream's thread chips do
+//! (`threadContextRecord` in
+//! `upstream/packages/shared/src/composerContextReferences.ts`).
 
 use tern_protocol::command::{
     ContextRecord, CreationSource, InitialMessage, LaunchThread, MessageContext, WorkspaceStrategy,

@@ -138,6 +138,7 @@ impl Workspace {
             ThreadAction::Settle => {
                 self.send_to(server, sidebar_command::settle_thread(id), cx);
             }
+            ThreadAction::TurnIntoProject => self.turn_thread_into_project(server, id, cx),
             // It goes on in a new thread, which opens.
             ThreadAction::MoveToProject(project) => self.switch_server(
                 server,
@@ -161,6 +162,35 @@ impl Workspace {
                 delete_dialog(thread, title.into(), cx.weak_entity(), window, cx)
             }
         }
+    }
+
+    /// Turns a No project thread's folder into a project in place (`projects.createFromThread`).
+    pub(super) fn turn_thread_into_project(
+        &mut self,
+        server: ServerKey,
+        thread_id: ThreadId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.run(&server).map(|run| run.backend.clone()) else {
+            return self.say_server_gone(cx);
+        };
+        self.forget_failure(cx);
+        let answer = backend.call::<_, tern_protocol::project::CreateFromThreadResult>(
+            tern_protocol::project::CREATE_FROM_THREAD,
+            tern_protocol::project::CreateFromThreadInput { thread_id },
+        );
+        cx.spawn(async move |this, cx| {
+            let result = answer
+                .await
+                .unwrap_or(Err(tern_core::RpcError::Interrupted));
+            if let Err(error) = result {
+                let reason = no_project::said(&error);
+                let _ = this.update(cx, |this, cx| {
+                    this.fail((t(cx).could_not_turn_into_project)(&reason), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Does `action` to those of the picked threads that it changes, and drops the pick.

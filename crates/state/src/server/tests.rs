@@ -507,3 +507,57 @@ fn the_window_wakes_once_as_a_thread_begins_to_work_and_then_each_second() {
         window.take(Input::Woke(Timestamp::UNIX_EPOCH));
     }
 }
+
+#[test]
+fn thread_menu_offers_turn_into_project_only_for_a_no_project_thread_on_a_capable_server() {
+    let mut window = Window::new();
+    let home = window.follow(HOME, "token");
+    let snapshot = |status: &str, worktree: Option<&str>, project_root: &str| {
+        json!({ "kind": "snapshot", "snapshot": {
+            "schemaVersion": 1, "snapshotSequence": 1,
+            "projects": [{
+                "id": "project", "title": "No project", "workspaceRoot": project_root,
+                "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+            }],
+            "threads": [{
+                "id": "a", "projectId": "project", "title": "a",
+                "modelSelection": { "instanceId": "codex", "model": "fake-model" },
+                "runtimeMode": "full-access", "interactionMode": "default",
+                "lineage": { "relationshipToParent": null }, "status": status,
+                "worktreePath": worktree,
+                "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z"
+            }]
+        } })
+    };
+    let menu = |window: &Window| {
+        window
+            .state
+            .thread_menu(
+                &key(HOME),
+                &tern_protocol::ids::ThreadId("a".into()),
+                Timestamp::UNIX_EPOCH,
+            )
+            .unwrap()
+            .turn_into_project
+    };
+    // Older server without `threadProjectFromScratch`: never offered.
+    window.config(home, config());
+    window.shell(home, snapshot("completed", Some("/harbor/t1"), SCRATCH));
+    assert_eq!(menu(&window), None);
+
+    // Capable server: offered and on when idle, off while running, absent for a regular project.
+    let mut capable = config();
+    capable["environment"] = json!({
+        "environmentId": "env-1",
+        "label": "Home",
+        "capabilities": { "threadProjectFromScratch": true },
+    });
+    window.config(home, capable);
+    assert_eq!(menu(&window), Some(true));
+
+    window.shell(home, snapshot("running", Some("/harbor/t1"), SCRATCH));
+    assert_eq!(menu(&window), Some(false));
+
+    window.shell(home, snapshot("completed", Some("/work/app"), "/work/app"));
+    assert_eq!(menu(&window), None);
+}

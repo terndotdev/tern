@@ -19,6 +19,10 @@ pub struct ThreadMenu {
     pub session: Option<String>,
     /// Whether the server runs on this computer, so its folders open here.
     pub local: bool,
+    /// `Some(true)` when a No project thread can be turned into a project right now,
+    /// `Some(false)` when it is offered but disabled while the thread works, and `None` when not
+    /// offered (a regular project thread or an older server).
+    pub turn_into_project: Option<bool>,
 }
 
 /// What a thread's menu asks for.
@@ -28,6 +32,7 @@ pub enum ThreadAction {
     MoveUp,
     MoveDown,
     Settle,
+    TurnIntoProject,
     MoveToProject(ProjectId),
     ToggleMute,
     Rename,
@@ -80,6 +85,7 @@ impl ThreadMenu {
             link,
             session,
             local,
+            turn_into_project,
         } = self;
         let Offers {
             pinned,
@@ -107,6 +113,13 @@ impl ThreadMenu {
         });
         entries.extend(when(snoozed, Action::Change(Change::Wake)));
         entries.extend(snoozable.then_some(ThreadEntry::Snooze));
+        if let Some(enabled) = *turn_into_project {
+            entries.push(if enabled {
+                ThreadEntry::Act(Action::TurnIntoProject)
+            } else {
+                ThreadEntry::Off(Action::TurnIntoProject)
+            });
+        }
         if !destinations.is_empty() {
             entries.push(ThreadEntry::MoveToProject(destinations.clone()));
         }
@@ -273,6 +286,7 @@ mod tests {
             },
             session: None,
             local: false,
+            turn_into_project: None,
         }
     }
 
@@ -365,5 +379,19 @@ mod tests {
             PickedEntry::Clear,
         ];
         assert_eq!(bulk.entries(), entries);
+    }
+
+    #[test]
+    fn turn_into_project_shows_only_when_offered_and_is_off_while_working() {
+        let mut menu = menu();
+        let on = ThreadEntry::Act(Action::TurnIntoProject);
+        let off = ThreadEntry::Off(Action::TurnIntoProject);
+        assert!(!menu.entries(false).contains(&on) && !menu.entries(false).contains(&off));
+
+        menu.turn_into_project = Some(true);
+        assert!(menu.entries(false).contains(&on) && !menu.entries(false).contains(&off));
+
+        menu.turn_into_project = Some(false);
+        assert!(menu.entries(false).contains(&off) && !menu.entries(false).contains(&on));
     }
 }
