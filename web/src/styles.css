@@ -43,6 +43,9 @@
 	--shadow-popup: 0 8px 24px rgb(0 0 0 / 12%);
 	--shadow-drawer: 0 0 32px rgb(0 0 0 / 14%);
 
+	/* A device's screen that is off, in every theme (`theme::device_screen_off`). */
+	--color-device-off: black;
+
 	--ease-in-out: ease-in-out;
 
 	/* The desktop draws its medium weight in the system's font as light as the regular one. */
