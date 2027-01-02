@@ -30,9 +30,11 @@ fi
 # Keep npm ci from replacing the checkout's dependencies during packaging.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/web" "$stage/assets/icons"
+marks=crates/providers-view/assets/providers
+mkdir -p "$stage/web" "$stage/assets/icons" "$stage/$marks"
 cp -R "$root/web"/{index.html,state.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src,sw.js,public} "$stage/web/"
 cp "$root/assets/icons"/tern-{light,dark}.svg "$stage/assets/icons/"
+cp "$root/$marks"/* "$stage/$marks/"
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 dist="$(cd "$out" && pwd)/dist"

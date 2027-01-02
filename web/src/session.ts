@@ -9,8 +9,13 @@ import {
 	takePairingCode,
 } from "./auth";
 import { allowShellCache, forgetShellCache } from "./pwa";
-import { ReconnectingRpc, type RpcConnection } from "./rpc";
-import { fullShell, Shell, type ShellRows, shellMethod } from "./shell";
+import {
+	fullShell,
+	ReconnectingRpc,
+	type RpcConnection,
+	shellMethod,
+} from "./rpc";
+import { Shell, type ShellRows } from "./shell";
 
 type Status = "connecting" | "offline" | "live" | ConnectionIssue;
 

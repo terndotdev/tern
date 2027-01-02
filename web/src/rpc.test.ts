@@ -2,8 +2,7 @@ import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ConnectionError, checkVersion } from "./auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
-import { ReconnectingRpc, RpcConnection } from "./rpc";
-import { fullShell, shellMethod } from "./shell";
+import { fullShell, ReconnectingRpc, RpcConnection, shellMethod } from "./rpc";
 
 class TestSocket {
 	readyState = 1;

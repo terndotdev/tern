@@ -358,8 +358,9 @@ Everything crosses as JSON text, which a browser reads and writes natively.
 protocol. `tern-web` compiles without a browser too, where its tests run.
 
 React keeps the rows and the cards, gives each the same object while nothing in it
-changed, and draws those in sight. The words of the list are the desktop's, written again
-in `web/src/state/words.ts` until their table is in a crate without GPUI.
+changed, and draws those in sight. The words of the list are the desktop's, from
+`tern_sidebar::text`. A state that a panic broke gives way to another, and what showed
+stays meanwhile (`Desk` in `web/src/state/desk.ts`).
 
 ### Run it
 
@@ -373,7 +374,7 @@ WASM_BINDGEN=<path> WASM_OPT=<path> scripts/build-web-state
 
 Then start a server and the client as in [Web client](../CONTRIBUTING.md#web-client),
 connect, and open `/state.html` there. It lists the threads of that server as the
-desktop's sidebar does with its default settings, folds, searches, pins and settles.
+desktop's sidebar does with its default settings, folds and searches.
 `npx vite build --mode state` builds the same page into `web/dist-state`.
 
 ### In a package
@@ -567,8 +568,6 @@ opens, searches and measures without an error.
 | The dot of an unseen alert | `Input::Unseen`, which the page does not send, and `unseen` of the card's value |
 | The mark of a thread that weighs on the computer | the pressure of `tern-sidebar-view` |
 | All of a row's menu but pinning and settling | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each |
-| Which input a server's event becomes | `route` of the app, again in `desk.rs` for the thread list and the config |
-| The words and the marks of agents | `text.rs` of `tern-sidebar-view`, again in `words.ts`, and `provider_icon` of `tern-providers-view` |
 
 ### The decision
 

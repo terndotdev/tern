@@ -5,6 +5,10 @@ import type {
 	shell$SubscribeShellInput,
 } from "./protocol/generated";
 
+/** Streams the projects and threads, and says when they are all there. */
+export const shellMethod = "orchestration.subscribeShell";
+export const fullShell = { requestCompletionMarker: true };
+
 type Method = keyof ProtocolMethods;
 type Input<M extends Method> = M extends "orchestration.subscribeShell"
 	? shell$SubscribeShellInput
