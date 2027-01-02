@@ -25,7 +25,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 4. **Features use each other only through interface crates.** `tern-<feature>-interface` holds the traits, actions and small types other features call. It exists only when another feature needs it; a leaf has none.
 5. **Each feature has a logic crate and a view crate.** `tern-<feature>` is GPUI-free, so `cargo test -p tern-<feature>` links no GPUI. `tern-<feature>-view` holds its GPUI views and depends only on `tern-ui`, its own logic, Core, and other features' interfaces.
 6. **Each feature has fakes and, where it can run alone, an example.** Fakes sit behind a `testing` cargo feature of the crate they fake. A view crate that can run alone has `examples/` that open its view on fakes or on a scratch server, such as `cargo run -p tern-git-view --example changes`.
-7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays). That state moves to `tern-state` ([Window state](state.md)), so what a change makes the window remember goes there, not into a field of the workspace.
+7. **The app only composes.** It holds no feature logic or feature view. What the window knows is in `tern-state` ([Window state](state.md)), so what a change makes it remember goes there, not into [a field of the window](#what-the-window-is-made-of).
 8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI, and keeps each crate within a size budget ([Budgets](#budgets)) its integration tests in one binary ([Integration tests](#integration-tests)) and the app from gaining a global ([The app's globals](#the-apps-globals)).
 9. **`serde_json` has one feature set.** The root `[workspace.dependencies]` turns on `float_roundtrip`, `preserve_order` and `raw_value` for every crate, client and server alike, and a crate takes it with `serde_json.workspace = true` and no `features`. Cargo unifies features per build, so a crate that asked for its own would give the crates beside it a different `serde_json::Map` depending on the command: GPUI turns on `preserve_order` for the app, but `cargo test -p tern-protocol` alone used to sort keys. With one set, objects keep the order they came in everywhere, as upstream's JavaScript does, and switching between `-p` and `--workspace` builds does not compile `serde_json` and everything above it again.
 
@@ -300,15 +300,14 @@ It also fails when `tern-state` depends on GPUI, when more than one server crate
 
 A dev-dependency may also use another feature's logic crate for its `testing` fakes. An edge that breaks a rule would be listed in `scripts/layers-allowed.txt` (`from -> to`), and the check fails on a listed edge that no longer breaks one, so the list only shrinks. Each stage deleted the lines it fixed, and the file has been empty since stage 12. Keep it so: a new edge that breaks a rule is a design question, not a line to add.
 
-### The window's old fields
+### What the window is made of
 
-The same script keeps the window's state from growing outside `tern-state` while it moves there ([Window state](state.md#checks-and-migration)). `scripts/old-state.txt` names each field still to move. `Workspace`, `PaneView` and `SettingsPage` have none left, and get none. The check reads the three structs from their source, so a field behind a `cfg` counts on every system, and fails on:
+The same script keeps the window's state from growing outside `tern-state` ([Window state](state.md#checks-and-migration)). `FIELDS` in it names the fields of `Workspace`, `PaneView` and `SettingsPage`, which held that state once. `Workspace` has seven: `state`, `shown`, `place`, `wake`, `stage`, `door` and `runs`. The check reads the structs from their source, so a field behind a `cfg` counts on every system, and fails on:
 
-- a field the list does not name. What the window knows goes to `tern-state` at once, in the group of its lifetime, even when its feature has not moved;
-- a listed field that is gone. The change that moves a field deletes its line;
-- a listed field the base branch does not list, so nobody adds one to pass.
+- a field that is not named. What the window knows goes to `tern-state`, in the group of its lifetime, and what needs GPUI to `Stage`;
+- a named field that is gone. The change that removes it deletes its name.
 
-The fields that stay in the app are named in the script (`APP_FIELDS`): what `Workspace` is made of once it is `Desk`, what the state gives `PaneView` to draw with the entities that it draws, and what the window gives the settings page, with its entities, scroll positions, focus and subscriptions.
+The state says what there has to be (`Open`), what the views draw (`Shown`), when it looks again (`Wakes`) and what a server is asked to send (`Followed`). Each is taken apart by name in the one place that does something by it, so a new part does not build until that place takes it up. `TAKEN_APART` names these places. There the check fails on a `..` and on a `field: _`, which would leave a part out without a word, and where the value is no longer taken apart at all.
 
 ### The app's globals
 
