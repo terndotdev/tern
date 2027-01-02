@@ -10,29 +10,25 @@ use crate::paths::{history_paths, matches_thread_history_file};
 
 pub struct HistoryStore {
     logs: PathBuf,
-    max_lines: usize,
     max_bytes: usize,
 }
 
 impl HistoryStore {
-    pub fn new(logs: impl Into<PathBuf>, max_lines: usize, max_bytes: usize) -> io::Result<Self> {
+    pub fn new(logs: impl Into<PathBuf>, max_bytes: usize) -> io::Result<Self> {
         let logs = logs.into();
         fs::create_dir_all(&logs)?;
-        Ok(Self {
-            logs,
-            max_lines,
-            max_bytes,
-        })
+        Ok(Self { logs, max_bytes })
     }
 
-    pub fn load(&self, thread: &str, terminal: &str) -> io::Result<History> {
+    /// What is kept of the terminal's output, the last `max_lines` of it.
+    pub fn load(&self, thread: &str, terminal: &str, max_lines: usize) -> io::Result<History> {
         let paths = history_paths(&self.logs, thread, terminal);
         for path in &paths {
             if !exists(path)? {
                 continue;
             }
             let (raw, truncated) = self.read_tail(path)?;
-            let mut history = History::new(self.max_lines, self.max_bytes);
+            let mut history = History::new(max_lines, self.max_bytes);
             history.append(&raw);
             let value = history.value();
             let migrating = path != &paths[0];
@@ -48,7 +44,7 @@ impl HistoryStore {
             }
             return Ok(history);
         }
-        Ok(History::new(self.max_lines, self.max_bytes))
+        Ok(History::new(max_lines, self.max_bytes))
     }
 
     /// On failure the caller must discard the cursor because an append can partially succeed.
@@ -184,8 +180,8 @@ mod tests {
     #[test]
     fn persists_and_reloads_bounded_history() {
         let dir = tempfile::tempdir().unwrap();
-        let store = HistoryStore::new(dir.path(), 2, 64).unwrap();
-        let mut history = store.load("thread", "term-1").unwrap();
+        let store = HistoryStore::new(dir.path(), 64).unwrap();
+        let mut history = store.load("thread", "term-1", 2).unwrap();
         history.append("one\ntwo\n");
         let cursor = store.persist("thread", "term-1", &history, None).unwrap();
         history.append("three\n");
@@ -193,19 +189,25 @@ mod tests {
             .persist("thread", "term-1", &history, Some(cursor))
             .unwrap();
         assert_eq!(
-            store.load("thread", "term-1").unwrap().value(),
+            store.load("thread", "term-1", 2).unwrap().value(),
             "two\nthree\n"
         );
         store.delete("thread", "term-1").unwrap();
-        assert!(store.load("thread", "term-1").unwrap().value().is_empty());
+        assert!(
+            store
+                .load("thread", "term-1", 2)
+                .unwrap()
+                .value()
+                .is_empty()
+        );
     }
 
     #[test]
     fn migrates_legacy_name_and_cuts_a_partial_control_sequence() {
         let dir = tempfile::tempdir().unwrap();
-        let store = HistoryStore::new(dir.path(), 100, 6).unwrap();
+        let store = HistoryStore::new(dir.path(), 6).unwrap();
         fs::write(dir.path().join("thread.log"), "prefix\x1b[31mOK").unwrap();
-        assert_eq!(store.load("thread", "term-1").unwrap().value(), "OK");
+        assert_eq!(store.load("thread", "term-1", 100).unwrap().value(), "OK");
         assert!(!dir.path().join("thread.log").exists());
         assert_eq!(
             fs::read_to_string(&history_paths(dir.path(), "thread", "term-1")[0]).unwrap(),
@@ -216,16 +218,16 @@ mod tests {
     #[test]
     fn reads_a_long_prefix_across_utf8_boundaries() {
         let dir = tempfile::tempdir().unwrap();
-        let store = HistoryStore::new(dir.path(), 100, 6).unwrap();
+        let store = HistoryStore::new(dir.path(), 6).unwrap();
         let path = &history_paths(dir.path(), "thread", "term-1")[0];
         fs::write(path, format!("{}😀\x1b[31mOK", "x".repeat(65_535))).unwrap();
-        assert_eq!(store.load("thread", "term-1").unwrap().value(), "OK");
+        assert_eq!(store.load("thread", "term-1", 100).unwrap().value(), "OK");
     }
 
     #[test]
     fn deletes_all_history_files_for_a_thread_including_legacy() {
         let dir = tempfile::tempdir().unwrap();
-        let store = HistoryStore::new(dir.path(), 100, 1024).unwrap();
+        let store = HistoryStore::new(dir.path(), 1024).unwrap();
         let mut h1 = History::new(100, 1024);
         h1.append("one\n");
         store.persist("thread-a", "term-1", &h1, None).unwrap();
@@ -233,9 +235,24 @@ mod tests {
         store.persist("thread-b", "term-1", &h1, None).unwrap();
         fs::write(dir.path().join("thread-a.log"), "legacy\n").unwrap();
         store.delete_all_for_thread("thread-a").unwrap();
-        assert!(store.load("thread-a", "term-1").unwrap().value().is_empty());
-        assert!(store.load("thread-a", "setup").unwrap().value().is_empty());
+        assert!(
+            store
+                .load("thread-a", "term-1", 100)
+                .unwrap()
+                .value()
+                .is_empty()
+        );
+        assert!(
+            store
+                .load("thread-a", "setup", 100)
+                .unwrap()
+                .value()
+                .is_empty()
+        );
         assert!(!dir.path().join("thread-a.log").exists());
-        assert_eq!(store.load("thread-b", "term-1").unwrap().value(), "one\n");
+        assert_eq!(
+            store.load("thread-b", "term-1", 100).unwrap().value(),
+            "one\n"
+        );
     }
 }

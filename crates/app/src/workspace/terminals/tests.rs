@@ -9,6 +9,7 @@ use gpui_kit::{
     Context, ElementId, Entity, Focusable as _, Modifiers, MouseButton, MouseUpEvent,
     PlatformInput, TestAppContext, VisualTestContext, point, px, size,
 };
+use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
@@ -290,6 +291,57 @@ fn output_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(view(&workspace, "term-1", cx), first);
     let all = [&lines[..], &["after the connection was lost"]].concat();
     assert_eq!(text(&first, cx).trim_end(), all.join("\n"));
+}
+
+#[test]
+fn a_terminal_keeps_the_lines_that_were_set_when_it_was_opened() {
+    run("lines_in_scratch");
+}
+
+/// The settings of a server come apart from its terminals, before or after them.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn lines_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, to, cx) = on_a_thread(cx);
+    let set = |lines: u32, cx: &mut VisualTestContext| {
+        let config = json!({ "providers": [], "settings": { "terminalScrollbackLines": lines } });
+        let config = Event::Config(serde_json::from_value(config).unwrap());
+        assert!(to.send(Incoming::Backend(Box::new(config))).is_ok());
+        draw(cx);
+    };
+    let history: String = (1..=12_000).map(|line| format!("{line}\r\n")).collect();
+    let show = |terminal: &str, cx: &mut VisualTestContext| {
+        send(&to, snapshot("a", terminal, &history));
+        draw(cx);
+    };
+    let first_line = |terminal: &str, cx: &mut VisualTestContext| -> u32 {
+        let text = text(&view(&workspace, terminal, cx), cx);
+        text.lines().next().unwrap().parse().unwrap()
+    };
+
+    // The one of the last launch is there before the settings, and loses nothing until then.
+    act(&workspace, cx, |this, window, cx| {
+        this.toggle_terminal(window, cx);
+    });
+    show("term-1", cx);
+    assert_eq!(first_line("term-1", cx), 1);
+    set(2_000, cx);
+    let kept = first_line("term-1", cx);
+    assert!((9_900..=10_001).contains(&kept), "{kept}");
+
+    // Another number is for the next terminal, also after the connection was lost.
+    set(1_000, cx);
+    act(&workspace, cx, |this, window, cx| {
+        this.new_terminal(window, cx);
+    });
+    show("term-2", cx);
+    let fewer = first_line("term-2", cx);
+    assert!((10_900..=11_001).contains(&fewer), "{fewer}");
+    act(&workspace, cx, |this, window, cx| {
+        this.step_terminal(-1, window, cx);
+    });
+    show("term-1", cx);
+    assert_eq!(first_line("term-1", cx), kept);
 }
 
 #[test]

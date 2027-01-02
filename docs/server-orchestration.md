@@ -943,7 +943,7 @@ What is left out, and when it comes:
 
 #### The limits that are tern's own
 
-Five numbers were fixed in the code, and a user can set them (#1804). `crates/server-settings-secrets/src/limits.rs` reads and checks them with `sidebarAutoSettleAfterDays`, and their ranges and defaults are in `tern_protocol::limits`. That a server sends one tells clients that it can be set there.
+Six numbers were fixed in the code, and a user can set them (#1804). `crates/server-settings-secrets/src/limits.rs` reads and checks them with `sidebarAutoSettleAfterDays`, and their ranges and defaults are in `tern_protocol::limits`. That a server sends one tells clients that it can be set there.
 
 | Setting | What it is | From, to | Default | A change holds |
 | --- | --- | --- | --- | --- |
@@ -952,8 +952,11 @@ Five numbers were fixed in the code, and a user can set them (#1804). `crates/se
 | `antigravitySilenceLimitMinutes` | How long a prompt of Antigravity may make no progress before it is stopped ([a silent prompt](#acp-behavior-after-the-rust-switch-578)) | 5, 180 | 15 | from the next prompt |
 | `agentSilenceNoticeMinutes` | When a conversation says that its agent over ACP does not answer ([a silent agent](#acp-behavior-after-the-rust-switch-578)) | 1, 60 | 2 | from the next look, also in the turn under way |
 | `pullRequestWatchCommentLimit` | How many wakes in a row by comments alone end a pull request's watch. It cannot be turned off, or two bots could wake each other forever | 1, 100 | 10 | from the next read |
+| `terminalScrollbackLines` | How many lines above its screen a terminal keeps, on the server and in the window alike. The server kept 5,000 before, and the window 10,000 | 1000, 50000 | 10000 | from the next terminal that is opened |
 
 - **The least** of the two that stop a turn is 5 minutes, since a long conversation can take more than one to its first answer.
+- **A terminal keeps the number** it was opened with. In the window it does so until tern closes, also when the connection comes back. After a restart of the server, the server goes by the number set then. The server's settings can reach a window after its terminals, which keep the most lines there can be until then, so that none is lost.
+- **A terminal's lines** are bounded in bytes too, so long ones reach 8 MiB before their number. A window that attaches to a running terminal gets all the server has. After a restart of the server, a terminal comes back with the last 512 KiB at most.
 - **The adapters** do not read the settings: the server lends each a way to ask for its time (`crates/server/src/own/rust_adapters.rs`).
 - **An edited file** is read as above: more than the most counts as the most, less than the least or no number as the default.
 

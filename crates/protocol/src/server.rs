@@ -361,7 +361,7 @@ pub struct ServerSettings {
     pub automatic_git_fetch_interval: Option<u32>,
     /// How many minutes after its turn ended an agent is stopped
     /// ([`crate::limits::IDLE_AGENT_MINUTES`]), `Some(None)` for never. `None`
-    /// on servers where it cannot be set, as the four below.
+    /// on servers where it cannot be set, as the five below.
     #[serde(default, deserialize_with = "number_or_off")]
     pub idle_agent_release_minutes: Option<Option<u32>>,
     /// How long a failing turn of Claude goes on
@@ -380,6 +380,10 @@ pub struct ServerSettings {
     /// ([`crate::limits::WATCH_COMMENT_WAKES`]).
     #[serde(default, deserialize_with = "crate::source_control::setting")]
     pub pull_request_watch_comment_limit: Option<u32>,
+    /// How many lines a terminal keeps
+    /// ([`crate::limits::TERMINAL_LINES`]).
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub terminal_scrollback_lines: Option<u32>,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -587,6 +591,8 @@ pub struct SettingsPatch {
     pub agent_silence_notice_minutes: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request_watch_comment_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_scrollback_lines: Option<u32>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]

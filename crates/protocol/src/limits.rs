@@ -1,6 +1,6 @@
-//! The numbers the user can set in a server's settings: what each may be, and
-//! what it is until they set another. The server and the settings page go by
-//! the same ones.
+//! The numbers the user can set: what each may be, and what it is until they set
+//! another. All but [`HIDDEN_TAB_MINUTES`] are a server's settings, and the
+//! server and the settings page go by the same ones.
 
 use std::ops::RangeInclusive;
 
@@ -9,6 +9,22 @@ use std::ops::RangeInclusive;
 pub struct Limit {
     pub range: RangeInclusive<u32>,
     pub default: u32,
+}
+
+impl Limit {
+    /// What `written`, the number in an edited settings file, counts as.
+    ///
+    /// More than the most there is counts as the most, and part of one as a
+    /// whole: with the default in their place, threads that were to stay for
+    /// a year would settle at once, and close their terminals. What is under
+    /// the range or no number counts as the default.
+    pub fn nearest(&self, written: Option<f64>) -> u32 {
+        let (least, most) = self.range.clone().into_inner();
+        let number = written.filter(|number| *number >= f64::from(least));
+        number.map_or(self.default, |number| {
+            number.ceil().min(f64::from(most)) as u32
+        })
+    }
 }
 
 /// After how many days without activity a thread settles by itself
@@ -62,6 +78,22 @@ pub const SILENCE_NOTICE_MINUTES: Limit = Limit {
 pub const WATCH_COMMENT_WAKES: Limit = Limit {
     range: 1..=100,
     default: 10,
+};
+
+/// How many lines above its screen a terminal keeps
+/// (`terminalScrollbackLines`), on the server and in the window alike. Each
+/// takes up to 3 KB in the window, so 50,000 of 120 columns take 144 MB.
+pub const TERMINAL_LINES: Limit = Limit {
+    range: 1_000..=50_000,
+    default: 10_000,
+};
+
+/// After how many minutes the window unloads a browser tab that does not show
+/// (`unloadHiddenTabsAfterMinutes` in its own settings), which can be turned
+/// off.
+pub const HIDDEN_TAB_MINUTES: Limit = Limit {
+    range: 1..=240,
+    default: 1,
 };
 
 pub const MINUTE_MILLIS: u32 = 60_000;

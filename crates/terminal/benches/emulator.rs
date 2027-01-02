@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use harness::{Benchmark, Measured, Region, Workload, expect};
 use log::{Log, Shown};
-use tern_terminal::emulator::{Rgb, SCROLLBACK};
+use tern_terminal::emulator::Rgb;
 use tern_terminal::{Emulator, Frame, GridSize, Palette, Span};
 
 #[path = "../../protocol/benches/support/harness.rs"]
@@ -32,6 +32,8 @@ const SIZE: GridSize = GridSize {
     rows: 40,
 };
 const ROWS: usize = SIZE.rows as usize;
+/// The lines of history the terminal keeps, as many as a user's does by default.
+const SCROLLBACK: usize = 10_000;
 /// The lines the output leaves, more than the history and the screen hold.
 const LINES: usize = 12_000;
 
@@ -95,7 +97,7 @@ fn measure(
         passes: 1,
     }
     .measure(|| {
-        let mut terminal = Emulator::new(SIZE, PALETTE);
+        let mut terminal = Emulator::new(SIZE, PALETTE, SCROLLBACK);
         let region = Region::start();
         for chunk in chunks {
             take(&mut terminal, black_box(chunk));

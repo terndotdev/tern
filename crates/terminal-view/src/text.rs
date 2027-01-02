@@ -35,6 +35,11 @@ pub struct Text {
     pub terminal_to_tools: &'static str,
     pub terminal_to_drawer: &'static str,
     pub shortcut_group_terminal: &'static str,
+    /// The label of how many lines a terminal keeps, what more and less do,
+    /// and words it is also found by.
+    pub setting_lines: [&'static str; 3],
+    /// What it counts, for one and for more.
+    pub lines: [&'static str; 2],
 }
 
 static EN: Text = Text {
@@ -56,6 +61,12 @@ static EN: Text = Text {
     terminal_to_tools: "Move to Tool Panel",
     terminal_to_drawer: "Move to Terminal Drawer",
     shortcut_group_terminal: "Terminal",
+    setting_lines: [
+        "Terminal scrollback",
+        "How many lines to keep for scrolling back, from the next terminal you open. More uses more memory. 10,000 by default, up to 50,000.",
+        "history buffer scroll back output lines kept memory",
+    ],
+    lines: ["line", "lines"],
 };
 
 static KO: Text = Text {
@@ -77,4 +88,10 @@ static KO: Text = Text {
     terminal_to_tools: "도구 패널로 옮기기",
     terminal_to_drawer: "터미널 창으로 옮기기",
     shortcut_group_terminal: "터미널",
+    setting_lines: [
+        "터미널 출력 기록",
+        "위로 올려 볼 수 있게 남겨 둘 줄 수예요. 새로 여는 터미널부터 적용돼요. 늘리면 메모리를 더 써요. 기본 10,000줄, 최대 50,000줄이에요.",
+        "스크롤백 스크롤 히스토리 버퍼 남길 줄 scrollback history",
+    ],
+    lines: ["줄", "줄"],
 };

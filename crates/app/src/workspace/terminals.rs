@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use tern_core::panel::PanelTab;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
+use tern_protocol::limits::TERMINAL_LINES;
 use tern_protocol::terminal::AttachEvent;
 use tern_providers::claude_add::TERMINAL_THREAD;
 use tern_providers::provider_settings::Service;
@@ -37,6 +38,14 @@ use tern_ui::Sends;
 
 #[cfg(test)]
 mod tests;
+
+/// How many lines a terminal opened now on `server` keeps, as many as it keeps there itself.
+/// `None` until the server said its settings, which can come after its terminals.
+fn lines_kept(server: Option<&state::Server>) -> Option<u32> {
+    let settings = &server?.config()?.settings;
+    let lines = settings.terminal_scrollback_lines;
+    Some(lines.unwrap_or(TERMINAL_LINES.default))
+}
 
 impl Workspace {
     /// The terminals of the server on screen.
@@ -316,10 +325,15 @@ impl Workspace {
             let Some(backend) = self.runs.backend(terminal.server) else {
                 continue;
             };
+            let server = terminal.server;
+            let mut servers = self.servers().iter();
+            let lines = lines_kept(servers.find(|(_, it)| it.id() == server).map(|(_, it)| it));
+            drop(servers);
             let (thread, name) = terminal.key.clone();
             let (folder, backend) = (terminal.folder.to_owned(), backend.clone());
             let worktree = terminal.worktree.map(str::to_owned);
-            let view = cx.new(|cx| TerminalView::new(thread, name, folder, worktree, backend, cx));
+            let view =
+                cx.new(|cx| TerminalView::new(thread, name, folder, worktree, backend, lines, cx));
             let events = cx.subscribe(&view, move |this, _, event, cx| match event {
                 TerminalEvent::Exited => this.terminal_exited(id, cx),
                 TerminalEvent::CommandRunning(_) => {}
@@ -346,8 +360,9 @@ impl Workspace {
             let (name, folder) = (terminal.name.clone(), terminal.folder.clone());
             let command = format!("{}\r", terminal.command);
             let backend = run.backend.clone();
+            let lines = lines_kept(self.servers().get(&terminal.server));
             let view = cx.new(|cx| {
-                TerminalView::new(thread, name, folder, None, backend, cx)
+                TerminalView::new(thread, name, folder, None, backend, lines, cx)
                     .run_for_provider(Service::Claude.default_instance().to_owned(), command)
             });
             let events = cx.subscribe(&view, move |this, _, event, cx| match event {
@@ -454,6 +469,20 @@ impl Workspace {
         for (id, folder) in server.terminal_folders() {
             if let Some(view) = self.stage.terminals.view(id) {
                 view.update(cx, |view, cx| view.follow_folder(folder, cx));
+            }
+        }
+    }
+
+    /// Tells the terminals of the server at `from` that showed before its settings came how
+    /// many lines to keep.
+    pub(super) fn settle_terminal_lines(&self, from: &ServerKey, cx: &mut App) {
+        let server = self.servers().get(from);
+        let Some((server, lines)) = server.zip(lines_kept(server)) else {
+            return;
+        };
+        for (id, _) in server.terminal_folders() {
+            if let Some(view) = self.stage.terminals.view(id) {
+                view.update(cx, |view, cx| view.keep_lines(lines, cx));
             }
         }
     }

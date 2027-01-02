@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tern_protocol::limits::{
     ANTIGRAVITY_SILENCE_MINUTES, CLAUDE_RETRY_MINUTES, IDLE_AGENT_MINUTES, Limit,
-    SETTLE_AFTER_DAYS, SILENCE_NOTICE_MINUTES, WATCH_COMMENT_WAKES,
+    SETTLE_AFTER_DAYS, SILENCE_NOTICE_MINUTES, TERMINAL_LINES, WATCH_COMMENT_WAKES,
 };
 
 /// A setting that is a whole number.
@@ -48,36 +48,33 @@ pub const WATCH_COMMENTS: Number = Number {
     limit: WATCH_COMMENT_WAKES,
     can_be_off: false,
 };
+pub const TERMINAL_SCROLLBACK: Number = Number {
+    key: "terminalScrollbackLines",
+    limit: TERMINAL_LINES,
+    can_be_off: false,
+};
 
 /// Each of them. Upstream has the first too. That the others are there tells clients that they can
 /// be set here.
-pub const ALL: [Number; 6] = [
+pub const ALL: [Number; 7] = [
     SETTLE,
     IDLE_AGENTS,
     CLAUDE_RETRY,
     ANTIGRAVITY_SILENCE,
     SILENCE_NOTICE,
     WATCH_COMMENTS,
+    TERMINAL_SCROLLBACK,
 ];
 
 impl Number {
-    /// The number as `settings` have it, `None` while it is off.
-    ///
-    /// An edited file can hold anything. More than the most there is counts as the most, and part
-    /// of one as a whole: with the default in their place, threads that were to stay for a year
-    /// would settle at once, and close their terminals. What is under the range or no number
-    /// counts as the default.
+    /// The number as `settings` have it, `None` while it is off. An edited file can hold anything
+    /// ([`Limit::nearest`]).
     pub fn of(&self, settings: &Value) -> Option<u32> {
         let number = settings.get(self.key);
         if self.can_be_off && number.is_some_and(Value::is_null) {
             return None;
         }
-        let (least, most) = self.limit.range.clone().into_inner();
-        let number = number.and_then(Value::as_f64);
-        let number = number.filter(|number| *number >= f64::from(least));
-        Some(number.map_or(self.limit.default, |number| {
-            number.ceil().min(f64::from(most)) as u32
-        }))
+        Some(self.limit.nearest(number.and_then(Value::as_f64)))
     }
 
     /// [`Self::of`] of one that cannot be off.

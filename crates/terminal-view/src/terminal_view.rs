@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::limits::TERMINAL_LINES;
 use tern_protocol::terminal::{
     AttachEvent, AttachInput, ClearInput, ResizeInput, SessionSnapshot, SessionStatus, WriteInput,
 };
@@ -151,6 +152,8 @@ pub struct TerminalView {
     worktree: Option<String>,
     backend: Backend,
     emulator: Emulator,
+    /// Whether it knows how many lines to keep, which it then does for good.
+    knows_lines: bool,
     focus: FocusHandle,
     status: Status,
     /// Whether tern follows the terminal on the server yet. It does once
@@ -198,22 +201,28 @@ struct Find {
 }
 
 impl TerminalView {
+    /// Keeps `lines` lines above its screen ([`TERMINAL_LINES`]). `None` while the server
+    /// has not said how many: the view then keeps the most there can be, so that none is
+    /// lost until [`Self::keep_lines`].
     pub fn new(
         thread: ThreadId,
         id: String,
         cwd: String,
         worktree: Option<String>,
         backend: Backend,
+        lines: Option<u32>,
         cx: &mut Context<Self>,
     ) -> Self {
         let palette = palette(cx);
+        let most = lines.unwrap_or(*TERMINAL_LINES.range.end());
         Self {
             thread,
             id,
             cwd,
             worktree,
             backend,
-            emulator: Emulator::new(GridSize { cols: 80, rows: 24 }, palette),
+            emulator: Emulator::new(GridSize { cols: 80, rows: 24 }, palette, most as usize),
+            knows_lines: lines.is_some(),
             focus: cx.focus_handle(),
             status: Status::Starting,
             attached: false,
@@ -228,6 +237,16 @@ impl TerminalView {
             command_running: false,
             find: None,
             change_folder: None,
+        }
+    }
+
+    /// Takes in how many lines terminals keep. One that knew already stays as it is, so
+    /// that a terminal keeps as many as were set when it was opened.
+    pub fn keep_lines(&mut self, lines: u32, cx: &mut Context<Self>) {
+        if !self.knows_lines {
+            self.knows_lines = true;
+            self.emulator.keep_lines(lines as usize);
+            cx.notify();
         }
     }
 
@@ -1243,6 +1262,7 @@ mod tests {
                     "/tmp/project".into(),
                     None,
                     Backend::unconnected(),
+                    None,
                     cx,
                 );
                 let snapshot = tern_terminal::testing::snapshot(thread, "term-1");

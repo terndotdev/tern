@@ -115,7 +115,7 @@ static EN: Text = Text {
     close_subagent: "Close subagent",
 
     section_performance: "Performance",
-    section_performance_help: "Stopping idle agents, and live CPU and memory use",
+    section_performance_help: "Stopping idle agents, terminal scrollback, and live CPU and memory use",
     performance_memory: "Memory",
     performance_cpu: "CPU",
     performance_agents: "Agents",
@@ -177,7 +177,7 @@ static KO: Text = Text {
     close_subagent: "서브에이전트 닫기",
 
     section_performance: "성능",
-    section_performance_help: "에이전트 자동 종료와 실시간 CPU 및 메모리 사용량",
+    section_performance_help: "에이전트 자동 종료, 터미널 출력 기록, 실시간 CPU 및 메모리 사용량",
     performance_memory: "메모리",
     performance_cpu: "CPU",
     performance_agents: "에이전트",

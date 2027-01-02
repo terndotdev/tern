@@ -1702,6 +1702,7 @@ export type server$ServerSettings = {
   "antigravitySilenceLimitMinutes"?: number | null;
   "agentSilenceNoticeMinutes"?: number | null;
   "pullRequestWatchCommentLimit"?: number | null;
+  "terminalScrollbackLines"?: number | null;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1731,6 +1732,7 @@ export type server$SettingsPatch = {
   "antigravitySilenceLimitMinutes"?: number;
   "agentSilenceNoticeMinutes"?: number;
   "pullRequestWatchCommentLimit"?: number;
+  "terminalScrollbackLines"?: number;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;

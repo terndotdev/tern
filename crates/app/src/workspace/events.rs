@@ -450,6 +450,7 @@ impl Workspace {
             return;
         }
         self.sync_model_options(from);
+        self.settle_terminal_lines(from, cx);
         if self.servers().is_active(from) {
             self.apply_config(cx);
         }

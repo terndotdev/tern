@@ -26,6 +26,8 @@ pub(super) enum ServerItem {
     FetchRemotes,
     /// How many wakes by comments alone end the watch of a pull request.
     WatchComments,
+    /// How many lines a terminal keeps.
+    TerminalLines,
 }
 
 /// What a server says of an item.
@@ -48,6 +50,7 @@ impl ServerItem {
             Self::Agents(item) => item.texts(cx),
             Self::FetchRemotes => tern_git_view::fetch_setting::texts(cx),
             Self::WatchComments => tern_git_view::watch_setting::texts(cx),
+            Self::TerminalLines => tern_terminal_view::settings::texts(cx),
         }
     }
 
@@ -91,6 +94,7 @@ impl ServerItem {
             }
             Self::Agents(Minutes::SayNoResponse) => own(settings.agent_silence_notice_minutes),
             Self::WatchComments => own(settings.pull_request_watch_comment_limit),
+            Self::TerminalLines => own(settings.terminal_scrollback_lines),
         }
     }
 
@@ -111,6 +115,7 @@ impl ServerItem {
             }
             Self::Agents(Minutes::SayNoResponse) => patch.agent_silence_notice_minutes = number,
             Self::WatchComments => patch.pull_request_watch_comment_limit = number,
+            Self::TerminalLines => patch.terminal_scrollback_lines = number,
         }
         patch
     }
@@ -168,6 +173,9 @@ pub(super) fn row(item: ServerItem, cx: &App) -> AnyElement {
         (ServerItem::WatchComments, Said::Number(Some(wakes))) => {
             tern_git_view::watch_setting::row(id, wakes, save, cx)
         }
+        (ServerItem::TerminalLines, Said::Number(Some(lines))) => {
+            tern_terminal_view::settings::row(id, lines, save, cx)
+        }
         (ServerItem::FetchRemotes, Said::Switch(on)) => {
             let save = move |on: bool, cx: &mut App| {
                 let change = item.change(on.then_some(GIT_FETCH_MILLIS));
@@ -199,7 +207,7 @@ mod tests {
         ServerItem::FetchRemotes,
     ];
 
-    const OWN: [(ServerItem, &str); 5] = [
+    const OWN: [(ServerItem, &str); 6] = [
         (
             ServerItem::Agents(Minutes::StopIdle),
             "idleAgentReleaseMinutes",
@@ -217,6 +225,7 @@ mod tests {
             "agentSilenceNoticeMinutes",
         ),
         (ServerItem::WatchComments, "pullRequestWatchCommentLimit"),
+        (ServerItem::TerminalLines, "terminalScrollbackLines"),
     ];
 
     fn config(takes_changes: bool) -> ServerConfig {

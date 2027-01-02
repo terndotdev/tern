@@ -28,9 +28,6 @@ use super::keys::{KeyModes, MouseModes};
 /// A color as red, green and blue.
 pub type Rgb = [u8; 3];
 
-/// How many lines of history a terminal keeps above its screen.
-pub const SCROLLBACK: usize = 10_000;
-
 /// The colors a terminal draws with, from the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
@@ -142,6 +139,8 @@ pub struct Emulator {
     events: Listener,
     palette: Palette,
     size: GridSize,
+    /// How many lines of history it keeps above its screen.
+    lines: usize,
     /// A cell's size in whole pixels, for a program that asks.
     cell_pixels: (u16, u16),
     replies: Vec<String>,
@@ -150,15 +149,17 @@ pub struct Emulator {
 }
 
 impl Emulator {
-    pub fn new(size: GridSize, palette: Palette) -> Self {
+    /// Keeps `lines` lines of history above its screen.
+    pub fn new(size: GridSize, palette: Palette, lines: usize) -> Self {
         let events = Listener::default();
         let size = size.drawable();
         Self {
-            term: new_term(size, events.clone()),
+            term: new_term(size, lines, events.clone()),
             parser: Processor::new(),
             events,
             palette,
             size,
+            lines,
             cell_pixels: (0, 0),
             replies: Vec::new(),
             title: None,
@@ -170,10 +171,21 @@ impl Emulator {
     /// the server sends again.
     pub fn reset(&mut self) {
         self.events.0.borrow_mut().clear();
-        self.term = new_term(self.size, self.events.clone());
+        self.term = new_term(self.size, self.lines, self.events.clone());
         self.parser = Processor::new();
         self.replies.clear();
         self.title = None;
+        self.frame = None;
+    }
+
+    /// Keeps `lines` lines of history from now on, the last of them where it has more.
+    pub fn keep_lines(&mut self, lines: usize) {
+        if self.term.history_size() > lines {
+            // What it selects may be gone.
+            self.term.selection = None;
+        }
+        self.lines = lines;
+        self.term.set_options(config(lines));
         self.frame = None;
     }
 
@@ -589,12 +601,15 @@ impl Emulator {
     }
 }
 
-fn new_term(size: GridSize, events: Listener) -> Term<Listener> {
-    let config = Config {
-        scrolling_history: SCROLLBACK,
+fn new_term(size: GridSize, lines: usize, events: Listener) -> Term<Listener> {
+    Term::new(config(lines), &size, events)
+}
+
+fn config(lines: usize) -> Config {
+    Config {
+        scrolling_history: lines,
         ..Config::default()
-    };
-    Term::new(config, &size, events)
+    }
 }
 
 fn side(right_half: bool) -> Side {
@@ -674,7 +689,7 @@ mod tests {
     };
 
     fn emulator(cols: u16, rows: u16) -> Emulator {
-        Emulator::new(GridSize { cols, rows }, PALETTE)
+        Emulator::new(GridSize { cols, rows }, PALETTE, 10_000)
     }
 
     fn row_text(frame: &Frame, row: usize) -> Vec<(u16, String)> {
@@ -819,6 +834,39 @@ mod tests {
         assert_eq!(screen.selected_text().as_deref(), Some("world"));
         screen.clear_selection();
         assert_eq!(screen.selected_text(), None);
+    }
+
+    #[test]
+    fn as_many_lines_are_kept_as_it_was_made_with_also_after_it_starts_over() {
+        let mut screen = Emulator::new(GridSize { cols: 10, rows: 2 }, PALETTE, 1_000);
+        let output: String = (1..=1_500).map(|line| format!("{line}\r\n")).collect();
+        for _ in 0..2 {
+            screen.feed(&output);
+            screen.scroll(5_000);
+            // The screen has the last line and an empty one.
+            assert_eq!(row_text(&screen.frame(), 0), [(0, "500".into())]);
+            screen.reset();
+        }
+    }
+
+    #[test]
+    fn fewer_lines_leave_the_last_ones_and_more_leave_all() {
+        let output: String = (1..=1_500).map(|line| format!("{line}\r\n")).collect();
+        // Over a program that takes the whole screen, the history is beside it.
+        for (enter, leave) in [("", ""), ("\x1b[?1049h", "\x1b[?1049l")] {
+            for (lines, first) in [(1_000, "500"), (2_000, "1")] {
+                let mut screen = Emulator::new(GridSize { cols: 10, rows: 2 }, PALETTE, 1_600);
+                screen.feed(&output);
+                screen.select_all();
+                screen.feed(enter);
+                screen.keep_lines(lines);
+                screen.feed(leave);
+                screen.select_all();
+                let all = screen.selected_text().unwrap();
+                assert_eq!(all.lines().next(), Some(first), "{lines} {enter:?}");
+                assert_eq!(all.trim_end().lines().last(), Some("1500"));
+            }
+        }
     }
 
     #[test]

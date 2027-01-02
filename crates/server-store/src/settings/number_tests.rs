@@ -60,7 +60,7 @@ fn more_days_than_there_are_count_as_the_most_and_what_is_no_number_of_them_as_t
     }
 }
 
-/// The agents', whose defaults are what these times were before there was a setting.
+/// The defaults are what these were before there was a setting.
 #[tokio::test]
 async fn each_number_keeps_to_its_range_and_only_some_can_be_off() {
     for (key, default, least, most, can_be_off) in [
@@ -69,6 +69,8 @@ async fn each_number_keeps_to_its_range_and_only_some_can_be_off() {
         ("antigravitySilenceLimitMinutes", 15, 5, 180, false),
         ("agentSilenceNoticeMinutes", 2, 1, 60, false),
         ("pullRequestWatchCommentLimit", 10, 1, 100, false),
+        // The window kept as many before. The server kept half of them.
+        ("terminalScrollbackLines", 10_000, 1_000, 50_000, false),
     ] {
         let (_dir, settings) = settings(json!({}));
         assert_eq!(settings.current()[key], default, "{key}");
