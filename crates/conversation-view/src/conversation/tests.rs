@@ -9,20 +9,28 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
-use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::ids::{MessageId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 use tern_ui::scroller::Scroller;
 
 use super::rail::{GRACE, REST};
-use super::{Conversation, Given, Host, finding, older_page, toggle_step};
+use super::{Conversation, Given, Host, Look, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Images, SentImages};
+use crate::rewind_dialog::Rewind;
 use crate::rows::GUTTER;
 use crate::steps::Need;
+use crate::testing::{self, USES};
 use crate::{chip_text, user_messages};
 
 mod gestures;
 mod pointing;
+
+/// Rows at most this wide.
+const LOOK: Look = Look {
+    width: Some(px(600.)),
+    ..testing::LOOK
+};
 
 /// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
@@ -30,8 +38,6 @@ struct View {
     conversation: Conversation,
     images: Images,
     asked: Vec<String>,
-    /// The widest a row grows.
-    width: Option<Pixels>,
     /// How tall each row is, to draw the list of them under the rail.
     rows: Option<Pixels>,
     /// The rows clicked.
@@ -65,7 +71,7 @@ impl Host for View {
             rewinds: false,
             changes: |_| Default::default(),
         };
-        self.conversation.read::<Self>(given, cx);
+        self.conversation.read(given, cx);
         finding::refresh(self, cx);
     }
 
@@ -102,7 +108,7 @@ impl Render for View {
             .size_full()
             .relative()
             .children(list)
-            .child(super::message_rail(self.width, px(0.), cx))
+            .child(super::message_rail(px(0.), cx))
     }
 }
 
@@ -120,44 +126,11 @@ impl user_messages::Host for View {
 
     fn remeasure_row(&mut self, _: usize, _: &mut Context<Self>) {}
 
-    fn ask_rewind(&mut self, _: u64, _: SharedString, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn text_size(_: &App) -> f32 {
-        16.
-    }
-
-    fn thread_title(_: &ThreadId, _: &App) -> Option<String> {
-        None
-    }
-
-    fn open_thread(_: ThreadId, _: &mut Window, _: &mut App) {}
-
-    fn task_title(_: &ScheduledTaskId, _: &App) -> Option<String> {
-        None
-    }
-
-    fn open_scheduled_tasks(_: &mut Window, _: &mut App) {}
-
-    fn schedule_labels(_: &App) -> user_messages::ScheduleLabels {
-        user_messages::ScheduleLabels {
-            message: "",
-            open_task: "",
-        }
-    }
-
-    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
-        (text.to_owned(), Vec::new())
-    }
+    fn ask_rewind(&mut self, _: Rewind, _: &mut Window, _: &mut Context<Self>) {}
 }
 
 impl chip_text::Host for View {
     fn open_attachment(&mut self, _: String, _: String, _: &mut Context<Self>) {}
-
-    fn open_link(_: &str, _: bool, _: &mut Window, _: &mut App) {}
-
-    fn size_label(bytes: u64, _: Locale) -> String {
-        bytes.to_string()
-    }
 }
 
 /// The item `id` at `position`, of the finished turn `run-1`.
@@ -195,10 +168,9 @@ fn view<'a>(
 ) -> (Entity<View>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|_, cx| View {
-        conversation: Conversation::new(Locale::English, Default::default(), cx),
+        conversation: Conversation::new(Locale::English, Default::default(), LOOK, &USES, cx),
         images: Images::alone(SentImages::default()),
         asked: Vec::new(),
-        width: Some(px(600.)),
         rows: None,
         clicked: Vec::new(),
         side: false,
@@ -772,7 +744,7 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
     let away = point(px(300.), px(10.));
     for (window, width) in [(500., Some(px(600.))), (800., None)] {
         view.update(cx, |view, cx| {
-            view.width = width;
+            view.conversation.set_look(Look { width, ..LOOK }, cx);
             view.clicked.clear();
             // The marks may still be growing from the turn before.
             view.conversation.rail.dismiss();
@@ -804,7 +776,8 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
     // A pane beside the conversation has the rail only beside a wide margin.
     for (window, count) in [(500., 0), (690., 0), (696., 12)] {
         view.update(cx, |view, cx| {
-            (view.width, view.side) = (Some(px(600.)), true);
+            view.conversation.set_look(LOOK, cx);
+            view.side = true;
             cx.notify();
         });
         cx.simulate_resize(size(px(window), px(400.)));

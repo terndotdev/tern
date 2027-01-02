@@ -22,6 +22,7 @@ use gpui_kit::*;
 use tern_conversation::facts::Silence;
 use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::message_actions::MESSAGE_GROUP;
+use tern_conversation_view::rows::Changes;
 use tern_conversation_view::testing::{self, Approval, TurnLine};
 use tern_conversation_view::{answers, approvals, changes, turns};
 use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId};
@@ -77,16 +78,8 @@ impl answers::Host for Example {
         println!("Run in a terminal: {command}");
     }
 
-    fn chat_diagrams(_: &App) -> bool {
-        true
-    }
-
     fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
         println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
-
-    fn link_clicked(href: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {
-        println!("Open {href}");
     }
 }
 
@@ -112,25 +105,6 @@ impl turns::Host for Example {
 impl changes::Host for Example {
     fn show_changes(&mut self, turn_count: u64, _: &mut Context<Self>) {
         println!("Show what turn {turn_count} changed");
-    }
-
-    /// The counts as plain numbers, as the Changes tab is another
-    /// feature's.
-    fn counts(additions: u64, deletions: u64, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        h_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_color(theme.success)
-                    .child(format!("+{additions}")),
-            )
-            .child(
-                div()
-                    .text_color(theme.danger)
-                    .child(format!("−{deletions}")),
-            )
-            .into_any_element()
     }
 }
 
@@ -235,6 +209,8 @@ impl Render for Page {
                 unfinished: None,
                 time: &time,
                 closing: true,
+                diagrams: true,
+                uses: &testing::USES,
             },
             &view,
             None,
@@ -250,21 +226,22 @@ impl Render for Page {
                 unfinished: Some(stopped_status),
                 time: &time,
                 closing: true,
+                diagrams: true,
+                uses: &testing::USES,
             },
             &view,
             None,
             cx,
         );
         let turn = testing::CHANGES;
-        let card = changes::card(
-            &"changes".into(),
-            turn.turn_count,
-            turn.files,
-            turn.additions,
-            turn.deletions,
-            &view,
-            cx,
-        );
+        let changes = Changes {
+            id: "changes".into(),
+            turn_count: turn.turn_count,
+            files: turn.files,
+            additions: turn.additions,
+            deletions: turn.deletions,
+        };
+        let card = changes::card(&changes, &view, &testing::USES, cx);
         let approvals = example
             .approvals
             .iter()
@@ -298,6 +275,7 @@ impl Render for Page {
             .child(answers::plan(
                 &"plan".into(),
                 &testing::PLAN.into(),
+                true,
                 &view,
                 None,
                 cx,
@@ -307,7 +285,7 @@ impl Render for Page {
                     "answer".into(),
                     testing::ANSWER.into(),
                     cx.theme().foreground.opacity(0.9),
-                    false,
+                    testing::DIAGRAMS,
                     &view,
                     None,
                     cx,

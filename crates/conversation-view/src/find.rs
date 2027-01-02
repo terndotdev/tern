@@ -26,6 +26,7 @@ use tern_l10n::Locale;
 use tern_protocol::ids::MessageId;
 use tern_ui::look::{self, Lucide};
 
+use crate::Uses;
 use crate::chip_text::{self, ChipText};
 use crate::conversation::{Host, finding};
 use crate::find_marks::{self, CodeFind, Marks, RowMarks};
@@ -261,8 +262,8 @@ impl Find {
     /// Reads the rows find searches from the conversation's entries, as
     /// they are drawn: a user's message as typed or with its chips, an
     /// answer and a plan as Markdown. Rows whose text did not change keep
-    /// what was read. The view they are drawn in is `V`.
-    pub fn read_rows<V: chip_text::Host>(&mut self, entries: &[Entry<'_>], locale: Locale) {
+    /// what was read.
+    pub fn read_rows(&mut self, entries: &[Entry<'_>], uses: &Uses, locale: Locale) {
         let mut kept: HashMap<SharedString, Searched> = std::mem::take(&mut self.rows)
             .into_iter()
             .map(|row| (row.id.clone(), row))
@@ -277,15 +278,16 @@ impl Find {
                 }
                 let segments = match entry {
                     Entry::Message(message) if message.author == Author::User => {
-                        match chip_text::chip_text::<V>(
+                        match chip_text::chip_text(
                             message.text,
                             message.context,
                             &message.attachments,
+                            uses,
                             locale,
                         ) {
                             Some(chips) => find::markdown_segments(chips.source(), false),
                             None => {
-                                let (shown, _) = V::show_mentions(&display_text(message.text));
+                                let (shown, _) = (uses.show_mentions)(&display_text(message.text));
                                 find::plain_segments(&shown)
                             }
                         }

@@ -5,10 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::{Image, ImageFormat, SharedString};
+use gpui_kit::{Image, ImageFormat, IntoElement as _, SharedString, px};
 use tern_conversation::facts::Silence;
+use tern_conversation::file_links;
 use tern_conversation::mcp::NoticeState;
 use tern_conversation::questions::ActiveQuestion;
 use tern_conversation::timeline::{Tone, WorkStatus};
@@ -22,14 +24,84 @@ use tern_protocol::thread::{
     UserInputQuestion,
 };
 
+use crate::Uses;
 use crate::chip_text::{ChipText, MessageChip};
+use crate::conversation::Look;
 use crate::images::{SentImage, SentImageRef, SentImages};
+use crate::mermaid::ChatDiagrams;
 use crate::message_chips::chip_link;
 use crate::sent_images::ratio;
+use crate::user_messages::ScheduleLabels;
 
 use crate::steps::{
     CommandText, Group, GroupShape, Step, StepDetail, StepInput, StepRetry, StepSignIn,
 };
+
+/// What stands for the other features, which are not there: what would open
+/// elsewhere prints, and what they draw is plain text.
+pub static USES: Uses = Uses {
+    counts: |additions, deletions, _| format!("+{additions} −{deletions}").into_any_element(),
+    switch_account: |_, _, _| None,
+    mute_notices: |server, _, _| println!("Hide the notices of {server}"),
+    thread_title: |thread, _| {
+        let (sender, title) = SENDER;
+        (thread.as_str() == sender).then(|| title.to_owned())
+    },
+    open_thread: |thread, _, _| println!("Open the thread {}", thread.as_str()),
+    task_title: |task, _| {
+        let (id, title) = TASK;
+        (task.0 == id).then(|| title.to_owned())
+    },
+    open_scheduled_tasks: |_, _| println!("Open the scheduled tasks"),
+    schedule_labels: |_| ScheduleLabels {
+        message: "Automation",
+        open_task: "Open task",
+    },
+    show_mentions,
+    size_label: |bytes, _| format!("{} KB", bytes.div_ceil(1024)),
+    open_link: |href, other_way, _, _| {
+        let way = if other_way { " the other way" } else { "" };
+        println!("Open the link {href}{way}");
+    },
+    link_items: |_, _| file_links::link_items(None, None, false),
+    act_on_link: |href, item, _, _| println!("{item:?} on {href}"),
+};
+
+/// How a conversation looks as tern is installed.
+pub const LOOK: Look = Look {
+    width: Some(px(680.)),
+    text_size: 16.,
+    diagrams: true,
+    rail: true,
+};
+
+/// The Mermaid fences of an answer that has stopped streaming.
+pub const DIAGRAMS: ChatDiagrams = ChatDiagrams {
+    by_default: LOOK.diagrams,
+    streaming: false,
+};
+
+/// Each `[name](path)` as its name, as the composer shows a file mention.
+fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut shown = String::with_capacity(text.len());
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let Some((name, after)) = rest[open + 1..].split_once("](") else {
+            break;
+        };
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        shown.push_str(&rest[..open]);
+        let start = shown.len();
+        shown.push_str(name);
+        names.push(start..shown.len());
+        rest = &after[close + 1..];
+    }
+    shown.push_str(rest);
+    (shown, names)
+}
 
 /// What a test run printed, in its colors.
 const TEST_OUTPUT: &str = "\u{1b}[1mRUN\u{1b}[0m  v1.6.0 /workspace/sample\n\n \u{1b}[32m✓\u{1b}[0m src/math.test.ts \u{1b}[2m(12 tests)\u{1b}[0m 4ms\n\n\u{1b}[1m Test Files \u{1b}[0m \u{1b}[1;32m1 passed\u{1b}[0m \u{1b}[2m(1)\u{1b}[0m\n";
@@ -434,7 +506,7 @@ pub struct UserMessage {
     pub id: SharedString,
     pub text: SharedString,
     pub attachments: Option<SharedString>,
-    pub rewind: Option<u64>,
+    pub rewind: Option<(ThreadId, u64)>,
     pub time: Option<SharedString>,
     pub scheduled_task: Option<ScheduledTaskId>,
     pub attribution: Option<Attribution>,
@@ -582,7 +654,7 @@ pub fn user_messages() -> Vec<UserMessage> {
     let (task, _) = TASK;
     vec![
         UserMessage {
-            rewind: Some(1),
+            rewind: Some((ThreadId("example".to_owned()), 1)),
             ..user_message("short", "Add a totals column to the report.")
         },
         UserMessage {

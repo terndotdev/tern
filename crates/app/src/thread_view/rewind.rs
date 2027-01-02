@@ -14,32 +14,27 @@ impl ThreadView {
         }
     }
 
-    /// Asks how to rewind to `turn_count`, before the message that reads
-    /// `text`: the conversation alone, or its files too when a snapshot of
-    /// them was taken.
+    /// Asks how to do `rewind`: the conversation alone, or its files too when a
+    /// snapshot of them was taken. Another thread can have taken the place of
+    /// the one that it is of, as while the menu of a message was open.
     pub(super) fn ask_rewind(
         &mut self,
-        turn_count: u64,
-        text: SharedString,
+        rewind: Rewind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.open.as_ref() != Some(&rewind.thread) {
+            return;
+        }
         if self.conversation.thread.is_working() {
             let why = t(cx).stop_before_rewinding.to_owned();
             self.ask(TalkAsk::Fail(Attempt::Action, why), cx);
             return;
         }
-        let (Some(thread), Some(projection)) =
-            (self.open.clone(), &self.conversation.thread.projection)
-        else {
+        let Some(projection) = &self.conversation.thread.projection else {
             return;
         };
-        let files = rewind::can_restore_files(projection, turn_count);
-        let rewind = Rewind {
-            thread,
-            turn_count,
-            text,
-        };
+        let files = rewind::can_restore_files(projection, rewind.turn_count);
         rewind_dialog::ask(rewind, files, cx.entity().downgrade(), window, cx);
     }
 }

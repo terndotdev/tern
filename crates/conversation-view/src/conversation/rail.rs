@@ -494,18 +494,15 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
     .size_full()
 }
 
-/// The message rail of a conversation with rows `width` wide, for its view to
-/// draw over the [`body`](super::body) and the composer, which keep the same
-/// room beside them. The pane goes on `above` over the view.
-pub fn overlay<V: Host>(
-    width: Option<Pixels>,
-    above: Pixels,
-    cx: &Context<V>,
-) -> impl IntoElement + use<V> {
+/// The message rail of a conversation, for its view to draw over the
+/// [`body`](super::body) and the composer, which keep the same room beside them.
+/// The pane goes on `above` over the view.
+pub fn overlay<V: Host>(above: Pixels, cx: &Context<V>) -> impl IntoElement + use<V> {
     div().absolute().inset_0().child(in_room(cx.processor(
         move |view, area: Bounds<Pixels>, window, cx| {
             let (gutter, rem) = (view.gutter(), window.rem_size());
             let conversation = view.conversation_mut();
+            let width = conversation.look.width;
             let rail = &mut conversation.rail;
             let count = rail.ids.len();
             let Some(layout) = Layout::new(area.size, above, width, gutter, rem, count) else {

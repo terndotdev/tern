@@ -24,6 +24,7 @@ use tern_protocol::thread::McpStartupFailure;
 use tern_ui::long_text::{LongText, LongTextView};
 use tern_ui::look::{self, Lucide, Spinner};
 
+use crate::Uses;
 use crate::images::{self, ImageHost};
 use crate::text::t;
 
@@ -54,18 +55,6 @@ pub trait Host: ImageHost {
     /// The thread's folder, which relative paths of the images a step opened
     /// are under.
     fn folder(&self) -> Option<SharedString>;
-
-    /// The text size the user chose, in pixels, which the images' room is
-    /// measured in.
-    fn text_size(cx: &App) -> f32;
-
-    /// Hides the notices that `server` failed to start for `failure`, in
-    /// every thread.
-    fn mute_notices(server: &str, failure: McpStartupFailure, cx: &mut App);
-
-    /// The switch to another Claude account on the notice of `run`, which a
-    /// usage limit stopped, while it stays stopped. `step` names the notice.
-    fn switch_account(step: &SharedString, run: &RunId, cx: &App) -> Option<AnyElement>;
 
     /// Asks where the folder of the thread's project is now, from the error of
     /// a run that did not find it.
@@ -330,14 +319,16 @@ pub fn render_group<V: Host>(
     row: usize,
     group: &Group,
     expanded: &HashSet<SharedString>,
+    text_size: f32,
     view: &WeakEntity<V>,
+    uses: &'static Uses,
     cx: &App,
 ) -> AnyElement {
     let steps = || {
         group
             .steps
             .iter()
-            .map(|step| render_step(row, step, expanded.contains(&step.id), view, cx))
+            .map(|step| render_step(row, step, expanded.contains(&step.id), view, uses, cx))
     };
     let header = match &group.shape {
         GroupShape::Single => None,
@@ -373,7 +364,7 @@ pub fn render_group<V: Host>(
         .children(header)
         .when(show_steps, |this| this.children(steps()))
         .when(!group.images.is_empty(), |this| {
-            this.child(render_images(row, &group.images, view, cx))
+            this.child(render_images(row, &group.images, text_size, view, cx))
         })
         .into_any_element()
 }
@@ -477,6 +468,7 @@ fn group_line<V: Host>(
 fn render_images<V: Host>(
     row: usize,
     images: &[SharedString],
+    text_size: f32,
     view: &WeakEntity<V>,
     cx: &App,
 ) -> AnyElement {
@@ -489,8 +481,7 @@ fn render_images<V: Host>(
         .filter_map(|path| image_path(path, folder.as_deref()))
         .map(images::ViewerItem::file)
         .collect();
-    let rem = V::text_size(cx);
-    let most = tern_conversation::image_viewer::Extent::new(30. * rem, 10. * rem);
+    let most = tern_conversation::image_viewer::Extent::new(30. * text_size, 10. * text_size);
     h_flex()
         .flex_wrap()
         .items_start()
@@ -523,6 +514,7 @@ fn render_step<V: Host>(
     step: &Step,
     expanded: bool,
     view: &WeakEntity<V>,
+    uses: &'static Uses,
     cx: &App,
 ) -> impl IntoElement + use<V> {
     let theme = cx.theme();
@@ -617,14 +609,14 @@ fn render_step<V: Host>(
                 .and_then(|sign_in| sign_in_action(row, sign_in, view, cx)),
             |this, action| this.child(action),
         )
-        .when_some(switch_account_action::<V>(step, cx), |this, action| {
+        .when_some(switch_account_action(step, uses, cx), |this, action| {
             this.child(action)
         })
         .when_some(change_folder_action(row, step, view, cx), |this, action| {
             this.child(action)
         })
         .when_some(step.mute.as_ref(), |this, (server, failure)| {
-            this.child(mute_action::<V>(row, server, *failure, cx))
+            this.child(mute_action(row, server, *failure, uses, cx))
         })
         .when_some(
             step.retry
@@ -948,10 +940,11 @@ fn sign_in_action<V: Host>(
 
 /// On a notice that an MCP server failed to start: hides that server's
 /// notices of this kind in every thread, which Settings shows again.
-fn mute_action<V: Host>(
+fn mute_action(
     row: usize,
     server: &SharedString,
     failure: McpStartupFailure,
+    uses: &'static Uses,
     cx: &App,
 ) -> AnyElement {
     let t = t(cx);
@@ -961,7 +954,7 @@ fn mute_action<V: Host>(
         .tooltip((t.mcp_notice_mute_title)(&server))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            V::mute_notices(&server, failure, cx);
+            (uses.mute_notices)(&server, failure, cx);
         })
         .into_any_element()
 }
@@ -997,9 +990,9 @@ fn restart_retry_action<V: Host>(
 
 /// On the notice of a Claude run a usage limit stopped, while it stays
 /// stopped: a switch to another account, or a way to add one.
-fn switch_account_action<V: Host>(step: &Step, cx: &App) -> Option<AnyElement> {
+fn switch_account_action(step: &Step, uses: &Uses, cx: &App) -> Option<AnyElement> {
     let run = step.usage_limit.as_ref()?;
-    V::switch_account(&step.id, run, cx)
+    (uses.switch_account)(&step.id, run, cx)
 }
 
 /// On the error of a run that did not find the project's folder, while the

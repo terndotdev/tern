@@ -1055,3 +1055,63 @@ fn now_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(sent_now(&mut desk), []);
 }
+
+/// The turn item of a message that the user sent in the thread `a`, with the image `stored`.
+fn said_with_image(message: &MessageId) -> Value {
+    let image = json!({
+        "type": "image", "id": "stored", "name": "shot.png", "mimeType": "image/png",
+        "sizeBytes": 1,
+    });
+    json!({
+        "position": 0, "visibility": "local", "sourceThreadId": "a", "sourceItemId": "said",
+        "item": {
+            "id": "said", "threadId": "a", "ordinal": 0, "status": "completed",
+            "type": "user_message", "messageId": message, "inputIntent": "turn_start",
+            "text": "Look", "attachments": [image],
+        },
+    })
+}
+
+#[test]
+fn a_sent_image_shows_from_the_moment_that_it_goes() {
+    run("messages::image_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn image_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    desk.hears("a", [snapshot("a", &Told::default())]);
+    desk.type_in(&view, "Look");
+    desk.attach(&view, "shot.png");
+    desk.press(&view, false);
+    let said = desk.said_once();
+    let shown = |desk: &mut Desk<'_>| {
+        let images = view.read_with(desk.cx, |view, _| view.images_in_rows());
+        let [(id, is_there)] = &images[..] else {
+            panic!("the message shows once: {images:?}");
+        };
+        assert!(is_there);
+        id.clone()
+    };
+    let local = shown(&mut desk);
+    assert_ne!(local, "stored");
+
+    // The server has it now. In the frame that shows its copy, its bytes are still to come.
+    let mut came = snapshot("a", &Told::default());
+    came["projection"]["visibleTurnItems"] = json!([said_with_image(&said.message)]);
+    let came = serde_json::from_value(came).unwrap();
+    let workspace = desk.workspace.clone();
+    workspace.update(desk.cx, |this, cx| {
+        receive(this, Event::Thread(id("a"), came), cx);
+        this.flush_rows(cx);
+        let view = this.stage.conversations.main.read(cx);
+        assert_eq!(view.images_in_rows(), [("stored".to_owned(), true)]);
+    });
+    assert_eq!(shown(&mut desk), "stored");
+    desk.draw();
+    assert_eq!(shown(&mut desk), "stored");
+    desk.update(|this, cx| receive(this, Event::AttachmentBytes("stored".into(), Ok(png())), cx));
+    assert_eq!(shown(&mut desk), "stored");
+}

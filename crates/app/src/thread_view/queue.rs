@@ -143,7 +143,7 @@ impl ThreadView {
         };
         let (view, window) = (view.downgrade(), window.window_handle());
         let asks = Sends::new(view, window, |ask| ask, Self::take_queue_ask);
-        queue::queue::<Self>(queue, &self.images, &asks, cx)
+        queue::queue(queue, &self.images, &asks, &uses::USES, cx)
     }
 }
 

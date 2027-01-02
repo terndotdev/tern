@@ -13,7 +13,6 @@
 //! do it in.
 
 use std::collections::HashMap;
-use std::ops::Range;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextViewState;
@@ -21,21 +20,19 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex}
 use gpui_kit::*;
 use serde_json::{Value, json};
 use tern_conversation::facts::Silence;
-use tern_conversation::file_links::{self, LinkItem};
 use tern_conversation::mcp::MutedNotices;
 use tern_conversation_view::conversation::{self, Conversation, Given, finding};
 use tern_conversation_view::images::{ImageHost, Images, SentImages};
 use tern_conversation_view::message_menu::{self, MessageTarget};
+use tern_conversation_view::rewind_dialog::Rewind;
 use tern_conversation_view::rows::{self, Changes};
 use tern_conversation_view::steps::{self, Need};
-use tern_conversation_view::user_messages::{self, ScheduleLabels};
-use tern_conversation_view::{answers, approvals, changes, chip_text, older, testing, turns};
-use tern_l10n::Locale;
-use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId, TurnItemId};
-use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::{
-    ApprovalDecision, McpStartupFailure, ThreadProjection, ThreadStreamItem,
+use tern_conversation_view::{
+    answers, approvals, changes, chip_text, older, testing, turns, user_messages,
 };
+use tern_protocol::ids::{RunId, RuntimeRequestId, ThreadId, TurnItemId};
+use tern_protocol::mcp::McpSignInStartInput;
+use tern_protocol::thread::{ApprovalDecision, ThreadProjection, ThreadStreamItem};
 use tern_ui::text;
 
 /// The conversation's items, in the order they came.
@@ -210,7 +207,13 @@ struct Example {
 impl Example {
     fn new(snapshot: ThreadStreamItem, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut example = Self {
-            conversation: Conversation::new(text::locale(cx), MutedNotices::default(), cx),
+            conversation: Conversation::new(
+                text::locale(cx),
+                MutedNotices::default(),
+                testing::LOOK,
+                &testing::USES,
+                cx,
+            ),
             images: Images::alone(SentImages::default()),
         };
         example.conversation.thread.apply(snapshot);
@@ -244,7 +247,7 @@ impl conversation::Host for Example {
             rewinds: false,
             changes: turn_changes,
         };
-        self.conversation.read::<Self>(given, cx);
+        self.conversation.read(given, cx);
         finding::refresh(self, cx);
     }
 
@@ -323,19 +326,6 @@ impl steps::Host for Example {
         None
     }
 
-    fn text_size(_: &App) -> f32 {
-        16.
-    }
-
-    fn mute_notices(server: &str, _: McpStartupFailure, _: &mut App) {
-        println!("Hide the notices of {server}");
-    }
-
-    // The example has no Claude accounts to switch between.
-    fn switch_account(_: &SharedString, _: &RunId, _: &App) -> Option<AnyElement> {
-        None
-    }
-
     fn change_project_folder(&mut self, _: &mut Context<Self>) {
         println!("Change the project's folder");
     }
@@ -344,11 +334,6 @@ impl steps::Host for Example {
 impl changes::Host for Example {
     fn show_changes(&mut self, turn_count: u64, _: &mut Context<Self>) {
         println!("Show the changes of turn {turn_count}");
-    }
-
-    /// The counts as plain text, as the Changes tab is another feature's.
-    fn counts(additions: u64, deletions: u64, _: &App) -> AnyElement {
-        format!("+{additions} −{deletions}").into_any_element()
     }
 }
 
@@ -387,14 +372,6 @@ impl message_menu::Host for Example {
     ) {
         println!("Open the menu of \"{}\"", target.text);
     }
-
-    fn link_items(_: &str, _: &App) -> Vec<LinkItem> {
-        file_links::link_items(None, None, false)
-    }
-
-    fn act_on_link(href: &str, item: LinkItem, _: &mut Window, _: &mut App) {
-        println!("{item:?} on {href}");
-    }
 }
 
 impl ImageHost for Example {
@@ -418,67 +395,14 @@ impl user_messages::Host for Example {
         cx.notify();
     }
 
-    fn ask_rewind(
-        &mut self,
-        turn_count: u64,
-        _: SharedString,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        println!("Rewind to turn {turn_count}");
-    }
-
-    fn text_size(_: &App) -> f32 {
-        16.
-    }
-
-    fn thread_title(thread: &ThreadId, _: &App) -> Option<String> {
-        let (sender, title) = testing::SENDER;
-        (thread.as_str() == sender).then(|| title.to_owned())
-    }
-
-    fn open_thread(thread: ThreadId, _: &mut Window, _: &mut App) {
-        println!("Open the thread {}", thread.as_str());
-    }
-
-    // No message here comes from a schedule.
-    fn task_title(_: &ScheduledTaskId, _: &App) -> Option<String> {
-        None
-    }
-
-    fn open_scheduled_tasks(_: &mut Window, _: &mut App) {}
-
-    fn schedule_labels(_: &App) -> ScheduleLabels {
-        ScheduleLabels {
-            message: "Automation",
-            open_task: "Open task",
-        }
-    }
-
-    /// The one mention the example's messages hold, as the composer shows it.
-    fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {
-        let (mention, name) = ("[math.ts](src/math.ts)", "math.ts");
-        match text.split_once(mention) {
-            Some((before, after)) => (
-                format!("{before}{name}{after}"),
-                std::iter::once(before.len()..before.len() + name.len()).collect(),
-            ),
-            None => (text.to_owned(), Vec::new()),
-        }
+    fn ask_rewind(&mut self, rewind: Rewind, _: &mut Window, _: &mut Context<Self>) {
+        println!("Rewind to turn {}", rewind.turn_count);
     }
 }
 
 impl chip_text::Host for Example {
     fn open_attachment(&mut self, _: String, file_name: String, _: &mut Context<Self>) {
         println!("Open {file_name}");
-    }
-
-    fn open_link(href: &str, _: bool, _: &mut Window, _: &mut App) {
-        println!("Open {href}");
-    }
-
-    fn size_label(bytes: u64, _: Locale) -> String {
-        format!("{} KB", bytes.div_ceil(1024))
     }
 }
 
@@ -495,24 +419,16 @@ impl answers::Host for Example {
         println!("Run {command} in a terminal");
     }
 
-    fn chat_diagrams(_: &App) -> bool {
-        true
-    }
-
     fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
         println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
-
-    fn link_clicked(href: &SharedString, _: &ClickEvent, _: &mut Window, _: &mut App) {
-        println!("Open {href}");
     }
 }
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let texts = conversation::prepare_texts(self, cx);
-        let body = conversation::body(self, Some(px(680.)), px(0.), None, cx);
-        let rail = conversation::message_rail(Some(px(680.)), px(0.), cx);
+        let body = conversation::body(self, px(0.), None, cx);
+        let rail = conversation::message_rail(px(0.), cx);
         let bar = self.conversation.find_bar(Empty, cx);
         let open = (!self.conversation.find_open()).then(|| {
             h_flex().p_2().child(
