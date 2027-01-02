@@ -309,13 +309,13 @@ As upstream's thread list (`SidebarThreadRow`), inside tern's project groups:
 
 ### Threads without a project
 
-A thread can start without a project. It belongs to the server's No project (`tern_sidebar::no_project`, [server](server-orchestration.md#the-no-project)) and works in a new folder of its own. The wiring is `workspace/no_project.rs`, from upstream's `useScratchProject`, `NoProjectsHero` and `DraftHeroHeadline`.
+A thread can start without a project. It belongs to the server's No project (`tern_sidebar::no_project`, [server](server-orchestration.md#the-no-project)) and works in a new folder of its own in `~/.tern/scratch` (or `<base dir>/scratch` without a home). The wiring is `workspace/no_project.rs`, from upstream's `useScratchProject`, `NoProjectsHero` and `DraftHeroHeadline`.
 
 - **Starting one:** File > "프로젝트 없는 새 스레드" (Cmd-Option-N, Ctrl-Alt-N on Linux and Windows, upstream's `chat.newWithoutProject`), the same in the command palette, and "또는 프로젝트 없이 시작" under a new thread's line about its project. That one takes the place of the new thread on screen, so what the composer holds goes along with the model and the permissions chosen there, unless something was typed for a thread without a project before. The new thread opens once the server made the project and the sidebar lists it, and not when the user went to another thread meanwhile.
 - **A server without projects** shows "무슨 작업을 할까요?" in place of the conversation, with "프로젝트 추가" and "프로젝트 없이 시작" under it, as upstream's `NoProjectsHero`. The sidebar's new-thread button and Cmd-N start one without a project there.
 - **In the sidebar** its threads are a project group like any other, listed as "프로젝트 없음" under `MessageSquareDashed` in `muted_foreground` instead of a monogram, and the group appears with the first one. The server's title for it, "No project", shows in the user's language until the user renames it. The top bar, the thread's card and its hover card show the same name and icon.
 - **No Git:** the new thread has no workspace and branch line, whatever new threads start with, and a thread of it shows no branch and its folder as a plain one. The pull requests and issues pages and the palette's projects leave the No project out, and forms that pick a project list it last.
-- **A server that cannot,** an older one or one whose data folder is in a Git repository, names no `scratchWorkspaceRoot`. The buttons and the palette's command are not there, and the menu's command says in the sidebar why it did not start.
+- **A server that cannot,** an older one or one whose home or data folder is in a Git repository, names no `scratchWorkspaceRoot`. The buttons and the palette's command are not there, and the menu's command says in the sidebar why it did not start.
 - **Which server:** the active one, as every new thread. Upstream prefers the machine it runs on.
 
 ### Pull Requests and Issues pages
