@@ -516,6 +516,47 @@ class Rests(unittest.TestCase):
         self.assertEqual(done, ["listed", desktop.REST_SECONDS, "opened"] * opened)
 
 
+class FirstPage(unittest.TestCase):
+    def measured(self, whole):
+        """The memory of a side on which the pages of each tern that opens the thread of many
+        pages show, or not, as `whole` has it, and what these terns did."""
+        side, done = mock.MagicMock(), []
+        side.converse.return_value = [threads.gallery()]
+        side.processes.measure = "the stand-in's bytes"
+        tern = side.start.return_value.__enter__.return_value
+        side.start.return_value.__exit__.return_value = False
+        tern.open.return_value = (1.0, 24)
+        tern.memory.side_effect = lambda *_: done.append("read") or {"app": 5}
+        whole = iter(whole)
+
+        def shown():
+            return {"rows": [{"whole": next(whole), "items": ["page"], "page": {"lacks": "late"}}]}
+
+        tern.shown.side_effect = shown
+        side.profile.restore.side_effect = lambda *name: done.append(name)
+        quick = {"PICTURED_SECONDS": -1, "SETTLE_SECONDS": 0}
+        with mock.patch.multiple(desktop, **quick):
+            works, missing = desktop.memory(side)
+        scrolled = done[done.index(("gallery",)) :]
+        return {work["id"]: work for work in works}, missing, scrolled
+
+    def test_the_first_tern_with_pages_does_not_count_whatever_it_shows(self):
+        looks = 1 + len(threads.gallery().trace)
+        for first in (True, False):
+            with self.subTest(first):
+                works, missing, done = self.measured([first] + [True] * 2 * looks)
+                self.assertEqual(missing, {})
+                self.assertEqual(works["scrolled/app"]["samples"], [5, 5])
+                restored = ("gallery",)
+                self.assertEqual(done, [restored, restored, "read", restored, "read"])
+
+    def test_a_tern_that_counts_has_to_show_its_pages(self):
+        works, missing, _ = self.measured([True, False])
+        self.assertNotIn("scrolled/app", works)
+        self.assertIn("in view after -1 seconds: page (late)", missing["scrolled/app"])
+        self.assertIn("idle/app", works)
+
+
 class FakePass:
     """A pass of 100 frames, of which the last two are slow and each fourth late."""
 
