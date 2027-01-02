@@ -11,7 +11,7 @@ use tern_core::panel::PanelTab;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::{LIST_ENTRIES, WRITE_FILE};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::open_file::{
     Server, draw, open, open_file, open_window, path, target, turn_auto_save_off,
 };
@@ -21,19 +21,14 @@ fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
 }
 
-fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+fn select(workspace: &Entity<Desk>, thread: &str, cx: &mut VisualTestContext) {
     let thread = Some(ThreadId(thread.into()));
     workspace.update(cx, |this, cx| this.select(thread, cx));
     draw(cx);
 }
 
 /// The user changes the file at `target` to `text`.
-fn edit(
-    workspace: &Entity<Workspace>,
-    target: &SaveTarget,
-    text: &str,
-    cx: &mut VisualTestContext,
-) {
+fn edit(workspace: &Entity<Desk>, target: &SaveTarget, text: &str, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         let save = workspace.update(cx, |this, cx| this.file_saver(cx));
         save(target, text.into(), cx);
@@ -43,7 +38,7 @@ fn edit(
 
 /// The server says that its rows are others now.
 fn change_shell(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     change: impl FnOnce(&mut Shell),
     cx: &mut VisualTestContext,
 ) {
@@ -61,7 +56,7 @@ fn written(write: &RecordedCall) -> (&str, &str) {
     (field("relativePath"), field("contents"))
 }
 
-fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
+fn tabs(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
     workspace.read_with(cx, |this, _| this.panel().tabs().tabs().to_vec())
 }
 

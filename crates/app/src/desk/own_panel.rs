@@ -25,7 +25,7 @@ pub(super) fn prefs_of(prefs: &prefs::Prefs) -> PanelPrefs {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// The panel on screen.
     pub(super) fn panel(&self) -> &Panel {
         self.state.panel()

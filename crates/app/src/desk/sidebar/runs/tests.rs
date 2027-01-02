@@ -12,7 +12,7 @@ use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 use tern_sidebar_view::tabs::Tab;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows, turn_workflows};
 use crate::desk::workflows::tests::ask;
 
@@ -44,7 +44,7 @@ fn press(selector: &'static str, cx: &mut VisualTestContext) {
 
 /// A window on a server that runs workflows, with the threads `a` and `b` and
 /// those of its runs' steps.
-fn open_on_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_on_runs(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -57,11 +57,7 @@ fn open_on_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
     (workspace, cx)
 }
 
-fn receive_runs(
-    runs: WorkflowRunsSnapshot,
-    workspace: &Entity<Workspace>,
-    cx: &mut VisualTestContext,
-) {
+fn receive_runs(runs: WorkflowRunsSnapshot, workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             let runs = WorkflowEvent::Runs(Box::new(runs));
@@ -80,7 +76,7 @@ struct On {
     list: Option<&'static str>,
 }
 
-fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
+fn on(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> On {
     draw(cx);
     let list = cx.debug_bounds("workflow-list");
     let edge = cx.update(|window, cx| {
@@ -98,7 +94,7 @@ fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
 }
 
 /// Hides the sidebar or shows it.
-fn hide(hidden: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
+fn hide(hidden: bool, workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> On {
     workspace.update(cx, |this, cx| {
         this.hide_sidebar(hidden, cx);
     });
@@ -124,7 +120,7 @@ const STEP_THREAD: On = On {
 };
 
 /// The window on a server that runs workflows, once it said so.
-fn turned_on(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn turned_on(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_on_runs(cx);
     cx.update(|_, cx| turn_workflows(true, &workspace, cx));
     draw(cx);
@@ -135,7 +131,7 @@ fn turned_on(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
 /// page.
 type Open = (Option<(String, Option<String>)>, Option<String>);
 
-fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Open {
+fn opened(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Open {
     workspace.read_with(cx, |this, _| {
         let run = this.state.workflows().unwrap().open_run();
         let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
@@ -296,7 +292,7 @@ fn another_thread_puts_the_threads_back() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn other_in_scratch(cx: &mut TestAppContext) {
-    type Leave = fn(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>);
+    type Leave = fn(&mut Desk, &mut gpui_kit::Window, &mut gpui_kit::Context<Desk>);
     let ways: [Leave; 2] = [
         |this, _, cx| this.select(Some(ThreadId("b".into())), cx),
         |this, window, cx| this.focus_thread_search(window, cx),
@@ -420,7 +416,7 @@ fn a_page_that_closes_gives_the_keys_to_no_list_that_is_gone() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn given_back_in_scratch(cx: &mut TestAppContext) {
-    type Act = fn(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>);
+    type Act = fn(&mut Desk, &mut gpui_kit::Window, &mut gpui_kit::Context<Desk>);
     let (workspace, cx) = turned_on(cx);
     let act = |act: Act, cx: &mut VisualTestContext| {
         cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));

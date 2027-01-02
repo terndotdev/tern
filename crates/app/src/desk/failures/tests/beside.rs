@@ -12,7 +12,7 @@ use crate::state::{
 };
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
-type Tab = (PanelTab, fn(&mut Workspace, &mut Context<Workspace>));
+type Tab = (PanelTab, fn(&mut Desk, &mut Context<Desk>));
 
 fn tabs() -> [Tab; 2] {
     [
@@ -26,7 +26,7 @@ fn tabs() -> [Tab; 2] {
 }
 
 /// As [`open_with_pages`], on a server that lists `child` and `other` too.
-fn open_with_children(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_with_children(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_with_pages(cx);
     workspace.update(cx, |this, cx| {
         let children = ["child", "other"].map(test_support::thread);
@@ -116,7 +116,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
 type Leave = (
     &'static str,
     bool,
-    fn(&mut Workspace, &PanelTab, &mut Window, &mut Context<Workspace>),
+    fn(&mut Desk, &PanelTab, &mut Window, &mut Context<Desk>),
 );
 
 const LEAVES: [Leave; 9] = [
@@ -153,7 +153,7 @@ const LEAVES: [Leave; 9] = [
 /// has just left the screen, for each way it can, with how what it waits for is refused.
 fn leave_tabs(
     cx: &mut TestAppContext,
-    check: fn(&mut Workspace, Vec<Refused>, &str, bool, &mut Context<Workspace>),
+    check: fn(&mut Desk, Vec<Refused>, &str, bool, &mut Context<Desk>),
 ) {
     let (workspace, cx) = open_with_children(cx);
     cx.update(|window, cx| {
@@ -227,10 +227,7 @@ fn a_tab_that_shows_without_its_thread_still_says_its_own() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn alone_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_children(cx);
-    type Alone = (
-        &'static str,
-        fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    );
+    type Alone = (&'static str, fn(&mut Desk, &mut Window, &mut Context<Desk>));
     let alone: [Alone; 3] = [
         ("filling the window", |_, _, cx| {
             prefs::update_panels(|panels| panels.tools.mode = PanelMode::Maximized, cx)
@@ -494,7 +491,7 @@ fn declined_in_scratch(cx: &mut TestAppContext) {
         wait_for_approval(this, Pane::Beside, cx);
         this.stage.conversations.beside.clone()
     });
-    let responding = |this: &Workspace, pane| {
+    let responding = |this: &Desk, pane| {
         let shown = this.talk_shown(pane);
         shown.responding.contains(&an_approval())
     };

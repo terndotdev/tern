@@ -19,7 +19,7 @@ mod strip_tests;
 #[cfg(test)]
 mod tools_tests;
 
-impl Workspace {
+impl Desk {
     /// The file in the tab that shows, if a file shows.
     pub(super) fn active_file(&self) -> Option<&FilePanel> {
         self.file_in_tab(self.panel().tabs().active()?)
@@ -178,7 +178,7 @@ impl Workspace {
             PanelTab::Tool(ToolTab::Search) => self.views_mut().project_search = None,
             // Files opens as [`PanelTab::Files`].
             PanelTab::Tool(ToolTab::Explorer) => {}
-            // Source Control draws from the workspace's Git state.
+            // Source Control draws from the desk's Git state.
             PanelTab::Tool(ToolTab::SourceControl) => {}
         }
         self.change_tabs(slot, TabChange::Close(tab.clone()), cx);
@@ -561,7 +561,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.stage.panels.add_menu_open = false;
-        // The launcher goes away, so its focus comes back to the workspace,
+        // The launcher goes away, so its focus comes back to the desk,
         // unless what opens takes it.
         let launchers = [&self.stage.panels.launcher, &self.stage.panels.add_menu];
         if launchers

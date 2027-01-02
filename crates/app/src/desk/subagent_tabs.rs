@@ -19,7 +19,7 @@ use crate::state::{Beside, BesideConversation};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Shows `child`, a subagent of the thread on screen, in a tab of the
     /// panel, or the tab it has open already.
     pub(super) fn open_subagent_tab(&mut self, child: ThreadId, cx: &mut Context<Self>) {

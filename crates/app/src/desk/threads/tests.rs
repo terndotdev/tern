@@ -13,7 +13,7 @@ use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRegeneration};
 use tern_sidebar::awaited::Origin;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window};
 use crate::state::{Ask, Input, Pane, TalkFailure};
 
@@ -26,17 +26,17 @@ fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
 }
 
-fn receive(this: &mut Workspace, event: Event, cx: &mut Context<Workspace>) {
+fn receive(this: &mut Desk, event: Event, cx: &mut Context<Desk>) {
     this.receive(&ServerKey(SERVER.into()), event, cx);
 }
 
 /// Has the server send the thread `a` as `change` leaves it, as the shell's
 /// change with `sequence`.
 fn update(
-    this: &mut Workspace,
+    this: &mut Desk,
     sequence: u64,
     change: impl FnOnce(&mut ThreadShell),
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) {
     let mut thread = test_support::thread("a");
     change(&mut thread);
@@ -55,7 +55,7 @@ fn names(request: &CommandId) -> Option<TitleRegeneration> {
 }
 
 /// Whether the menu of the thread `a` offers a new title.
-fn offers(this: &Workspace) -> bool {
+fn offers(this: &Desk) -> bool {
     let server = this.servers().active_key().unwrap();
     let a = ThreadId("a".into());
     let menu = this.state.thread_menu(server, &a, Timestamp::now());
@@ -63,18 +63,18 @@ fn offers(this: &Workspace) -> bool {
 }
 
 /// Whether the window says anything, in the footer or as a notice.
-fn says(this: &Workspace) -> bool {
+fn says(this: &Desk) -> bool {
     this.state.failure().is_some() || this.state.notice().is_some()
 }
 
 /// Asks for a new title for the thread `a`, and gives the command that went.
 fn ask(
-    this: &mut Workspace,
+    this: &mut Desk,
     sent: &mut impl FnMut() -> Vec<Command>,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> (CommandId, Command) {
     assert!(offers(this));
-    let click = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let click = |this: &mut Desk, cx: &mut Context<Desk>| {
         let (thread, origin) = (ThreadId("a".into()), Origin::Sidebar);
         this.take(Input::RegenerateTitle { thread, origin }, cx);
     };

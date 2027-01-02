@@ -14,9 +14,9 @@ use super::*;
 use crate::state::SaveChange;
 
 /// What goes on once the user answered to save or discard.
-type Then = Box<dyn FnOnce(&mut Workspace, &mut Context<Workspace>)>;
+type Then = Box<dyn FnOnce(&mut Desk, &mut Context<Desk>)>;
 
-impl Workspace {
+impl Desk {
     /// Runs `then` now when `targets` is empty. Otherwise asks whether to
     /// save or discard their edits, and runs it after either. Cancel, or
     /// closing the question, does nothing.

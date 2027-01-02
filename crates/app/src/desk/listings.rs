@@ -1,4 +1,4 @@
-//! The workspace's Pull Requests and Issues pages, which show in place of
+//! The desk's Pull Requests and Issues pages, which show in place of
 //! the conversation as the archive does, from the sidebar's footer, the Go
 //! menu and the command palette.
 
@@ -48,7 +48,7 @@ impl Listing {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Shows a page in place of the conversation and its panel, or reads it
     /// again when it already shows.
     pub(super) fn open_listing(
@@ -196,7 +196,7 @@ impl Workspace {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Shows the menu of the link to `href` on the listing, at `position`.
     pub(super) fn open_link_menu(
         &mut self,
@@ -252,8 +252,8 @@ impl Workspace {
 }
 
 /// What the user asks on the pages, and how these draw an image.
-pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
-    let asks = door.sending(|ask| ask, Workspace::on_listing, cx);
+pub(super) fn content(door: &Door, cx: &Context<Desk>) -> Content {
+    let asks = door.sending(|ask| ask, Desk::on_listing, cx);
     // Web images, read by tern as a Markdown file's preview reads them.
     // A body's relative address names no file here.
     Content::new(asks, |src| {
@@ -261,7 +261,7 @@ pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
     })
 }
 
-impl Workspace {
+impl Desk {
     /// Gives the open page what it goes by of the window, before that is drawn or the page
     /// reads its list.
     pub(super) fn surround_listing(&self, cx: &mut Context<Self>) {

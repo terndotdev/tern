@@ -18,7 +18,7 @@ use tern_scheduled::testing::step_threads;
 use tern_thread_panel::sections::Section;
 use tern_ui::scroller::ScrollerState;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, answer, open_window, receive_workflows};
 use crate::prefs;
 
@@ -43,11 +43,7 @@ fn answers(count: usize) -> Vec<String> {
 /// A window on a thread that scrolls, and its list.
 fn open_thread(
     cx: &mut TestAppContext,
-) -> (
-    Entity<Workspace>,
-    Entity<ScrollerState>,
-    &mut VisualTestContext,
-) {
+) -> (Entity<Desk>, Entity<ScrollerState>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1300.), px(900.)));
     let scroller = workspace.update(cx, |this, cx| {
@@ -61,7 +57,7 @@ fn open_thread(
     (workspace, scroller, cx)
 }
 
-fn pin(workspace: &Entity<Workspace>, pinned: bool, cx: &mut VisualTestContext) {
+fn pin(workspace: &Entity<Desk>, pinned: bool, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.set_thread_panel_open(true, cx);
         this.set_thread_panel_pinned(pinned, cx);
@@ -73,7 +69,7 @@ fn pin(workspace: &Entity<Workspace>, pinned: bool, cx: &mut VisualTestContext) 
 }
 
 /// Where the scrollbar, the pane and the composer are.
-fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
+fn places(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
     let strip = cx.debug_bounds("scrollbar-strip").unwrap();
     let (pane, composer) = workspace.read_with(cx, |this, cx| {
         let composer = this
@@ -209,7 +205,7 @@ fn the_readers_place_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Opens the thread `id` with `count` questions.
-fn ask(workspace: &Entity<Workspace>, id: &str, count: usize, cx: &mut VisualTestContext) {
+fn ask(workspace: &Entity<Desk>, id: &str, count: usize, cx: &mut VisualTestContext) {
     let items: Vec<_> = (0..count)
         .map(|position| {
             let question = format!("{id}-question-{position}");
@@ -315,7 +311,7 @@ fn the_middle_in_scratch(cx: &mut TestAppContext) {
 
 /// Has the server at [`SERVER`] go through a connection, as far as what it streams on it:
 /// that can be asked for once its config came.
-fn connect(workspace: &Entity<Workspace>, live: &mut RecordedLive, cx: &mut VisualTestContext) {
+fn connect(workspace: &Entity<Desk>, live: &mut RecordedLive, cx: &mut VisualTestContext) {
     let server = ServerKey(SERVER.into());
     let config = serde_json::from_value(json!({ "providers": [] })).unwrap();
     live.disconnect();
@@ -347,7 +343,7 @@ fn what_a_thread_uses_is_streamed_while_the_panel_shows_it() {
 fn resources_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let (backend, mut live) = Backend::record_live();
-    let select = |this: &mut Workspace, thread: &str, cx: &mut Context<_>| {
+    let select = |this: &mut Desk, thread: &str, cx: &mut Context<_>| {
         this.select(Some(ThreadId(thread.into())), cx);
     };
     let shows = |on: bool, cx: &mut VisualTestContext| {
@@ -419,7 +415,7 @@ fn resources_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(live.asked(), 2);
 }
 
-type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+type Act = fn(&mut Desk, &mut Window, &mut Context<Desk>);
 
 #[test]
 fn the_popover_closes_a_moment_after_the_pointer_left_it() {

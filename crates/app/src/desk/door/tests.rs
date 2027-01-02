@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, open_window};
 
 fn run(test: &str) {
@@ -21,7 +21,7 @@ type Entering = Pin<Box<dyn Future<Output = Option<()>>>>;
 
 /// A task that comes to the window and sets `came` there, and that nothing runs
 /// yet.
-fn task(workspace: &Entity<Workspace>, came: &Rc<Cell<u32>>, cx: &VisualTestContext) -> Entering {
+fn task(workspace: &Entity<Desk>, came: &Rc<Cell<u32>>, cx: &VisualTestContext) -> Entering {
     let door = workspace.read_with(cx, |this, _| this.door.clone());
     let (workspace, came, mut cx) = (workspace.downgrade(), came.clone(), cx.to_async());
     Box::pin(async move {

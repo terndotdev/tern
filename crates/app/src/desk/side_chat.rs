@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::state::{NoSideChat, Reply, SideChatChange, SideChatEnd};
 
-impl Workspace {
+impl Desk {
     /// Forks `parent` into a side chat for an agent, with no question to send
     /// it. Answers once it opened, or why it did not.
     pub(super) fn start_agents_side_chat(

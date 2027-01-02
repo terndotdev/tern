@@ -41,7 +41,7 @@ fn server(key: &str) -> ServerKey {
 
 /// The window, with what its server was sent.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     sent: Box<dyn FnMut() -> Vec<RecordedSaid>>,
     cx: &'a mut VisualTestContext,
 }
@@ -60,10 +60,7 @@ struct Said {
 
 /// Has the window's server run Codex and fork side chats, and gives what it is sent from now
 /// on.
-fn serve(
-    this: &mut Workspace,
-    cx: &mut Context<Workspace>,
-) -> Box<dyn FnMut() -> Vec<RecordedSaid>> {
+fn serve(this: &mut Desk, cx: &mut Context<Desk>) -> Box<dyn FnMut() -> Vec<RecordedSaid>> {
     let (backend, sent) = Backend::record_said();
     this.answer_by(backend);
     let config = json!({
@@ -99,10 +96,7 @@ fn desk(cx: &mut TestAppContext) -> Scene<'_> {
 }
 
 impl Scene<'_> {
-    fn update<R>(
-        &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,
-    ) -> R {
+    fn update<R>(&mut self, update: impl FnOnce(&mut Desk, &mut Context<Desk>) -> R) -> R {
         let updated = self.workspace.update(self.cx, update);
         self.cx.run_until_parked();
         updated

@@ -21,7 +21,7 @@ use tern_scheduled::workflows::doing::Doing;
 use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, thread};
 use crate::desk::workflows::tests::{ask as page_asks, does};
 use crate::prefs;
@@ -59,7 +59,7 @@ fn graph(asks: usize) -> CoordinationGraph {
 }
 
 fn receive(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     server: &str,
     item: CoordinationItem,
     cx: &mut VisualTestContext,
@@ -72,7 +72,7 @@ fn receive(
 }
 
 /// Has the server at `server` say that it has [`graph`].
-fn coordinate(workspace: &Entity<Workspace>, server: &str, cx: &mut VisualTestContext) {
+fn coordinate(workspace: &Entity<Desk>, server: &str, cx: &mut VisualTestContext) {
     let config = Event::Config(coordination_config(true));
     workspace.update(cx, |this, cx| {
         this.receive(&ServerKey(server.into()), config, cx);
@@ -85,7 +85,7 @@ fn coordinate(workspace: &Entity<Workspace>, server: &str, cx: &mut VisualTestCo
 }
 
 /// Opens the window with the user in it, who is told in it alone, not aloud.
-fn open_notifying_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_notifying_window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     // The toasts take their place in a window as it opens.
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -102,7 +102,7 @@ fn open_notifying_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vi
 }
 
 /// Has the server at `server` say that `part` asks for so much now.
-fn ask(workspace: &Entity<Workspace>, server: &str, asks: usize, cx: &mut VisualTestContext) {
+fn ask(workspace: &Entity<Desk>, server: &str, asks: usize, cx: &mut VisualTestContext) {
     let graph = Box::new(graph(asks));
     let changed = CoordinationItem::GraphUpdated { sequence: 2, graph };
     receive(workspace, server, changed, cx);
@@ -117,12 +117,12 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn has_open_graph(this: &Workspace) -> bool {
+fn has_open_graph(this: &Desk) -> bool {
     let server = this.servers().active().unwrap();
     server.coordination().open_graph().is_some()
 }
 
-fn titled(this: &Workspace) -> (Option<&str>, Option<&str>) {
+fn titled(this: &Desk) -> (Option<&str>, Option<&str>) {
     let title = this.state.unlisted_title();
     let parent = this.panel().opened_from();
     (title, parent.map(ThreadId::as_str))

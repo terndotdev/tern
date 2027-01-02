@@ -13,7 +13,7 @@ mod account;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// What `target` runs on.
     fn selection_of(&self, target: &Target) -> Option<ModelSelection> {
         let (selection, _, _) = self.current_settings(target)?;

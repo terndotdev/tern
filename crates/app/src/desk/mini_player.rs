@@ -1,4 +1,4 @@
-//! The floating player's ties to the workspace. The card over the conversation and a screen's
+//! The floating player's ties to the desk. The card over the conversation and a screen's
 //! separate window are drawn by `tern_devices_view::mini_player`, which is given what the
 //! state says of them and asks what the user asks there.
 
@@ -18,7 +18,7 @@ mod tests;
 /// Draws the card of the thread on screen and the separate window.
 pub(crate) type Player = MiniPlayer<ServerThread>;
 
-impl Workspace {
+impl Desk {
     /// The conversation area with the card over it.
     pub(super) fn with_player(&mut self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let card = self.state.card();
@@ -133,7 +133,7 @@ impl Workspace {
         }
     }
 
-    /// What [`Workspace::float_screen`] would float.
+    /// What [`Desk::float_screen`] would float.
     pub(super) fn floatable(&self, cx: &App) -> Option<Source> {
         let mac_app = self.stage.devices.screen_of(&Source::MacApp);
         let has_picture = |screen: &Screen| screen.aspect(cx).is_some();

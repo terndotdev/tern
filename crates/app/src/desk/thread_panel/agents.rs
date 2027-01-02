@@ -1,4 +1,4 @@
-//! The thread panel's agents section over the workspace's state: what it
+//! The thread panel's agents section over the desk's state: what it
 //! reads of the thread on screen, and what a click in it does.
 //! `tern_thread_panel_view::agents` draws it.
 
@@ -9,7 +9,7 @@ use tern_thread_panel_view::agents::{self, Agents, Asks, ShowSubagent, StopSubag
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// What the Agents section says of `child`, a subagent of the thread on
     /// screen.
     pub(in crate::desk) fn subagent_summary(&self, child: &ThreadId, cx: &App) -> Summary {

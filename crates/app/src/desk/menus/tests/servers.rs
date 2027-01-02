@@ -26,7 +26,7 @@ pub(super) fn away() -> ServerKey {
 type Sent = Box<dyn FnMut() -> Vec<Command>>;
 
 /// A window on a server with another beside it, which lists the same, and what goes to each.
-fn open_both(cx: &mut TestAppContext) -> (Entity<Workspace>, [Sent; 2], &mut VisualTestContext) {
+fn open_both(cx: &mut TestAppContext) -> (Entity<Desk>, [Sent; 2], &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     let (first, to_here) = Backend::record_dispatches();
     let (second, to_away) = Backend::record_dispatches();
@@ -39,7 +39,7 @@ fn open_both(cx: &mut TestAppContext) -> (Entity<Workspace>, [Sent; 2], &mut Vis
 }
 
 /// Asks for `action` in the menu of the thread `a` of the first server.
-fn act(workspace: &Entity<Workspace>, action: ThreadAction, cx: &mut VisualTestContext) {
+fn act(workspace: &Entity<Desk>, action: ThreadAction, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             let ask = Ask::Thread {
@@ -78,7 +78,7 @@ fn said(sent: &mut Sent) -> Vec<&'static str> {
 }
 
 /// What the sidebar's footer says failed.
-pub(super) fn failure(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+pub(super) fn failure(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| Some(this.state.failure()?.reason.clone()))
 }
 

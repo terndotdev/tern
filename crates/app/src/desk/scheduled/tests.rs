@@ -6,7 +6,7 @@ use tern_core::Shell;
 use tern_protocol::shell::ModelSelection;
 use tern_providers::model_options::RememberedOptions;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows};
 use crate::state::Input;
 
@@ -81,7 +81,7 @@ fn choices_in_scratch(cx: &mut TestAppContext) {
             }] },
         }],
     }] });
-    type Change<'a> = Box<dyn FnOnce(&mut Workspace, &mut gpui_kit::Context<Workspace>) + 'a>;
+    type Change<'a> = Box<dyn FnOnce(&mut Desk, &mut gpui_kit::Context<Desk>) + 'a>;
     let changes: [(&str, Change); 5] = [
         (
             "the models",

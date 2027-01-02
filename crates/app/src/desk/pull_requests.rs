@@ -15,7 +15,7 @@ use super::*;
 use crate::state::Slot;
 use tern_git_view::text::t;
 
-impl Workspace {
+impl Desk {
     /// The pull request the thread on screen is about, with its project.
     pub(super) fn thread_pull_request(&self) -> Option<(ProjectId, ThreadPullRequestLink)> {
         self.pull_request_of(self.selected_thread()?)

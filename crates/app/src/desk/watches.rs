@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::state::{Said, Watch, WatchId};
 
-impl Workspace {
+impl Desk {
     pub(super) fn watch(
         &mut self,
         server: ServerId,

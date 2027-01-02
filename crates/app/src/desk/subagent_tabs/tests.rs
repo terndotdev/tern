@@ -8,7 +8,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
 use crate::desk::test_support::{self, SERVER, open_window};
-use crate::desk::{Pane, ServerKey, Target, Workspace};
+use crate::desk::{Desk, Pane, ServerKey, Target};
 use crate::prefs::{self, Language};
 use crate::state::TabChange;
 
@@ -24,7 +24,7 @@ fn subagent(child: &str) -> PanelTab {
     PanelTab::Subagent(id(child))
 }
 
-fn beside(this: &Workspace, cx: &Context<Workspace>) -> Option<ThreadId> {
+fn beside(this: &Desk, cx: &Context<Desk>) -> Option<ThreadId> {
     this.stage
         .conversations
         .beside
@@ -317,7 +317,7 @@ fn folder_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("one"), cx);
-        let folder = |this: &Workspace, cx: &Context<Workspace>| {
+        let folder = |this: &Desk, cx: &Context<Desk>| {
             let beside = this.stage.conversations.beside.read(cx);
             let folder = beside.conversation().read(cx).folder();
             folder.map(|folder| folder.to_string())

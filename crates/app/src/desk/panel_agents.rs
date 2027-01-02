@@ -46,10 +46,10 @@ pub(super) struct Reading {
     answer: oneshot::Receiver<Result<ReadFileResult, RpcError>>,
 }
 
-/// Waits for what [`Workspace::open_agents_panel`] began in `thread`'s panel and answers a
+/// Waits for what [`Desk::open_agents_panel`] began in `thread`'s panel and answers a
 /// [`PanelOpened`].
 pub(super) async fn finish(
-    this: &WeakEntity<Workspace>,
+    this: &WeakEntity<Desk>,
     thread: &ThreadId,
     doing: Doing,
     deadline: Instant,
@@ -95,7 +95,7 @@ pub(super) async fn finish(
 /// tern removed.
 const WORK_BOARD_GONE: &str = "There is no work board any more: tern removed it. The sidebar lists the threads, and the Pull Requests and Issues pages, which the user opens from the sidebar's footer, list the project's pull requests and issues with the agent state of the threads on them.";
 
-impl Workspace {
+impl Desk {
     /// Shows `panel` in `thread`'s panel, or begins what that takes.
     pub(super) fn open_agents_panel(
         &mut self,

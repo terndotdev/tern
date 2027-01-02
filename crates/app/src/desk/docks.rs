@@ -16,7 +16,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     pub(super) fn dock_hides_conversation(&self, cx: &App) -> bool {
         let panels = prefs::get(cx).panels;
         let tools_fill =

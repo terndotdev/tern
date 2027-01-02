@@ -11,7 +11,7 @@ use tern_search_view::search_panel::{SearchEvent, SearchPanel};
 use super::*;
 use crate::state::{FileChange, Slot};
 
-impl Workspace {
+impl Desk {
     /// Shows the Search tab with the cursor in its query, as Cmd-Shift-F
     /// does in upstream. Pressed again while the query has the cursor, it
     /// hides the tab.

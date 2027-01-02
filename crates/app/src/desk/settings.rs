@@ -14,7 +14,7 @@ use tern_ui::Sends;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// The model and modes of what `target` names: a thread, the new thread
     /// in a project, or the new subagent of a thread, which starts as a new
     /// thread in the thread's project would.
@@ -153,16 +153,16 @@ impl Workspace {
 /// focus back where it was once a picker a shortcut opened closes.
 pub(super) fn picker_opened(
     picker: Picker,
-    cx: &Context<Workspace>,
+    cx: &Context<Desk>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
     #[expect(
         clippy::disallowed_methods,
         reason = "a picker opens and closes outside the update of the window"
     )]
-    let workspace = cx.weak_entity();
+    let desk = cx.weak_entity();
     move |open, window, cx| {
-        // The workspace outlives its pickers.
-        let _ = workspace.update(cx, |this, cx| {
+        // The desk outlives its pickers.
+        let _ = desk.update(cx, |this, cx| {
             if *open {
                 this.take_quietly(Input::PickerOpened(picker), cx);
                 return;

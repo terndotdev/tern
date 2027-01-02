@@ -16,7 +16,7 @@ use tern_protocol::thread::ApprovalDecision;
 use tern_sidebar_view::footer::Page;
 
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows, turn_workflows};
-use crate::desk::{Workspace, failure_text};
+use crate::desk::{Desk, failure_text};
 use crate::pane_view::PaneView;
 use crate::prefs;
 use crate::state::{AnswerAsk, Input, Pane, TalkAsk, TalkChange, TalkFailure};
@@ -80,7 +80,7 @@ fn words(attempt: Attempt, cx: &App) -> String {
     tern_composer_view::text::t(cx).failed(attempt, REFUSED)
 }
 
-fn said(this: &Workspace, cx: &App) -> Said {
+fn said(this: &Desk, cx: &App) -> Said {
     let t = tern_composer_view::text::t(cx);
     let says = |pane| match this.talk_shown(pane).failure {
         Some(TalkFailure::Of(attempt, reason)) => Some(t.failed(attempt, &reason)),
@@ -100,32 +100,17 @@ fn said(this: &Workspace, cx: &App) -> Said {
 
 /// Has the server on screen refuse what was `attempt`ed for `thread`, or for
 /// none.
-fn refuse(
-    this: &mut Workspace,
-    thread: Option<&str>,
-    attempt: Attempt,
-    cx: &mut Context<Workspace>,
-) {
+fn refuse(this: &mut Desk, thread: Option<&str>, attempt: Attempt, cx: &mut Context<Desk>) {
     let from = this.servers().active_key().unwrap().clone();
     refuse_from(this, &from, Refused::request(attempt, thread.map(id)), cx);
 }
 
-fn refuse_from(
-    this: &mut Workspace,
-    from: &ServerKey,
-    refused: Refused,
-    cx: &mut Context<Workspace>,
-) {
+fn refuse_from(this: &mut Desk, from: &ServerKey, refused: Refused, cx: &mut Context<Desk>) {
     this.receive(from, Event::CommandFailed(refused, REFUSED.into()), cx);
 }
 
 /// Has the server on screen refuse `message`, on its way to `thread`.
-fn refuse_message(
-    this: &mut Workspace,
-    message: MessageId,
-    thread: &str,
-    cx: &mut Context<Workspace>,
-) {
+fn refuse_message(this: &mut Desk, message: MessageId, thread: &str, cx: &mut Context<Desk>) {
     let from = this.servers().active_key().unwrap().clone();
     this.receive(
         &from,
@@ -139,7 +124,7 @@ fn an_approval() -> RuntimeRequestId {
 }
 
 /// Has the thread in `pane` run, and wait for an approval.
-fn wait_for_approval(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) {
+fn wait_for_approval(this: &mut Desk, pane: Pane, cx: &mut Context<Desk>) {
     let stream = this.state.talk(pane).stream;
     let approval = WaitingApproval {
         request: an_approval(),
@@ -155,7 +140,7 @@ fn wait_for_approval(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspac
 
 /// Presses Stop and answers an approval in `pane`, whose buttons then wait
 /// for the server. Gives how the server refuses what went.
-fn begin(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) -> Vec<Refused> {
+fn begin(this: &mut Desk, pane: Pane, cx: &mut Context<Desk>) -> Vec<Refused> {
     let (backend, mut sent) = Backend::record_dispatches();
     let before = this.answer_by(backend);
     wait_for_approval(this, pane, cx);
@@ -172,7 +157,7 @@ fn begin(this: &mut Workspace, pane: Pane, cx: &mut Context<Workspace>) -> Vec<R
 }
 
 /// Has the server on screen refuse what [`begin`] sent.
-fn refuse_begun(this: &mut Workspace, begun: Vec<Refused>, cx: &mut Context<Workspace>) {
+fn refuse_begun(this: &mut Desk, begun: Vec<Refused>, cx: &mut Context<Desk>) {
     let from = this.servers().active_key().unwrap().clone();
     for refused in begun {
         refuse_from(this, &from, refused, cx);
@@ -180,7 +165,7 @@ fn refuse_begun(this: &mut Workspace, begun: Vec<Refused>, cx: &mut Context<Work
 }
 
 /// Whether what [`begin`] pressed still waits.
-fn waits(this: &Workspace, pane: Pane) -> bool {
+fn waits(this: &Desk, pane: Pane) -> bool {
     let shown = this.talk_shown(pane);
     let responding = shown.responding.contains(&an_approval());
     assert_eq!(shown.composer.stopping, responding, "both were pressed");
@@ -194,7 +179,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 /// Sends `text` from the thread's conversation, and gives the id of the
 /// message that went.
-fn send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) -> MessageId {
+fn send(workspace: &Entity<Desk>, text: &str, cx: &mut VisualTestContext) -> MessageId {
     let view = workspace.read_with(cx, |this, _| this.stage.conversations.main.clone());
     send_from(&view, workspace, text, cx)
 }
@@ -202,7 +187,7 @@ fn send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) -
 /// As [`send`], from `view`.
 fn send_from(
     view: &Entity<PaneView>,
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     text: &str,
     cx: &mut VisualTestContext,
 ) -> MessageId {
@@ -241,7 +226,7 @@ fn a_conversation_on_screen_says_what_was_refused_and_the_footer_does_not() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn on_screen_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    type Show = fn(&mut Workspace, &mut Context<Workspace>);
+    type Show = fn(&mut Desk, &mut Context<Desk>);
     let conversations: [(Option<&str>, Show); 3] = [
         (Some("a"), |this, cx| this.select(Some(id("a")), cx)),
         // One no list has.
@@ -311,8 +296,8 @@ fn no_server_in_scratch(cx: &mut TestAppContext) {
 /// Something that hides the conversation, and what brings it back.
 type Cover = (
     &'static str,
-    fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-    fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    fn(&mut Desk, &mut Window, &mut Context<Desk>),
+    fn(&mut Desk, &mut Window, &mut Context<Desk>),
 );
 
 const COVERS: [Cover; 6] = [
@@ -352,7 +337,7 @@ const COVERS: [Cover; 6] = [
 ];
 
 /// A window whose pages all open.
-fn open_with_pages(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_with_pages(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -469,7 +454,7 @@ const QUESTION: &str = "/side Is it so?";
 
 /// Opens the thread `a` and asks [`QUESTION`] there, and gives the fork the
 /// server is then asked for.
-fn ask_aside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Refused {
+fn ask_aside(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Refused {
     let (backend, mut sent) = Backend::record_dispatches();
     let view = workspace.update(cx, |this, cx| {
         this.answer_by(backend);

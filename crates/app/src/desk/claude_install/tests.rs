@@ -12,7 +12,7 @@ use tern_providers::claude_install::Phase;
 use tern_providers_interface::provider_status::CLAUDE_CLI_MISSING;
 use tern_providers_view::host::{InstallAsk, ServerAsk};
 
-use crate::desk::{Workspace, test_support};
+use crate::desk::{Desk, test_support};
 
 const OTHER: &str = "ws://127.0.0.1:3775";
 
@@ -31,7 +31,7 @@ fn config(found: bool) -> Event {
     Event::Config(serde_json::from_value(config).unwrap())
 }
 
-fn phase(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Phase> {
+fn phase(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<Phase> {
     cx.run_until_parked();
     workspace.read_with(cx, |this, cx| {
         let shown = this.stage.pages.providers.read(cx).installing()?;
@@ -41,7 +41,7 @@ fn phase(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Ph
 }
 
 /// The name of the installer's terminal.
-fn terminal(workspace: &Workspace) -> String {
+fn terminal(workspace: &Desk) -> String {
     let [id] = workspace.state.open().setup_terminals[..] else {
         panic!("only the installer runs");
     };
@@ -49,7 +49,7 @@ fn terminal(workspace: &Workspace) -> String {
 }
 
 /// Has the shell of the installer's terminal end.
-fn end_shell(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn end_shell(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let key = ServerKey(test_support::SERVER.into());
     let thread = ThreadId(TERMINAL_THREAD.to_owned());
     let exited = AttachEvent::Exited { exit_code: Some(0) };

@@ -25,7 +25,7 @@ use tokio::sync::oneshot;
 
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{self, SERVER, follow_channel, open_window, open_window_with};
-use crate::desk::{Window, Workspace};
+use crate::desk::{Desk, Window};
 use crate::prefs;
 use crate::state::{Refocus, TerminalAct, TerminalAsk};
 
@@ -48,7 +48,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 /// What the user does by the controls of a terminal alone.
-impl Workspace {
+impl Desk {
     fn select_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let select = TerminalAct::Select(id.into());
         self.ask_of_terminals(TerminalAsk::Act(select), window, cx);
@@ -67,9 +67,9 @@ impl Workspace {
 
 /// Does `act` as the user would, and draws what comes of it.
 fn act(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     cx: &mut VisualTestContext,
-    act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    act: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>),
 ) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));
     draw(cx);
@@ -77,7 +77,7 @@ fn act(
 
 /// The terminals that have a view, which follows its shell once it is drawn, in
 /// the order of their threads and names.
-fn views(this: &Workspace) -> Vec<(String, String)> {
+fn views(this: &Desk) -> Vec<(String, String)> {
     let views = this.state.open().terminals.into_iter().map(|id| {
         assert!(this.stage.terminals.view(id).is_some());
         let (thread, name) = this.state.terminal(id).unwrap().key;
@@ -88,12 +88,12 @@ fn views(this: &Workspace) -> Vec<(String, String)> {
     views
 }
 
-fn focused(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(String, Refocus)> {
+fn focused(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<(String, Refocus)> {
     cx.update(|window, cx| workspace.read(cx).focused_terminal(window, cx))
 }
 
 /// Whether the conversation's composer has the keys, which this leaves as they are.
-fn composer_has_focus(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn composer_has_focus(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
         let has = window.focused(cx);
         let conversation = workspace.read(cx).stage.conversations.main.clone();
@@ -112,11 +112,7 @@ fn kept_mode(cx: &mut VisualTestContext) -> PanelMode {
     cx.update(|_, cx| prefs::get(cx).panels.terminal.mode)
 }
 
-fn view(
-    workspace: &Entity<Workspace>,
-    id: &str,
-    cx: &mut VisualTestContext,
-) -> Entity<TerminalView> {
+fn view(workspace: &Entity<Desk>, id: &str, cx: &mut VisualTestContext) -> Entity<TerminalView> {
     let view = workspace.read_with(cx, |this, _| this.terminal_view(id));
     view.unwrap_or_else(|| panic!("{id} has a view"))
 }
@@ -202,7 +198,7 @@ fn removed(thread: &str, terminal: &str) -> TerminalEvent {
 fn on_a_thread(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<Workspace>,
+    Entity<Desk>,
     UnboundedSender<Incoming>,
     &mut VisualTestContext,
 ) {
@@ -562,24 +558,24 @@ fn the_keys_follow_a_terminal_as_it_opens_moves_and_closes() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn keys_in_scratch(cx: &mut TestAppContext) {
     let (workspace, _to, cx) = on_a_thread(cx);
-    type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    type Act = fn(&mut Desk, &mut Window, &mut Context<Desk>);
     /// What the user does, and which terminal has the keys after it, if one has.
     type Step = (&'static str, Act, Option<(&'static str, Refocus)>);
     let steps: [Step; 14] = [
         (
             "the drawer opens",
-            Workspace::toggle_terminal,
+            Desk::toggle_terminal,
             Some(("term-1", Refocus::Drawer)),
         ),
-        ("it goes away", Workspace::toggle_terminal, None),
+        ("it goes away", Desk::toggle_terminal, None),
         (
             "it comes back",
-            Workspace::toggle_terminal,
+            Desk::toggle_terminal,
             Some(("term-1", Refocus::Drawer)),
         ),
         (
             "another starts",
-            Workspace::new_terminal,
+            Desk::new_terminal,
             Some(("term-2", Refocus::Drawer)),
         ),
         (
@@ -599,7 +595,7 @@ fn keys_in_scratch(cx: &mut TestAppContext) {
         ),
         (
             "another beside it",
-            Workspace::new_terminal_here,
+            Desk::new_terminal_here,
             Some(("term-3", Refocus::Panel)),
         ),
         (
@@ -614,7 +610,7 @@ fn keys_in_scratch(cx: &mut TestAppContext) {
         ),
         (
             "it closes",
-            Workspace::close_active_terminal,
+            Desk::close_active_terminal,
             Some(("term-1", Refocus::Drawer)),
         ),
         (
@@ -652,7 +648,7 @@ fn keys_in_scratch(cx: &mut TestAppContext) {
 /// which terminal has the keys then, before another frame is drawn.
 fn click(
     (id, right): (ElementId, f32),
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     cx: &mut VisualTestContext,
 ) -> Option<(String, Refocus)> {
     let at = cx.update(|window, _| window.find(id).bounds().center());
@@ -694,7 +690,7 @@ fn a_click_on_a_control_gives_the_keys_before_the_next_frame() {
 fn click_in_scratch(cx: &mut TestAppContext) {
     let (workspace, _to, cx) = on_a_thread(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
-    act(&workspace, cx, Workspace::toggle_terminal);
+    act(&workspace, cx, Desk::toggle_terminal);
     let button = |id: &'static str| (id.into(), 0.);
     let close = |tab: usize| (("close-terminal", tab).into(), 0.);
     // A tab's name is right of its close button.
@@ -805,7 +801,7 @@ fn launcher_in_scratch(cx: &mut TestAppContext) {
     let shown = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| this.panel().tabs().is_shown())
     };
-    act(&workspace, cx, Workspace::toggle_right_panel);
+    act(&workspace, cx, Desk::toggle_right_panel);
     send(&to, listed(&[("a", "term-1")]));
     draw(cx);
     assert!(shown(cx));

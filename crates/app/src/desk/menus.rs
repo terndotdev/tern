@@ -11,7 +11,7 @@ use tern_sidebar_view::menus::{self as sidebar_menus, OfThread};
 use super::*;
 use crate::state::{Click, FoundMessage};
 
-impl Workspace {
+impl Desk {
     /// Whether the server followed runs on this Mac, so the folders it names
     /// can be opened here.
     pub(super) fn on_this_mac(&self) -> bool {
@@ -49,7 +49,7 @@ impl Workspace {
 }
 
 /// The menus of the sidebar's rows.
-impl Workspace {
+impl Desk {
     /// What the menu of a thread's row is about.
     pub(super) fn thread_menu(
         &self,
@@ -240,7 +240,7 @@ pub(super) enum FileAction {
     OpenWithDefaultApp,
 }
 
-impl Workspace {
+impl Desk {
     /// What the file panel's menu offers for the file open in it.
     pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> file_panel::FileMenu {
         let Some(panel) = self.active_file() else {

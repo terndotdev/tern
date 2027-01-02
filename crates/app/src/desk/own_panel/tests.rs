@@ -9,7 +9,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::ReadFileResult;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window, open_window_with, thread};
 use crate::prefs;
 use crate::state::TabChange;
@@ -18,17 +18,17 @@ fn file_tab(name: &str) -> PanelTab {
     PanelTab::File(format!("{FOLDER}/{name}"))
 }
 
-fn select(this: &mut Workspace, id: &str, cx: &mut Context<Workspace>) {
+fn select(this: &mut Desk, id: &str, cx: &mut Context<Desk>) {
     this.select(Some(ThreadId(id.into())), cx);
 }
 
 /// How many panels wait for their thread to show again.
-fn put_away(this: &Workspace) -> usize {
+fn put_away(this: &Desk) -> usize {
     this.state.panels().count() - 1
 }
 
 /// The server's answer to a file the panel asked for.
-fn arrive(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
+fn arrive(this: &mut Desk, name: &str, cx: &mut Context<Desk>) {
     let read = Event::FileRead {
         cwd: FOLDER.into(),
         path: format!("{FOLDER}/{name}"),
@@ -43,7 +43,7 @@ fn arrive(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
     this.receive(&ServerKey(SERVER.into()), read, cx);
 }
 
-fn open(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
+fn open(this: &mut Desk, name: &str, cx: &mut Context<Desk>) {
     this.read_for_panel(FOLDER.into(), format!("{FOLDER}/{name}"), None, cx);
     arrive(this, name, cx);
 }
@@ -132,7 +132,7 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The views of the panel on screen, by what they are.
-fn views(this: &Workspace) -> Vec<EntityId> {
+fn views(this: &Desk) -> Vec<EntityId> {
     let trees = this.views().unwrap().trees.iter();
     let trees = trees.map(|tree| tree.view.entity_id());
     let changes = this
@@ -146,7 +146,7 @@ fn views(this: &Workspace) -> Vec<EntityId> {
     trees.chain(changes).chain(search).collect()
 }
 
-fn open_views(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn open_views(this: &mut Desk, window: &mut Window, cx: &mut Context<Desk>) {
     this.open_files_tab(window, cx);
     this.open_changes(None, cx);
     this.toggle_project_search(window, cx);

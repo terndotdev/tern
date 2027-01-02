@@ -25,7 +25,7 @@ fn id(id: &str) -> ThreadId {
 
 /// The window with what its server was sent.
 struct Scene<'a, F> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     sent: F,
     cx: &'a mut VisualTestContext,
 }
@@ -57,7 +57,7 @@ fn desk(cx: &mut TestAppContext) -> Scene<'_, impl FnMut() -> Vec<Command>> {
 impl<F: FnMut() -> Vec<Command>> Scene<'_, F> {
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self
@@ -533,7 +533,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
         desk.sent();
         let delete = |desk: &mut Scene<'_, _>| {
             for _ in 0..2 {
-                desk.update(|this: &mut Workspace, _, cx| this.delete_side_chat(&id("side"), cx));
+                desk.update(|this: &mut Desk, _, cx| this.delete_side_chat(&id("side"), cx));
             }
             let [command] = desk.sent().try_into().expect("it goes once");
             assert!(desk.update(|this, _, _| this.panel().tabs().is_active(&tab)));

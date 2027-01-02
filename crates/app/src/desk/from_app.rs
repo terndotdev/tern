@@ -25,33 +25,33 @@ pub enum FromApp {
     Leave(Leave),
 }
 
-/// What reaches `workspace`, which is in `window`, once the update that sends is over: an
+/// What reaches `desk`, which is in `window`, once the update that sends is over: an
 /// action is heard while its window is borrowed.
-pub fn hears(workspace: &Entity<Workspace>, window: AnyWindowHandle) -> Sends<FromApp> {
-    let workspace = workspace.downgrade();
+pub fn hears(desk: &Entity<Desk>, window: AnyWindowHandle) -> Sends<FromApp> {
+    let desk = desk.downgrade();
     Sends::heard_by(move |ask, cx| {
-        let workspace = workspace.clone();
-        cx.defer(move |cx| hear(ask, &workspace, window, cx));
+        let desk = desk.clone();
+        cx.defer(move |cx| hear(ask, &desk, window, cx));
     })
 }
 
-fn hear(ask: FromApp, workspace: &WeakEntity<Workspace>, window: AnyWindowHandle, cx: &mut App) {
-    let Some(workspace) = workspace.upgrade() else {
+fn hear(ask: FromApp, desk: &WeakEntity<Desk>, window: AnyWindowHandle, cx: &mut App) {
+    let Some(desk) = desk.upgrade() else {
         if let FromApp::Leave(why) = ask {
             file_saves::leave_without_window(why, cx);
         }
         return;
     };
     match ask {
-        FromApp::OpenSettings => within(&workspace, window, cx, Workspace::open_settings),
+        FromApp::OpenSettings => within(&desk, window, cx, Desk::open_settings),
         FromApp::OpenScheduledTasks { new } => {
-            within(&workspace, window, cx, |this, window, cx| {
+            within(&desk, window, cx, |this, window, cx| {
                 this.open_scheduled_tasks(new, window, cx);
             });
         }
         FromApp::Find => {
             if cx.active_window() == Some(window) {
-                within(&workspace, window, cx, |this, window, cx| {
+                within(&desk, window, cx, |this, window, cx| {
                     let contexts = window.context_stack();
                     let mut contexts = contexts.iter();
                     if !contexts.any(|context| context.contains(CONTEXT)) {
@@ -60,38 +60,33 @@ fn hear(ask: FromApp, workspace: &WeakEntity<Workspace>, window: AnyWindowHandle
                 });
             }
         }
-        FromApp::Toast(key) => within(&workspace, window, cx, |this, window, cx| {
+        FromApp::Toast(key) => within(&desk, window, cx, |this, window, cx| {
             this.open_toast(&key, window, cx);
         }),
-        FromApp::Clicked(click) => open_clicked(&click, &workspace, window, cx),
-        FromApp::Leave(why) => workspace.update(cx, |this, cx| this.leave(why, cx)),
+        FromApp::Clicked(click) => open_clicked(&click, &desk, window, cx),
+        FromApp::Leave(why) => desk.update(cx, |this, cx| this.leave(why, cx)),
     }
 }
 
 /// Runs `take` in the window, if nothing else updates that.
 fn within(
-    workspace: &Entity<Workspace>,
+    desk: &Entity<Desk>,
     window: AnyWindowHandle,
     cx: &mut App,
-    take: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    take: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>),
 ) {
     #[expect(
         clippy::disallowed_methods,
         reason = "deferred until the window's own update is over"
     )]
     let _ = window.update(cx, |_, window, cx| {
-        workspace.update(cx, |this, cx| take(this, window, cx));
+        desk.update(cx, |this, cx| take(this, window, cx));
     });
 }
 
 /// Brings tern forward on what a clicked notification is about.
-fn open_clicked(
-    click: &Click,
-    workspace: &Entity<Workspace>,
-    window: AnyWindowHandle,
-    cx: &mut App,
-) {
-    let open = |cx: &mut App| workspace.update(cx, |this, cx| this.open_notified(&click.key, cx));
+fn open_clicked(click: &Click, desk: &Entity<Desk>, window: AnyWindowHandle, cx: &mut App) {
+    let open = |cx: &mut App| desk.update(cx, |this, cx| this.open_notified(&click.key, cx));
     // Linux and Windows invalidate dismissed banners. Resolve the click
     // before focusing the window, since focus can retire the visible alert.
     let open_before_focus = cfg!(any(target_os = "linux", windows));

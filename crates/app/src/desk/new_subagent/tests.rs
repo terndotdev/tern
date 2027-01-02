@@ -12,7 +12,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 
 use crate::desk::test_support::{self, SERVER, open_window};
-use crate::desk::{Pane, ServerKey, Target, Workspace};
+use crate::desk::{Desk, Pane, ServerKey, Target};
 use crate::state::{DraftPlace, Input, SendAsk, TalkChange};
 
 fn run(test: &str) {
@@ -25,10 +25,7 @@ fn id(id: &str) -> ThreadId {
 
 /// Gives the window's server a provider with two models, and records what
 /// it is sent.
-fn with_models(
-    this: &mut Workspace,
-    cx: &mut Context<Workspace>,
-) -> impl FnMut() -> Vec<Command> + use<> {
+fn with_models(this: &mut Desk, cx: &mut Context<Desk>) -> impl FnMut() -> Vec<Command> + use<> {
     let server = ServerKey(SERVER.into());
     let (backend, sent) = Backend::record_dispatches();
     this.answer_by(backend);
@@ -52,9 +49,9 @@ fn with_models(
 
 /// Has the composer beside `a` start a subagent of it, and gives the command that does.
 fn start(
-    this: &mut Workspace,
+    this: &mut Desk,
     sent: &mut impl FnMut() -> Vec<Command>,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> Command {
     let pane = Pane::Beside;
     let ask = SendAsk {
@@ -78,7 +75,7 @@ fn start(
 }
 
 /// The thread whose new subagent the composer beside starts.
-fn starts_from(this: &Workspace) -> Option<DraftPlace> {
+fn starts_from(this: &Desk) -> Option<DraftPlace> {
     this.state.talk(Pane::Beside).place
 }
 
@@ -93,12 +90,12 @@ fn subagent(child: &ThreadId, parent: &str) -> ThreadShell {
 }
 
 /// Lists `child`, a subagent of `parent`, as the shell would.
-fn list(this: &mut Workspace, child: &ThreadId, parent: &str, cx: &mut Context<Workspace>) {
+fn list(this: &mut Desk, child: &ThreadId, parent: &str, cx: &mut Context<Desk>) {
     let row = subagent(child, parent);
     this.change_shell(|shell| shell.threads.push(row), cx);
 }
 
-fn subagent_offer(this: &Workspace, cx: &Context<Workspace>) -> Option<Option<Unavailable>> {
+fn subagent_offer(this: &Desk, cx: &Context<Desk>) -> Option<Option<Unavailable>> {
     this.launcher_offers(cx)
         .into_iter()
         .find(|offer| offer.surface == Surface::Subagent)
@@ -129,11 +126,10 @@ fn start_in_scratch(cx: &mut TestAppContext) {
                 Some(Target::NewSubagent(id("a")))
             );
             // Its tab shows the logo of the provider it starts on.
-            let driver = |this: &Workspace, cx: &Context<Workspace>| {
-                this.tab_driver(&PanelTab::NewSubagent, cx)
-            };
+            let driver =
+                |this: &Desk, cx: &Context<Desk>| this.tab_driver(&PanelTab::NewSubagent, cx);
             assert_eq!(driver(this, cx).as_deref(), Some("codex"));
-            let choice = |this: &Workspace, slug: &str| {
+            let choice = |this: &Desk, slug: &str| {
                 this.state
                     .models()
                     .iter()
@@ -147,7 +143,7 @@ fn start_in_scratch(cx: &mut TestAppContext) {
             let other = choice(this, "other-model");
             this.pick_model_choice_in(Pane::Beside, &other, cx);
             assert!(sent().is_empty());
-            let model = |this: &Workspace, target: Target| {
+            let model = |this: &Desk, target: Target| {
                 let (model, _, _) = this.current_settings(&target).unwrap();
                 model.0["model"].clone()
             };
@@ -247,7 +243,7 @@ fn a_subagent_takes_the_place_of_the_tab_it_was_started_from_alone() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn own_tab_in_scratch(cx: &mut TestAppContext) {
-    type Leave = fn(&mut Workspace, &mut Context<Workspace>);
+    type Leave = fn(&mut Desk, &mut Context<Desk>);
     let leaves: [(&str, Leave); 2] = [
         ("closed", |this, cx| {
             this.close_panel_tab(&PanelTab::NewSubagent, cx)

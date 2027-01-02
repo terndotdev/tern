@@ -3,7 +3,7 @@
 use gpui_kit::{Context, TestAppContext, Window};
 
 use crate::desk::test_support::{self, open_window};
-use crate::desk::{ThreadId, Workspace};
+use crate::desk::{Desk, ThreadId};
 use crate::state::ListingKind;
 
 #[test]
@@ -14,24 +14,24 @@ fn a_page_has_the_threads_title_put_away() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn pages_in_scratch(cx: &mut TestAppContext) {
-    type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    type Act = fn(&mut Desk, &mut Window, &mut Context<Desk>);
     let pages: [(Act, Act); 4] = [
-        (Workspace::open_archive, Workspace::close_archive),
-        (Workspace::open_workflows, Workspace::close_workflows),
+        (Desk::open_archive, Desk::close_archive),
+        (Desk::open_workflows, Desk::close_workflows),
         (
             |this, window, cx| this.open_listing(ListingKind::Pulls, window, cx),
-            Workspace::close_listing,
+            Desk::close_listing,
         ),
         (
             |this, window, cx| this.open_listing(ListingKind::Issues, window, cx),
-            Workspace::close_listing,
+            Desk::close_listing,
         ),
     ];
     let (workspace, cx) = open_window(cx);
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             this.select(Some(ThreadId("a".into())), cx);
-            let has_title = |this: &Workspace, cx: &mut Context<Workspace>| {
+            let has_title = |this: &Desk, cx: &mut Context<Desk>| {
                 let place = this.title_bar_place(cx);
                 assert_eq!(place.title.is_some(), place.controls.is_some());
                 place.title.is_some()

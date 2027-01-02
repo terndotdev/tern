@@ -11,7 +11,7 @@ use tern_protocol::project::{CREATE_FROM_THREAD, ENSURE_SCRATCH};
 use tern_protocol::shell::ShellStreamItem;
 
 use crate::desk::test_support::{self, SERVER, open_window};
-use crate::desk::{Target, Workspace, t};
+use crate::desk::{Desk, Target, t};
 use crate::prefs::{self, Language};
 
 const SCRATCH: &str = "/tern/scratch";
@@ -22,7 +22,7 @@ fn run(test: &str) {
 
 /// The server says what it can do: new threads get a worktree, and those
 /// without a project work in `scratch`, or cannot start.
-fn configure(this: &mut Workspace, scratch: Option<&str>, cx: &mut Context<Workspace>) {
+fn configure(this: &mut Desk, scratch: Option<&str>, cx: &mut Context<Desk>) {
     let config = json!({
         "providers": [],
         "environment": {
@@ -37,7 +37,7 @@ fn configure(this: &mut Workspace, scratch: Option<&str>, cx: &mut Context<Works
 }
 
 /// The server's list gains its No project.
-fn list(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn list(this: &mut Desk, cx: &mut Context<Desk>) {
     let project = json!({
         "id": "none", "title": "No project", "workspaceRoot": SCRATCH,
         "createdAt": "2026-12-01T12:00:00Z", "updatedAt": "2026-12-01T12:00:00Z",
@@ -66,7 +66,7 @@ fn no_project() -> ProjectId {
 fn open(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<Workspace>,
+    Entity<Desk>,
     impl FnMut() -> Vec<RecordedCall>,
     &mut VisualTestContext,
 ) {

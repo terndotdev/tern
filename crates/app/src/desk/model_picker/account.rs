@@ -27,15 +27,15 @@ struct Pending {
 }
 
 impl Pending {
-    fn valid(&self, this: &Workspace, cx: &App) -> bool {
+    fn valid(&self, this: &Desk, cx: &App) -> bool {
         this.backend().is_some_and(|backend| backend.same_backend(&self.backend))
-            // The recorder in workspace tests has no socket.
+            // The recorder in desk tests has no socket.
             && self.session.as_ref().map_or(cfg!(test), tern_backend::Session::is_connected)
             && matches!(this.account_switch(&self.checked.thread, &self.choice, cx), Ok(Some(current)) if current == self.checked)
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Hands `read` a pick of `choice` in the thread `id` to check.
     fn read_pick<T>(
         &self,

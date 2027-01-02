@@ -8,7 +8,7 @@ use tern_composer::command;
 use tern_conversation_view::conversation::{self, Fetch};
 use tern_core::command::Attempt;
 
-impl Workspace {
+impl Desk {
     /// Does what the conversation in `pane` asks.
     pub(super) fn take_ask(
         &mut self,

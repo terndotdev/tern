@@ -39,7 +39,7 @@ pub(super) fn said(error: &RpcError) -> String {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Whether the active server starts threads without a project.
     pub(super) fn offers_no_project(&self) -> bool {
         self.servers()

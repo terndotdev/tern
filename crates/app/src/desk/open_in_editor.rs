@@ -11,7 +11,7 @@ use tern_protocol::editor::OPEN_IN_EDITOR;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// The header's editor control for `panel`, when the server that read
     /// it reports editors. A server tern no longer follows has none.
     pub(super) fn file_open_in(
@@ -36,7 +36,7 @@ impl Workspace {
 
     /// Opens the file in the tab that shows in the preferred editor, on the
     /// line the cursor is on, through the server that read it. Its refusal
-    /// shows as the workspace's error.
+    /// shows as the desk's error.
     pub(super) fn open_in_editor(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.active_file() else {
             return;

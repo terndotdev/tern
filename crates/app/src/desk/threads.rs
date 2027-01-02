@@ -4,7 +4,7 @@ use tern_connections_view::folder_browser;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// Asks for a folder and adds it as a project: in macOS's picker for a
     /// server on this Mac, or from the server's own folders otherwise.
     pub(super) fn pick_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,11 +105,11 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the dialog reads the window outside every update"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         let key = key.clone();
         let is_followed = move |cx: &App| {
-            let workspace = workspace.upgrade();
-            workspace.is_some_and(|this| this.read(cx).servers().contains(&key))
+            let desk = desk.upgrade();
+            desk.is_some_and(|this| this.read(cx).servers().contains(&key))
         };
         Some(folder_browser::Server {
             backend,

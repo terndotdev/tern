@@ -18,7 +18,7 @@ use tern_git::stash::{Done, Failure, Op};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::vcs::VcsStatus;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, open_window, thread};
 
 /// A server on this computer.
@@ -95,7 +95,7 @@ fn messages(list: &[tern_git::stash::Stash]) -> Vec<String> {
 }
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     cx: &'a mut VisualTestContext,
 }
@@ -136,7 +136,7 @@ impl Scene<'_> {
     /// Does `update` as the user would, and has all that comes of it end.
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self
@@ -152,7 +152,7 @@ impl Scene<'_> {
         self.cx.run_until_parked();
     }
 
-    fn read<R>(&mut self, read: impl FnOnce(&Workspace) -> R) -> R {
+    fn read<R>(&mut self, read: impl FnOnce(&Desk) -> R) -> R {
         self.workspace.read_with(self.cx, |this, _| read(this))
     }
 
@@ -225,7 +225,7 @@ impl Scene<'_> {
     }
 }
 
-fn stashes(this: &Workspace) -> &tern_git::stash::Stashes {
+fn stashes(this: &Desk) -> &tern_git::stash::Stashes {
     this.state.stashes()
 }
 

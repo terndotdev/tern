@@ -302,7 +302,7 @@ A dev-dependency may also use another feature's logic crate for its `testing` fa
 
 ### What the window is made of
 
-The same script keeps the window's state from growing outside `tern-state` ([Window state](state.md#checks-and-migration)). `FIELDS` in it names the fields of `Workspace`, `PaneView` and `SettingsPage`, which held that state once. `Workspace` has seven: `state`, `shown`, `place`, `wake`, `stage`, `door` and `runs`. The check reads the structs from their source, so a field behind a `cfg` counts on every system, and fails on:
+The same script keeps the window's state from growing outside `tern-state` ([Window state](state.md#checks-and-migration)). `FIELDS` in it names the fields of `Desk`, `PaneView` and `SettingsPage`, which held that state once. `Desk` has seven: `state`, `shown`, `place`, `wake`, `stage`, `door` and `runs`. The check reads the structs from their source, so a field behind a `cfg` counts on every system, and fails on:
 
 - a field that is not named. What the window knows goes to `tern-state`, in the group of its lifetime, and what needs GPUI to `Stage`;
 - a named field that is gone. The change that removes it deletes its name.

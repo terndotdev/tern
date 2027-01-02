@@ -19,7 +19,7 @@ use tern_scheduled::testing::workflow_runs;
 use tern_scheduled::workflows::Filter;
 use tern_sidebar_view::footer::Shown;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{
     self, SERVER, follow_channel, open_window, receive_workflows, thread,
@@ -41,7 +41,7 @@ fn run(test: &str) {
 
 /// A window on a thread of its first server, beside a second one with the
 /// workflow runs.
-fn open_beside_runs(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_beside_runs(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     // The toasts take their place in a window as it opens.
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -76,7 +76,7 @@ fn asked(revision: u64) -> WorkflowRunsSnapshot {
     runs
 }
 
-fn receive(workspace: &Entity<Workspace>, runs: WorkflowRunsSnapshot, cx: &mut VisualTestContext) {
+fn receive(workspace: &Entity<Desk>, runs: WorkflowRunsSnapshot, cx: &mut VisualTestContext) {
     let runs = Event::Workflows(WorkflowEvent::Runs(Box::new(runs)));
     workspace.update(cx, |this, cx| {
         this.receive(&ServerKey(OTHER.into()), runs, cx);
@@ -209,7 +209,7 @@ fn thread_at(
 /// Has the first server send thread `b`, whose run is at `status` and left
 /// `tasks`.
 fn send_thread(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     sequence: u64,
     status: ShellThreadStatus,
     tasks: serde_json::Value,
@@ -269,7 +269,7 @@ fn next_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_beside_runs(cx);
     let told = |toast, cx: &mut VisualTestContext| cx.debug_bounds(toast).is_some();
     let send = |statuses: [ShellThreadStatus; 2], started: Option<&str>, cx: &mut _| {
-        workspace.update(cx, |this: &mut Workspace, cx| {
+        workspace.update(cx, |this: &mut Desk, cx| {
             let mut shell = this.shell().clone();
             for (thread, status) in shell.threads.iter_mut().zip(statuses) {
                 thread.status = status;

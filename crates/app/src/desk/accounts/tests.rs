@@ -23,14 +23,14 @@ use tern_providers::claude_accounts::{self as logic, Accounts, Home};
 use tern_providers::claude_add::{self as add, Choice, Phase};
 
 use super::{AccountAsk, AccountChange, AccountError, input, profiles, store};
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::prefs;
 use crate::state::Looked;
 
 mod window;
 
 /// Asks this of the accounts, as a view does.
-fn ask(workspace: &Entity<Workspace>, ask: AccountAsk, cx: &mut VisualTestContext) {
+fn ask(workspace: &Entity<Desk>, ask: AccountAsk, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.ask_accounts(ask, cx));
 }
 
@@ -75,10 +75,10 @@ fn config() -> ServerConfig {
 }
 
 fn add_server(
-    this: &mut Workspace,
+    this: &mut Desk,
     key: &ServerKey,
     threads: Vec<ThreadShell>,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> impl FnMut() -> Vec<Recorded> + use<> {
     let (backend, received) = Backend::record_requests();
     let shell = Shell {
@@ -245,7 +245,7 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     });
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -530,7 +530,7 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     });
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -678,7 +678,7 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
     });
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });

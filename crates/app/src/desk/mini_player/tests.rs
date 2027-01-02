@@ -12,7 +12,7 @@ use tern_devices_view::mini_player::RELEASE_DELAY;
 use tern_protocol::device::{DeviceHostSummary, DeviceServiceState, HostKind};
 use tern_protocol::ids::ThreadId;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, cards, device, devices, open_window, tell_devices};
 use crate::state::DevicesChange;
 
@@ -28,7 +28,7 @@ fn phone() -> Source {
 }
 
 /// The separate window the workspace holds now.
-fn separate(this: &Workspace) -> Option<AnyWindowHandle> {
+fn separate(this: &Desk) -> Option<AnyWindowHandle> {
     this.stage.devices.player.window()
 }
 
@@ -45,7 +45,7 @@ fn settle(cx: &mut VisualTestContext) {
 
 /// Opens a device on the thread `a`, and its screen in a window of its own,
 /// returning that window.
-fn phone_in_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> AnyWindowHandle {
+fn phone_in_window(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> AnyWindowHandle {
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
     tell_devices(workspace, devices(&[("a", PHONE)], &[]), cx);
     cx.update(|_, cx| {
@@ -203,11 +203,7 @@ fn here(mut devices: DeviceServiceState) -> DeviceServiceState {
 }
 
 /// Has another device take the card over, and presses `button` before that is drawn.
-fn press_on_old_card(
-    button: &'static str,
-    workspace: &Entity<Workspace>,
-    cx: &mut VisualTestContext,
-) {
+fn press_on_old_card(button: &'static str, workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let at = cards::button(button, cx);
     cx.simulate_mouse_move(at, None, Modifiers::default());
     cx.run_until_parked();

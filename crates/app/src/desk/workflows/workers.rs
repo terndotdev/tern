@@ -1,7 +1,7 @@
 //! Opens the workers of a coordinator that the thread lists leave out, which are
 //! the ones it gave a task to, from the Workflows page and from an alert about
 //! what one asks. They show as a subagent opened from its thread does
-//! ([`Workspace::select_unlisted`]).
+//! ([`Desk::select_unlisted`]).
 
 use tern_protocol::coordination::CoordinationThread;
 
@@ -10,7 +10,7 @@ use crate::desk::*;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Opens `thread` where a coordinator of its server has it and the thread
     /// lists do not, and says whether that is so.
     pub(in crate::desk) fn open_unlisted_worker(

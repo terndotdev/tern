@@ -40,7 +40,7 @@ use tern_state as state;
 use tern_terminal_view::ToggleTerminal;
 use tern_ui::{Sends, text};
 
-use crate::desk::{FromApp, Workspace};
+use crate::desk::{Desk, FromApp};
 use crate::prefs::{Appearance, Language, Prefs};
 use crate::state::Leave;
 
@@ -656,14 +656,14 @@ fn main() -> std::process::ExitCode {
             let update = |cx: &mut App| tell(FromApp::Leave(Leave::Update), cx);
             tern_updater_view::updater::init(update, cx);
             crash_reports::install(run, cx);
-            // The main window with the workspace in it, once it opened.
-            let main: Rc<OnceCell<(AnyWindowHandle, WeakEntity<Workspace>)>> = Rc::default();
+            // The main window with the desk in it, once it opened.
+            let main: Rc<OnceCell<(AnyWindowHandle, WeakEntity<Desk>)>> = Rc::default();
             // tern's server stops with it, after the last file edits.
             cx.on_app_quit({
                 let main = main.clone();
                 move |cx| {
-                    let workspace = main.get().and_then(|(_, workspace)| workspace.upgrade());
-                    desk::finish_file_saves(workspace, cx);
+                    let desk = main.get().and_then(|(_, desk)| desk.upgrade());
+                    desk::finish_file_saves(desk, cx);
                     desk::finish_fronts(cx);
                     crash_reports::end(cx);
                     async {}
@@ -714,23 +714,23 @@ fn main() -> std::process::ExitCode {
                         }
                     })
                     .detach();
-                let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
+                let desk = cx.new(|cx| Desk::new(servers, window, cx));
                 // Closing it quits, once the files the user edited are saved.
-                let closing = workspace.downgrade();
+                let closing = desk.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     let closes = closing.update(cx, |this, cx| this.may_close(cx));
                     closes.unwrap_or(true)
                 });
-                workspace.update(cx, |workspace, cx| {
+                desk.update(cx, |desk, cx| {
                     window_state::track(window, cx);
-                    workspace.follow_requests(window, cx);
+                    desk.follow_requests(window, cx);
                 });
                 let handle = window.window_handle();
-                hear_outside(desk::hears(&workspace, handle), cx);
+                hear_outside(desk::hears(&desk, handle), cx);
                 // There is one.
-                let _ = opens.set((handle, workspace.downgrade()));
-                crash_reports::follow(&workspace, cx);
-                workspace
+                let _ = opens.set((handle, desk.downgrade()));
+                crash_reports::follow(&desk, cx);
+                desk
             });
             let Ok((main_window, _)) = opened else {
                 eprintln!("{}", l10n::t(cx).window_failed);

@@ -16,7 +16,7 @@ use crate::state::{Notice, Reply, SideChatChange};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Takes in that the server at `from` refused a request. `origin` is where
     /// the user made it, when that is an action on a thread that waited for the
     /// answer.

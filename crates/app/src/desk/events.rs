@@ -1,4 +1,4 @@
-//! What the backend reports, applied to the workspace.
+//! What the backend reports, applied to the desk.
 
 use std::time::Instant;
 
@@ -45,7 +45,7 @@ pub(super) type Channel = (
     tokio::sync::mpsc::UnboundedReceiver<Incoming>,
 );
 
-impl Workspace {
+impl Desk {
     /// Applies what came over the channel of `server`: the state takes its part
     /// first, then the old code what is left, and what the state's part leads to
     /// comes last.

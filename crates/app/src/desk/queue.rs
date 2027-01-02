@@ -44,7 +44,7 @@ impl After {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Takes `input` in and carries out what it leads to. The window draws again
     /// after each, as it reads what it draws itself from the state.
     pub(super) fn take(&mut self, input: Input, cx: &mut Context<Self>) {

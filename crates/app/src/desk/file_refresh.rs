@@ -51,7 +51,7 @@ enum Outcome {
     Unread(String),
 }
 
-impl Workspace {
+impl Desk {
     /// Reads the file in the tab that shows again. Asked for again while it
     /// is read, it is read once more after that, so a change made meanwhile
     /// shows.
@@ -275,11 +275,7 @@ pub(super) fn save_target(
 
 /// Reads the file the refresh `id` is for and shows it, and says whether it
 /// has to be read once more.
-async fn refresh_once(
-    this: &WeakEntity<Workspace>,
-    id: Unique,
-    cx: &mut AsyncWindowContext,
-) -> bool {
+async fn refresh_once(this: &WeakEntity<Desk>, id: Unique, cx: &mut AsyncWindowContext) -> bool {
     let reading = this.update(cx, |this, cx| {
         images::refresh_previews(cx);
         this.reading(id)
@@ -302,7 +298,7 @@ async fn refresh_once(
 /// Has the server that read the file read it again, once the edits not saved
 /// are written. `None` when the window is gone.
 async fn ask_server(
-    this: &WeakEntity<Workspace>,
+    this: &WeakEntity<Desk>,
     source: &FileSource,
     reading: &Reading,
     cx: &mut AsyncWindowContext,
@@ -385,7 +381,7 @@ async fn ask_server(
 /// Reads the file at `path`, with its `edits` if the user could edit it so
 /// far, on this computer, off the UI thread. `None` when the window is gone.
 async fn read_here(
-    this: &WeakEntity<Workspace>,
+    this: &WeakEntity<Desk>,
     path: String,
     edits: Option<Edits>,
     cx: &mut AsyncWindowContext,

@@ -1,7 +1,7 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
 //! card and its features' crates draw its sections; the state knows whether
-//! it is open, and the workspace reads what each section shows.
+//! it is open, and the desk reads what each section shows.
 
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::shell::WorkflowOrigin;
@@ -21,7 +21,7 @@ mod tests;
 
 /// The panel's card, which asks the window. Which thread is on screen is none of its
 /// business, so what it asks is never dropped.
-pub(super) fn card(door: &Door, cx: &mut Context<Workspace>) -> Entity<Card> {
+pub(super) fn card(door: &Door, cx: &mut Context<Desk>) -> Entity<Card> {
     let asks = card::Asks::new(
         door.sending(
             |asked| asked,
@@ -58,7 +58,7 @@ pub(super) fn card(door: &Door, cx: &mut Context<Workspace>) -> Entity<Card> {
     cx.new(|cx| Card::new(asks, cx))
 }
 
-impl Workspace {
+impl Desk {
     /// Whether the screen shows a thread, or a new one, that the panel can
     /// be about.
     fn thread_panel_available(&self) -> bool {
@@ -153,14 +153,13 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the popover draws its sections once this update is over"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         card::button(
             &self.stage.chrome.thread_card,
             tern_panel_view::top_bar::BAR_BUTTON,
             &ToggleThreadPanel,
             move |cx| {
-                workspace
-                    .update(cx, |this, cx| this.thread_card_content(cx))
+                desk.update(cx, |this, cx| this.thread_card_content(cx))
                     .ok()
             },
             cx,
@@ -311,13 +310,13 @@ impl Workspace {
     }
 }
 
-impl tern_scheduled_view::thread_panel::Host for Workspace {
+impl tern_scheduled_view::thread_panel::Host for Desk {
     fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_scheduled_tasks(false, window, cx);
     }
 }
 
-impl tern_scheduled_view::thread_panel::WorkflowsHost for Workspace {
+impl tern_scheduled_view::thread_panel::WorkflowsHost for Desk {
     fn show_workflow_step(
         &mut self,
         step: WorkflowOrigin,

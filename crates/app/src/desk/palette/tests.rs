@@ -13,7 +13,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{EntryKind, ProjectEntry, ReadFileResult, SearchEntriesResult};
 use tern_protocol::shell::{ProjectShell, RelationshipToParent};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window, thread};
 use crate::prefs;
 use crate::state::Layer;
@@ -39,7 +39,7 @@ fn of(thread: &str) -> Owner {
 
 /// A window on a server with another beside it, which lists the same.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     cx: &'a mut VisualTestContext,
 }
 
@@ -55,7 +55,7 @@ impl<'a> Scene<'a> {
         desk
     }
 
-    fn act<R>(&mut self, act: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R) -> R {
+    fn act<R>(&mut self, act: impl FnOnce(&mut Desk, &mut Context<Desk>) -> R) -> R {
         let done = self.workspace.update(self.cx, act);
         self.draw();
         done
@@ -232,17 +232,15 @@ fn new_in_scratch(cx: &mut TestAppContext) {
     });
     desk.draw();
     let places = [
-        |this: &mut Workspace, cx: &mut Context<Workspace>| {
-            this.select(Some(ThreadId("b".into())), cx)
-        },
-        |this: &mut Workspace, cx: &mut Context<Workspace>| this.switch_to(&away(), cx),
+        |this: &mut Desk, cx: &mut Context<Desk>| this.select(Some(ThreadId("b".into())), cx),
+        |this: &mut Desk, cx: &mut Context<Desk>| this.switch_to(&away(), cx),
         // It is there already, where it does not begin again.
-        |_: &mut Workspace, _: &mut Context<Workspace>| {},
+        |_: &mut Desk, _: &mut Context<Desk>| {},
     ];
     for (nth, go) in places.into_iter().enumerate() {
         desk.open(&here());
         desk.act(go);
-        let place = |this: &mut Workspace, _: &mut Context<Workspace>| this.state.place();
+        let place = |this: &mut Desk, _: &mut Context<Desk>| this.state.place();
         let before = desk.act(place);
         desk.pick();
         assert_eq!(desk.at(), (here(), Owner::Draft(project())));

@@ -310,9 +310,9 @@ class Globals(unittest.TestCase):
             "struct A<T>(T);\n\nimpl<T: Any> Global for A<T> {}\n",
         ):
             with self.subTest(source):
-                problems = self.check(workspace__links=source)
+                problems = self.check(desk__links=source)
                 self.assertEqual(len(problems), 1, problems)
-                self.assertIn("src/workspace/links.rs:3: A is a new global", problems[0])
+                self.assertIn("src/desk/links.rs:3: A is a new global", problems[0])
         problems = self.check(prefs=self.PREFS + "impl Global for A {}\n")
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("src/prefs.rs:4: A is a new global", problems[0])

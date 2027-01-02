@@ -21,7 +21,7 @@ use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_updater_view::updater::testing::{found, tried_to_download};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{self, FOLDER, SERVER, cards, device, devices};
 use crate::prefs::{self, Appearance, Language};
@@ -37,7 +37,7 @@ fn here() -> ServerKey {
 }
 
 /// A window on the thread `a` of the server on this computer, which runs.
-fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = test_support::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.update(|window, cx| {
@@ -57,7 +57,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 }
 
 /// Starts the server on this computer with the Node at `path`.
-fn start_with(path: PathBuf, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn start_with(path: PathBuf, workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let path = path.to_str().unwrap().to_owned();
     cx.update(|_, cx| prefs::set_node_path(Some(path), cx));
     workspace.update(cx, |_, cx| {
@@ -102,7 +102,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.render_frame(cx));
 }
 
-fn locked(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn locked(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     let shown = cx.debug_bounds("node-lock").is_some();
     workspace.read_with(cx, |this, cx| {
         let locked = this.state.lock_reason().is_some();
@@ -131,13 +131,13 @@ fn shows(name: &str, cx: &mut VisualTestContext) -> bool {
     cx.debug_bounds(selector).is_some()
 }
 
-fn open_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn open_settings(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| this.open_settings(window, cx)));
     draw(cx);
 }
 
 /// Types `text` in the settings' search, as far as it takes it.
-fn search(text: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn search(text: &str, workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         let page = workspace.read(cx).stage.pages.settings().unwrap();
         let page = page.clone();
@@ -152,7 +152,7 @@ fn target() -> SaveTarget {
 }
 
 /// Opens `one.rs` in the panel and changes it, without saving.
-fn edit_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn edit_file(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let path = format!("{FOLDER}/one.rs");
     let result = ReadFileResult {
         relative_path: "one.rs".into(),
@@ -178,7 +178,7 @@ fn edit_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 /// What the composer holds, as the user would copy it.
-fn composer_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+fn composer_text(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|window, cx| {
         let view = workspace.read(cx).stage.conversations.main.clone();
         view.update(cx, |view, cx| view.focus_composer(window, cx));

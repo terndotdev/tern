@@ -16,7 +16,7 @@ enum Selected<'a> {
     Run(WorkflowRunId),
 }
 
-impl Workspace {
+impl Desk {
     /// The one thread the sidebar shows as selected. There is none while
     /// several are picked, a search or folded group hides the row, or the
     /// workflows have the threads' place.

@@ -18,7 +18,7 @@ use tern_ui::Sends;
 use super::*;
 use crate::state::{GitAction, GitAsk, GitChange, GitConfirm};
 
-impl Workspace {
+impl Desk {
     /// What the thread panel's Git section asks by, of the thread it is drawn for.
     pub(super) fn git_asks(&self, cx: &Context<Self>) -> git_panel::Asks {
         git_panel::Asks::new(
@@ -67,7 +67,7 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the dialog uses it once this update is over"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         cx.defer(move |cx| {
             let run: RunAction = Rc::new(move |message, on_new_branch, cx| {
                 let action = GitAction {
@@ -76,8 +76,8 @@ impl Workspace {
                     message: message.to_owned(),
                     on_new_branch,
                 };
-                // The workspace outlives its dialogs.
-                let _ = workspace.update(cx, |this, cx| {
+                // The desk outlives its dialogs.
+                let _ = desk.update(cx, |this, cx| {
                     this.take(Input::Git(GitChange::Run(action)), cx);
                 });
             });

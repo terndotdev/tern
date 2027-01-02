@@ -21,7 +21,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell};
 use tern_protocol::vcs::{VCS_REFRESH_STATUS, VcsStatus};
 use tern_sidebar::hover_card::Checkout;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window_with, snapshot, thread};
 use crate::prefs;
 use crate::state::{Ask, GitAsk, Input};
@@ -72,7 +72,7 @@ struct Read {
 
 /// The window with what its server is asked about Git.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     /// The reads of a folder's branch alone since they were last taken.
     branch_reads: Vec<Read>,
@@ -119,7 +119,7 @@ impl Scene<'_> {
     /// Does `update` as the user or the server would, and draws what comes of it.
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self
@@ -135,7 +135,7 @@ impl Scene<'_> {
         self.cx.run_until_parked();
     }
 
-    fn read<R>(&mut self, read: impl FnOnce(&Workspace) -> R) -> R {
+    fn read<R>(&mut self, read: impl FnOnce(&Desk) -> R) -> R {
         self.workspace.read_with(self.cx, |this, _| read(this))
     }
 
@@ -251,11 +251,7 @@ impl Scene<'_> {
 
     /// Clicks on a row of the thread panel, and does `then` before what the click
     /// sent arrives.
-    fn click(
-        &mut self,
-        row: &'static str,
-        then: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
-    ) {
+    fn click(&mut self, row: &'static str, then: impl FnOnce(&mut Desk, &mut Context<Desk>)) {
         let position = self.cx.debug_bounds(row).unwrap().center();
         let modifiers = Modifiers::default();
         let button = MouseButton::Left;

@@ -58,12 +58,12 @@ pub fn leave_without_window(why: Leave, cx: &mut App) {
 /// writes and waits a moment for them, before tern's server stops. With
 /// auto save off too, since there is no one to ask and an edit let go
 /// without a word is worse than one written.
-pub fn finish_file_saves(workspace: Option<Entity<Workspace>>, cx: &mut App) {
+pub fn finish_file_saves(desk: Option<Entity<Desk>>, cx: &mut App) {
     number_setting::save_all(cx);
-    let Some(workspace) = workspace else {
+    let Some(desk) = desk else {
         return;
     };
-    let answers = workspace.update(cx, |workspace, cx| workspace.last_writes(cx));
+    let answers = desk.update(cx, |desk, cx| desk.last_writes(cx));
     if answers.is_empty() {
         return;
     }
@@ -77,7 +77,7 @@ pub fn finish_file_saves(workspace: Option<Entity<Workspace>>, cx: &mut App) {
         .block_with_timeout(LAST_WRITES_WAIT, all);
 }
 
-impl Workspace {
+impl Desk {
     /// Has tern end once every file the user edited is written, or after [`QUIT_WAIT`] when the
     /// server does not answer, so a quit right after typing keeps the edit. With auto save
     /// off, it asks first about the edits not saved.
@@ -212,7 +212,7 @@ enum NotWritten {
     Refused(RpcError),
 }
 
-impl Workspace {
+impl Desk {
     /// What the file panel calls with each edit of a file it can save.
     pub(super) fn file_saver(&self, cx: &mut Context<Self>) -> Saver {
         #[expect(
@@ -495,7 +495,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Decorations, Modifiers, TestAppContext, px, size};
     use tern_connections::{local_server, saved};
 
-    use super::{Backend, SaveChange, SaveTarget, ServerKey, Workspace};
+    use super::{Backend, Desk, SaveChange, SaveTarget, ServerKey};
     use crate::desk::test_support::SERVER;
     use crate::prefs;
 
@@ -519,13 +519,13 @@ mod tests {
                 cx,
             );
         });
-        let mut workspace = None;
+        let mut desk = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-            workspace = Some(view.clone());
+            let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
+            desk = Some(view.clone());
             Root::new(view, window, cx)
         });
-        let workspace = workspace.unwrap();
+        let desk = desk.unwrap();
         cx.simulate_resize(size(px(1100.), px(720.)));
         let window = cx.windows()[0];
         cx.simulate_window_decorations_change(window, Decorations::Server);
@@ -547,16 +547,16 @@ mod tests {
         // Hold the backend's reply so closing must leave the window open.
         let (backend, _requests) = Backend::record_dispatches();
         let target = SaveTarget::of_read(SERVER, "/project", "file.txt", false, false).unwrap();
-        workspace.update(cx, |workspace, cx| {
-            workspace.add_server(&ServerKey(SERVER.into()), backend, Default::default(), cx);
+        desk.update(cx, |desk, cx| {
+            desk.add_server(&ServerKey(SERVER.into()), backend, Default::default(), cx);
             let edited = SaveChange::Edited(target.clone(), "last edit".into());
-            workspace.change_saves(edited, cx);
-            assert!(!workspace.state.file_saves().writing(&target));
+            desk.change_saves(edited, cx);
+            assert!(!desk.state.file_saves().writing(&target));
         });
         cx.simulate_click(close, Modifiers::default());
         assert!(cx.windows().contains(&window));
-        workspace.update(cx, |workspace, _| {
-            let saves = workspace.state.file_saves();
+        desk.update(cx, |desk, _| {
+            let saves = desk.state.file_saves();
             assert!(saves.writing(&target));
             assert_eq!(saves.standing(&target).unconfirmed, Some("last edit"));
             assert!(!saves.all_settled());

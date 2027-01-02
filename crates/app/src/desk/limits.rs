@@ -1,6 +1,6 @@
 //! The providers' usage limits: reading them again, at a reset and when
 //! the user asks, and the thread panel's limits section, which
-//! [`tern_providers_view::limits`] draws over the workspace's state.
+//! [`tern_providers_view::limits`] draws over the desk's state.
 
 use std::rc::Rc;
 
@@ -14,26 +14,24 @@ use crate::state::{AccessId, AccountChange, LimitsChange, LimitsRequest, Looked}
 #[cfg(test)]
 mod tests;
 
-/// What the limits section asks of the workspace.
+/// What the limits section asks of the desk.
 struct LimitsHost {
     server: ServerKey,
-    workspace: WeakEntity<Workspace>,
+    desk: WeakEntity<Desk>,
 }
 
 impl view::Host for LimitsHost {
     fn section<'a>(&self, cx: &'a App) -> Option<Section<'a>> {
-        self.workspace.upgrade()?.read(cx).limits_section(cx)
+        self.desk.upgrade()?.read(cx).limits_section(cx)
     }
 
     fn refresh(&self, cx: &mut App) {
-        let _ = self
-            .workspace
-            .update(cx, |this, cx| this.refresh_limits(cx));
+        let _ = self.desk.update(cx, |this, cx| this.refresh_limits(cx));
     }
 
     fn close_popover(&self, cx: &mut App) {
         let _ = self
-            .workspace
+            .desk
             .update(cx, |this, cx| this.close_thread_popover(cx));
     }
 
@@ -45,7 +43,7 @@ impl view::Host for LimitsHost {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let _ = self.workspace.update(cx, |this, cx| {
+        let _ = self.desk.update(cx, |this, cx| {
             if this.servers().is_active(&self.server) {
                 this.allow_access_dialog(
                     &self.server,
@@ -63,7 +61,7 @@ impl view::Host for LimitsHost {
     }
 
     fn use_reset(&self, instance: &str, credit_id: Option<&str>, cx: &mut App) {
-        let _ = self.workspace.update(cx, |this, cx| {
+        let _ = self.desk.update(cx, |this, cx| {
             this.redeem_reset_credit(instance.to_owned(), credit_id.map(str::to_owned), false, cx);
         });
     }
@@ -73,7 +71,7 @@ impl view::Host for LimitsHost {
     }
 
     fn move_provider(&self, server: &str, from: &str, to: &str, cx: &mut App) {
-        let _ = self.workspace.update(cx, |this, cx| {
+        let _ = self.desk.update(cx, |this, cx| {
             if this
                 .servers()
                 .active_key()
@@ -90,7 +88,7 @@ impl view::Host for LimitsHost {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// The limits section: every agent that reports limits and that the
     /// user did not hide. `None` with no active server, before it sends its
     /// providers, or when none reports limits.
@@ -100,10 +98,10 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the section is drawn and pressed once this update is over"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         let host: Rc<dyn view::Host> = Rc::new(LimitsHost {
             server: ServerKey(section.server.to_owned()),
-            workspace,
+            desk,
         });
         view::section(&section, &host, cx)
     }
@@ -197,9 +195,9 @@ impl Workspace {
 
 /// Looks every couple of seconds, off the UI thread, at the account the
 /// folder Claude runs with is signed in to, and at the default home's, and
-/// tells the workspace. Waits until the workspace knows which folder that
+/// tells the desk. Waits until the desk knows which folder that
 /// is.
-pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
+pub(super) fn watch_claude_sign_in(cx: &mut Context<Desk>) -> Task<()> {
     use tern_providers::claude_sign_in::{self, SignInWatch};
     cx.spawn(async move |this, cx| {
         let mut watched: Option<tern_providers::claude_homes::Watched> = None;
@@ -269,7 +267,7 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
 }
 
 /// Compatibility for older local servers with no existing-CLI sign-in support.
-pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
+pub(super) fn watch_google_sign_in(cx: &mut Context<Desk>) -> Task<()> {
     use tern_providers::google_accounts::{self, Cli};
     cx.spawn(async move |this, cx| {
         let Some(cli) = Cli::here() else {
@@ -294,7 +292,7 @@ pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
     })
 }
 
-impl Workspace {
+impl Desk {
     /// Another one each time the server at `key` sent its settings, also the same
     /// ones again.
     pub(super) fn settings_revision(&self, key: &ServerKey) -> Option<tern_core::Unique> {

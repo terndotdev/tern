@@ -8,7 +8,7 @@ use tern_ui::Sends;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     pub(super) fn rename_thread_dialog(
         &self,
         thread: ServerThread,

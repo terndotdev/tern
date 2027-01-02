@@ -16,7 +16,7 @@ use tern_providers_view::host::{InstallAsk, InstallShown};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Asks `server` to look for `claude` again, past its cache.
     pub(super) fn look_for_claude(&self, server: ServerId, cx: &mut Context<Self>) {
         let (Some(key), Some(backend)) = (self.state.key_of(server), self.runs.backend(server))

@@ -15,7 +15,7 @@ use tern_scheduled::workflows::state::agents::{AgentEditing, Missed};
 use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows};
 use crate::desk::workflows::tests::{ask, does};
 use crate::state::{StepAgentPick, WorkflowsChange};
@@ -24,7 +24,7 @@ const RUN: &str = "run-11";
 
 /// A window on a run whose step `fix-2` is picked and has not started, of a
 /// server with two models. The page is over the thread `a`.
-fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_on_step(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     let key = ServerKey(SERVER.into());
     let model = |slug: &str| {
@@ -79,7 +79,7 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn is_open(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, cx| {
         this.stage.pickers.step_agent.read(cx).is_open()
     })
@@ -199,7 +199,7 @@ fn started_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Has the thread that the page is over go. The page stays.
-fn end_thread_below(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn end_thread_below(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let place = this.state.place();
         let end = |shell: &mut Shell| shell.threads.retain(|thread| thread.id.0 != "a");

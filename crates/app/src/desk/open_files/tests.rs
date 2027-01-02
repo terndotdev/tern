@@ -13,7 +13,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::project::{ReadFileError, ReadFileResult};
 
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window, thread};
-use crate::desk::{ServerKey, Workspace};
+use crate::desk::{Desk, ServerKey};
 use crate::state::{FileAsked, FileChange, Input, Reply, TabChange};
 
 /// How long the notice that a file could not open shows.
@@ -38,12 +38,7 @@ fn page(path: String) -> FileLink {
 
 /// Checks that the server was asked for the source of the file at `path` in
 /// `folder`, and nothing else, for the panel of the thread `a`.
-fn source_asked(
-    workspace: &Entity<Workspace>,
-    folder: &str,
-    path: &str,
-    cx: &mut VisualTestContext,
-) {
+fn source_asked(workspace: &Entity<Desk>, folder: &str, path: &str, cx: &mut VisualTestContext) {
     let file = FileAsked {
         cwd: folder.into(),
         path: path.into(),
@@ -119,7 +114,7 @@ fn no_tab_opens_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The file that the notice is about, if one shows.
-fn notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+fn notice(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| {
         this.state.file_notice().map(|notice| notice.path.clone())
     })
@@ -186,11 +181,11 @@ fn a_file_opens_for_who_asked_and_for_nobody_once_they_are_gone() {
 fn readers_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let path = format!("{FOLDER}/one.rs");
-    let ask = |thread: &str, this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let ask = |thread: &str, this: &mut Desk, cx: &mut Context<Desk>| {
         this.select(Some(id(thread)), cx);
         this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
     };
-    let answer = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let answer = |this: &mut Desk, cx: &mut Context<Desk>| {
         let read = Event::FileRead {
             cwd: FOLDER.into(),
             path: path.clone(),
@@ -204,7 +199,7 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
         };
         this.receive(&ServerKey(SERVER.into()), read, cx);
     };
-    let tabs = |thread: &str, this: &Workspace| {
+    let tabs = |thread: &str, this: &Desk| {
         let panel = this.state.panel_of(&Owner::Thread(id(thread)));
         panel.map_or(0, |panel| panel.tabs().tabs().len())
     };
@@ -232,7 +227,7 @@ fn readers_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The window goes to another server and comes back, here within one update.
-fn over_and_back(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn over_and_back(this: &mut Desk, cx: &mut Context<Desk>) {
     let (here, other) = (
         ServerKey(SERVER.into()),
         ServerKey("wss://other.invalid".into()),
@@ -256,10 +251,10 @@ fn back_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let path = format!("{FOLDER}/one.rs");
     let tab = PanelTab::File(path.clone());
-    let ask = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let ask = |this: &mut Desk, cx: &mut Context<Desk>| {
         this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
     };
-    let answer = |text: Option<&str>, this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let answer = |text: Option<&str>, this: &mut Desk, cx: &mut Context<Desk>| {
         let result = text.map(|text| ReadFileResult {
             relative_path: "one.rs".into(),
             contents: text.into(),
@@ -277,8 +272,7 @@ fn back_in_scratch(cx: &mut TestAppContext) {
         };
         this.receive(&ServerKey(SERVER.into()), read, cx);
     };
-    let shown =
-        |this: &Workspace, cx: &Context<Workspace>| this.active_file().map(|file| file.text(cx));
+    let shown = |this: &Desk, cx: &Context<Desk>| this.active_file().map(|file| file.text(cx));
     workspace.update(cx, |this, cx| {
         this.select(Some(id("a")), cx);
         ask(this, cx);

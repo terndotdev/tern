@@ -10,7 +10,7 @@ use tern_panel_view::placement::{Dock, Surface};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER};
 use crate::prefs;
 
@@ -23,7 +23,7 @@ fn run(test: &str) {
 }
 
 /// A window on the thread `a`, large enough for its panel.
-fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = test_support::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
@@ -32,7 +32,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 
 /// Opens a file in a tab of its own, or in a Files tab.
 fn open(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     name: &str,
     contents: &str,
     in_files_tab: bool,
@@ -97,7 +97,7 @@ fn show_code(cx: &mut VisualTestContext) {
     assert!(shows_code(cx));
 }
 
-fn focus_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn focus_in_file(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
         let focus = workspace.read(cx).stage.panels.file_focus.clone();
         focus.contains_focused(window, cx)

@@ -11,7 +11,7 @@ use tern_connections_view::folder_change::{Gone, Project};
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// Asks where the folder of `project` is now, once the update that asks is done.
     pub(super) fn change_project_folder(
         &mut self,

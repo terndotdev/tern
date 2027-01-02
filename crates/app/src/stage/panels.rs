@@ -36,7 +36,7 @@ pub(crate) struct Panels {
     /// Holds focus after a press on a file the panel shows, so Cmd-F finds in it.
     pub(crate) file_focus: FocusHandle,
     /// Set as another panel comes on screen, so focus the old one held goes to the
-    /// workspace.
+    /// desk.
     pub(crate) changed: bool,
     /// What draws the containers of this computer, one for all panels, while one of them has
     /// the Docker tab.

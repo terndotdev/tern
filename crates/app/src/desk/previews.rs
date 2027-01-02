@@ -2,7 +2,7 @@
 //! user opens from the launcher, each a page over the platform's web view
 //! (`tern-preview-view`).
 //!
-//! Each frame the workspace tells every tab whether it shows: its tab is the
+//! Each frame the desk tells every tab whether it shows: its tab is the
 //! panel's and the panel is on screen. On macOS the window draws tern's
 //! menus and dialogs over the page. A web view that sits over the window
 //! instead ([`tern_preview_view::host::COMPOSITED`] off) would cover them,
@@ -36,7 +36,7 @@ const OVER_THE_WINDOW: [&str; 7] = [
     tern_search_view::palette::FILE_PICKER_CONTEXT,
 ];
 
-impl Workspace {
+impl Desk {
     /// Opens a new browser tab and shows it, as upstream's "Browser" in the
     /// launcher does.
     pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {

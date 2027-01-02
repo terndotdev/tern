@@ -4,10 +4,10 @@
 //! They rest while a page or the settings cover that thread, since nothing on
 //! screen would say what they did. One list says which they are, and all that
 //! offers a command goes by it. Nothing hears a command that rests
-//! ([`Workspace::hear_thread_commands`]), by which macOS turns its menu item
+//! ([`Desk::hear_thread_commands`]), by which macOS turns its menu item
 //! off. The menus that tern draws elsewhere turn it off themselves, the
 //! palette leaves it out, and its shortcut goes no further
-//! ([`Workspace::keep_resting_key`]).
+//! ([`Desk::keep_resting_key`]).
 //!
 //! A command that means something beside a page stays out of the list: a new
 //! thread, the way to another thread or page, Find, and Undo, which takes back
@@ -21,7 +21,7 @@ mod tests;
 /// A command, and what it does.
 struct ThreadCommand {
     action: fn() -> Box<dyn Action>,
-    run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    run: fn(&mut Desk, &mut Window, &mut Context<Desk>),
 }
 
 macro_rules! command {
@@ -100,7 +100,7 @@ static COMMANDS: &[ThreadCommand] = &[
 
 /// The commands that work on the terminal with focus, or else on the drawer. A
 /// terminal in the panel hears them itself, as the panel can show beside a page
-/// ([`Workspace::hear_terminal_commands`]).
+/// ([`Desk::hear_terminal_commands`]).
 static TERMINAL_COMMANDS: &[ThreadCommand] = &[
     command!(NewTerminal, |this, window, cx| {
         this.new_terminal_here(window, cx)
@@ -119,7 +119,7 @@ static TERMINAL_COMMANDS: &[ThreadCommand] = &[
 fn hear<E: InteractiveElement>(
     element: E,
     commands: &'static [ThreadCommand],
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> E {
     commands.iter().fold(element, |element, command| {
         let run = command.run;
@@ -136,7 +136,7 @@ pub(super) fn is_for_thread(action: &dyn Action) -> bool {
         .any(|command| (command.action)().partial_eq(action))
 }
 
-impl Workspace {
+impl Desk {
     /// Whether a page or the settings have the place of the thread on screen.
     pub(super) fn covers_thread(&self) -> bool {
         self.state.covers_thread()

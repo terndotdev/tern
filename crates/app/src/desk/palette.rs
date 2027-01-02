@@ -25,12 +25,12 @@ use crate::{
 
 /// The commands that do something for what is on screen, in the menu bar's
 /// order.
-fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
+fn commands(desk: &Desk, cx: &App) -> Vec<PaletteCommand> {
     let t = t(cx);
     let prefs = prefs::get(cx);
-    let thread = workspace.selected_thread().is_some();
-    let draft = workspace.state.draft().is_some();
-    let given = workspace.stage.pages.given.read(cx);
+    let thread = desk.selected_thread().is_some();
+    let draft = desk.state.draft().is_some();
+    let given = desk.stage.pages.given.read(cx);
     let suggestions = given.settings();
     let suggestions = suggestions.map(|settings| settings.prompt_suggestions_enabled);
     let command = |label: &str, keyword: &'static str, action: Box<dyn Action>| PaletteCommand {
@@ -69,7 +69,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             Box::new(OpenUsage),
         ),
     ];
-    if workspace.offers_no_project() {
+    if desk.offers_no_project() {
         let label = t.menu_new_thread_without_project;
         let without = command(label, t.menu_file, Box::new(NewThreadWithoutProject));
         commands.insert(1, without);
@@ -151,7 +151,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             Box::new(ToggleThreadPanel),
         ),
     ]);
-    if workspace.floatable(cx).is_some() {
+    if desk.floatable(cx).is_some() {
         commands.push(command(
             tern_devices_view::text::t(cx).float_screen,
             t.menu_view,
@@ -313,7 +313,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
         ]);
         // Stashing runs the local git, so it is offered only for a server
         // on this Mac.
-        if workspace.offers_stashes() {
+        if desk.offers_stashes() {
             commands.push(command(
                 git_text(cx).stash_changes_ellipsis,
                 t.menu_thread,
@@ -387,11 +387,11 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
     ]);
     commands.push(command(t.menu_settings, "tern", Box::new(OpenSettings)));
     commands.push(command(t.menu_quit, "tern", Box::new(Quit)));
-    commands.retain(|command| !workspace.rests(command.action.as_ref()));
+    commands.retain(|command| !desk.rests(command.action.as_ref()));
     commands
 }
 
-impl Workspace {
+impl Desk {
     pub(super) fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand> {
         commands(self, cx)
     }
@@ -447,7 +447,7 @@ impl Workspace {
         let (finds, offers) = (cx.weak_entity(), cx.weak_entity());
         let reads = Reads {
             find: Rc::new(move |query, cx| {
-                // The workspace outlives its palette.
+                // The desk outlives its palette.
                 let Some(this) = finds.upgrade() else {
                     return Vec::new();
                 };

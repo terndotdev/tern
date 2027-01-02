@@ -75,7 +75,7 @@ struct Scroll {
     rows: Vec<(SharedString, Pixels)>,
 }
 
-/// Not a field of the workspace, since only a tern that takes requests has one.
+/// Not a field of the desk, since only a tern that takes requests has one.
 #[derive(Default)]
 struct UnderWay(RefCell<Option<Going>>);
 
@@ -93,7 +93,7 @@ impl UnderWay {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Does what is asked on standard input, one request after the other.
     pub fn follow_requests(&self, window: &Window, cx: &mut Context<Self>) {
         let Some(mut requests) = crate::perf::requests() else {
@@ -179,8 +179,8 @@ fn take_pointer_away(window: &mut Window, cx: &mut App) {
 /// when a person scrolls: from here on nothing tells the two apart. While the
 /// reader stands at the top and waits for a page, it only looks again at the
 /// next frame.
-fn turn_wheel(this: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
-    let Some(workspace) = this.upgrade() else {
+fn turn_wheel(this: &WeakEntity<Desk>, window: &mut Window, cx: &mut App) {
+    let Some(desk) = this.upgrade() else {
         return;
     };
     let again = {
@@ -190,7 +190,7 @@ fn turn_wheel(this: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     let Some(Going::Scrolling(mut scroll)) = UnderWay::take(cx) else {
         return;
     };
-    let view = workspace.read(cx).stage.conversations.main.read(cx);
+    let view = desk.read(cx).stage.conversations.main.read(cx);
     let mut turns = true;
     if scroll.left.is_none() && view.is_at_top(cx) {
         match view.older(cx) {
@@ -223,17 +223,12 @@ fn turn_wheel(this: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
         window.dispatch_event(PlatformInput::Scroll(event), cx);
     }
     // A wheel past the end moves nothing, and its frame has to come too.
-    cx.notify(workspace.entity_id());
+    cx.notify(desk.entity_id());
 }
 
 /// Goes on with what was asked for, once the frame painted at `at` is drawn.
-pub(super) fn frame_drawn(
-    this: &WeakEntity<Workspace>,
-    at: Instant,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(workspace) = this.upgrade() else {
+pub(super) fn frame_drawn(this: &WeakEntity<Desk>, at: Instant, window: &mut Window, cx: &mut App) {
+    let Some(desk) = this.upgrade() else {
         return;
     };
     let Some(going) = UnderWay::take(cx) else {
@@ -243,7 +238,7 @@ pub(super) fn frame_drawn(
         // The system may have said again where the real one is.
         take_pointer_away(window, cx);
     }
-    let view = workspace.read(cx).stage.conversations.main.read(cx);
+    let view = desk.read(cx).stage.conversations.main.read(cx);
     let going = match going {
         Going::Filling { mut in_view } => {
             if !in_view && view.fills_view(cx) {

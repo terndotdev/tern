@@ -14,15 +14,15 @@ use crate::state::settings_page::{OpenSettings, SettingsChange};
 mod tests;
 
 /// What the settings page goes by, with what the user changes by it.
-pub(super) fn given(door: &Door, cx: &Context<Workspace>) -> Given {
+pub(super) fn given(door: &Door, cx: &Context<Desk>) -> Given {
     Given::new(Asks {
-        page: door.telling(|change| change, Workspace::change_settings_page, cx),
+        page: door.telling(|change| change, Desk::change_settings_page, cx),
         update: door.telling(
             |patch| patch,
             |this, patch, _| this.update_server_settings(patch),
             cx,
         ),
-        change: door.telling(|change| change, Workspace::change_server_settings, cx),
+        change: door.telling(|change| change, Desk::change_server_settings, cx),
         sign_in: door.sending(
             |asked: Asked| asked,
             |this, asked, window, cx| {
@@ -33,7 +33,7 @@ pub(super) fn given(door: &Door, cx: &Context<Workspace>) -> Given {
     })
 }
 
-impl Workspace {
+impl Desk {
     fn change_settings_page(&mut self, change: SettingsChange, cx: &mut Context<Self>) {
         // The page says what it drew last, which changes nothing that shows.
         self.take_again(Input::SettingsPage(change), cx);

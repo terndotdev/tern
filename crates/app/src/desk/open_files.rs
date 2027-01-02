@@ -38,7 +38,7 @@ pub(super) fn unread_reason(why: Why, message: String, cx: &App) -> String {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Whether the file at `path`, absolute on the server's machine, is on
     /// this Mac.
     fn is_here(&self, path: &str) -> bool {

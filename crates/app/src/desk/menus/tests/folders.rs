@@ -14,7 +14,7 @@ use super::*;
 /// A window on a server whose projects can change folders, with another beside it, and what
 /// the first is asked.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     asked: Box<dyn FnMut() -> Vec<RecordedGit>>,
     cx: &'a mut VisualTestContext,
 }

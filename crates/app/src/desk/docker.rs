@@ -11,7 +11,7 @@ use tern_docker_view::docker_panel::DockerPanel;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Shows the Docker tab, or hides it when it shows. A server on another
     /// machine has its own containers, which the local CLI cannot see.
     pub(super) fn toggle_docker(&mut self, cx: &mut Context<Self>) {

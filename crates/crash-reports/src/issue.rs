@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn an_issue_says_what_ended_tern_and_asks_for_the_rest() {
         let (title, body) = filled_in(&panicked(panic()));
-        assert_eq!(title, "tern panicked at crates/app/src/workspace.rs:120:9");
+        assert_eq!(title, "tern panicked at crates/app/src/desk.rs:120:9");
         let paste = if cfg!(target_os = "macos") {
             "⌘V"
         } else {
@@ -181,7 +181,7 @@ mod tests {
                  - tern: 1.20261226.0 (0123abc)\n\
                  - System: macOS 26.1 Tahoe, aarch64\n\
                  - Ended at: 2026-12-26 01:10:00 UTC\n\
-                 - Ended by: a panic on the main thread at crates/app/src/workspace.rs:120:9: \
+                 - Ended by: a panic on the main thread at crates/app/src/desk.rs:120:9: \
                  index out of bounds: the len is 3 but the index is 7\n\
                  - Ran for: 10 min 0 s\n\
                  - On screen: the conversation, with 12 threads and 3 panel tabs\n\
@@ -190,8 +190,8 @@ mod tests {
                  ```\n\
                  1: core::panicking::panic_fmt\n\
                  2: core::panicking::panic_bounds_check\n\
-                 3: tern::workspace::Workspace::render\n\
-                 at ./crates/app/src/workspace.rs:120:9\n\
+                 3: tern::desk::Desk::render\n\
+                 at ./crates/app/src/desk.rs:120:9\n\
                  4: gpui::window::Window::draw\n\
                  5: tern::main\n\
                  at ./crates/app/src/main.rs:471:9\n\

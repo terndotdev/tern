@@ -13,7 +13,7 @@ use tern_protocol::project::ReadFileResult;
 
 use super::{Doing, stays_apart};
 use crate::desk::test_support::{self, FOLDER, SERVER, device, devices, open_window, tell_devices};
-use crate::desk::{ServerKey, Window, Workspace};
+use crate::desk::{Desk, ServerKey, Window};
 use crate::prefs;
 use crate::state::{DevicesChange, Input, SideChatChange};
 
@@ -26,11 +26,11 @@ fn id(id: &str) -> ThreadId {
 }
 
 fn open(
-    this: &mut Workspace,
+    this: &mut Desk,
     thread: &str,
     panel: PanelTarget,
     window: &mut Window,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> Result<PanelOpened, String> {
     match this.open_agents_panel(&id(thread), panel, window, cx)? {
         Doing::Done(opened) => Ok(opened),
@@ -350,7 +350,7 @@ fn file_in_scratch(cx: &mut TestAppContext) {
                 truncated: false,
                 read_only: true,
             };
-            let show = |this: &mut Workspace, read: &ReadFileResult, cx: &mut Context<_>| {
+            let show = |this: &mut Desk, read: &ReadFileResult, cx: &mut Context<_>| {
                 let path = reading.path.clone();
                 this.show_agents_file(&id("b"), &server, FOLDER, path, reading.line, read, cx)
             };

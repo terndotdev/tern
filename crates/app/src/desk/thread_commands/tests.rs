@@ -19,7 +19,7 @@ use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::app_menu;
 use crate::desk::test_support::{self, SERVER, open_window, turn_workflows};
 use crate::keymap::{self, primary_key};
@@ -41,31 +41,23 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-type Act = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+type Act = fn(&mut Desk, &mut Window, &mut Context<Desk>);
 
 /// What covers the thread on screen, and how each opens and closes.
 const COVERS: [(&str, Act, Act); 5] = [
-    ("archive", Workspace::open_archive, Workspace::close_archive),
-    (
-        "workflows",
-        Workspace::open_workflows,
-        Workspace::close_workflows,
-    ),
+    ("archive", Desk::open_archive, Desk::close_archive),
+    ("workflows", Desk::open_workflows, Desk::close_workflows),
     (
         "pull requests",
         |this, window, cx| this.open_listing(ListingKind::Pulls, window, cx),
-        Workspace::close_listing,
+        Desk::close_listing,
     ),
     (
         "issues",
         |this, window, cx| this.open_listing(ListingKind::Issues, window, cx),
-        Workspace::close_listing,
+        Desk::close_listing,
     ),
-    (
-        "settings",
-        Workspace::open_settings,
-        Workspace::close_settings,
-    ),
+    ("settings", Desk::open_settings, Desk::close_settings),
 ];
 
 /// The commands that work on the thread on screen or on what is beside it.
@@ -112,7 +104,7 @@ fn is_for_thread(action: &dyn Action) -> bool {
 fn open(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<Workspace>,
+    Entity<Desk>,
     impl FnMut() -> Vec<Command>,
     &mut VisualTestContext,
 ) {
@@ -134,7 +126,7 @@ fn open(
     (workspace, sent, cx)
 }
 
-fn act(act: Act, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn act(act: Act, workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));
     draw(cx);
 }
@@ -145,7 +137,7 @@ fn works(action: &dyn Action, cx: &mut VisualTestContext) -> bool {
 }
 
 /// What the commands change in the window.
-fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+fn state(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> String {
     let asks = cx.update(|window, cx| window.has_active_dialog(cx));
     workspace.read_with(cx, |this, cx| {
         format!(
@@ -229,7 +221,7 @@ type Offered = (String, Box<dyn Action>);
 
 /// The commands of the menus that can be used, as tern draws them, and those
 /// of the palette.
-fn offered(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> [Vec<Offered>; 2] {
+fn offered(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> [Vec<Offered>; 2] {
     cx.update(|_, cx| {
         let this = workspace.read(cx);
         let mut menus = Vec::new();
@@ -294,7 +286,7 @@ fn offered_in_scratch(cx: &mut TestAppContext) {
 
 /// Presses the shortcut that opens files, with the palette open, and says
 /// whether the palette made way for the file picker.
-fn goes_to_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn goes_to_file(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     cx.dispatch_action(ToggleCommandPalette);
     draw(cx);
     cx.simulate_keystrokes(primary_key!("p"));
@@ -405,7 +397,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         act(*open, &workspace, cx);
         // The panel's button in the top bar shows it, and puts it away.
         for shows in [true, false, true] {
-            act(Workspace::toggle_right_panel, &workspace, cx);
+            act(Desk::toggle_right_panel, &workspace, cx);
             let shown = workspace.read_with(cx, |this, _| this.listing_panel_shown());
             assert_eq!(shown, shows);
         }

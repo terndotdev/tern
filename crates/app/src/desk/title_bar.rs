@@ -1,4 +1,4 @@
-//! What the window's top bar shows of the workspace, which
+//! What the window's top bar shows of the desk, which
 //! [`tern_panel_view::top_bar`] draws, and what its buttons do.
 
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use super::*;
 /// How wide the settings page's own column is, below the bar's left part.
 const SETTINGS_COLUMN: f32 = 280.;
 
-impl Workspace {
+impl Desk {
     /// The window's top bar, with the panel's tabs in its part over the
     /// panel, `tabs_width` wide, when they show there.
     pub(super) fn render_title_bar(

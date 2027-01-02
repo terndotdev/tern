@@ -24,7 +24,7 @@ pub(super) fn dismiss(routes: &[DismissToasts], cx: &mut App) {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// An explicit notification click counts even when the compositor
     /// can't raise the window. A rejected or cancelled open never gets here.
     pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {

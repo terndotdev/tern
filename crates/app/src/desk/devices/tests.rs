@@ -19,14 +19,14 @@ use tern_protocol::ids::ThreadId;
 
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{self, SERVER, device, devices, open_window, tell_devices, thread};
-use crate::desk::{ServerKey, Workspace};
+use crate::desk::{Desk, ServerKey};
 use crate::prefs;
 use crate::state::DevicesChange;
 
 mod server;
 mod stays;
 
-impl Workspace {
+impl Desk {
     /// The user opened `device` on `thread` from the list.
     fn user_opens(&mut self, thread: &str, name: &str, cx: &mut gpui_kit::Context<Self>) {
         let opened = DevicesChange::Picked {
@@ -103,7 +103,7 @@ struct Places {
     active: Option<PanelTab>,
 }
 
-fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Places {
+fn places(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Places {
     draw(cx);
     workspace.read_with(cx, |this, _| {
         let card = this.state.card();
@@ -129,7 +129,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn select(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
+fn select(workspace: &Entity<Desk>, id: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.select(Some(ThreadId(id.into())), cx));
     draw(cx);
 }
@@ -170,7 +170,7 @@ fn cases() -> impl Iterator<Item = (String, Case)> {
 
 /// Shows a thread of its own for `case`, with the phone where it says and the
 /// panel put away.
-fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestContext) -> Places {
+fn put(workspace: &Entity<Desk>, id: &str, case: Case, cx: &mut VisualTestContext) -> Places {
     set_auto_float(case.auto_float, cx);
     workspace.update(cx, |this, cx| {
         // The one of the case before, whose device this thread opens too.
@@ -274,7 +274,7 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     for (id, case) in cases() {
         let before = put(&workspace, &id, case, cx);
-        let waits = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let waits = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
             draw(cx);
             workspace.read_with(cx, |this, _| this.waits_for("phone"))
         };
@@ -362,7 +362,7 @@ fn a_device_the_user_closed_stays_closed_through_a_restart() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn closed_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let nothing = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let nothing = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         let places = places(workspace, cx);
         (places.card, places.window, places.tabs) == (None, None, Vec::new())
     };
@@ -371,7 +371,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
         for (n, case) in cases().filter(|(_, case)| !case.by_user) {
             let id = format!("{n}-{closed_first}");
             put(&workspace, &id, case, cx);
-            let close = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            let close = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
                 workspace.update(cx, |this, cx| this.close_all_of("phone", cx));
             };
             if closed_first {
@@ -475,20 +475,20 @@ fn another_device_can_be_added_beside_the_one_that_is_open() {
 fn add_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let a = ThreadId("a".into());
-    let add = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let add = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.open_surface(Surface::Tool(ToolTab::Device), window, cx)
             })
         });
     };
-    let emit = |workspace: &Entity<Workspace>, event, cx: &mut VisualTestContext| {
+    let emit = |workspace: &Entity<Desk>, event, cx: &mut VisualTestContext| {
         workspace.update(cx, |this, cx| {
             let list = this.views().unwrap().devices.as_ref().unwrap().0.clone();
             list.update(cx, |_, cx| cx.emit(event));
         });
     };
-    let closes = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
+    let closes = |workspace: &Entity<Desk>, id: &str, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| this.user_opened(id))
     };
     select(&workspace, "a", cx);
@@ -591,7 +591,7 @@ fn agents_second_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(two.tabs, tabs_of(&["phone", "tablet"]));
 
     // The command goes back to the one shown last, and closes that one.
-    let toggle = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let toggle = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_devices(window, cx)));
     };
     workspace.update(cx, |this, cx| this.open_changes(None, cx));
@@ -614,7 +614,7 @@ fn put_away_in_scratch(cx: &mut TestAppContext) {
     let state = || devices(&[("a", "phone")], &[]);
     tell_devices(&workspace, devices(&[], &["phone"]), cx);
     tell_devices(&workspace, state(), cx);
-    let toggle = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let toggle = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| this.toggle_right_panel(window, cx))
         });
@@ -916,7 +916,7 @@ fn only_the_devices_that_are_drawn_take_video() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn drawn_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let drawn = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let drawn = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         // The first draw places the panel and the card.
         draw(cx);
         draw(cx);

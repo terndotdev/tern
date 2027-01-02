@@ -12,7 +12,7 @@ use crate::state::{GitChange, Threads};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// The status shown for the thread on screen ([`State::git_status`]).
     pub(super) fn git_status(&self) -> Option<&VcsStatus> {
         self.state.git_status()

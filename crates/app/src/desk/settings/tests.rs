@@ -9,7 +9,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 
 use crate::ToggleAppMenu;
 use crate::desk::test_support::{self, SERVER, open_window};
-use crate::desk::{Picker, Target, Workspace};
+use crate::desk::{Desk, Picker, Target};
 use crate::keymap::primary_key;
 
 fn run(test: &str) {
@@ -23,7 +23,7 @@ fn id(id: &str) -> ThreadId {
 /// A window on the thread `a` of a server with the models `one`, starred, and `two`,
 /// whose composer has the keys, and what that server is sent.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     sent: Box<dyn FnMut() -> Vec<Recorded>>,
     cx: &'a mut VisualTestContext,
 }
@@ -65,7 +65,7 @@ fn desk(cx: &mut TestAppContext) -> Scene<'_> {
 impl Scene<'_> {
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut gpui_kit::Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self

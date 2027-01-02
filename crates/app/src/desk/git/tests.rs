@@ -13,7 +13,7 @@ use tern_protocol::vcs::{ListRefsResult, VcsRef};
 use tokio::sync::oneshot;
 
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window, thread};
-use crate::desk::{Picker, Workspace};
+use crate::desk::{Desk, Picker};
 
 const WORKTREE: &str = "/worktree";
 
@@ -56,7 +56,7 @@ type Reply = oneshot::Sender<Result<ListRefsResult, String>>;
 type Checkout = (String, String, bool);
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     recorded: Box<dyn FnMut() -> Vec<RecordedGit>>,
     checkouts: Vec<Checkout>,
     cx: &'a mut VisualTestContext,
@@ -91,7 +91,7 @@ fn listed_desk(cx: &mut TestAppContext) -> Scene<'_> {
 impl Scene<'_> {
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self
@@ -109,7 +109,7 @@ impl Scene<'_> {
         self.cx.run_until_parked();
     }
 
-    fn read<R>(&mut self, read: impl FnOnce(&Workspace) -> R) -> R {
+    fn read<R>(&mut self, read: impl FnOnce(&Desk) -> R) -> R {
         self.workspace.read_with(self.cx, |this, _| read(this))
     }
 
@@ -249,7 +249,7 @@ impl Scene<'_> {
     }
 }
 
-fn draft(this: &Workspace) -> &tern_git::draft::Draft {
+fn draft(this: &Desk) -> &tern_git::draft::Draft {
     this.state.new_thread()
 }
 

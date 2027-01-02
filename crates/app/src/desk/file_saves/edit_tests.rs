@@ -21,7 +21,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{READ_FILE, WRITE_FILE};
 use tern_ui::number_setting::NumberSetting;
 
-use super::{Workspace, finish_file_saves};
+use super::{Desk, finish_file_saves};
 use crate::desk::events::Incoming;
 use crate::desk::test_support::open_file::{
     Server, draw, file, open, open_file, path, target, turn_auto_save_off,
@@ -38,16 +38,11 @@ fn run(test: &str) {
 }
 
 /// The user changes the file to `text`.
-fn edit(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
+fn edit(workspace: &Entity<Desk>, text: &str, cx: &mut VisualTestContext) {
     edit_at(workspace, &target(), text, cx);
 }
 
-fn edit_at(
-    workspace: &Entity<Workspace>,
-    target: &SaveTarget,
-    text: &str,
-    cx: &mut VisualTestContext,
-) {
+fn edit_at(workspace: &Entity<Desk>, target: &SaveTarget, text: &str, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         let save = workspace.update(cx, |this, cx| this.file_saver(cx));
         save(target, text.into(), cx);
@@ -72,7 +67,7 @@ fn turn_auto_save(on: bool, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn save(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn save(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.save_active_file(cx));
 }
 
@@ -86,23 +81,23 @@ fn tab() -> PanelTab {
     PanelTab::File(path())
 }
 
-fn close_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn close_tab(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.close_panel_tab(&tab(), cx));
     draw(cx);
 }
 
-fn tab_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn tab_open(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| this.panel().tabs().contains(&tab()))
 }
 
 /// Opens the file again, which the server reads as `contents`.
-fn reopen(workspace: &Entity<Workspace>, contents: &str, cx: &mut VisualTestContext) {
+fn reopen(workspace: &Entity<Desk>, contents: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| open(this, &path(), contents, cx));
     draw(cx);
 }
 
 /// The edits that are not written yet.
-fn waiting(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+fn waiting(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| {
         let save = this.state.file_saves().standing(&target());
         save.unconfirmed.map(str::to_owned)
@@ -110,7 +105,7 @@ fn waiting(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 }
 
 /// Whether the last write of the edits failed.
-fn failed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn failed(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| {
         this.state
             .file_saves()
@@ -121,7 +116,7 @@ fn failed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
 }
 
 /// Whether the user has to choose between the edits and the file on disk.
-fn changed_on_disk(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn changed_on_disk(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| {
         this.state.file_saves().standing(&target()).changed_on_disk
     })
@@ -148,7 +143,7 @@ fn refuse(server: &mut Server, cx: &mut VisualTestContext) {
 }
 
 /// A window with `one.rs` open.
-fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, Server, &mut VisualTestContext) {
+fn open_window(cx: &mut TestAppContext) -> (Entity<Desk>, Server, &mut VisualTestContext) {
     let (workspace, server, cx) = open_file(cx);
     (workspace, server.of_files(), cx)
 }
@@ -273,7 +268,7 @@ fn leaving_a_file_writes_its_edits_at_once() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn left_in_scratch(cx: &mut TestAppContext) {
-    type Leave = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    type Leave = fn(&mut Desk, &mut Window, &mut Context<Desk>);
     let (workspace, mut server, cx) = open_window(cx);
     let ways: [(&str, Leave); 4] = [
         ("saved", |this, _, cx| this.save_active_file(cx)),
@@ -603,7 +598,7 @@ struct Left(usize);
 impl Global for Left {}
 
 /// Has tern end to open again, which a test hears of.
-fn leave(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn leave(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         if !cx.has_global::<Left>() {
             cx.set_global(Left::default());
@@ -615,7 +610,7 @@ fn leave(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 /// Whether the window closes at once.
-fn closes(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn closes(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.update(cx, |this, cx| this.may_close(cx))
 }
 
@@ -842,7 +837,7 @@ fn ended_after_a_failure_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The user removes the server at `key`, and nothing of it is left to see.
-fn remove(workspace: &Entity<Workspace>, key: &str, cx: &mut VisualTestContext) {
+fn remove(workspace: &Entity<Desk>, key: &str, cx: &mut VisualTestContext) {
     let key = ServerKey(key.into());
     workspace.update(cx, |this, cx| {
         this.drop_server(&key, cx);
@@ -852,7 +847,7 @@ fn remove(workspace: &Entity<Workspace>, key: &str, cx: &mut VisualTestContext) 
 }
 
 /// What the window says went wrong, on the form that adds a server while there is none.
-fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+fn said(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| {
         if this.servers().is_empty() {
             return this.state.connect_form().error().map(str::to_owned);
@@ -862,7 +857,7 @@ fn said(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Str
 }
 
 /// The files that the user is told a server went without, by their paths.
-fn told(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+fn told(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Vec<String> {
     workspace.read_with(cx, |this, _| {
         let left = this.state.left_unsaved().into_iter();
         let files = left.flat_map(|left| left.files());
@@ -872,7 +867,7 @@ fn told(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String
 
 /// Asserts that the edits are written, and that the user is told of nothing.
 #[track_caller]
-fn assert_written(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn assert_written(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     assert_eq!(waiting(workspace, cx), None);
     assert_eq!(said(workspace, cx), None);
     assert!(told(workspace, cx).is_empty());
@@ -1067,7 +1062,7 @@ fn rejected_in_scratch(cx: &mut TestAppContext) {
 const OTHER: &str = "wss://other.invalid";
 
 /// Has the window follow another server off screen, and gives a file there.
-fn follow_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SaveTarget {
+fn follow_other(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> SaveTarget {
     workspace.update(cx, |this, cx| {
         let (backend, _) = Backend::record_requests();
         this.add_server(&ServerKey(OTHER.into()), backend, Default::default(), cx);

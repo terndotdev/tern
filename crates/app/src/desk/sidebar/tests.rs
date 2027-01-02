@@ -12,7 +12,7 @@ use gpui_kit::{
 use jiff::Timestamp;
 use tern_updater_view::updater::testing::{downloaded, downloading, found, tried_to_download};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, open_window, thread};
 use crate::state::Layer;
 
@@ -119,7 +119,7 @@ fn callout_in_scratch(cx: &mut TestAppContext) {
 
     // It goes with the button it is over: with the sidebar, on the pages that
     // trade the row for the way back, and in the settings.
-    let toggle = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let toggle = |this: &mut Desk, cx: &mut Context<Desk>| {
         this.toggle_sidebar(cx);
     };
     workspace.update(cx, toggle);

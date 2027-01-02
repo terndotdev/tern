@@ -21,7 +21,7 @@ use tern_sidebar_view::footer::Page;
 use tern_ui::look::VIEWER_BUTTON;
 
 use super::Opening;
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, answer, here, open_window};
 use crate::prefs;
 use crate::state::{Input, TabChange};
@@ -46,10 +46,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 /// A window on a thread whose one answer is `text`.
 #[track_caller]
-fn open_thread(
-    text: String,
-    cx: &mut TestAppContext,
-) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_thread(text: String, cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1400.), px(900.)));
     // The viewer's own keys, Escape among them.
@@ -194,7 +191,7 @@ fn a_diagram_of_a_file_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// A user's message in the thread `a` with the images `one` and `two`, which the server sends.
-fn show_sent_images(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn show_sent_images(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let image = |id: &str| {
         json!({
             "type": "image", "id": id, "name": format!("{id}.png"),
@@ -232,7 +229,7 @@ fn show_sent_images(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+fn select(workspace: &Entity<Desk>, thread: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.select(Some(ThreadId(thread.into())), cx);
     });
@@ -280,7 +277,7 @@ fn a_viewer_keeps_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Opens the viewer at an image file, as a link in the conversation does.
-fn open_file(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn open_file(this: &mut Desk, window: &mut Window, cx: &mut Context<Desk>) {
     let path = std::env::current_dir().unwrap().join("linked.png");
     image::RgbaImage::new(64, 64).save(&path).unwrap();
     let path = path.display().to_string();
@@ -349,18 +346,14 @@ fn a_viewer_shows_where_in_scratch(cx: &mut TestAppContext) {
     // That of the thread.
     cx.update(|window, cx| workspace.update(cx, |this, cx| open_file(this, window, cx)));
     assert!(viewer_shows(cx));
-    type Turn = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    type Turn = fn(&mut Desk, &mut Window, &mut Context<Desk>);
     let pages: [(&str, Turn, Turn); 2] = [
         (
             "settings",
             |this, window, cx| this.open_page(Page::Settings, window, cx),
             |this, window, cx| this.close_settings(window, cx),
         ),
-        (
-            "archive",
-            Workspace::toggle_archive,
-            Workspace::toggle_archive,
-        ),
+        ("archive", Desk::toggle_archive, Desk::toggle_archive),
     ];
     for (name, opens, closes) in pages {
         cx.update(|window, cx| workspace.update(cx, |this, cx| opens(this, window, cx)));

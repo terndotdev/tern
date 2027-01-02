@@ -1,5 +1,5 @@
 //! Signing an agent's MCP server in, from the notice that says it needs it or
-//! from the server's row in the settings: the workspace opens
+//! from the server's row in the settings: the desk opens
 //! `tern_conversation_view::mcp_sign_in`'s dialog on the active server and
 //! finds the notice that asked.
 
@@ -15,7 +15,7 @@ use super::*;
 
 pub use mcp_sign_in::McpSignIns;
 
-impl Workspace {
+impl Desk {
     /// Opens the sign-in for `target`, from the notice raised at
     /// `notice_at`, and starts it.
     pub(super) fn open_mcp_sign_in(
@@ -51,7 +51,7 @@ impl Workspace {
     }
 }
 
-/// Asks the active server, through the workspace's connection.
+/// Asks the active server, through the desk's connection.
 struct SignInHost(Backend);
 
 impl mcp_sign_in::Host for SignInHost {

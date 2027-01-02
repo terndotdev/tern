@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// Has the Performance section of the settings follow the server on screen.
     pub(super) fn follow_performance(&self, cx: &mut Context<Self>) {
         let Some(page) = self.stage.pages.settings() else {

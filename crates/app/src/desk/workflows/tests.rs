@@ -27,7 +27,7 @@ use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::{Page, Shown};
 use tern_ui::text::ChosenLocale;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows, turn_workflows};
 use crate::state::WorkflowsChange;
 use crate::{OpenWorkflows, keymap};
@@ -56,7 +56,7 @@ fn make_step(thread: &mut ThreadShell, step: WorkflowOrigin) {
 
 /// A window on the thread `a`, a step of a run of its server, beside a second
 /// server.
-fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_on_step(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
@@ -71,7 +71,7 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
 }
 
 /// The run open on the server at `key`, and the step picked in it.
-fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
+fn open_at(this: &Desk, key: &str) -> Option<(String, Option<String>)> {
     let server = this.servers().get(&ServerKey(key.into()))?;
     let open = server.workflows().open_run()?;
     Some((open.id().to_string(), open.step().map(str::to_owned)))
@@ -84,7 +84,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 /// Asks this as the page of the server on screen does.
 pub(in crate::desk) fn ask(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     ask: PageAsk,
     window: &mut Window,
     cx: &mut App,
@@ -96,7 +96,7 @@ pub(in crate::desk) fn ask(
 }
 
 pub(in crate::desk) fn does(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     doing: Doing,
     window: &mut Window,
     cx: &mut App,
@@ -476,8 +476,7 @@ fn outlasts_in_scratch(cx: &mut TestAppContext) {
         });
     });
     // Asks whether to delete the run, and says so once `leave` had the page go.
-    let confirm_after = |leave: fn(&mut Workspace, &mut Context<Workspace>),
-                         cx: &mut VisualTestContext| {
+    let confirm_after = |leave: fn(&mut Desk, &mut Context<Desk>), cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
                 this.open_workflow_run(ended.clone(), window, cx);
@@ -506,12 +505,12 @@ fn outlasts_in_scratch(cx: &mut TestAppContext) {
         })
     };
     // The fake server has no connection, which the window says of what was sent to it.
-    let to_a_thread = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let to_a_thread = |this: &mut Desk, cx: &mut Context<Desk>| {
         this.select(Some(ThreadId("b".into())), cx);
         assert!(this.stage.pages.workflows().is_none());
     };
     assert_eq!(confirm_after(to_a_thread, cx), 1);
-    let to_the_other = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let to_the_other = |this: &mut Desk, cx: &mut Context<Desk>| {
         this.switch_to(&ServerKey(OTHER.into()), cx);
     };
     assert_eq!(confirm_after(to_the_other, cx), 1, "nothing more was sent");
@@ -578,7 +577,7 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
     });
     let config = serde_json::from_value(config).unwrap();
     // Has the server do what the page asks.
-    let delete = |this: &mut Workspace, id: &str, threads, cx: &mut Context<Workspace>| {
+    let delete = |this: &mut Desk, id: &str, threads, cx: &mut Context<Desk>| {
         let run = WorkflowRunId(id.into());
         let delete = WorkflowsChange::User(Doing::Act(Act::Delete { run, threads }));
         this.change_workflows(delete, cx);
@@ -612,7 +611,7 @@ fn deleted_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Whether the menu bar and the palette open the page.
-fn is_offered(workspace: &Entity<Workspace>, cx: &App) -> [bool; 2] {
+fn is_offered(workspace: &Entity<Desk>, cx: &App) -> [bool; 2] {
     let menus = cx.get_menus().unwrap();
     let mut items = menus.iter().flat_map(|menu| &menu.items);
     let in_menus = items.any(|item| match item {

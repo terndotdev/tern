@@ -88,7 +88,7 @@ enum Served {
     },
 }
 
-impl Workspace {
+impl Desk {
     /// Has the window do what an agent of `server` asks, which `came` then.
     pub(super) fn receive_preview_request(
         &mut self,
@@ -539,7 +539,7 @@ fn in_tab(
                 .then_some(())
                 .ok_or_else(|| "The page has no dialog open.".to_owned()),
         ),
-        // The workspace does these itself.
+        // The desk does these itself.
         Operation::Status
         | Operation::Render { .. }
         | Operation::Open { .. }
@@ -584,7 +584,7 @@ async fn where_served(
 /// Waits for what was `started` for an agent of `thread` and answers what the
 /// tabs are then, or the page it read.
 async fn finish(
-    this: &WeakEntity<Workspace>,
+    this: &WeakEntity<Desk>,
     thread: &ThreadId,
     (page, doing, _activity): Started,
     cx: &mut AsyncApp,

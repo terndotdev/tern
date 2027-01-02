@@ -13,7 +13,7 @@ use tern_sidebar_view::tabs;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// The tab that is on. There is only one on a server that runs no workflows.
     pub(super) fn sidebar_tab(&self) -> Tab {
         match self.state.lists_workflows() {

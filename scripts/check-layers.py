@@ -106,7 +106,7 @@ FIELDS = {
     # The state and what the views were last given of it, where the window was as it was drawn
     # last, when the state looks again, what GPUI needs, how a task reaches the window, and the
     # connections.
-    "Workspace": (
+    "Desk": (
         "desk.rs",
         {"state", "shown", "place", "wake", "stage", "door", "runs"},
     ),

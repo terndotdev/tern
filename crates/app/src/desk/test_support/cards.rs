@@ -6,10 +6,10 @@ use gpui_kit::{
 };
 use tern_devices::apart::CardAct;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::state::DevicesChange;
 
-impl Workspace {
+impl Desk {
     /// The user presses a button on the card as it is now.
     pub(in crate::desk) fn press_card(&mut self, act: CardAct, cx: &mut Context<Self>) {
         let source = self.state.card().unwrap().source.clone();

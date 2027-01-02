@@ -20,7 +20,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use crate::desk::panel_agents::finish;
 use crate::desk::preview_agents::OTHER_SERVER;
 use crate::desk::test_support::{self, SERVER, open_window, thread};
-use crate::desk::{ServerKey, Workspace};
+use crate::desk::{Desk, ServerKey};
 use crate::state::{Pane, SideChatEnd};
 
 const OTHER: &str = "ws://other.invalid";
@@ -43,7 +43,7 @@ fn server(key: &str) -> ServerKey {
 
 /// The window, with what its server was sent.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     sent: Box<dyn FnMut() -> Vec<Command>>,
     cx: &'a mut VisualTestContext,
 }
@@ -52,7 +52,7 @@ struct Scene<'a> {
 type Answers = Rc<RefCell<Vec<Result<Value, String>>>>;
 
 /// Has the server on screen fork side chats, and opens `a`. Gives what it is sent from now on.
-fn serve(this: &mut Workspace, cx: &mut Context<Workspace>) -> Box<dyn FnMut() -> Vec<Command>> {
+fn serve(this: &mut Desk, cx: &mut Context<Desk>) -> Box<dyn FnMut() -> Vec<Command>> {
     let (backend, sent) = Backend::record_dispatches();
     this.answer_by(backend);
     let config = json!({ "providers": [], "environment": {
@@ -77,10 +77,7 @@ fn desk(cx: &mut TestAppContext) -> Scene<'_> {
 }
 
 impl Scene<'_> {
-    fn update<R>(
-        &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,
-    ) -> R {
+    fn update<R>(&mut self, update: impl FnOnce(&mut Desk, &mut Context<Desk>) -> R) -> R {
         let done = self.cx.update(|_, cx| self.workspace.update(cx, update));
         self.cx.run_until_parked();
         done
@@ -194,17 +191,13 @@ impl Scene<'_> {
     }
 }
 
-fn change(
-    this: &mut Workspace,
-    change: impl FnOnce(u64) -> ShellStreamItem,
-    cx: &mut Context<Workspace>,
-) {
+fn change(this: &mut Desk, change: impl FnOnce(u64) -> ShellStreamItem, cx: &mut Context<Desk>) {
     let item = change(this.shell().sequence + 1);
     this.receive(&server(SERVER), Event::Shell(item), cx);
 }
 
 /// Has the server list `side`.
-fn list(this: &mut Workspace, side: &ThreadId, cx: &mut Context<Workspace>) {
+fn list(this: &mut Desk, side: &ThreadId, cx: &mut Context<Desk>) {
     let row = Box::new(thread(side.as_str()));
     let listed = |sequence| ShellStreamItem::ThreadUpdated {
         sequence,
@@ -215,7 +208,7 @@ fn list(this: &mut Workspace, side: &ThreadId, cx: &mut Context<Workspace>) {
 }
 
 /// Has the server no longer list `gone`.
-fn unlist(this: &mut Workspace, gone: &ThreadId, cx: &mut Context<Workspace>) {
+fn unlist(this: &mut Desk, gone: &ThreadId, cx: &mut Context<Desk>) {
     let removed = |sequence| ShellStreamItem::ThreadRemoved {
         sequence,
         location: ThreadLocation::Active,
@@ -225,7 +218,7 @@ fn unlist(this: &mut Workspace, gone: &ThreadId, cx: &mut Context<Workspace>) {
 }
 
 /// Whether the panel of `thread` has the tab of `side` in front.
-fn shows(this: &Workspace, thread: &str, side: &ThreadId) -> bool {
+fn shows(this: &Desk, thread: &str, side: &ThreadId) -> bool {
     let panel = this.state.panel_of(&Owner::Thread(id(thread)));
     panel.is_some_and(|panel| panel.tabs().is_active(&PanelTab::SideChat(side.clone())))
 }
@@ -505,7 +498,7 @@ fn a_question_comes_back_to_its_composer_as_the_window_leaves_the_server() {
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn left_question_in_scratch(cx: &mut TestAppContext) {
-    type Leave = fn(&mut Workspace, &mut Context<Workspace>);
+    type Leave = fn(&mut Desk, &mut Context<Desk>);
     let leaves: [(&str, Leave); 2] = [
         ("for another server", |this, cx| {
             this.switch_to(&server(OTHER), cx);

@@ -1,7 +1,7 @@
 use crate::state::Link;
 
 use super::{
-    Backend, Command, Event, Input, ModelChoice, ModelSelection, ServerKey, ThreadId, Workspace,
+    Backend, Command, Desk, Event, Input, ModelChoice, ModelSelection, ServerKey, ThreadId,
     test_support,
 };
 use gpui_kit::component::WindowExt as _;
@@ -19,7 +19,7 @@ fn projection(instance: &str) -> ThreadProjection {
     })).unwrap()
 }
 
-fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
+fn load(this: &Desk, p: ThreadProjection, cx: &mut Context<Desk>) {
     this.stage.conversations.main.update(cx, |view, cx| {
         let id = ThreadId("a".into());
         let _ = view.apply(
@@ -37,14 +37,14 @@ fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
     });
 }
 
-fn selected(this: &mut Workspace, instance: &str, cx: &mut Context<Workspace>) {
+fn selected(this: &mut Desk, instance: &str, cx: &mut Context<Desk>) {
     let selection = ModelSelection(json!({"instanceId":instance,"model":"flash"}));
     let change = |shell: &mut Shell| shell.threads[0].model_selection = selection;
     this.change_shell(change, cx);
 }
 
 /// Has the active server send the same settings again.
-fn settings_came_again(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn settings_came_again(this: &mut Desk, cx: &mut Context<Desk>) {
     let server = this.servers().active().unwrap();
     let settings = Box::new(server.config().unwrap().settings.clone());
     let server = server.id();
@@ -52,7 +52,7 @@ fn settings_came_again(this: &mut Workspace, cx: &mut Context<Workspace>) {
 }
 
 /// Has the active server call the provider of the second model `name`.
-fn provider_called(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>) {
+fn provider_called(this: &mut Desk, name: &str, cx: &mut Context<Desk>) {
     let mut providers = this.providers().to_vec();
     providers[1].display_name = Some(name.into());
     let from = this.servers().active_key().unwrap().clone();
@@ -60,7 +60,7 @@ fn provider_called(this: &mut Workspace, name: &str, cx: &mut Context<Workspace>
     assert_eq!(this.state.models()[1].provider, name);
 }
 
-fn setup(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn setup(this: &mut Desk, cx: &mut Context<Desk>) {
     let providers = [
         ("home", "Personal", "antigravity"),
         ("work", "Work", "antigravity"),

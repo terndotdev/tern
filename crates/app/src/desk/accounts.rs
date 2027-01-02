@@ -89,7 +89,7 @@ async fn check_claude_account(
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     pub(crate) fn usage_comparison(&self) -> Vec<Source> {
         let active = self.servers().active();
         let config = active.and_then(|server| server.config());

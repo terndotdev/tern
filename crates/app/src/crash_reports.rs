@@ -9,7 +9,7 @@ use gpui_kit::{App, Entity, Global};
 use tern_core::dirs;
 use tern_crash_reports::{Build, Redactor, Session, SystemReports};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 
 /// The run under way.
 struct Followed(Session);
@@ -56,10 +56,10 @@ pub fn install(session: Option<Session>, cx: &mut App) {
 }
 
 /// Keeps what the report says of the window in step with it.
-pub fn follow(workspace: &Entity<Workspace>, cx: &mut App) {
-    cx.observe(workspace, |workspace, cx| {
+pub fn follow(desk: &Entity<Desk>, cx: &mut App) {
+    cx.observe(desk, |desk, cx| {
         if let Some(Followed(session)) = cx.try_global::<Followed>() {
-            session.show(workspace.read(cx).screen());
+            session.show(desk.read(cx).screen());
         }
     })
     .detach();

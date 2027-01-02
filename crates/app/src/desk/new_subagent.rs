@@ -14,7 +14,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Shows the tab that starts a subagent of the thread on screen, or the
     /// one it has open already. A new one starts from the new thread
     /// defaults.

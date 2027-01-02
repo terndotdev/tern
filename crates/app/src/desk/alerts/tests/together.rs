@@ -42,7 +42,7 @@ struct Came {
 }
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     server: tokio::sync::mpsc::UnboundedSender<Incoming>,
     sent: Box<dyn FnMut() -> Vec<Command>>,
     /// Counts the changes of the rows, each of which has a time of its own.

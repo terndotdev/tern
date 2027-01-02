@@ -6,7 +6,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Opens a thread of any server, making its server the active one.
     pub(super) fn select_on(&mut self, thread: ServerThread, cx: &mut Context<Self>) {
         let ServerThread { server, id } = thread;

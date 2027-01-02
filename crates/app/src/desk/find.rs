@@ -1,5 +1,5 @@
 //! Where Find goes: the focused surface takes it within the visible
-//! workspace. Replacing pages supply their own fallback, and modal
+//! desk. Replacing pages supply their own fallback, and modal
 //! overlays keep it away from everything underneath.
 
 use super::*;
@@ -20,7 +20,7 @@ enum FindSurface {
     ProjectSearch,
     /// A panel that finds on its own key handling.
     Panel,
-    /// An overlay or another surface that leaves the workspace Find unused.
+    /// An overlay or another surface that leaves the desk Find unused.
     Blocked,
 }
 
@@ -110,7 +110,7 @@ fn find_surface(
     }
 }
 
-impl Workspace {
+impl Desk {
     fn find_cover(&self, window: &mut Window, cx: &mut App) -> Option<FindCover> {
         if self.state.is_open(Layer::Usage)
             || window.has_active_dialog(cx)
@@ -134,7 +134,7 @@ impl Workspace {
     }
 
     /// Supplies a fallback for pages with search when the focus path no
-    /// longer reaches the workspace. A panel can also move focus to a
+    /// longer reaches the desk. A panel can also move focus to a
     /// control that has yet to draw while it handles its own Find key.
     pub(crate) fn find_on_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let searches = |(layer, _)| !matches!(layer, Layer::Archive | Layer::Usage);
@@ -226,27 +226,21 @@ mod tests {
 
     #[test]
     fn the_innermost_surface_takes_cmd_f() {
-        assert_eq!(surface(&["Workspace"]), FindSurface::Conversation);
-        assert_eq!(surface(&["Workspace", "Sidebar"]), FindSurface::Sidebar);
+        assert_eq!(surface(&["Desk"]), FindSurface::Conversation);
+        assert_eq!(surface(&["Desk", "Sidebar"]), FindSurface::Sidebar);
         // The sidebar's search field is in the sidebar.
+        assert_eq!(surface(&["Desk", "Sidebar", "Input"]), FindSurface::Sidebar);
+        assert_eq!(surface(&["Desk", "FilePanel"]), FindSurface::File);
+        assert_eq!(surface(&["Desk", "ChangesPanel"]), FindSurface::Changes);
         assert_eq!(
-            surface(&["Workspace", "Sidebar", "Input"]),
-            FindSurface::Sidebar
-        );
-        assert_eq!(surface(&["Workspace", "FilePanel"]), FindSurface::File);
-        assert_eq!(
-            surface(&["Workspace", "ChangesPanel"]),
-            FindSurface::Changes
-        );
-        assert_eq!(
-            surface(&["Workspace", "PullRequestPanel"]),
+            surface(&["Desk", "PullRequestPanel"]),
             FindSurface::Conversation
         );
         assert_eq!(
-            surface(&["Workspace", "ProjectSearch"]),
+            surface(&["Desk", "ProjectSearch"]),
             FindSurface::ProjectSearch
         );
-        assert_eq!(surface(&["Workspace", "Settings"]), FindSurface::Settings);
+        assert_eq!(surface(&["Desk", "Settings"]), FindSurface::Settings);
     }
 
     #[test]
@@ -257,11 +251,7 @@ mod tests {
             tern_explorer_view::panel::CONTEXT,
             tern_preview_view::panel::CONTEXT,
         ] {
-            assert_eq!(
-                surface(&["Workspace", context]),
-                FindSurface::Panel,
-                "{context}"
-            );
+            assert_eq!(surface(&["Desk", context]), FindSurface::Panel, "{context}");
         }
     }
 
@@ -275,11 +265,11 @@ mod tests {
         for kind in [ListingKind::Pulls, ListingKind::Issues] {
             for contexts in [
                 [].as_slice(),
-                &["Workspace"],
-                &["Workspace", tern_listings_view::CONTEXT],
-                &["Workspace", tern_listings_view::CONTEXT, "Input"],
-                &["Workspace", tern_listings_view::CONTEXT, "Popover"],
-                &["Workspace", "PullRequestPanel"],
+                &["Desk"],
+                &["Desk", tern_listings_view::CONTEXT],
+                &["Desk", tern_listings_view::CONTEXT, "Input"],
+                &["Desk", tern_listings_view::CONTEXT, "Popover"],
+                &["Desk", "PullRequestPanel"],
             ] {
                 assert_eq!(
                     route(contexts, Some(FindCover::Listing(kind))),
@@ -298,7 +288,7 @@ mod tests {
             FindCover::Listing(ListingKind::Issues),
         ] {
             assert_eq!(
-                route(&["Workspace", "Sidebar", "Input"], Some(cover)),
+                route(&["Desk", "Sidebar", "Input"], Some(cover)),
                 FindSurface::Sidebar
             );
         }
@@ -306,11 +296,7 @@ mod tests {
 
     #[test]
     fn settings_supplies_search_with_or_without_a_focused_section() {
-        for contexts in [
-            [].as_slice(),
-            &["Workspace"],
-            &["Workspace", "Settings", "Input"],
-        ] {
+        for contexts in [[].as_slice(), &["Desk"], &["Desk", "Settings", "Input"]] {
             assert_eq!(
                 route(contexts, Some(FindCover::Settings)),
                 FindSurface::Settings
@@ -322,7 +308,7 @@ mod tests {
     fn a_page_without_a_search_consumes_find_with_or_without_focus() {
         for contexts in [
             [].as_slice(),
-            &["Workspace", tern_sidebar_view::archive::CONTEXT],
+            &["Desk", tern_sidebar_view::archive::CONTEXT],
         ] {
             assert_eq!(
                 route(contexts, Some(FindCover::Archive)),
@@ -333,9 +319,9 @@ mod tests {
 
     #[test]
     fn the_workflows_are_searched_from_their_page_and_their_list() {
-        const LIST: &[&str] = &["Workspace", "Sidebar", "WorkflowsPage", "Input"];
-        let page: &[&str] = &["Workspace", "WorkflowsPage"];
-        for contexts in [&[] as &[&str], &["Workspace"], page, LIST] {
+        const LIST: &[&str] = &["Desk", "Sidebar", "WorkflowsPage", "Input"];
+        let page: &[&str] = &["Desk", "WorkflowsPage"];
+        for contexts in [&[] as &[&str], &["Desk"], page, LIST] {
             let found = route(contexts, Some(FindCover::Workflows));
             assert_eq!(found, FindSurface::Workflows);
         }
@@ -347,11 +333,11 @@ mod tests {
     fn usage_and_modal_overlays_block_find_in_the_workspace() {
         for contexts in [
             [].as_slice(),
-            &["Workspace", tern_usage_view::CONTEXT],
-            &["Workspace", "Sidebar"],
-            &["Workspace", "Settings"],
-            &["Workspace", "Dialog", "Input"],
-            &["Workspace", "Sheet", "Input"],
+            &["Desk", tern_usage_view::CONTEXT],
+            &["Desk", "Sidebar"],
+            &["Desk", "Settings"],
+            &["Desk", "Dialog", "Input"],
+            &["Desk", "Sheet", "Input"],
         ] {
             assert_eq!(
                 route(contexts, Some(FindCover::Modal)),
@@ -371,7 +357,7 @@ mod tests {
         ] {
             assert_eq!(
                 route(
-                    &["Workspace", tern_listings_view::CONTEXT, context, "Input"],
+                    &["Desk", tern_listings_view::CONTEXT, context, "Input"],
                     Some(FindCover::Listing(ListingKind::Issues)),
                 ),
                 FindSurface::Blocked,
@@ -383,19 +369,16 @@ mod tests {
     #[test]
     fn a_maximized_dock_preserves_panel_find_and_hides_conversation_find() {
         assert_eq!(
-            route(&["Workspace"], Some(FindCover::MaximizedDock)),
+            route(&["Desk"], Some(FindCover::MaximizedDock)),
             FindSurface::Blocked
         );
         assert_eq!(
-            route(
-                &["Workspace", "ProjectSearch"],
-                Some(FindCover::MaximizedDock)
-            ),
+            route(&["Desk", "ProjectSearch"], Some(FindCover::MaximizedDock)),
             FindSurface::ProjectSearch
         );
         assert_eq!(
             route(
-                &["Workspace", tern_terminal_view::CONTEXT],
+                &["Desk", tern_terminal_view::CONTEXT],
                 Some(FindCover::MaximizedDock)
             ),
             FindSurface::Panel

@@ -10,16 +10,16 @@ use tern_sidebar::undo::{Action, NOTICE_FOR};
 use super::*;
 
 /// Sends `command` as a menu's item does.
-fn act(workspace: &Entity<Workspace>, command: &Command, cx: &mut VisualTestContext) {
+fn act(workspace: &Entity<Desk>, command: &Command, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.dispatch(command.clone(), cx));
 }
 
-fn refuse(workspace: &Entity<Workspace>, command: &Command, cx: &mut VisualTestContext) {
+fn refuse(workspace: &Entity<Desk>, command: &Command, cx: &mut VisualTestContext) {
     let refused = Event::CommandFailed(Refused::of(command), "no".into());
     workspace.update(cx, |this, cx| receive(this, refused, cx));
 }
 
-fn notice(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> Option<(Action, usize)> {
+fn notice(workspace: &Entity<Desk>, cx: &VisualTestContext) -> Option<(Action, usize)> {
     workspace.read_with(cx, |this, _| this.state.undo_notice())
 }
 

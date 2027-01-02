@@ -176,8 +176,8 @@ use run::{Run, Runs};
 use tern_git::status_reads::Reread;
 use text_selection::{TextPane, without_text};
 
-/// The workspace's key context, for shortcuts a focused field should win.
-pub const CONTEXT: &str = "Workspace";
+/// The desk's key context, for shortcuts a focused field should win.
+pub const CONTEXT: &str = "Desk";
 pub use file_saves::{finish_file_saves, leave_without_window};
 pub use from_app::{FromApp, hears};
 pub use mcp_sign_in::McpSignIns;
@@ -188,7 +188,7 @@ pub use tern_connections_view::front::finish_fronts;
 static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
     std::sync::LazyLock::new(Default::default);
 
-pub struct Workspace {
+pub struct Desk {
     /// What the window knows (docs/state.md).
     state: State,
     /// What the views were last given of it.
@@ -206,7 +206,7 @@ pub struct Workspace {
     runs: Runs,
 }
 
-impl Workspace {
+impl Desk {
     pub fn new(saved: saved::Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
         tern_notifications_view::notify::attach_main_window(window);
         let locale = text::locale(cx);
@@ -1006,7 +1006,7 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
+impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.forget_left_page(window, cx);
         // The start screen has the settings too.
@@ -1069,7 +1069,7 @@ impl Render for Workspace {
                 .conversations
                 .main
                 .update(cx, |view, _| view.room.card = card_room);
-            let (area, workspace) = (self.stage.conversations.area.clone(), cx.entity_id());
+            let (area, desk) = (self.stage.conversations.area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()
                 .flex()
@@ -1089,7 +1089,7 @@ impl Render for Workspace {
                     canvas(
                         move |bounds, _, cx| {
                             if area.replace(bounds).size != bounds.size {
-                                tern_ui::redraw::after_frame(workspace, cx);
+                                tern_ui::redraw::after_frame(desk, cx);
                             }
                         },
                         |_, _, _, _| {},
@@ -1350,7 +1350,7 @@ fn in_column(content: AnyElement, cx: &App) -> Div {
     in_lane(content, column_width(cx)).px(GUTTER)
 }
 
-/// The shell of the active server, apart from the rest of the workspace.
+/// The shell of the active server, apart from the rest of the desk.
 fn active_shell(state: &State) -> &Shell {
     let active = state.servers().active();
     active.map_or(&NOTHING_YET.0, state::Server::shell)

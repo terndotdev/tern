@@ -19,7 +19,7 @@ use tern_protocol::project::ReadFileResult;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use tern_scheduled::testing::workflow_run;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
 };
@@ -42,7 +42,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 /// Opens the thread `id`, with something in its panel.
-fn show(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
+fn show(workspace: &Entity<Desk>, id: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.select(Some(ThreadId(id.into())), cx);
         this.open_changes(None, cx);
@@ -51,7 +51,7 @@ fn show(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
 }
 
 /// Opens the new thread of the project, with something in its panel.
-fn show_new_thread(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn show_new_thread(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.new_thread(ProjectId("project".into()), cx);
         this.open_changes(None, cx);
@@ -60,7 +60,7 @@ fn show_new_thread(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 /// Opens a browser tab in the panel, over a fake web view.
-fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> PanelTab {
+fn open_browser(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> PanelTab {
     let tab = cx.update(|window, cx| {
         let (view, _) = FakeWebView::new();
         let (_, events) = tokio::sync::mpsc::unbounded_channel();
@@ -75,7 +75,7 @@ fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pa
 /// Opens the file `name`, in a Files tab with `tree` and else in a tab of its
 /// own.
 fn open_file(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     name: &str,
     tree: bool,
     cx: &mut VisualTestContext,
@@ -108,7 +108,7 @@ fn open_file(
 }
 
 /// Goes to `tab`, which is open in the panel.
-fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestContext) {
+fn go_to(workspace: &Entity<Desk>, tab: &PanelTab, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         assert!(this.panel().tabs().contains(tab));
         this.change_tabs_here(TabChange::Activate(tab.clone()), cx);
@@ -118,7 +118,7 @@ fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestConte
 }
 
 /// How wide the panel was last drawn.
-fn width(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pixels {
+fn width(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Pixels {
     let drawn = workspace.read_with(cx, |this, _| {
         this.stage.chrome.docks.tools_right_and_width()
     });
@@ -126,7 +126,7 @@ fn width(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Pixels {
 }
 
 /// Where the edge of the panel is.
-fn edge(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Point<Pixels> {
+fn edge(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Point<Pixels> {
     let drawn = workspace.read_with(cx, |this, _| {
         this.stage.chrome.docks.tools_right_and_width()
     });
@@ -139,7 +139,7 @@ fn move_to(cx: &mut VisualTestContext, to: Point<Pixels>) {
 }
 
 /// Presses the edge and drags it `by` to the left, without letting go.
-fn drag(workspace: &Entity<Workspace>, by: Pixels, cx: &mut VisualTestContext) -> Point<Pixels> {
+fn drag(workspace: &Entity<Desk>, by: Pixels, cx: &mut VisualTestContext) -> Point<Pixels> {
     let from = edge(workspace, cx);
     let to = point(from.x - by, from.y);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
@@ -155,12 +155,12 @@ fn release(cx: &mut VisualTestContext, at: Point<Pixels>) {
 }
 
 /// Drags the edge `by` to the left.
-fn widen(workspace: &Entity<Workspace>, by: Pixels, cx: &mut VisualTestContext) {
+fn widen(workspace: &Entity<Desk>, by: Pixels, cx: &mut VisualTestContext) {
     let to = drag(workspace, by, cx);
     release(cx, to);
 }
 
-fn double_click_edge(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn double_click_edge(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let position = edge(workspace, cx);
     double_click(cx, position);
 }
@@ -197,7 +197,7 @@ fn kept(prefs: &prefs::Prefs, server: &str, id: &str, tab: Option<TabKind>) -> f
 
 /// A window wide enough for the widest panel, on a server with the threads
 /// `a` and `b`.
-fn open_wide(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_wide(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(2400.), px(900.)));
     (workspace, cx)
@@ -401,7 +401,7 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let (home, other) = (ServerKey(SERVER.into()), ServerKey(OTHER.into()));
     cx.update(|_, cx| {
-        let resize = |this: &mut Workspace, cx: &mut gpui_kit::Context<Workspace>| {
+        let resize = |this: &mut Desk, cx: &mut gpui_kit::Context<Desk>| {
             let wider = |panels: &mut PanelLayouts| {
                 panels.resize(Surface::Tools, Dock::Right, 500.);
             };

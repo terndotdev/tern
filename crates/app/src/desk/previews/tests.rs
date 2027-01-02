@@ -11,7 +11,7 @@ use tern_preview_view::panel::PreviewPanel;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::Operation;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, open_window};
 
 mod agents;
@@ -62,7 +62,7 @@ impl FakeTab {
 }
 
 /// Opens `url` in a new browser tab in front of the panel's others.
-fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -> FakeTab {
+fn open_tab(workspace: &Entity<Desk>, url: &str, cx: &mut VisualTestContext) -> FakeTab {
     let (view, calls) = FakeWebView::new();
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
     events.send(HostEvent::Ready).unwrap();
@@ -83,9 +83,7 @@ fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext
 }
 
 /// A window on the thread `a`, with the first page open behind the second.
-fn open_tabs(
-    cx: &mut TestAppContext,
-) -> (Entity<Workspace>, FakeTab, FakeTab, &mut VisualTestContext) {
+fn open_tabs(cx: &mut TestAppContext) -> (Entity<Desk>, FakeTab, FakeTab, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
     let first = open_tab(&workspace, FIRST, cx);
@@ -93,18 +91,18 @@ fn open_tabs(
     (workspace, first, second, cx)
 }
 
-fn click(workspace: &Entity<Workspace>, target: Target, cx: &mut VisualTestContext) {
+fn click(workspace: &Entity<Desk>, target: Target, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| this.open_in_preview(target, window, cx));
     });
     cx.run_until_parked();
 }
 
-fn is_front(workspace: &Entity<Workspace>, tab: &FakeTab, cx: &mut VisualTestContext) -> bool {
+fn is_front(workspace: &Entity<Desk>, tab: &FakeTab, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| this.panel().tabs().is_active(&tab.tab))
 }
 
-fn count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+fn count(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> usize {
     workspace.read_with(cx, |this, _| {
         assert_eq!(
             this.panel().tabs().tabs().len(),
@@ -115,7 +113,7 @@ fn count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
 }
 
 /// The open tab a click on a link to `url` would bring back.
-fn found(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -> Option<PanelTab> {
+fn found(workspace: &Entity<Desk>, url: &str, cx: &mut VisualTestContext) -> Option<PanelTab> {
     let target = web(url);
     workspace.read_with(cx, |this, cx| {
         let open = this.preview_with(this.panel().slot(), |panel| panel.reopens(&target), cx);
@@ -125,7 +123,7 @@ fn found(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -
 
 /// Has the server say it serves the file at `path` at `url`, for a link in
 /// the thread `a`.
-fn serve(workspace: &Entity<Workspace>, path: &str, url: &str, cx: &mut VisualTestContext) {
+fn serve(workspace: &Entity<Desk>, path: &str, url: &str, cx: &mut VisualTestContext) {
     let owner = Owner::Thread(ThreadId("a".into()));
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
@@ -229,7 +227,7 @@ fn served_in_scratch(cx: &mut TestAppContext) {
     let path = "/project/report.html";
     // The server signs another address each time.
     let signed = |time: u32| format!("http://server.invalid/api/assets/{time}/report.html");
-    let served = |workspace: &Entity<Workspace>, path: &str, cx: &mut VisualTestContext| {
+    let served = |workspace: &Entity<Desk>, path: &str, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, cx| {
             let open =
                 this.preview_with(this.panel().slot(), |panel| panel.reopens_served(path), cx);

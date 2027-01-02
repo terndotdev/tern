@@ -31,12 +31,7 @@ fn step(request: Option<(&str, &str)>) -> ThreadShell {
 }
 
 /// Has the second server send `thread` as its change number `sequence`.
-fn send(
-    workspace: &Entity<Workspace>,
-    sequence: u64,
-    thread: ThreadShell,
-    cx: &mut VisualTestContext,
-) {
+fn send(workspace: &Entity<Desk>, sequence: u64, thread: ThreadShell, cx: &mut VisualTestContext) {
     let item = ShellStreamItem::ThreadUpdated {
         sequence,
         location: ThreadLocation::Active,
@@ -45,7 +40,7 @@ fn send(
     receive_shell(workspace, item, cx);
 }
 
-fn receive_shell(workspace: &Entity<Workspace>, item: ShellStreamItem, cx: &mut VisualTestContext) {
+fn receive_shell(workspace: &Entity<Desk>, item: ShellStreamItem, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.receive(&ServerKey(OTHER.into()), Event::Shell(item), cx);
     });
@@ -53,7 +48,7 @@ fn receive_shell(workspace: &Entity<Workspace>, item: ShellStreamItem, cx: &mut 
 }
 
 /// As [`open_beside_runs`], with a step of one of the runs at work.
-fn open_beside_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_beside_step(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_beside_runs(cx);
     send(&workspace, 1, step(None), cx);
     receive_shell(&workspace, ShellStreamItem::Synchronized, cx);
@@ -237,7 +232,7 @@ fn both_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Has what comes from outside of every view reach the window, as `main` does.
-fn hear_from_outside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn hear_from_outside(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         crate::hear_outside(hears(workspace, window.window_handle()), cx);
         let open = |key: &str, cx: &mut App| crate::tell(FromApp::Toast(key.to_owned()), cx);

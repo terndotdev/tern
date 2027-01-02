@@ -6,10 +6,10 @@ use tern_protocol::server::SettingsPatch;
 use tern_protocol::shell::ModelSelection;
 use tern_providers::model_options::RememberedOptions;
 
-use super::{Run, Workspace};
+use super::{Desk, Run};
 use crate::state::Server;
 
-impl Workspace {
+impl Desk {
     /// Sends the server at `key` the options that changed while it was not
     /// connected, or were chosen before it kept any. It runs once for each
     /// connection and not on every settings change, so two apps on one
@@ -117,11 +117,11 @@ mod tests {
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
     fn missing_in_scratch(cx: &mut TestAppContext) {
-        let (workspace, cx) = test_support::open_window(cx);
+        let (desk, cx) = test_support::open_window(cx);
         let mut add = |key: &str| {
             let (backend, recorded) = Backend::record_requests();
             cx.update(|_, cx| {
-                workspace.update(cx, |this, cx| {
+                desk.update(cx, |this, cx| {
                     this.add_server(&ServerKey(key.into()), backend, Default::default(), cx);
                 });
             });
@@ -130,7 +130,7 @@ mod tests {
         let mut other = add(OTHER);
         let mut old = add(OLD);
         cx.update(|_, cx| {
-            workspace.update(cx, |this, cx| {
+            desk.update(cx, |this, cx| {
                 let mut options = RememberedOptions::default();
                 options.remember(&selection("fake-model", "low"));
                 options.remember(&selection("same", "low"));
@@ -148,7 +148,7 @@ mod tests {
 
         // A choice in the picker goes to each of them, shown or not.
         cx.update(|_, cx| {
-            workspace.update(cx, |this, cx| {
+            desk.update(cx, |this, cx| {
                 let active = this.servers().active_key().unwrap().clone();
                 this.receive(&active, config(json!({})), cx);
                 this.select(Some(tern_protocol::ids::ThreadId("a".into())), cx);

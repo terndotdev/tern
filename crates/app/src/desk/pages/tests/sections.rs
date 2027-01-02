@@ -49,13 +49,13 @@ impl Standing {
 enum Way {
     /// By its row in the list.
     Row(&'static str),
-    Asked(fn(&mut Workspace, &mut Window, &mut Context<Workspace>)),
+    Asked(fn(&mut Desk, &mut Window, &mut Context<Desk>)),
 }
 
 /// Has the page show what something else in the window asks it for.
 fn page(
-    this: &mut Workspace,
-    cx: &mut Context<Workspace>,
+    this: &mut Desk,
+    cx: &mut Context<Desk>,
     show: impl FnOnce(&mut SettingsPage, &mut Context<SettingsPage>),
 ) {
     let page = this.stage.pages.settings().unwrap().clone();

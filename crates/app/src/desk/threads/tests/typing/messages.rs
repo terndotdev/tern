@@ -44,7 +44,7 @@ const NEW_SUBAGENT: Place = ("a new subagent", |desk| {
 });
 
 /// What the user does while the message is on its way.
-type Leave = (&'static str, fn(&mut Workspace, &mut Context<Workspace>));
+type Leave = (&'static str, fn(&mut Desk, &mut Context<Desk>));
 
 const LEAVES: [Leave; 4] = [
     ("stays", |_, _| {}),

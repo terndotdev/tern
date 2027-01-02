@@ -479,7 +479,7 @@ mod tests {
         Command {
             id: "thread.undo",
             default: Some("cmd-z"),
-            context: Some("Workspace"),
+            context: Some("Desk"),
         },
         Command {
             id: "settings.close",
@@ -695,11 +695,8 @@ mod tests {
             ["thread.undo"]
         );
         // One that works in several places meets what works in either.
-        assert!(overlaps(
-            Some("Workspace || Settings"),
-            Some("Page || Settings")
-        ));
-        assert!(!overlaps(Some("Workspace || Settings"), Some("Page")));
+        assert!(overlaps(Some("Desk || Settings"), Some("Page || Settings")));
+        assert!(!overlaps(Some("Desk || Settings"), Some("Page")));
         // Two that work in different contexts never meet.
         let mut overrides = Overrides::default();
         let error = overrides.assign(&COMMANDS, "thread.undo", Some(keys("escape")), false);

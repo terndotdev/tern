@@ -46,7 +46,7 @@ fn lines_kept(server: Option<&state::Server>) -> Option<u32> {
     Some(lines.unwrap_or(TERMINAL_LINES.default))
 }
 
-impl Workspace {
+impl Desk {
     /// The terminals of the server on screen.
     pub(super) fn terminals(&self) -> Option<&Sessions> {
         self.servers().active().map(state::Server::terminals)

@@ -63,7 +63,7 @@ impl Went {
 }
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     /// The folder of each account that is not the default one.
     folders: HashMap<String, PathBuf>,
     default_home: PathBuf,
@@ -115,7 +115,7 @@ fn desk<'a>(accounts: &[(&str, f64)], automatic: bool, cx: &'a mut TestAppContex
     });
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });

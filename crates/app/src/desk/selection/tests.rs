@@ -13,7 +13,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 
 use crate::desk::test_support::{self, SERVER, answer, open_window, snapshot, thread};
-use crate::desk::{Picker, Target, Workspace};
+use crate::desk::{Desk, Picker, Target};
 use crate::pane_view::{PaneAsk, PaneView};
 use tern_conversation_view::conversation::Ask;
 
@@ -61,7 +61,7 @@ fn answers(count: usize) -> Vec<String> {
 /// Has the connection to the server on screen drop and come back, as far as its
 /// conversations: the backend has it follow the same threads before it says that it is
 /// connected.
-fn reconnect(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn reconnect(this: &mut Desk, cx: &mut Context<Desk>) {
     for status in [
         ConnectionStatus::Disconnected("gone".into()),
         ConnectionStatus::Connecting,
@@ -193,7 +193,7 @@ fn pieces_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The files that the panel of the thread `of` has open.
-fn files(this: &Workspace, of: &str) -> Vec<String> {
+fn files(this: &Desk, of: &str) -> Vec<String> {
     let panel = this.state.panel_of(&Owner::Thread(id(of)));
     let tabs = panel.map(|panel| panel.tabs().tabs().to_vec());
     let tabs = tabs.unwrap_or_default().into_iter();
@@ -204,7 +204,7 @@ fn files(this: &Workspace, of: &str) -> Vec<String> {
     .collect()
 }
 
-fn click_attachment(this: &Workspace, attachment: &str, cx: &mut Context<Workspace>) {
+fn click_attachment(this: &Desk, attachment: &str, cx: &mut Context<Desk>) {
     let open = Ask::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
     let open = PaneAsk::Conversation(None, open);
     let view = this.stage.conversations.main.clone();
@@ -221,7 +221,7 @@ fn an_attachment_opens_in_the_panel_it_was_clicked_for() {
 fn attachments_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let (backend, mut asked) = Backend::record_conversations();
-    let came = |this: &mut Workspace, origin: &str, attachment: &str, cx: &mut Context<_>| {
+    let came = |this: &mut Desk, origin: &str, attachment: &str, cx: &mut Context<_>| {
         let bytes = Event::AttachmentBytes(attachment.into(), Ok(b"text".into()));
         this.receive(&server(origin), bytes, cx);
     };
@@ -269,7 +269,7 @@ fn model(slug: &str) -> ModelSelection {
 }
 
 /// Has `target` run on another model and in other modes than the project's threads.
-fn choose(this: &mut Workspace, target: &Target, cx: &mut Context<Workspace>) {
+fn choose(this: &mut Desk, target: &Target, cx: &mut Context<Desk>) {
     for setting in [
         Setting::Model(model("other-model")),
         Setting::RuntimeMode("approval-required".into()),
@@ -382,7 +382,7 @@ fn open_menu_in_scratch(cx: &mut TestAppContext) {
     let (backend, mut sent) = Backend::record_dispatches();
     cx.update(|window, _| window.activate_window());
     workspace.update(cx, |this, _| this.answer_by(backend));
-    let mode = |this: &Workspace| this.state.chosen().unwrap().runtime_mode.clone();
+    let mode = |this: &Desk| this.state.chosen().unwrap().runtime_mode.clone();
     for leaves in [false, true] {
         workspace.update(cx, |this, cx| this.new_thread(project(), cx));
         draw(cx);

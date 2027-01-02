@@ -100,7 +100,7 @@ fn drag_and_let_go(
 
 /// A Files tab with a file beside its tree and the thread panel's card pinned
 /// beside the conversation, over which nothing behind it is hovered.
-fn open_edges(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_edges(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_wide(cx);
     show(&workspace, "a", cx);
     open_file(&workspace, "one.rs", true, cx);

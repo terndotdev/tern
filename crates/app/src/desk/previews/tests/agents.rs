@@ -96,7 +96,7 @@ impl Server {
     /// Its agent of `thread` asks for `operation` on `tab`.
     pub(super) fn asks(
         &self,
-        workspace: &Entity<Workspace>,
+        workspace: &Entity<Desk>,
         named: (&str, &str, Option<&str>),
         operation: Operation,
         cx: &mut VisualTestContext,
@@ -104,7 +104,7 @@ impl Server {
         self.sends(workspace, request(named, operation), cx);
     }
 
-    fn sends(&self, workspace: &Entity<Workspace>, item: RequestItem, cx: &mut VisualTestContext) {
+    fn sends(&self, workspace: &Entity<Desk>, item: RequestItem, cx: &mut VisualTestContext) {
         workspace.update(cx, |this, cx| {
             let server = this.id_of(&key(self.origin));
             let came = cx.background_executor().now();
@@ -142,7 +142,7 @@ impl Server {
     #[track_caller]
     fn tab_of(
         &mut self,
-        workspace: &Entity<Workspace>,
+        workspace: &Entity<Desk>,
         thread: &str,
         cx: &mut VisualTestContext,
     ) -> Value {
@@ -187,7 +187,7 @@ fn snapshot() -> Operation {
 }
 
 /// Has the calls to the server on screen come to the test.
-pub(super) fn listen(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Server {
+pub(super) fn listen(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Server {
     let (backend, calls) = Backend::record_calls();
     workspace.update(cx, |this, _| this.answer_by(backend));
     Server::new(SERVER, calls)
@@ -195,21 +195,14 @@ pub(super) fn listen(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) 
 
 /// A window on the thread `a`, with the first page open behind the second, whose server
 /// is told of what the window does.
-fn window(
-    cx: &mut TestAppContext,
-) -> (
-    Entity<Workspace>,
-    Server,
-    [FakeTab; 2],
-    &mut VisualTestContext,
-) {
+fn window(cx: &mut TestAppContext) -> (Entity<Desk>, Server, [FakeTab; 2], &mut VisualTestContext) {
     let (workspace, first, second, cx) = open_tabs(cx);
     let server = listen(&workspace, cx);
     (workspace, server, [first, second], cx)
 }
 
 /// Has the window follow another server too, which has the thread `there`.
-fn add_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Server {
+fn add_other(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Server {
     let (backend, calls) = Backend::record_calls();
     workspace.update(cx, |this, cx| {
         let shell = tern_core::Shell {
@@ -222,11 +215,11 @@ fn add_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Serve
     Server::new(OTHER, calls)
 }
 
-fn go(workspace: &Entity<Workspace>, origin: &str, cx: &mut VisualTestContext) {
+fn go(workspace: &Entity<Desk>, origin: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.switch_to(&key(origin), cx));
 }
 
-fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+fn select(workspace: &Entity<Desk>, thread: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.select(Some(id(thread)), cx));
     draw(cx);
 }
@@ -250,7 +243,7 @@ fn tabs(status: &Value) -> Vec<Value> {
 
 /// The entity of a tab of the thread `a`, on screen or not.
 fn entity(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     tab: &PanelTab,
     cx: &mut VisualTestContext,
 ) -> gpui_kit::EntityId {
@@ -260,7 +253,7 @@ fn entity(
     })
 }
 
-fn has_panel(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) -> bool {
+fn has_panel(workspace: &Entity<Desk>, thread: &str, cx: &mut VisualTestContext) -> bool {
     let owner = Owner::Thread(id(thread));
     workspace.read_with(cx, |this, _| this.state.panel_of(&owner).is_some())
 }

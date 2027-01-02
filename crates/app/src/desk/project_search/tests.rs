@@ -10,7 +10,7 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_core::{RpcError, Unique};
 use tern_protocol::ids::ThreadId;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window};
 
 const TAB: PanelTab = PanelTab::Tool(ToolTab::Search);
@@ -21,7 +21,7 @@ fn run(test: &str) {
 
 /// A window, and what its server is asked.
 struct Searching<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     asked: Box<dyn FnMut() -> Vec<RecordedFiles>>,
     cx: &'a mut VisualTestContext,
 }

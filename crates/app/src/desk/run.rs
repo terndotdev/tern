@@ -129,7 +129,7 @@ impl Runs {
     }
 }
 
-impl Workspace {
+impl Desk {
     pub(super) fn run(&self, server: &ServerKey) -> Option<&Run> {
         self.runs.of(self.servers().get(server)?)
     }

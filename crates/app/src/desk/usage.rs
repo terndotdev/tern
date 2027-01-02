@@ -21,7 +21,7 @@ use tern_usage_view::prices::Target;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// Shows the Usage page over the window, or closes it when it shows.
     pub(super) fn toggle_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_layer(Layer::Usage, window, cx) {
@@ -76,7 +76,7 @@ impl Workspace {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Every account the comparison lists, as the limits tab pools them:
     /// the saved Claude accounts with their last readings, and the active
     /// server's agent instances with their reset credits and usage pages.
@@ -224,7 +224,7 @@ fn provider_of(service: Service) -> &'static str {
 }
 
 /// What the user asks on the page, with what the providers draw in it.
-pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
+pub(super) fn content(door: &Door, cx: &Context<Desk>) -> Content {
     let drawn = Drawn {
         mark: tern_providers_view::usage::provider_icon,
         window_row: |window, label, pace, cx| {
@@ -240,10 +240,10 @@ pub(super) fn content(door: &Door, cx: &Context<Workspace>) -> Content {
         },
         email: tern_providers_view::email::masked,
     };
-    Content::new(door.sending(|ask| ask, Workspace::on_usage, cx), drawn)
+    Content::new(door.sending(|ask| ask, Desk::on_usage, cx), drawn)
 }
 
-impl Workspace {
+impl Desk {
     /// Gives the Usage page what it goes by of the window, before that is drawn or the page
     /// reads a server again.
     pub(super) fn surround_usage(&self, cx: &mut Context<Self>) {

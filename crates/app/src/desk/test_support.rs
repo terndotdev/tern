@@ -26,7 +26,7 @@ use tern_protocol::shell::{ShellSnapshot, ShellStreamItem, ThreadShell};
 use tern_scheduled::testing::workflow_runs;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use super::Workspace;
+use super::Desk;
 use super::events::Incoming;
 use super::run::Run;
 use crate::prefs;
@@ -46,7 +46,7 @@ pub(super) const FOLDER: &str = "/project";
 
 /// What the tests make of a server without its events, so that nothing follows
 /// in the window but what they ask for.
-impl Workspace {
+impl Desk {
     /// Has the window follow a connected server at `key` that has `shell`, and
     /// whose requests go to `backend`.
     pub(super) fn add_server(
@@ -199,11 +199,7 @@ impl Workspace {
 
 /// Has the server at `key` say what it can do and which workflow runs it has,
 /// those of [`workflow_runs`].
-pub(super) fn receive_workflows(
-    this: &mut Workspace,
-    key: &ServerKey,
-    cx: &mut Context<Workspace>,
-) {
+pub(super) fn receive_workflows(this: &mut Desk, key: &ServerKey, cx: &mut Context<Desk>) {
     let config = json!({
         "providers": [],
         "environment": {
@@ -220,7 +216,7 @@ pub(super) fn receive_workflows(
 
 /// Has the server at [`SERVER`] say whether it runs workflows, after what it can run at
 /// all, which a server says first.
-pub(super) fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
+pub(super) fn turn_workflows(on: bool, workspace: &Entity<Desk>, cx: &mut App) {
     let settings = ServerSettings {
         workflows_enabled: on,
         workflow_autonomy: Some(WorkflowAutonomy::default()),
@@ -250,7 +246,7 @@ pub(super) fn thread(id: &str) -> ThreadShell {
 
 /// A window on a server with a project and the threads `a` and `b`.
 #[track_caller]
-pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     open_window_with(cx, |_| {})
 }
 
@@ -259,7 +255,7 @@ pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
 pub(super) fn open_window_with(
     cx: &mut TestAppContext,
     kept: impl FnOnce(&mut prefs::Prefs),
-) -> (Entity<Workspace>, &mut VisualTestContext) {
+) -> (Entity<Desk>, &mut VisualTestContext) {
     here();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -272,7 +268,7 @@ pub(super) fn open_window_with(
     });
     let mut made = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+        let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
         made = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -303,7 +299,7 @@ pub(super) fn open_window_with(
 /// channel whose end this gives. So what the test sends comes in as a real
 /// server's events do, in batches.
 pub(super) fn follow_channel(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     cx: &mut VisualTestContext,
 ) -> UnboundedSender<Incoming> {
     let (to, events) = unbounded_channel();
@@ -382,7 +378,7 @@ pub(super) fn devices(open: &[(&str, &str)], listed: &[&str]) -> DeviceServiceSt
 /// Has the server at [`SERVER`] say what its devices are, and lets what
 /// follows happen.
 pub(super) fn tell_devices(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     state: DeviceServiceState,
     cx: &mut VisualTestContext,
 ) {
@@ -407,12 +403,7 @@ pub(super) fn draws<T: 'static>(entity: &Entity<T>, cx: &mut VisualTestContext) 
 }
 
 /// Has the server send the thread `id`, with an answer for each of `texts`.
-pub(super) fn answer(
-    this: &mut Workspace,
-    id: &str,
-    texts: &[String],
-    cx: &mut Context<Workspace>,
-) {
+pub(super) fn answer(this: &mut Desk, id: &str, texts: &[String], cx: &mut Context<Desk>) {
     let items: Vec<_> = texts
         .iter()
         .enumerate()

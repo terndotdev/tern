@@ -14,7 +14,7 @@ use crate::state::{PickedStep, StepAgent, StepAgentPick, WorkflowsChange};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// What the picker asks for `step`, which does nothing once another one is picked.
     fn step_agent_asks(&self, step: &PickedStep, cx: &Context<Self>) -> Asks {
         let (of_pick, of_option) = (step.clone(), step.clone());

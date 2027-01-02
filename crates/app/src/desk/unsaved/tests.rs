@@ -11,7 +11,7 @@ use tern_core::panel::PanelTab;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::{READ_FILE, ReadFileResult};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER};
 use crate::prefs;
 use crate::state::SaveChange;
@@ -29,7 +29,7 @@ fn tab() -> PanelTab {
 }
 
 /// A window on the thread `a`, with auto save off and `one.rs` open.
-fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = test_support::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.update(|_, cx| {
@@ -44,7 +44,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 }
 
 /// Opens `one.rs`, as the server reads it with `contents`.
-fn read(this: &mut Workspace, contents: &str, cx: &mut Context<Workspace>) {
+fn read(this: &mut Desk, contents: &str, cx: &mut Context<Desk>) {
     let path = format!("{FOLDER}/one.rs");
     this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
     let read = Event::FileRead {
@@ -61,13 +61,13 @@ fn read(this: &mut Workspace, contents: &str, cx: &mut Context<Workspace>) {
     this.receive(&ServerKey(SERVER.into()), read, cx);
 }
 
-fn reread(workspace: &Entity<Workspace>, contents: &str, cx: &mut VisualTestContext) {
+fn reread(workspace: &Entity<Desk>, contents: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| read(this, contents, cx));
     draw(cx);
 }
 
 /// The user changes the file to `text`.
-fn edit(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
+fn edit(workspace: &Entity<Desk>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         let save = workspace.update(cx, |this, cx| this.file_saver(cx));
         save(&target(), text.into(), cx);
@@ -86,21 +86,21 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn close_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn close_tab(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.close_panel_tab(&tab(), cx));
     draw(cx);
 }
 
 /// The edits not saved, and whether a save went to the server. The test
 /// server answers none, so each save fails.
-fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
+fn state(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
     workspace.read_with(cx, |this, _| {
         let save = this.state.file_saves().standing(&target());
         (save.unconfirmed.map(str::to_owned), save.failure.is_some())
     })
 }
 
-fn tab_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn tab_open(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| this.panel().tabs().contains(&tab()))
 }
 
@@ -299,7 +299,7 @@ fn a_file_changed_on_disk_is_not_overwritten_without_asking() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn disk_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let changed = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let changed = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
             this.state.file_saves().standing(&target()).changed_on_disk
         })

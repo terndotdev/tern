@@ -18,7 +18,7 @@ use crate::desk::test_support::open_file::{
     Server, draw, file, open, open_file, open_window, path, target, turn_auto_save_off,
 };
 use crate::desk::test_support::{self, FOLDER, SERVER};
-use crate::desk::{Workspace, conversation_text};
+use crate::desk::{Desk, conversation_text};
 use crate::keymap::primary_key;
 use crate::state::Link;
 
@@ -39,7 +39,7 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
 }
 
 /// Clicks the file's first line, which gives the file the focus.
-fn click_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn click_in_file(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     let panel = workspace.read_with(cx, |this, _| {
         this.stage.chrome.docks.tools_right_and_width()
     });
@@ -51,18 +51,18 @@ fn click_in_file(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 }
 
 /// Types `text` at the end of the file's first line.
-fn type_in_file(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) {
+fn type_in_file(workspace: &Entity<Desk>, text: &str, cx: &mut VisualTestContext) {
     click_in_file(workspace, cx);
     cx.simulate_keystrokes("end");
     cx.simulate_input(text);
     draw(cx);
 }
 
-fn text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+fn text(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> String {
     workspace.read_with(cx, |this, cx| this.active_file().unwrap().text(cx))
 }
 
-fn refreshing(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn refreshing(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| {
         this.active_file().unwrap().refreshing().is_some()
     })
@@ -70,7 +70,7 @@ fn refreshing(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool
 
 /// The edits not saved, and whether the user has to choose between them and
 /// the file on disk.
-fn edits(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
+fn edits(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
     workspace.read_with(cx, |this, _| {
         let save = this.state.file_saves().standing(&target());
         (save.unconfirmed.map(str::to_owned), save.changed_on_disk)

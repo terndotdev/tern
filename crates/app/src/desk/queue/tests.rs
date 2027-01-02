@@ -17,7 +17,7 @@ use tern_protocol::shell::{SettledOverride, ShellStreamItem, ShellThreadStatus, 
 use tern_protocol::thread::ThreadStreamItem;
 use tern_sidebar::awaited::Origin;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{
     self, SERVER, draws, follow_channel, open_window, receive_workflows, thread,
@@ -61,7 +61,7 @@ fn updated(thread: tern_protocol::shell::ThreadShell, sequence: u64) -> Event {
     })
 }
 
-fn receive(workspace: &Entity<Workspace>, event: Event, cx: &mut VisualTestContext) {
+fn receive(workspace: &Entity<Desk>, event: Event, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.receive(&ServerKey(SERVER.into()), event, cx)
     });
@@ -379,7 +379,7 @@ fn both_parts_in_scratch(cx: &mut TestAppContext) {
     let mut sent = sent();
     sent.retain(|command| !matches!(command, Command::ThreadVisit { .. }));
     let [title, settle] = sent.try_into().expect("two commands go");
-    let waits = |this: &Workspace, command: &Command| {
+    let waits = |this: &Desk, command: &Command| {
         let origin = this.state.awaited().origin_of(command.id());
         origin.is_some()
     };

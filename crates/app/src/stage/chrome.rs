@@ -30,7 +30,7 @@ pub(crate) struct Sidebar {
 }
 
 pub(crate) struct Chrome {
-    /// Holds focus when no field does, so shortcuts still reach the workspace.
+    /// Holds focus when no field does, so shortcuts still reach the desk.
     pub(crate) focus_handle: FocusHandle,
     /// How the window is, which each backend reports to its server. It is no
     /// part of the state, as it hears of every move of the pointer, and each

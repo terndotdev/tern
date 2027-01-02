@@ -27,7 +27,7 @@ pub(crate) struct Tree {
     _events: Subscription,
 }
 
-impl Workspace {
+impl Desk {
     /// Shows a Files tab with the keys on its rows. One that shows only its
     /// tree comes forward; while every one shows a file, a new one opens, to
     /// pick another file in.
@@ -333,7 +333,7 @@ mod tests {
     use tern_core::Unique;
     use tern_core::panel::PanelTab;
 
-    use super::Workspace;
+    use super::Desk;
     use crate::prefs;
     use crate::state::{OpenFileChange, TabChange};
 
@@ -357,65 +357,65 @@ mod tests {
         });
         let mut made = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+            let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
             made = Some(view.clone());
             Root::new(view, window, cx)
         });
-        let workspace = made.unwrap();
+        let desk = made.unwrap();
         let read = |path: &str| FilePanel::new(path.into(), None, String::new(), false);
         cx.update(|window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                let pick = |workspace: &mut Workspace, tree: Unique, name: &str, cx: &mut _| {
+            desk.update(cx, |desk, cx| {
+                let pick = |desk: &mut Desk, tree: Unique, name: &str, cx: &mut _| {
                     let path = format!("/project/{name}");
                     let awaits = OpenFileChange::Await {
                         tree,
                         path: path.clone(),
                         relative: name.to_owned(),
                     };
-                    workspace.change_tabs_here(TabChange::Files(awaits), cx);
+                    desk.change_tabs_here(TabChange::Files(awaits), cx);
                     let file = read(&path);
-                    workspace.open_file(workspace.panel().slot(), path, file, cx);
+                    desk.open_file(desk.panel().slot(), path, file, cx);
                 };
                 // Opens a Files tab in front, and gives its number.
-                let mut open = |workspace: &mut Workspace, cx: &mut _| {
-                    workspace.open_files_tab(window, cx);
-                    let Some(PanelTab::Files(id)) = workspace.panel().tabs().active() else {
+                let mut open = |desk: &mut Desk, cx: &mut _| {
+                    desk.open_files_tab(window, cx);
+                    let Some(PanelTab::Files(id)) = desk.panel().tabs().active() else {
                         panic!("a Files tab is in front");
                     };
                     *id
                 };
-                let one = open(workspace, cx);
-                pick(workspace, one, "a.rs", cx);
+                let one = open(desk, cx);
+                pick(desk, one, "a.rs", cx);
                 // Every Files tab shows a file, so another opens, and it
                 // takes the file picked in it.
-                let other = open(workspace, cx);
-                pick(workspace, other, "b.rs", cx);
+                let other = open(desk, cx);
+                pick(desk, other, "b.rs", cx);
                 let two = [one, other].map(PanelTab::Files);
-                assert_eq!(workspace.panel().tabs().tabs(), two);
+                assert_eq!(desk.panel().tabs().tabs(), two);
                 // A file open in the first comes forward there, and the tab
                 // it was picked in, which shows nothing, closes.
-                let spare = open(workspace, cx);
-                pick(workspace, spare, "a.rs", cx);
-                assert_eq!(workspace.panel().tabs().tabs(), two);
-                assert!(workspace.panel().tabs().is_active(&two[0]));
+                let spare = open(desk, cx);
+                pick(desk, spare, "a.rs", cx);
+                assert_eq!(desk.panel().tabs().tabs(), two);
+                assert!(desk.panel().tabs().is_active(&two[0]));
                 // One that shows a file keeps it.
-                pick(workspace, one, "b.rs", cx);
-                assert_eq!(workspace.panel().tabs().tabs(), two);
-                assert!(workspace.panel().tabs().is_active(&two[1]));
-                let kept = workspace.file_in_tab(&two[0]).unwrap();
+                pick(desk, one, "b.rs", cx);
+                assert_eq!(desk.panel().tabs().tabs(), two);
+                assert!(desk.panel().tabs().is_active(&two[1]));
+                let kept = desk.file_in_tab(&two[0]).unwrap();
                 assert_eq!(kept.name().as_ref(), "a.rs");
                 // The file picker and links bring the same tab forward.
-                let slot = workspace.panel().slot();
-                workspace.open_file(slot, "/project/a.rs".into(), read("/project/a.rs"), cx);
-                assert_eq!(workspace.panel().tabs().tabs(), two);
-                assert!(workspace.panel().tabs().is_active(&two[0]));
+                let slot = desk.panel().slot();
+                desk.open_file(slot, "/project/a.rs".into(), read("/project/a.rs"), cx);
+                assert_eq!(desk.panel().tabs().tabs(), two);
+                assert!(desk.panel().tabs().is_active(&two[0]));
                 // A file in a tab of its own is found from a Files tab too.
                 let own = PanelTab::File("/project/c.rs".into());
-                workspace.open_file(slot, "/project/c.rs".into(), read("/project/c.rs"), cx);
-                pick(workspace, one, "c.rs", cx);
-                assert_eq!(workspace.panel().tabs().tabs().last(), Some(&own));
-                assert_eq!(workspace.panel().tabs().tabs().len(), 3);
-                assert!(workspace.panel().tabs().is_active(&own));
+                desk.open_file(slot, "/project/c.rs".into(), read("/project/c.rs"), cx);
+                pick(desk, one, "c.rs", cx);
+                assert_eq!(desk.panel().tabs().tabs().last(), Some(&own));
+                assert_eq!(desk.panel().tabs().tabs().len(), 3);
+                assert!(desk.panel().tabs().is_active(&own));
             });
         });
     }

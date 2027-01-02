@@ -9,7 +9,7 @@ use tern_providers_view::host::{
 };
 use tern_ui::Sends;
 
-impl Workspace {
+impl Desk {
     /// Shows the active server's providers on the settings page.
     pub(super) fn show_providers(&self, cx: &mut Context<Self>) {
         // The sections of the settings that hear of it read the rest of the server too.
@@ -194,9 +194,9 @@ impl Workspace {
 }
 
 /// What the user asks in the providers views, whichever server is on screen.
-pub(super) fn asks(door: &Door, cx: &Context<Workspace>) -> Asks {
+pub(super) fn asks(door: &Door, cx: &Context<Desk>) -> Asks {
     Asks::new(
-        door.telling(|ask| ask, Workspace::ask_accounts, cx),
+        door.telling(|ask| ask, Desk::ask_accounts, cx),
         door.sending(
             |()| (),
             |this, (), window, cx| this.open_claude_accounts(window, cx),
@@ -288,15 +288,15 @@ mod tests {
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
     fn card_in_scratch(cx: &mut TestAppContext) {
-        let (workspace, cx) = test_support::open_window(cx);
+        let (desk, cx) = test_support::open_window(cx);
         let checked = |cx: &App| {
-            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            let content = desk.read(cx).stage.pages.providers.read(cx);
             let shown = content.providers().unwrap();
             shown.refreshing.iter().cloned().collect::<Vec<_>>()
         };
         cx.update(|_, cx| {
             let input = RefreshProvidersInput::default();
-            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            let content = desk.read(cx).stage.pages.providers.read(cx);
             let asks = content.providers().unwrap().asks.clone();
             let instance = "codex".into();
             asks.send(ServerAsk::Check { instance, input }, cx);
@@ -307,7 +307,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(checked(cx), Vec::<String>::new());
-            assert!(workspace.read(cx).state.failure().is_none());
+            assert!(desk.read(cx).state.failure().is_none());
         });
     }
 
@@ -319,25 +319,25 @@ mod tests {
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
     fn saved_in_scratch(cx: &mut TestAppContext) {
-        let (workspace, cx) = test_support::open_window(cx);
+        let (desk, cx) = test_support::open_window(cx);
         let [(one, mut of_one), (two, mut of_two)] = [3775, 3776].map(|port| {
             let key = ServerKey(format!("ws://127.0.0.1:{port}"));
             let (backend, requests) = Backend::record_requests();
-            workspace.update(cx, |this, cx| {
+            desk.update(cx, |this, cx| {
                 this.add_server(&key, backend, Shell::default(), cx);
             });
             (key, requests)
         });
         let refreshing = |cx: &App| {
-            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            let content = desk.read(cx).stage.pages.providers.read(cx);
             content.providers().unwrap().refreshing.len()
         };
-        workspace.update(cx, |this, cx| this.switch_to(&one, cx));
-        let asks = workspace.read_with(cx, |this, cx| {
+        desk.update(cx, |this, cx| this.switch_to(&one, cx));
+        let asks = desk.read_with(cx, |this, cx| {
             let content = this.stage.pages.providers.read(cx);
             content.providers().unwrap().asks.clone()
         });
-        workspace.update(cx, |this, cx| this.switch_to(&two, cx));
+        desk.update(cx, |this, cx| this.switch_to(&two, cx));
         let _ = (of_one(), of_two());
 
         let (instance, settings) = ("codex".to_owned(), serde_json::json!({}));

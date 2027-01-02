@@ -10,7 +10,7 @@ use tern_protocol::mac_app::SharedWindow;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// This Mac's server, while tern follows it.
     fn local_backend(&self, cx: &App) -> Option<Backend> {
         let key = ServerKey(tern_connections_view::local::local_origin(cx));

@@ -18,7 +18,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(1);
 /// Lets a task reach the window once nothing else updates it, so what it brings
 /// is not lost, and ends it once the window has closed or tern quits.
 ///
-/// The workspace is updated within its window. Code that is reached from here
+/// The desk is updated within its window. Code that is reached from here
 /// cannot update the window by its handle: that fails without a word, and has to
 /// be deferred.
 #[derive(Clone)]
@@ -58,19 +58,19 @@ impl Door {
         }
     }
 
-    /// The window itself, for a dialog that opens or ends apart from the workspace.
+    /// The window itself, for a dialog that opens or ends apart from the desk.
     pub(super) fn window(&self) -> AnyWindowHandle {
         self.window
     }
 
-    /// [`Workspace::sending`], also for what is made before the workspace is.
+    /// [`Desk::sending`], also for what is made before the desk is.
     pub(super) fn sending<T: 'static, I: 'static>(
         &self,
         wrap: impl Fn(T) -> I + Send + Sync + 'static,
-        take: fn(&mut Workspace, I, &mut Window, &mut Context<Workspace>),
-        cx: &Context<Workspace>,
+        take: fn(&mut Desk, I, &mut Window, &mut Context<Desk>),
+        cx: &Context<Desk>,
     ) -> Sends<T> {
-        Sends::new(Self::workspace(cx), self.window, wrap, take)
+        Sends::new(Self::desk(cx), self.window, wrap, take)
     }
 
     /// The same for a view whose tasks ask too. What it sends needs no window, so it is not
@@ -78,20 +78,20 @@ impl Door {
     pub(super) fn telling<T: 'static, I: 'static>(
         &self,
         wrap: impl Fn(T) -> I + Send + Sync + 'static,
-        take: fn(&mut Workspace, I, &mut Context<Workspace>),
-        cx: &Context<Workspace>,
+        take: fn(&mut Desk, I, &mut Context<Desk>),
+        cx: &Context<Desk>,
     ) -> Sends<T> {
-        let workspace = Self::workspace(cx);
+        let desk = Self::desk(cx);
         Sends::heard_by(move |ask, cx| {
-            let (asked, workspace) = (wrap(ask), workspace.clone());
+            let (asked, desk) = (wrap(ask), desk.clone());
             cx.defer(move |cx| {
                 // It may have gone in the meantime.
-                let _ = workspace.update(cx, |this, cx| take(this, asked, cx));
+                let _ = desk.update(cx, |this, cx| take(this, asked, cx));
             });
         })
     }
 
-    fn workspace(cx: &Context<Workspace>) -> WeakEntity<Workspace> {
+    fn desk(cx: &Context<Desk>) -> WeakEntity<Desk> {
         #[expect(
             clippy::disallowed_methods,
             reason = "it is used once the update that sends is over"
@@ -99,13 +99,13 @@ impl Door {
         cx.weak_entity()
     }
 
-    /// Runs `take` on the workspace once the window is free. `None` once it is
+    /// Runs `take` on the desk once the window is free. `None` once it is
     /// gone.
     pub(super) async fn enter<R>(
         &self,
-        this: &WeakEntity<Workspace>,
+        this: &WeakEntity<Desk>,
         cx: &mut AsyncApp,
-        take: impl FnOnce(&mut Workspace, &mut Context<Workspace>) -> R,
+        take: impl FnOnce(&mut Desk, &mut Context<Desk>) -> R,
     ) -> Option<R> {
         let mut take = Some(take);
         loop {

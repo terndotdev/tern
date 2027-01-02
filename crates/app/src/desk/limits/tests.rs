@@ -14,7 +14,7 @@ use tern_protocol::server::{ServerConfig, ServerProvider};
 use tern_providers::usage_access::{Source, Subject};
 use tern_providers::usage_limits::AUTO_REFRESH_INTERVAL;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window};
 
 /// A second server, which is not on screen.
@@ -48,7 +48,7 @@ struct Server {
 }
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     cx: &'a mut VisualTestContext,
 }
 
@@ -76,7 +76,7 @@ fn desk(cx: &mut TestAppContext) -> (Scene<'_>, [Server; 2]) {
 impl Scene<'_> {
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self

@@ -15,7 +15,7 @@ use tern_sidebar::groups::group_key;
 use tern_sidebar::settings::Grouping;
 use tern_terminal::server::TerminalEvent;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::events::Incoming;
 use crate::desk::test_support::{self, FOLDER, SERVER, follow_channel, open_window};
 use crate::prefs;
@@ -35,13 +35,13 @@ fn updated(id: &str, sequence: u64, folder: &str) -> Event {
 }
 
 /// Has the server send the project `moved` in `folder`.
-fn update(this: &mut Workspace, sequence: u64, folder: &str, cx: &mut Context<Workspace>) {
+fn update(this: &mut Desk, sequence: u64, folder: &str, cx: &mut Context<Desk>) {
     let event = updated("moved", sequence, folder);
     this.receive(&ServerKey(SERVER.into()), event, cx);
 }
 
 /// The key of the group the project is in, and whether the group is folded.
-fn group(this: &Workspace, cx: &App) -> (String, bool) {
+fn group(this: &Desk, cx: &App) -> (String, bool) {
     let prefs = prefs::get(cx);
     let mut projects = this.shell().projects.iter();
     let project = projects.find(|project| project.id.0 == "moved").unwrap();
@@ -88,10 +88,10 @@ fn moved_in_scratch(cx: &mut TestAppContext) {
 
 /// Opens the file at `path` in a Files tab of its own, and returns what types in it.
 fn open_in_files_tab(
-    this: &mut Workspace,
+    this: &mut Desk,
     path: &str,
     window: &mut Window,
-    cx: &mut Context<Workspace>,
+    cx: &mut Context<Desk>,
 ) -> impl FnOnce(&str, &mut App) + use<> {
     this.open_files_tab(window, cx);
     let (folder, name) = path.rsplit_once('/').unwrap();
@@ -152,7 +152,7 @@ fn edited_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// The folder that the composer says is not there, and the project the footer says it of.
-fn said(this: &Workspace) -> (Option<String>, Option<String>) {
+fn said(this: &Desk) -> (Option<String>, Option<String>) {
     let folder = match this.talk_shown(Pane::Main).failure {
         Some(TalkFailure::NoFolder(folder)) => Some(folder),
         Some(TalkFailure::Of(..) | TalkFailure::Cannot(_)) | None => None,
@@ -163,7 +163,7 @@ fn said(this: &Workspace) -> (Option<String>, Option<String>) {
 }
 
 /// Has the server refuse to start a thread in `moved`, whose folder is gone.
-fn refuse_start(this: &mut Workspace, cx: &mut Context<Workspace>) {
+fn refuse_start(this: &mut Desk, cx: &mut Context<Desk>) {
     let refused = NotSent {
         reason: "no folder".into(),
         folder_missing: Some(ProjectId("moved".into())),

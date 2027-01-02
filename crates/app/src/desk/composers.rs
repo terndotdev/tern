@@ -16,7 +16,7 @@ pub(crate) struct At {
     stream: StreamId,
 }
 
-impl Workspace {
+impl Desk {
     pub(super) fn composer(&self, pane: Pane, cx: &App) -> Entity<Composer> {
         self.stage
             .conversations

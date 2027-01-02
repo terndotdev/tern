@@ -13,7 +13,7 @@ use crate::state::{DraftAsk, GitAsk};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Whether the new thread on screen can choose its workspace and branch:
     /// its project is in a repository. While the branch picker is open, its line
     /// stays for it.

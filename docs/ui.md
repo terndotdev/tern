@@ -59,7 +59,7 @@ Without Node, tern has no server to work on unless it follows one on another com
 - **What works:** the screen, the footer's gear, the update button and the notes in the footer, quitting, Settings, Local server and Settings, Appearance, which takes no server (`Section::WITHOUT_NODE`), the menu bar's Appearance and Language, the window's own controls, and typing, copying and pasting in the fields that show.
 - **Everything else is off, and looks it:** the buttons that go between the threads and the workflows, the sidebar's search and list, the footer's other buttons, and the top bar's workspace controls are dimmed as disabled, and the menu bar's other items are gray. In the settings, so are the search and the other sections, and the open one says why. They open on Local server. In Appearance, the card that stars tern on GitHub needs the server and says that it is not connected, as it does whenever it is not.
 
-Nothing else may work here, so the window draws this screen, or the settings, in place of the workspace (`Workspace::render_locked`), and a new shortcut, page or drop needs nothing of its own to stay off. What is heard outside the window, such as an action of `main` or a clicked notification, asks `is_locked` in `main.rs`.
+Nothing else may work here, so the window draws this screen, or the settings, in place of the workspace (`Desk::render_locked`), and a new shortcut, page or drop needs nothing of its own to stay off. What is heard outside the window, such as an action of `main` or a clicked notification, asks `is_locked` in `main.rs`.
 
 ## Floating windows
 

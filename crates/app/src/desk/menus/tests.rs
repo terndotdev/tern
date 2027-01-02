@@ -17,7 +17,7 @@ use tern_protocol::shell::{ProjectShell, SettledOverride, ThreadShell};
 use tern_sidebar::Shelf;
 use tern_sidebar_view::text::text;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, thread};
 use crate::state::{Click, SidebarChange};
 
@@ -124,7 +124,7 @@ fn close(cx: &mut VisualTestContext) {
 }
 
 /// Lists `threads`, with the folded shelves open.
-fn show(workspace: &Entity<Workspace>, threads: Vec<ThreadShell>, cx: &mut VisualTestContext) {
+fn show(workspace: &Entity<Desk>, threads: Vec<ThreadShell>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.change_shell(|shell| shell.threads = threads, cx);
         for shelf in [Shelf::Snoozed, Shelf::Settled] {
@@ -154,7 +154,7 @@ fn snoozed(id: &str) -> ThreadShell {
 }
 
 /// Has the window work on a server on this computer alone, with what the other has.
-fn go_here(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn go_here(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let shell: Shell = this.shell().clone();
         let here = ServerKey(HERE.into());

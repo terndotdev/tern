@@ -14,7 +14,7 @@ use tern_providers::provider_settings;
 use tern_providers_view::provider_settings::{claude_sdk_install_alert, server_text};
 use tern_providers_view::text::t as providers_text;
 
-impl Workspace {
+impl Desk {
     /// Asks whether to install the SDK for `instance` of `server`, saying
     /// what it downloads, onto which computer and under whose terms.
     /// Installing keeps the messages waiting; declining gives them back.

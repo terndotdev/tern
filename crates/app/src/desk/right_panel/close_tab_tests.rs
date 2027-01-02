@@ -7,7 +7,7 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::Source;
 use tern_protocol::ids::ThreadId;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, device, devices, open_window, tell_devices};
 use crate::keymap::{self, primary_key};
 use crate::state::DevicesChange;
@@ -28,7 +28,7 @@ fn file(name: &str) -> PanelTab {
 }
 
 /// A window on the thread `a` with tern's shortcuts bound.
-fn open_thread(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_thread(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         keymap::apply(cx);
@@ -39,7 +39,7 @@ fn open_thread(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 }
 
 /// Opens `name` in the panel, as the server reads it.
-fn open_file(workspace: &Entity<Workspace>, name: &str, cx: &mut VisualTestContext) {
+fn open_file(workspace: &Entity<Desk>, name: &str, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let path = format!("{FOLDER}/{name}");
         this.read_for_panel(FOLDER.into(), path.clone(), None, cx);
@@ -61,8 +61,8 @@ fn open_file(workspace: &Entity<Workspace>, name: &str, cx: &mut VisualTestConte
 }
 
 fn focus(
-    workspace: &Entity<Workspace>,
-    pick: fn(&Workspace) -> &gpui_kit::FocusHandle,
+    workspace: &Entity<Desk>,
+    pick: fn(&Desk) -> &gpui_kit::FocusHandle,
     cx: &mut VisualTestContext,
 ) {
     cx.update(|window, cx| {
@@ -73,8 +73,8 @@ fn focus(
 }
 
 fn focused(
-    workspace: &Entity<Workspace>,
-    pick: fn(&Workspace) -> &gpui_kit::FocusHandle,
+    workspace: &Entity<Desk>,
+    pick: fn(&Desk) -> &gpui_kit::FocusHandle,
     cx: &mut VisualTestContext,
 ) -> bool {
     cx.update(|window, cx| pick(workspace.read(cx)).is_focused(window))
@@ -95,11 +95,11 @@ fn repeat(cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
+fn tabs(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
     workspace.read_with(cx, |this, _| this.panel().tabs().tabs().to_vec())
 }
 
-fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn shown(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| this.panel().tabs().is_shown())
 }
 

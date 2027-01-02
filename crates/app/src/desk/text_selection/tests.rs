@@ -24,7 +24,7 @@ use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::ids::ThreadId;
 
 use super::TextPane;
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, answer, open_window};
 use crate::prefs;
 use crate::state::ListingKind;
@@ -52,7 +52,7 @@ fn folder() -> tempfile::TempDir {
 fn open_answer<'a>(
     folder: &tempfile::TempDir,
     cx: &'a mut TestAppContext,
-) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+) -> (Entity<Desk>, &'a mut VisualTestContext) {
     let picture = folder.path().join("picture.png");
     image::RgbaImage::new(320, 200).save(&picture).unwrap();
     let above = "A paragraph above the picture.\n\n".repeat(30);
@@ -209,7 +209,7 @@ fn numbers(whose: &str, text: &str) -> Vec<u32> {
 
 /// A window on a thread with three answers, and a Markdown file shown as it
 /// reads in the panel docked at `dock`.
-fn open_panes(dock: Dock, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_panes(dock: Dock, cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1600.), px(1000.)));
     workspace.update(cx, |this, cx| {
@@ -228,11 +228,7 @@ fn open_panes(dock: Dock, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
 }
 
 /// Where the conversation and the panel docked at `dock` show.
-fn panes(
-    workspace: &Entity<Workspace>,
-    dock: Dock,
-    cx: &mut VisualTestContext,
-) -> [Bounds<Pixels>; 2] {
+fn panes(workspace: &Entity<Desk>, dock: Dock, cx: &mut VisualTestContext) -> [Bounds<Pixels>; 2] {
     workspace.update(cx, |this, cx| {
         let chat = this.stage.conversations.area.get();
         let (right, _) = this.stage.chrome.docks.tools_right_and_width().unwrap();
@@ -325,7 +321,7 @@ fn only(whose: &str, text: &str) -> Vec<u32> {
 
 /// A drag from a line in the middle of a pane's text to a line under it, on to
 /// the pane's margin and then over the other pane, both ways.
-fn drags_out(workspace: &Entity<Workspace>, dock: Dock, cx: &mut VisualTestContext) {
+fn drags_out(workspace: &Entity<Desk>, dock: Dock, cx: &mut VisualTestContext) {
     let [chat, file] = panes(workspace, dock, cx);
     for (whose, pane, other) in [("File", file, chat), ("Chat", chat, file)] {
         let rows = rows(whose, pane, cx);

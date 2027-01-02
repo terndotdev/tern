@@ -15,7 +15,7 @@ use super::*;
 /// How large the mark of an agent is on a card.
 const AGENT_MARK: f32 = 12.;
 
-impl Workspace {
+impl Desk {
     /// Lets the list read what it shows. It does so outside every update, as the window
     /// draws it or a menu opens.
     pub(super) fn list_reads(cx: &Context<Self>) -> Reads<ServerKey> {
@@ -23,12 +23,12 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the list reads the window outside every update"
         )]
-        let workspace = cx.weak_entity();
-        let (hovers, threads, projects) = (workspace.clone(), workspace.clone(), workspace.clone());
-        // The workspace outlives its sidebar.
+        let desk = cx.weak_entity();
+        let (hovers, threads, projects) = (desk.clone(), desk.clone(), desk.clone());
+        // The desk outlives its sidebar.
         Reads {
             row: Rc::new(move |at, cx| {
-                let row = workspace.update(cx, |this, cx| this.sidebar_row(at, cx));
+                let row = desk.update(cx, |this, cx| this.sidebar_row(at, cx));
                 row.ok().flatten()
             }),
             hover_card: Rc::new(move |server, thread, cx| {

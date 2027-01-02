@@ -17,7 +17,7 @@ use tern_sidebar_view::prefs::update_sidebar;
 
 use super::{draw, open_window, thread};
 use crate::desk::test_support::{self, SERVER};
-use crate::desk::{Context, Workspace};
+use crate::desk::{Context, Desk};
 use crate::prefs;
 use crate::state::SidebarChange;
 
@@ -80,9 +80,9 @@ fn project(sequence: u64, folder: &str, repository: Value) -> Event {
 
 /// Does `act` in one update of the window, and gives the cards that are drawn then.
 fn after(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     cx: &mut VisualTestContext,
-    act: impl FnOnce(&mut Workspace, &mut Context<Workspace>),
+    act: impl FnOnce(&mut Desk, &mut Context<Desk>),
 ) -> Vec<&'static str> {
     workspace.update(cx, act);
     cards(cx)
@@ -100,12 +100,12 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1000.), px(1400.)));
     assert_eq!(cards(cx), ["a", "b"]);
     let receive = |event| {
-        move |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        move |this: &mut Desk, cx: &mut Context<Desk>| {
             this.receive(&here(), event, cx);
         }
     };
     let sidebar = |change| {
-        move |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        move |this: &mut Desk, cx: &mut Context<Desk>| {
             this.change_sidebar(change, cx);
         }
     };
@@ -156,7 +156,7 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
         sidebar(SidebarChange::ToggleShelf(Shelf::Settled)),
     );
     assert_eq!(opened, all);
-    let fold = |_: &mut Workspace, cx: &mut Context<Workspace>| {
+    let fold = |_: &mut Desk, cx: &mut Context<Desk>| {
         prefs::toggle_group("folder:/project", cx);
     };
     assert_eq!(
@@ -166,17 +166,17 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(after(&workspace, cx, fold), all);
 
     // The settings of the list.
-    let sort = |_: &mut Workspace, cx: &mut Context<Workspace>| {
+    let sort = |_: &mut Desk, cx: &mut Context<Desk>| {
         update_sidebar(cx, |sidebar| sidebar.thread_sort = ThreadSort::CreatedAt);
     };
     let by_age = ["work", "pin", "a", "b", "c", "later", "done"];
     assert_eq!(after(&workspace, cx, sort), by_age);
-    let shelf = |_: &mut Workspace, cx: &mut Context<Workspace>| {
+    let shelf = |_: &mut Desk, cx: &mut Context<Desk>| {
         update_sidebar(cx, |sidebar| sidebar.working_shelf = false);
     };
     let no_shelf = ["pin", "a", "b", "c", "work", "later", "done"];
     assert_eq!(after(&workspace, cx, shelf), no_shelf);
-    let own = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+    let own = |this: &mut Desk, cx: &mut Context<Desk>| {
         let listing = this.state.sidebar_listing(Timestamp::now());
         let id = |id: &str| tern_protocol::ids::ThreadId(id.into());
         update_sidebar(cx, |sidebar| {
@@ -190,7 +190,7 @@ fn followed_in_scratch(cx: &mut TestAppContext) {
     // The project's repository has its group go by another key, which has no such order.
     let moved = project(7, "/project", json!({ "canonicalKey": "github.com/o/r" }));
     assert_eq!(after(&workspace, cx, receive(moved)), no_shelf);
-    let apart = |_: &mut Workspace, cx: &mut Context<Workspace>| {
+    let apart = |_: &mut Desk, cx: &mut Context<Desk>| {
         update_sidebar(cx, |sidebar| sidebar.grouping = Grouping::Separate);
     };
     assert_eq!(after(&workspace, cx, apart), by_hand);

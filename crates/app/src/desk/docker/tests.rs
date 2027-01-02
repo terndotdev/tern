@@ -1,6 +1,6 @@
 //! Which threads have the Docker tab, for how long its containers are followed and whose
 //! projects are marked. It runs on a fake engine here, never on the computer's own
-//! ([`Workspace::new_docker_panel`]).
+//! ([`Desk::new_docker_panel`]).
 
 use gpui_kit::{Entity, EntityId, TestAppContext, VisualTestContext};
 use tern_backend::Backend;
@@ -8,7 +8,7 @@ use tern_connections::servers::ServerKey;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_protocol::ids::{ProjectId, ThreadId};
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, FOLDER, SERVER, open_window};
 
 const HERE: &str = "ws://127.0.0.1:4999";
@@ -19,7 +19,7 @@ fn run(test: &str) {
 }
 
 /// A window on a server of this computer, whose thread `b` works in a worktree.
-fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn window(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     workspace.update(cx, |this, cx| {
         let mut shell = this.shell().clone();
@@ -31,29 +31,26 @@ fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext
     (workspace, cx)
 }
 
-fn select(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+fn select(workspace: &Entity<Desk>, thread: &str, cx: &mut VisualTestContext) {
     let thread = ThreadId(thread.into());
     workspace.update(cx, |this, cx| this.select(Some(thread), cx));
     cx.run_until_parked();
 }
 
-fn toggle(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn toggle(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| this.toggle_docker(cx));
     cx.run_until_parked();
 }
 
 /// What draws the containers, and the folders whose projects are marked in it.
-fn shown(
-    workspace: &Entity<Workspace>,
-    cx: &mut VisualTestContext,
-) -> Option<(EntityId, Vec<String>)> {
+fn shown(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<(EntityId, Vec<String>)> {
     workspace.read_with(cx, |this, cx| {
         let docker = this.docker_panel()?;
         Some((docker.entity_id(), docker.read(cx).folders().to_vec()))
     })
 }
 
-fn has_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn has_tab(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| this.panel().tabs().contains(&DOCKER))
 }
 
@@ -114,7 +111,7 @@ fn draft_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = window(cx);
     select(&workspace, "b", cx);
     toggle(&workspace, cx);
-    let new_thread = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let new_thread = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         let project = ProjectId("project".into());
         workspace.update(cx, |this, cx| this.new_thread(project, cx));
         cx.run_until_parked();

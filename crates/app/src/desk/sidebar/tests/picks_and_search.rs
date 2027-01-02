@@ -17,7 +17,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::{draw, open_window, thread};
 use crate::desk::test_support::{self, SERVER};
-use crate::desk::{Context, Workspace};
+use crate::desk::{Context, Desk};
 use crate::state::Input;
 
 const AWAY: &str = "wss://away.invalid";
@@ -30,13 +30,13 @@ fn id(id: &str) -> ThreadId {
     ThreadId(id.into())
 }
 
-fn picked(this: &Workspace) -> Vec<&str> {
+fn picked(this: &Desk) -> Vec<&str> {
     let picked = this.state.picked().threads().iter();
     picked.map(|thread| thread.0.as_str()).collect()
 }
 
 /// The threads that the sidebar lists for their messages.
-fn found(this: &mut Workspace) -> Vec<String> {
+fn found(this: &mut Desk) -> Vec<String> {
     let found = this.state.sidebar(Timestamp::now()).found;
     found.iter().map(|row| row.id.0.clone()).collect()
 }
@@ -44,7 +44,7 @@ fn found(this: &mut Workspace) -> Vec<String> {
 /// The window on a server that lists `a`, `b` and `c` in this order, with another server
 /// that lists `z`.
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     cx: &'a mut VisualTestContext,
     /// The number of the last change of the rows.
     sequence: u64,
@@ -72,7 +72,7 @@ impl Scene<'_> {
     /// One update of the window, as a batch of a server's events is.
     fn update<R>(
         &mut self,
-        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+        update: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R,
     ) -> R {
         let workspace = self.workspace.clone();
         let done = self

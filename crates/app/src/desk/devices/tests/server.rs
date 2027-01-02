@@ -24,11 +24,7 @@ fn id(id: &str) -> ThreadId {
 }
 
 /// What draws the device `name`, while something shows it.
-fn entity(
-    workspace: &Entity<Workspace>,
-    name: &str,
-    cx: &mut VisualTestContext,
-) -> Option<EntityId> {
+fn entity(workspace: &Entity<Desk>, name: &str, cx: &mut VisualTestContext) -> Option<EntityId> {
     workspace.read_with(cx, |this, _| {
         this.device_panel(&device(name)).map(Entity::entity_id)
     })
@@ -36,7 +32,7 @@ fn entity(
 
 /// Has the calls to the server on screen come to the test.
 fn listen(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     cx: &mut VisualTestContext,
 ) -> impl FnMut() -> Vec<RecordedCall> + use<> {
     let (backend, mut calls) = Backend::record_calls();
@@ -127,7 +123,7 @@ fn a_server_that_said_nothing_yet_of_its_devices_is_not_one_without_any() {
 fn unsaid_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     select(&workspace, "a", cx);
-    let toggle = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let toggle = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_devices(window, cx)));
         draw(cx);
         let tabs = places(workspace, cx).tabs;
@@ -177,7 +173,7 @@ fn close_in_scratch(cx: &mut TestAppContext) {
 }
 
 /// Has the window follow another server, which it goes to.
-fn go_to_other(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn go_to_other(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let shell = tern_core::Shell {
             threads: vec![thread("there")],

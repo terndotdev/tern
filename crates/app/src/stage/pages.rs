@@ -33,7 +33,7 @@ pub(crate) struct Pages {
     workflows: Option<(LayerId, Entity<WorkflowsPage>)>,
     /// What that page and the bar over a step show.
     pub(crate) workflows_content: Entity<Content>,
-    /// Their way to it and to the workspace while the server it names is on screen. Made as
+    /// Their way to it and to the desk while the server it names is on screen. Made as
     /// there is first something to show.
     pub(crate) workflows_link: Option<Rc<Link>>,
     settings: Option<(LayerId, Entity<SettingsPage>, Subscription)>,

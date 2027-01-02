@@ -15,7 +15,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::pull_request::{PULL_REQUESTS_CHECKS, ThreadPullRequestLink};
 use tern_protocol::shell::ThreadShell;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{
     self, FOLDER, SERVER, device, devices, open_window, tell_devices, thread,
 };
@@ -61,7 +61,7 @@ fn in_worktree(name: &str, number: u64) -> ThreadShell {
 
 /// A window on the thread `a`, and what its server is asked.
 struct Tools<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     calls: Box<dyn FnMut() -> Vec<RecordedCall>>,
     cx: &'a mut VisualTestContext,
 }
@@ -85,7 +85,7 @@ impl<'a> Tools<'a> {
         }
     }
 
-    fn act(&mut self, act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+    fn act(&mut self, act: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>)) {
         self.cx.update(|window, cx| {
             self.workspace.update(cx, |this, cx| act(this, window, cx));
         });
@@ -120,7 +120,7 @@ impl<'a> Tools<'a> {
 }
 
 /// Has the server at [`SERVER`] change its rows by an event of its own.
-fn rows(this: &mut Workspace, change: impl FnOnce(&mut Shell), cx: &mut Context<Workspace>) {
+fn rows(this: &mut Desk, change: impl FnOnce(&mut Shell), cx: &mut Context<Desk>) {
     let mut shell = this.shell().clone();
     change(&mut shell);
     let rows = Event::Shell(test_support::snapshot(shell));
@@ -182,7 +182,7 @@ fn rows_in_scratch(cx: &mut TestAppContext) {
     // The checks are read again as the server read the pull request again, and not for
     // another thread's.
     let read = |thread: usize, updated: &'static str| {
-        move |this: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>| {
+        move |this: &mut Desk, _: &mut Window, cx: &mut Context<Desk>| {
             let change = |shell: &mut Shell| {
                 let number = shell.threads[thread].pull_requests[0].number;
                 shell.threads[thread].pull_requests = vec![pull_request(number, updated)];
@@ -264,7 +264,7 @@ fn the_list_of_devices_goes_by_the_server_and_the_thread_on_screen() {
 fn devices_in_scratch(cx: &mut TestAppContext) {
     let mut window = Tools::open(cx);
     tell_devices(&window.workspace, devices(&[], &["phone"]), window.cx);
-    let show = |this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+    let show = |this: &mut Desk, window: &mut Window, cx: &mut Context<Desk>| {
         this.open_surface(Surface::Tool(ToolTab::Device), window, cx);
     };
     // The list asks the server as its tab opens, so it has both by then.

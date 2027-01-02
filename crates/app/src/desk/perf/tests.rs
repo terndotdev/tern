@@ -4,7 +4,7 @@ use gpui_kit::{Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, poi
 use tern_protocol::ids::ThreadId;
 
 use super::{OUTSIDE, Request, UnderWay, frame_drawn, moved};
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, answer, open_window};
 
 #[test]
@@ -54,7 +54,7 @@ fn a_benchmark_opens_a_thread_and_goes_back_without_a_click() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn asked_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let selected = |workspace: &Entity<Workspace>, cx: &VisualTestContext| {
+    let selected = |workspace: &Entity<Desk>, cx: &VisualTestContext| {
         workspace.read_with(cx, |this, _| this.state.selected().cloned())
     };
     let thread = Some(ThreadId("b".into()));
@@ -95,7 +95,7 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     // Filled at once, so nothing is left of what was asked.
     assert!(cx.update(|_, cx| UnderWay::take(cx).is_none()));
 
-    let at = |workspace: &Entity<Workspace>, cx: &VisualTestContext| -> Vec<Pixels> {
+    let at = |workspace: &Entity<Desk>, cx: &VisualTestContext| -> Vec<Pixels> {
         workspace.read_with(cx, |this, cx| {
             let rows = this.stage.conversations.main.read(cx).rows_in_view(cx);
             rows.into_iter().map(|(_, end)| end).collect()
@@ -126,7 +126,7 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| UnderWay::take(cx).is_none()));
 }
 
-fn ask(workspace: &Entity<Workspace>, request: &str, cx: &mut VisualTestContext) {
+fn ask(workspace: &Entity<Desk>, request: &str, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |this, window, cx| {
         this.follow_request(request, window, cx)
     });
@@ -134,7 +134,7 @@ fn ask(workspace: &Entity<Workspace>, request: &str, cx: &mut VisualTestContext)
 }
 
 /// Has the window draw its next frame, as the display asks for one.
-fn frame(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn frame(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     let workspace = workspace.downgrade();

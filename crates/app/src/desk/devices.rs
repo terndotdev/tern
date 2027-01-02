@@ -24,7 +24,7 @@ use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     pub(super) fn change_devices(&mut self, change: DevicesChange, cx: &mut Context<Self>) {
         self.take(Input::Devices(change), cx);
     }
@@ -320,7 +320,7 @@ impl Workspace {
         self.stage.devices.tools = panel.map(|panel| cx.new(|cx| DeviceTools::new(panel, cx)));
     }
 
-    /// What draws the device of `session` and tells the workspace what the
+    /// What draws the device of `session` and tells the desk what the
     /// user asks of it there.
     fn shown_device(&mut self, session: DeviceSession, cx: &mut Context<Self>) -> ShownDevice {
         let device = DeviceKey::of_session(&session);
@@ -410,7 +410,7 @@ impl Workspace {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// Tells the device panels what the server now says of their hosts.
     fn update_host_diagnostics(&mut self, cx: &mut Context<Self>) {
         for shown in &self.stage.devices.shown {

@@ -9,7 +9,7 @@ use tern_protocol::vcs::ListRefsResult;
 use tern_scheduled::schedule::latest_run_thread;
 use tern_scheduled_view::host::{Ask, OfServer, ServerId, TaskChoices, TaskProject};
 
-impl Workspace {
+impl Desk {
     /// Shows the active server's scheduled tasks in the settings and in the conversations.
     pub(super) fn show_scheduled(&self, cx: &mut Context<Self>) {
         let server = self.servers().active();
@@ -150,7 +150,7 @@ pub(super) fn pick_model(
     prefs::get(cx).model_options.selection(choice, current)
 }
 
-impl Workspace {
+impl Desk {
     /// The title of `thread` on the server on screen, when the sidebar holds it.
     pub(super) fn title_of(&self, thread: &ThreadId, cx: &App) -> Option<String> {
         let row = self.servers().active()?.thread(thread)?;

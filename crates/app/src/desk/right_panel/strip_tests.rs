@@ -6,7 +6,7 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::{Dock, PanelMode};
 use tern_protocol::ids::ThreadId;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, open_window};
 use crate::prefs;
 
@@ -31,7 +31,7 @@ fn click(id: impl Into<ElementId>, cx: &mut VisualTestContext) {
 
 /// A window on the thread `a`, wide enough that the top bar holds the panel's tabs, which
 /// are the search and the changes.
-fn open_thread(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+fn open_thread(cx: &mut TestAppContext) -> (Entity<Desk>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.update(|window, cx| {
@@ -49,11 +49,11 @@ fn open_thread(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
 const SEARCH: PanelTab = PanelTab::Tool(ToolTab::Search);
 const CHANGES: PanelTab = PanelTab::Tool(ToolTab::Changes);
 
-fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
+fn tabs(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Vec<PanelTab> {
     workspace.read_with(cx, |this, _| this.panel().tabs().tabs().to_vec())
 }
 
-fn active(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<PanelTab> {
+fn active(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<PanelTab> {
     workspace.read_with(cx, |this, _| this.panel().tabs().active().cloned())
 }
 
@@ -81,7 +81,7 @@ fn tabs_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(active(&workspace, cx), Some(SEARCH));
 
     // The "+" opens its menu, and closes it again.
-    let menu = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+    let menu = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| this.stage.panels.add_menu_open)
     };
     click("add-panel-tool", cx);

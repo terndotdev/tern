@@ -4,7 +4,7 @@
 //! start them. It opens from the button over the sidebar, the Go menu, the command
 //! palette, from the thread of a run's step, and from an alert about a run. Its
 //! list is in the sidebar and hidden with it, or on the page
-//! ([`Workspace::workflow_list_place`]).
+//! ([`Desk::workflow_list_place`]).
 
 use std::rc::Rc;
 
@@ -40,7 +40,7 @@ pub(crate) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
     title.into_owned().into()
 }
 
-impl Workspace {
+impl Desk {
     /// Shows the active server's workflows in place of the conversation and
     /// its panel. The page that a thread has the place of comes back as it was.
     pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {

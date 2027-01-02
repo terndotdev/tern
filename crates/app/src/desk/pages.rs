@@ -8,7 +8,7 @@ use crate::state::{Layer, LayerId, PageChange};
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     pub(super) fn change_pages(&mut self, change: PageChange, cx: &mut Context<Self>) {
         self.take(Input::Pages(change), cx);
     }

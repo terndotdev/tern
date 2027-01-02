@@ -16,7 +16,7 @@ use tern_protocol::thread_links::ThreadLink;
 use tern_search_view::palette::Ask;
 use tern_sidebar_view::footer::Page;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::keymap;
 use crate::state::{Layer, ListingKind, PageChange};
@@ -60,7 +60,7 @@ impl Over {
     }
 
     /// Opens it as its button and its shortcut do, which close it where it shows.
-    fn toggle(self, this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    fn toggle(self, this: &mut Desk, window: &mut Window, cx: &mut Context<Desk>) {
         match self {
             Archive => this.open_page(Page::Archive, window, cx),
             Pulls => this.open_page(Page::PullRequests, window, cx),
@@ -112,7 +112,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 struct Scene<'a> {
-    workspace: Entity<Workspace>,
+    workspace: Entity<Desk>,
     composer: FocusHandle,
     cx: &'a mut VisualTestContext,
 }
@@ -139,10 +139,7 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn act<R>(
-        &mut self,
-        act: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
-    ) -> R {
+    fn act<R>(&mut self, act: impl FnOnce(&mut Desk, &mut Window, &mut Context<Desk>) -> R) -> R {
         let workspace = self.workspace.clone();
         let result = self
             .cx
@@ -269,7 +266,7 @@ fn escape_in_scratch(cx: &mut TestAppContext) {
     }
 }
 
-type Way = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+type Way = fn(&mut Desk, &mut Window, &mut Context<Desk>);
 
 /// How the user opens a page while the usage is on screen. The shortcuts, the menu bar and the
 /// palette send the same actions.

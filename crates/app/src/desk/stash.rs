@@ -23,7 +23,7 @@ use crate::state::{GitChange, Slot, StashChange, StashEnded, StashPlace, StashRe
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// The `git` CLI to run, looked up again when its setting changes.
     fn git_cli(&self, cx: &App) -> Option<PathBuf> {
         self.stage.git_cli.get(prefs::get(cx).git_cli)
@@ -212,10 +212,10 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "the dialog uses it once this update is over"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         Rc::new(move |op, cx| {
-            // The workspace outlives its dialogs.
-            let _ = workspace.update(cx, |this, cx| {
+            // The desk outlives its dialogs.
+            let _ = desk.update(cx, |this, cx| {
                 if opens && this.state.stash_place().as_ref() == Some(&at) {
                     this.open_source_control(cx);
                 }

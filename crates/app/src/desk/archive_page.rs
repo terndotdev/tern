@@ -7,7 +7,7 @@ use super::*;
 use crate::stage::PageView;
 use crate::state::{Layer, LayerId, PageChange};
 
-impl Workspace {
+impl Desk {
     /// Opens the archive, or goes back from it.
     pub(super) fn toggle_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.close_layer(Layer::Archive, window, cx) {

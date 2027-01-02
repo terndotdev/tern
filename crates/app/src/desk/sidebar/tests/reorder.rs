@@ -9,7 +9,7 @@ use tern_protocol::shell::{
 };
 
 use super::{draw, open_window, thread};
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER};
 
 const THREADS: [&str; 3] = ["a", "b", "c"];
@@ -63,12 +63,7 @@ fn drop_on(beside: &str, after: bool, cx: &mut VisualTestContext) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
 }
 
-fn receive(
-    workspace: &Entity<Workspace>,
-    sequence: u64,
-    row: ThreadShell,
-    cx: &mut VisualTestContext,
-) {
+fn receive(workspace: &Entity<Desk>, sequence: u64, row: ThreadShell, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         let item = ShellStreamItem::ThreadUpdated {
             sequence,

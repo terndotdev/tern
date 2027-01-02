@@ -90,7 +90,7 @@ fn run(test: &str, stop: impl AsyncFnOnce(&Output)) -> Result<String, String> {
     // Tests that start at the same moment still get a folder each.
     static STARTED: AtomicUsize = AtomicUsize::new(0);
     let directory = std::env::temp_dir().join(format!(
-        "tern-workspace-{}-{}-{}",
+        "tern-desk-{}-{}-{}",
         std::process::id(),
         STARTED.fetch_add(1, Ordering::Relaxed),
         Timestamp::now().as_nanosecond()

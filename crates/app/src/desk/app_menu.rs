@@ -98,7 +98,7 @@ impl Open {
     }
 }
 
-impl Workspace {
+impl Desk {
     pub(super) fn toggle_app_menu(
         &mut self,
         _: &ToggleAppMenu,
@@ -316,13 +316,7 @@ impl Workspace {
 }
 
 impl Open {
-    fn row(
-        &self,
-        index: usize,
-        item: Item,
-        window: &Window,
-        cx: &Context<Workspace>,
-    ) -> AnyElement {
+    fn row(&self, index: usize, item: Item, window: &Window, cx: &Context<Desk>) -> AnyElement {
         let theme = cx.theme();
         let active = enabled(&item);
         let (label, checked, shortcut, submenu) = match item {

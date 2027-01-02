@@ -1,11 +1,11 @@
-//! The glue that hands the servers views the workspace: the connect form,
+//! The glue that hands the servers views the desk: the connect form,
 //! this Mac's server, and the servers it follows.
 
 use tern_connections_view::host::Host;
 
 use super::*;
 
-impl Host for Workspace {
+impl Host for Desk {
     fn connect_form(&self) -> &Form {
         self.state.connect_form()
     }
@@ -35,7 +35,7 @@ impl Host for Workspace {
     }
 
     fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
-        Workspace::follow_node_lock(self, cx)
+        Desk::follow_node_lock(self, cx)
     }
 
     fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -44,15 +44,15 @@ impl Host for Workspace {
     }
 
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
-        Workspace::connect(self, endpoint, cx);
+        Desk::connect(self, endpoint, cx);
     }
 
     fn follow(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
-        Workspace::follow(self, endpoint, cx);
+        Desk::follow(self, endpoint, cx);
     }
 
     fn drop_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
-        Workspace::drop_server(self, key, cx);
+        Desk::drop_server(self, key, cx);
     }
 }
 
@@ -64,8 +64,8 @@ mod tests {
     use crate::state::Link;
 
     use super::{
-        Backend, ConnectionStatus, Event, Incoming, ServerKey, Workspace, local_server, prefs,
-        saved, test_support,
+        Backend, ConnectionStatus, Desk, Event, Incoming, ServerKey, local_server, prefs, saved,
+        test_support,
     };
 
     #[test]
@@ -88,13 +88,13 @@ mod tests {
         });
         let mut made = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
+            let view = cx.new(|cx| Desk::new(saved::Saved::default(), window, cx));
             made = Some(view.clone());
             Root::new(view, window, cx)
         });
-        let workspace = made.unwrap();
+        let desk = made.unwrap();
         cx.update(|_, cx| {
-            workspace.update(cx, |this, cx| {
+            desk.update(cx, |this, cx| {
                 let key = ServerKey("wss://fake.invalid".into());
                 let failure = || Err(std::io::Error::other("private detail"));
                 assert!(
@@ -133,25 +133,25 @@ mod tests {
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
     fn paired_again_in_scratch(cx: &mut TestAppContext) {
-        let (workspace, cx) = test_support::open_window(cx);
+        let (desk, cx) = test_support::open_window(cx);
         let key = ServerKey(test_support::SERVER.into());
         let status = |status| Incoming::Backend(Box::new(Event::Status(status)));
-        let before = test_support::follow_channel(&workspace, cx);
-        let late = workspace.update(cx, |this, _| this.id_of(&key));
+        let before = test_support::follow_channel(&desk, cx);
+        let late = desk.update(cx, |this, _| this.id_of(&key));
         // It waits in the channel as the server is paired again.
         let sent = before.send(status(ConnectionStatus::Disconnected("late".into())));
         assert!(sent.is_ok(), "the window follows the server");
-        let after = test_support::follow_channel(&workspace, cx);
+        let after = test_support::follow_channel(&desk, cx);
         cx.run_until_parked();
         let link = |cx: &mut VisualTestContext| {
-            workspace.read_with(cx, |this, _| {
+            desk.read_with(cx, |this, _| {
                 this.servers().get(&key).unwrap().link().clone()
             })
         };
         assert_eq!(link(cx), Link::Connected);
         assert!(before.is_closed(), "the connection before ended");
         // Also when it was taken from the channel before.
-        workspace.update(cx, |this, cx| {
+        desk.update(cx, |this, cx| {
             this.take_in(late, status(ConnectionStatus::Connecting), cx);
             assert!(this.run(&key).is_some());
         });
@@ -160,7 +160,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(link(cx), Link::Connecting);
         // Removed, the server takes its connection along.
-        workspace.update(cx, |this, cx| this.drop_server(&key, cx));
+        desk.update(cx, |this, cx| this.drop_server(&key, cx));
         cx.run_until_parked();
         assert!(after.is_closed());
     }
@@ -173,9 +173,9 @@ mod tests {
     #[gpui_kit::test]
     #[ignore = "runs in the subprocess with a scratch home"]
     fn unencrypted_in_scratch(cx: &mut TestAppContext) {
-        let (workspace, cx) = test_support::open_window(cx);
+        let (desk, cx) = test_support::open_window(cx);
         cx.update(|_, cx| {
-            workspace.update(cx, |this, cx| {
+            desk.update(cx, |this, cx| {
                 let keys = ["ws://192.168.0.2:3773", "ws://studio.example:3773"]
                     .map(|origin| ServerKey(origin.into()));
                 for key in &keys {

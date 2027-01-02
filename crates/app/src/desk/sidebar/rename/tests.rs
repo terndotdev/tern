@@ -12,7 +12,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_scheduled::workflows::Command as WorkflowCommand;
 
-use crate::desk::Workspace;
+use crate::desk::Desk;
 use crate::desk::test_support::{self, SERVER, open_window, receive_workflows, turn_workflows};
 use crate::keymap::{self, PRIMARY_IS_CONTROL, RENAME_KEY};
 use crate::prefs;
@@ -31,7 +31,7 @@ fn draw(cx: &mut VisualTestContext) {
 fn open(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<Workspace>,
+    Entity<Desk>,
     impl FnMut() -> Vec<(String, String)>,
     &mut VisualTestContext,
 ) {
@@ -91,7 +91,7 @@ fn asks(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| window.has_active_dialog(cx))
 }
 
-fn sidebar_has_focus(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+fn sidebar_has_focus(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| {
         workspace
             .read(cx)
@@ -103,7 +103,7 @@ fn sidebar_has_focus(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) 
     })
 }
 
-fn focus_sidebar(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn focus_sidebar(workspace: &Entity<Desk>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         let focus = workspace.read(cx).stage.chrome.sidebar.focus.clone();
         window.focus(&focus, cx);

@@ -7,7 +7,7 @@
 //! connection is [`state::route`], which a page in a browser goes by too. What
 //! has not moved to the state yet is in the last arm of each and goes to its old
 //! handler, as does what is [`Left`] of an event the state takes a part of
-//! ([`Workspace::take_in`]).
+//! ([`Desk::take_in`]).
 
 use std::time::Instant;
 

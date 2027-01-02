@@ -8,7 +8,7 @@ use super::*;
 use crate::desk::test_support::cards;
 
 /// What draws the phone, while something shows it.
-fn picture(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<EntityId> {
+fn picture(workspace: &Entity<Desk>, cx: &mut VisualTestContext) -> Option<EntityId> {
     workspace.read_with(cx, |this, _| {
         this.device_panel(&device("phone")).map(Entity::entity_id)
     })
@@ -16,7 +16,7 @@ fn picture(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 
 /// Has the server say each of `states`, all in one update of the window.
 fn tell_at_once(
-    workspace: &Entity<Workspace>,
+    workspace: &Entity<Desk>,
     states: impl IntoIterator<Item = DeviceServiceState>,
     cx: &mut VisualTestContext,
 ) {
@@ -102,7 +102,7 @@ fn wait_in_scratch(cx: &mut TestAppContext) {
     let step = std::time::Duration::from_secs(1);
     for (id, case) in cases() {
         put(&workspace, &id, case, cx);
-        let shows = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        let shows = |workspace: &Entity<Desk>, cx: &mut VisualTestContext| {
             let places = places(workspace, cx);
             (places.card.is_some(), places.window.is_some())
         };

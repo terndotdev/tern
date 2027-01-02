@@ -464,7 +464,7 @@ mod tests {
             "- Ran for: 9 min 58 s",
             "- Last action: opened another thread, 8 s before the end",
             "- Memory: 412 MB at the end, 1.2 GB at most, of 32.0 GB",
-            "- Ended by: a panic on the main thread at crates/app/src/workspace.rs:120:9: ",
+            "- Ended by: a panic on the main thread at crates/app/src/desk.rs:120:9: ",
             "Backtrace:\n\n```\n",
         ] {
             assert!(details.contains(line), "{line}\n{details}");

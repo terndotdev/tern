@@ -28,7 +28,7 @@ pub(super) fn prefs_now(cx: &App) -> SidebarPrefs {
     }
 }
 
-impl Workspace {
+impl Desk {
     /// The width the sidebar has now, as dragged or as set.
     pub(super) fn sidebar_width(&self, window: &Window, cx: &App) -> f32 {
         let window = f32::from(window.viewport_size().width);
@@ -251,7 +251,7 @@ fn update(cx: &App) -> Option<footer::Update> {
 }
 
 /// What the user asks for in the footer.
-impl Workspace {
+impl Desk {
     fn footer_asks(&self, cx: &Context<Self>) -> Sends<footer::Ask<ServerKey>> {
         self.sending(|ask| ask, Self::answer_footer, cx)
     }

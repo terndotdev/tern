@@ -3,8 +3,8 @@
 //! `tern_connections::node_lock`, and `tern_connections_view::node_lock` draws
 //! what the start screen says.
 //!
-//! While it lasts the workspace draws the start screen, or the settings on a
-//! section that takes no server, and nothing else ([`Workspace::render_locked`]). The actions,
+//! While it lasts the desk draws the start screen, or the settings on a
+//! section that takes no server, and nothing else ([`Desk::render_locked`]). The actions,
 //! drops and fields of the rest are not in the window then, so no shortcut,
 //! menu item or press reaches them, and none needs a check of its own. What is
 //! heard without the window asks [`crate::is_locked`], as the actions of `main` and the menu
@@ -19,7 +19,7 @@ use crate::state::FileChange;
 #[cfg(test)]
 mod tests;
 
-impl Workspace {
+impl Desk {
     /// Follows whether tern is held to its start screen, and says whether it
     /// is.
     pub(super) fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
@@ -86,25 +86,25 @@ impl Workspace {
             clippy::disallowed_methods,
             reason = "deferred until the window's own update is over"
         )]
-        let workspace = cx.weak_entity();
+        let desk = cx.weak_entity();
         // The window can be borrowed by what led here.
         cx.defer(move |cx| {
-            // The window may have closed meanwhile. What closes may ask the workspace
+            // The window may have closed meanwhile. What closes may ask the desk
             // something, so that is not under update.
             #[expect(
                 clippy::disallowed_methods,
                 reason = "deferred until the window's own update is over"
             )]
             let _ = window.update(cx, |_, window, cx| {
-                let Some(workspace) = workspace.upgrade() else {
+                let Some(desk) = desk.upgrade() else {
                     return;
                 };
-                if workspace.read(cx).state.lock_reason().is_some() {
+                if desk.read(cx).state.lock_reason().is_some() {
                     window.close_all_dialogs(cx);
                     window.close_sheet(cx);
                     tern_ui::hover_card::dismiss_window(window, cx);
                 }
-                let this = workspace.read(cx);
+                let this = desk.read(cx);
                 match this.stage.pages.settings().cloned() {
                     Some(page) => page.update(cx, |page, cx| page.follow_lock(window, cx)),
                     None => this.stage.chrome.focus_handle.clone().focus(window, cx),

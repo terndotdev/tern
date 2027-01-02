@@ -49,13 +49,13 @@ pub fn panic(at: Timestamp) -> Panic {
     Panic {
         at,
         message: "index out of bounds: the len is 3 but the index is 7".into(),
-        location: Some("crates/app/src/workspace.rs:120:9".into()),
+        location: Some("crates/app/src/desk.rs:120:9".into()),
         thread: Some("main".into()),
         resident: Some(412 * MB),
         backtrace: "   1: core::panicking::panic_fmt\n   \
                     2: core::panicking::panic_bounds_check\n   \
-                    3: tern::workspace::Workspace::render\n             \
-                    at ./crates/app/src/workspace.rs:120:9\n   \
+                    3: tern::desk::Desk::render\n             \
+                    at ./crates/app/src/desk.rs:120:9\n   \
                     4: gpui::window::Window::draw\n   \
                     5: tern::main\n             \
                     at ./crates/app/src/main.rs:471:9"

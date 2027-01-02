@@ -6,7 +6,7 @@ use tern_sidebar_view::footer::Shown;
 
 use super::*;
 
-impl Workspace {
+impl Desk {
     /// The window as a crash report describes it: what kind of page shows and
     /// how much is open, without a name of anything.
     pub(crate) fn screen(&self) -> Screen {

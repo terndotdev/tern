@@ -8,7 +8,7 @@ use tern_conversation::file_save::SaveTarget;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::{READ_FILE, ReadFileResult, WRITE_FILE};
 
-use super::{FOLDER, SERVER, Workspace};
+use super::{Desk, FOLDER, SERVER};
 use crate::{keymap, prefs};
 
 /// The server's end of a window's calls.
@@ -92,7 +92,7 @@ pub(in crate::desk) fn file(contents: &str, truncated: bool) -> Value {
 /// A window on the thread `a`, whose server answers as the test does.
 pub(in crate::desk) fn open_window(
     cx: &mut TestAppContext,
-) -> (Entity<Workspace>, Server, &mut VisualTestContext) {
+) -> (Entity<Desk>, Server, &mut VisualTestContext) {
     let (workspace, cx) = super::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     let (backend, calls) = Backend::record_calls();
@@ -114,12 +114,7 @@ pub(in crate::desk) fn draw(cx: &mut VisualTestContext) {
 }
 
 /// Opens the file at `path`, as the server reads it with `contents`.
-pub(in crate::desk) fn open(
-    this: &mut Workspace,
-    path: &str,
-    contents: &str,
-    cx: &mut Context<Workspace>,
-) {
+pub(in crate::desk) fn open(this: &mut Desk, path: &str, contents: &str, cx: &mut Context<Desk>) {
     this.read_for_panel(FOLDER.into(), path.into(), None, cx);
     let read = Event::FileRead {
         cwd: FOLDER.into(),
@@ -146,7 +141,7 @@ pub(in crate::desk) fn target() -> SaveTarget {
 /// A window with `one.rs` open, whose text is "before".
 pub(in crate::desk) fn open_file(
     cx: &mut TestAppContext,
-) -> (Entity<Workspace>, Server, &mut VisualTestContext) {
+) -> (Entity<Desk>, Server, &mut VisualTestContext) {
     let (workspace, server, cx) = open_window(cx);
     workspace.update(cx, |this, cx| open(this, &path(), "before", cx));
     draw(cx);
