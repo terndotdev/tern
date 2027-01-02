@@ -516,12 +516,16 @@ impl Render for Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountServer, ProvidersShown, ProvidersState, Value};
-    use gpui_kit::TestAppContext;
+    use super::{AccountServer, Content, ProvidersState, Value};
+    use gpui_kit::{App, AppContext as _, TestAppContext};
 
     #[gpui_kit::test]
     fn a_local_command_is_bound_to_the_original_settings_and_connection(cx: &mut TestAppContext) {
         cx.update(|cx| {
+            let content = cx.new(|_| Content::default());
+            let publish = |state, cx: &mut App| {
+                content.update(cx, |content, cx| content.show_providers(Some(state), cx));
+            };
             let mut state = ProvidersState {
                 origin: "local".into(),
                 connected: true,
@@ -532,21 +536,21 @@ mod tests {
             state.saved.insert("work".into(),serde_json::json!({
                 "driver":"acpRegistry","config":{"source":"local","commandPath":"/example/agent"}
             }));
-            ProvidersShown::publish(state.clone(), cx);
-            let shown = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+            publish(state.clone(), cx);
+            let shown = content.read(cx).providers().unwrap();
             let add = AccountServer::local_agent(shown, None);
             let edit = AccountServer::local_agent(shown, Some("work"));
             assert!(edit.current(cx).is_some());
             state.saved.get_mut("work").unwrap()["enabled"] = Value::Bool(false);
-            ProvidersShown::publish(state.clone(), cx);
+            publish(state.clone(), cx);
             assert!(edit.current(cx).is_none());
             assert!(add.current(cx).is_some());
             state.local = false;
-            ProvidersShown::publish(state.clone(), cx);
+            publish(state.clone(), cx);
             assert!(add.current(cx).is_none());
             state.origin = "other".into();
             state.local = true;
-            ProvidersShown::publish(state, cx);
+            publish(state, cx);
             assert!(add.current(cx).is_none());
         });
     }

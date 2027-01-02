@@ -22,7 +22,7 @@ use crate::state::{
     AccountAsk, AccountChange, AccountEffect, AccountNews, AccountPrefs, AccountRequest, Notice,
     Reading, Save,
 };
-use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
+use tern_providers_view::host::AddShown;
 
 /// Where the Claude homes are on this Mac, without the one the user set for the default
 /// account.
@@ -157,8 +157,11 @@ impl Workspace {
             adding,
             terminal: terminal.map(|view| view.clone().into()),
         });
-        cx.set_global(ClaudeAddShown(adding));
-        cx.set_global(AccountsShown(self.state.shown_accounts()));
+        let accounts = self.state.shown_accounts();
+        self.stage.pages.providers.update(cx, |content, cx| {
+            content.show_adding(adding, cx);
+            content.show_accounts(accounts, cx);
+        });
         cx.notify();
     }
 

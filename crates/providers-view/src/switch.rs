@@ -10,14 +10,15 @@ use tern_providers::claude_accounts::Offer;
 use tern_providers::usage_limits;
 use tern_ui::look::{self, Lucide};
 
+use crate::content::Content;
 use crate::email;
-use crate::host::{accounts_shown, open_claude_accounts, switch_claude_account};
+use crate::host::{open_claude_accounts, switch_claude_account};
 use crate::text::t;
 
 /// The menu a switch opens: the other accounts, the first with room before
 /// the rest, each with its known use, then the way to the settings.
-fn switch_menu(menu: PopupMenu, cx: &App) -> PopupMenu {
-    let shown = accounts_shown(cx);
+fn switch_menu(menu: PopupMenu, content: &Entity<Content>, cx: &App) -> PopupMenu {
+    let shown = content.read(cx).accounts();
     let at = &t(cx).accounts;
     let now = Timestamp::now();
     let menu = shown.others().into_iter().fold(menu, |menu, account| {
@@ -45,9 +46,15 @@ fn switch_menu(menu: PopupMenu, cx: &App) -> PopupMenu {
 /// What a Claude limit offers about accounts: "Switch Account", a menu of
 /// the others, or "Add Account…" when there are none, as Orca's
 /// `usageLimitActions`. `None` for a server on another computer. `row` draws
-/// it as a button in a conversation row, else as a small ghost button.
-pub fn switch_control(id: &str, row: bool, cx: &App) -> Option<AnyElement> {
-    let shown = accounts_shown(cx);
+/// it as a button in a conversation row, else as a small ghost button. The menu lists the
+/// accounts of `content` as it opens.
+pub fn switch_control(
+    id: &str,
+    row: bool,
+    content: &Entity<Content>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let shown = content.read(cx).accounts();
     let at = &t(cx).accounts;
     let id = SharedString::from(format!("switch-account-{id}"));
     let button = |icon: Lucide, label: &'static str| {
@@ -82,7 +89,10 @@ pub fn switch_control(id: &str, row: bool, cx: &App) -> Option<AnyElement> {
                     } else {
                         Anchor::BottomLeft
                     },
-                    |menu, _, cx| switch_menu(menu, cx),
+                    {
+                        let content = content.clone();
+                        move |menu, _, cx| switch_menu(menu, &content, cx)
+                    },
                 )
                 .into_any_element(),
         ),

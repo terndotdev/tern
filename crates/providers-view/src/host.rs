@@ -1,24 +1,24 @@
 //! What the providers views read from the app and ask of it: the active
 //! server's providers and their setup, the Claude accounts and adding one.
-//! The app sets [`ProvidersShown`], [`ClaudeAddShown`],
-//! [`ClaudeInstallShown`] and [`AccountsShown`] as they change and puts its
-//! functions in [`Host`].
+//! The app keeps the first in a [`Content`] and puts its functions in
+//! [`Host`].
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{AnyView, App, Global, Window};
+use gpui_kit::{AnyView, App, Entity, Global, WeakEntity, Window};
 use tern_backend::SetupCall;
 use tern_core::Unique;
 use tern_protocol::provider_setup::{AuthMethod, AuthSelectAccountInput, SavedAccount};
 use tern_protocol::server::ServerProvider;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::claude_add::Choice;
-use tern_providers::claude_shown::{ShownAccounts, ShownAdding};
+use tern_providers::claude_shown::ShownAdding;
 pub use tern_providers::setup::SetupState;
 use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
 
+use crate::content::Content;
 use crate::minutes_setting;
 
 /// The active server's providers, as the AI services settings show them.
@@ -71,60 +71,67 @@ impl ProvidersState {
     }
 }
 
-/// The active server's providers, where the settings page reads them. `None`
-/// with no server.
-#[derive(Default)]
-pub struct ProvidersShown(pub Option<ProvidersState>);
-
-impl Global for ProvidersShown {}
-
 /// A dialog may outlive Settings. Keep its connection and the incarnation
 /// of the selected row, including across a removal followed by a re-add.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AccountScope {
+    /// Where the providers are as they are by now.
+    content: WeakEntity<Content>,
     connection: Rc<()>,
     rows: HashMap<String, Rc<()>>,
 }
 
-impl ProvidersShown {
-    pub fn publish(mut state: ProvidersState, cx: &mut App) {
-        state.scope = AccountScope::default();
-        let previous = cx
-            .try_global::<Self>()
-            .and_then(|shown| shown.0.as_ref())
-            .filter(|old| {
-                old.connected
-                    && state.connected
-                    && old.providers.is_some()
-                    && state.providers.is_some()
-                    && old.origin == state.origin
-                    && match (&old.session, &state.session) {
-                        (Some(a), Some(b)) => a.same_connection(b),
-                        (None, None) => true, // View examples without a backend.
-                        _ => false,
-                    }
-            });
-        if let Some(old) = previous {
-            state.scope.connection = old.scope.connection.clone();
+impl Default for AccountScope {
+    fn default() -> Self {
+        Self {
+            content: WeakEntity::new_invalid(),
+            connection: Rc::default(),
+            rows: HashMap::new(),
         }
-        let providers = state.providers.as_deref().unwrap_or_default();
-        for id in state
+    }
+}
+
+impl ProvidersState {
+    /// These providers in place of those `before`, where `content` shows them: the connection
+    /// and each row that are still the same go on.
+    pub(crate) fn follow(mut self, before: Option<&Self>, content: WeakEntity<Content>) -> Self {
+        self.scope = AccountScope {
+            content,
+            ..AccountScope::default()
+        };
+        let previous = before.filter(|old| {
+            old.connected
+                && self.connected
+                && old.providers.is_some()
+                && self.providers.is_some()
+                && old.origin == self.origin
+                && match (&old.session, &self.session) {
+                    (Some(a), Some(b)) => a.same_connection(b),
+                    (None, None) => true, // View examples without a backend.
+                    _ => false,
+                }
+        });
+        if let Some(old) = previous {
+            self.scope.connection = old.scope.connection.clone();
+        }
+        let providers = self.providers.as_deref().unwrap_or_default();
+        for id in self
             .saved
             .keys()
             .chain(providers.iter().map(|p| &p.instance_id))
         {
             let row = previous
                 .filter(|old| {
-                    old.registrations.get(id) == state.registrations.get(id)
-                        && old.saved.get(id) == state.saved.get(id)
-                        && driver(old, id) == driver(&state, id)
+                    old.registrations.get(id) == self.registrations.get(id)
+                        && old.saved.get(id) == self.saved.get(id)
+                        && driver(old, id) == driver(&self, id)
                 })
                 .and_then(|old| old.scope.rows.get(id))
                 .cloned()
                 .unwrap_or_default();
-            state.scope.rows.insert(id.clone(), row);
+            self.scope.rows.insert(id.clone(), row);
         }
-        cx.set_global(Self(Some(state)));
+        self
     }
 }
 
@@ -139,6 +146,7 @@ fn driver<'a>(state: &'a ProvidersState, id: &str) -> Option<&'a Option<String>>
 
 #[derive(Clone)]
 pub struct AccountServer {
+    content: WeakEntity<Content>,
     local_only: bool,
     connection: Rc<()>,
     row: Option<(String, Option<Rc<()>>)>,
@@ -149,6 +157,7 @@ pub struct AccountServer {
 impl AccountServer {
     pub(crate) fn new(state: &ProvidersState, instance: Option<&str>) -> Self {
         Self {
+            content: state.scope.content.clone(),
             local_only: false,
             connection: state.scope.connection.clone(),
             method: None,
@@ -165,8 +174,13 @@ impl AccountServer {
         }
     }
 
+    /// Where the providers are that it is among, while the window is there.
+    pub(crate) fn content(&self) -> Option<Entity<Content>> {
+        self.content.upgrade()
+    }
+
     pub fn current<'a>(&self, cx: &'a App) -> Option<&'a ProvidersState> {
-        let state = cx.try_global::<ProvidersShown>()?.0.as_ref()?;
+        let state = self.content()?.read(cx).providers()?;
         if (self.local_only && !state.local)
             || !state.connected
             || state.providers.is_none()
@@ -252,12 +266,7 @@ pub enum AccountRequest {
     Select(AuthSelectAccountInput, SavedAccount),
 }
 
-/// Adding a Claude account, where Claude Code's card reads it.
-#[derive(Clone, Default)]
-pub struct ClaudeAddShown(pub Option<AddShown>);
-
-impl Global for ClaudeAddShown {}
-
+/// Adding a Claude account, as Claude Code's card shows it.
 #[derive(Clone)]
 pub struct AddShown {
     pub adding: ShownAdding,
@@ -265,25 +274,13 @@ pub struct AddShown {
     pub terminal: Option<AnyView>,
 }
 
-/// Installing Claude Code, where its card reads it.
-#[derive(Clone, Default)]
-pub struct ClaudeInstallShown(pub Option<InstallShown>);
-
-impl Global for ClaudeInstallShown {}
-
+/// Installing Claude Code, as its card shows it.
 #[derive(Clone)]
 pub struct InstallShown {
     pub phase: tern_providers::claude_install::Phase,
     /// The terminal the installer runs in.
     pub terminal: Option<AnyView>,
 }
-
-/// The accounts, where the settings, the thread panel and the thread read
-/// them.
-#[derive(Debug, Clone, Default)]
-pub struct AccountsShown(pub ShownAccounts);
-
-impl Global for AccountsShown {}
 
 /// The server's answer to a setup step: done, or why it failed.
 pub type SetupAnswer = oneshot::Receiver<Result<(), String>>;
@@ -303,7 +300,8 @@ pub struct Host {
     /// until the server answers.
     pub refresh_provider: fn(String, RefreshProvidersInput, &mut App),
     /// Checks the limits of every Claude account not in use, each once, and
-    /// notes it in [`ShownAccounts::checks`].
+    /// notes it in
+    /// [`ShownAccounts::checks`](tern_providers::claude_shown::ShownAccounts::checks).
     pub check_claude_accounts: fn(&mut App),
     /// Switches Claude to an account.
     pub switch_claude_account: fn(String, &mut App),
@@ -402,12 +400,6 @@ pub fn finish_adding_claude(choice: Choice, cx: &mut App) {
     }
 }
 
-/// Adding a Claude account, as the workspace last showed it.
-pub fn claude_add_shown(cx: &App) -> Option<AddShown> {
-    cx.try_global::<ClaudeAddShown>()
-        .and_then(|shown| shown.0.clone())
-}
-
 /// Moves account `id` to `slot` in the user's order, the gap before the
 /// account at that index.
 pub fn move_claude_account(id: String, slot: usize, cx: &mut App) {
@@ -444,13 +436,6 @@ pub fn sign_in_claude_again(id: String, cx: &mut App) {
     }
 }
 
-/// The accounts, as the workspace last showed them.
-pub fn accounts_shown(cx: &App) -> ShownAccounts {
-    cx.try_global::<AccountsShown>()
-        .map(|shown| shown.0.clone())
-        .unwrap_or_default()
-}
-
 /// Installs Claude Code on the active server.
 pub fn install_claude_code(cx: &mut App) {
     if let Some(host) = host(cx) {
@@ -470,10 +455,4 @@ pub fn cancel_claude_install(cx: &mut App) {
     if let Some(host) = host(cx) {
         (host.cancel_claude_install)(cx);
     }
-}
-
-/// Installing Claude Code, as the workspace last showed it.
-pub fn claude_install_shown(cx: &App) -> Option<InstallShown> {
-    cx.try_global::<ClaudeInstallShown>()
-        .and_then(|shown| shown.0.clone())
 }

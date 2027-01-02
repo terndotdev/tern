@@ -44,9 +44,8 @@ use tern_providers::provider_settings::{
     GoogleVia, InstallAction, InstallLine, KnownMessage, PathCheck, Service, Status, Tone,
 };
 
-use crate::host::{
-    self, AccountRequest, AccountServer, ProvidersShown, ProvidersState, SetupState,
-};
+use crate::content::{Changed, Content};
+use crate::host::{self, AccountRequest, AccountServer, ProvidersState, SetupState};
 use crate::minutes_setting::Item as Minutes;
 use crate::prefs::Prefs;
 use crate::text::{ProviderStrings, t};
@@ -86,6 +85,7 @@ fn maker(service: Service, cx: &App) -> &'static str {
 
 /// The providers, as the settings page shows them.
 pub struct ProvidersView {
+    content: Entity<Content>,
     /// Each service's binary path, as typed.
     paths: [Entity<InputState>; 3],
     /// The saved path each field was last filled from, so a path saved
@@ -117,7 +117,7 @@ pub struct ProvidersView {
 }
 
 impl ProvidersView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(content: Entity<Content>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let automatic = t(cx).automatic;
         let paths =
             Service::ALL.map(|_| cx.new(|cx| InputState::new(window, cx).placeholder(automatic)));
@@ -147,14 +147,16 @@ impl ProvidersView {
                 }
             },
         ));
-        subscriptions.push(
-            cx.observe_global_in::<ProvidersShown>(window, |this, window, cx| {
-                this.fill_paths(window, cx);
+        subscriptions.push(cx.subscribe_in(
+            &content,
+            window,
+            |this, _, changed: &Changed, window, cx| {
+                if *changed == Changed::Providers {
+                    this.fill_paths(window, cx);
+                }
                 cx.notify();
-            }),
-        );
-        subscriptions.push(cx.observe_global::<host::AccountsShown>(|_, cx| cx.notify()));
-        subscriptions.push(cx.observe_global::<host::ClaudeInstallShown>(|_, cx| cx.notify()));
+            },
+        ));
         // Placeholders in the language the user picks.
         subscriptions.push(cx.observe_global_in::<Prefs>(window, |this, window, cx| {
             let automatic = t(cx).automatic;
@@ -175,7 +177,10 @@ impl ProvidersView {
             }
         })
         .detach();
+        let accounts = accounts::ClaudeAccountsView::new;
+        let accounts = cx.new(|cx| accounts(content.clone(), window, cx));
         let mut view = Self {
+            content,
             launcher: None,
             logins: HashMap::new(),
             paths,
@@ -187,7 +192,7 @@ impl ProvidersView {
             terminal,
             busy: HashSet::new(),
             errors: HashMap::new(),
-            accounts: cx.new(|cx| accounts::ClaudeAccountsView::new(window, cx)),
+            accounts,
             navigation: navigation::AccountNavigation::new(cx),
             drop_marker: None,
             _subscriptions: subscriptions,
@@ -196,10 +201,15 @@ impl ProvidersView {
         view
     }
 
+    /// The providers of the server on screen, once the window said.
+    fn shown(&self, cx: &App) -> Option<ProvidersState> {
+        self.content.read(cx).providers().cloned()
+    }
+
     /// Fills each path field with its saved path, unless the user is typing
     /// in it.
     fn fill_paths(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = shown(cx) else {
+        let Some(state) = self.shown(cx) else {
             return;
         };
         for service in Service::ALL {
@@ -222,7 +232,7 @@ impl ProvidersView {
     /// Saves `path` as the service's binary, or automatic for `None` or an
     /// empty one, unless it is saved already.
     fn save_path(&mut self, service: Service, path: Option<String>, cx: &mut Context<Self>) {
-        let Some(state) = shown(cx) else {
+        let Some(state) = self.shown(cx) else {
             return;
         };
         let Some(instance) = card_instance(&state, service) else {
@@ -322,7 +332,7 @@ impl ProvidersView {
 
     /// Sends what the user typed to the sign-in terminal that waits for it.
     fn type_into_terminal(&mut self, typed: String, cx: &mut Context<Self>) {
-        let Some(state) = shown(cx) else {
+        let Some(state) = self.shown(cx) else {
             return;
         };
         let providers = state.providers.clone().unwrap_or_default();
@@ -361,7 +371,7 @@ impl ProvidersView {
         if copy {
             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
         }
-        if let Some(state) = shown(cx)
+        if let Some(state) = self.shown(cx)
             && let Some(auth) = state
                 .setup
                 .get(instance)
@@ -400,7 +410,7 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let flow = shown(cx).and_then(|state| {
+        let flow = self.shown(cx).and_then(|state| {
             state
                 .setup
                 .get(&instance)
@@ -448,7 +458,7 @@ impl ProvidersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = shown(cx) else { return };
+        let Some(state) = self.shown(cx) else { return };
         let mut server = AccountServer::new(&state, Some(&instance));
         server.sign_out =
             settings::provider(state.providers.as_deref().unwrap_or_default(), &instance)
@@ -494,7 +504,7 @@ impl ProvidersView {
             | InstallAction::RetryInstall
             | InstallAction::InstallManaged => self.run(SetupCall::Install(input), cx),
             InstallAction::Cancel => {
-                let operation = shown(cx).and_then(|state| {
+                let operation = self.shown(cx).and_then(|state| {
                     state
                         .setup
                         .get(&instance)
@@ -510,7 +520,7 @@ impl ProvidersView {
                 }
             }
             InstallAction::Remove => {
-                let Some(state) = shown(cx) else { return };
+                let Some(state) = self.shown(cx) else { return };
                 let server = AccountServer::new(&state, Some(&instance));
                 let view = cx.weak_entity();
                 window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -579,7 +589,7 @@ impl ProvidersView {
 
     /// Opens the ChatGPT account picker for Codex.
     fn open_picker(&mut self, instance: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = shown(cx) else { return };
+        let Some(state) = self.shown(cx) else { return };
         let server = AccountServer::new(&state, Some(&instance));
         let methods = state
             .setup
@@ -792,8 +802,8 @@ impl ProvidersView {
         let switch_driver = driver.clone();
         // The accounts' folders are on this Mac, so only a server here reads
         // them, and their rows are under the original card.
-        let shown_accounts =
-            (service == Service::Claude && primary).then(|| host::accounts_shown(cx));
+        let shown_accounts = (service == Service::Claude && primary)
+            .then(|| self.content.read(cx).accounts().clone());
         let checks_accounts = enabled
             && shown_accounts
                 .as_ref()
@@ -1462,10 +1472,8 @@ impl ProvidersView {
                     .as_ref()
                     .and_then(|install| install.version.as_deref()),
             );
-            let server = cx
-                .try_global::<ProvidersShown>()
-                .and_then(|shown| shown.0.as_ref())
-                .and_then(|state| state.server_name.as_deref());
+            let providers = self.content.read(cx).providers();
+            let server = providers.and_then(|state| state.server_name.as_deref());
             notes.push(claude_sdk_consent(version.as_deref(), server, cx));
         }
         if install.cannot_install && !old_server {
@@ -1557,12 +1565,12 @@ impl ProvidersView {
         let cli_login = login::offered(state, service, provider, self.launcher.is_some());
         let account = settings::account(service, provider, setup.auth.as_ref(), enabled, cli_login);
         // Claude's sign-in waits while an account is being added, which runs it.
-        let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
+        let busy = busy || (service == Service::Claude && self.content.read(cx).adding().is_some());
         let saved_binary = settings::binary_path(state.saved.get(instance));
         if service == Service::Claude
             && tern_providers::claude_install::offered(provider, enabled, saved_binary.as_deref())
         {
-            return claude_install::account_row(state, cx);
+            return claude_install::account_row(state, self.content.read(cx).installing(), cx);
         }
         let registrations = (service == Service::Codex)
             .then(|| registrations::saved(state, instance))
@@ -1844,7 +1852,7 @@ impl ProvidersView {
             .label(pt(cx).submit_credentials)
             .disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| {
-                let Some(flow_id) = shown(cx).and_then(|state| {
+                let Some(flow_id) = this.shown(cx).and_then(|state| {
                     state
                         .setup
                         .get(&instance)
@@ -1959,7 +1967,7 @@ impl ProvidersView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pt = pt(cx);
-        let saved = shown(cx).and_then(|state| saved_path(&state, service));
+        let saved = self.shown(cx).and_then(|state| saved_path(&state, service));
         let index = slot(service);
         if self.checks[index]
             .as_ref()
@@ -2154,7 +2162,7 @@ impl Render for ProvidersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.logins
             .retain(|_, attempt| attempt.server.current(cx).is_some());
-        let state = shown(cx);
+        let state = self.shown(cx);
         self.render_navigation(state.as_ref(), window, cx)
     }
 }
@@ -2209,12 +2217,6 @@ impl Render for AccountPicker {
                     })),
             )
     }
-}
-
-/// The active server's providers, once the workspace said.
-fn shown(cx: &App) -> Option<ProvidersState> {
-    cx.try_global::<ProvidersShown>()
-        .and_then(|shown| shown.0.clone())
 }
 
 /// The instance `service`'s card shows.

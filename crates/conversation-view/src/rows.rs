@@ -294,7 +294,7 @@ pub fn list(list: List) -> Scroller {
             && !text.is_empty()
         {
             let lane = width.map_or(available, |max| available.min(max));
-            let h = user_messages::body_height(text, lane, context.uses, window, cx);
+            let h = user_messages::body_height(text, lane, &context.uses, window, cx);
             heights.borrow_mut().insert(id.clone(), h);
         }
         let marks = find

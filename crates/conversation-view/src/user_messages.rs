@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -98,7 +99,7 @@ pub fn message(
         chips,
         images,
     } = message;
-    let (asks, uses, expanded) = (&context.asks, context.uses, &context.expanded);
+    let (asks, uses, expanded) = (&context.asks, &context.uses, &context.expanded);
     // A long message's fold is measured in it.
     let rem = context.text_size;
     let theme = cx.theme();
@@ -436,7 +437,7 @@ pub fn fold_source(
     id: SharedString,
     fold: Fold,
     sender: Option<(ThreadId, bool)>,
-    uses: &'static Uses,
+    uses: &Arc<Uses>,
     cx: &App,
 ) -> Option<AnyElement> {
     let muted = cx.theme().muted_foreground;
@@ -452,12 +453,16 @@ pub fn fold_source(
         Fold::Server => None,
         Fold::Automation => Some(
             link((uses.schedule_labels)(cx).open_task)
-                .on_click(|_, window, cx| (uses.open_scheduled_tasks)(window, cx))
+                .on_click({
+                    let uses = uses.clone();
+                    move |_, window, cx| (uses.open_scheduled_tasks)(window, cx)
+                })
                 .into_any_element(),
         ),
         Fold::Agent => sender
             .filter(|(thread, linked)| !linked && (uses.thread_title)(thread, cx).is_some())
             .map(|(thread, _)| {
+                let uses = uses.clone();
                 link(t(cx).open_sender_thread)
                     .on_click(move |_, window, cx| (uses.open_thread)(thread.clone(), window, cx))
                     .into_any_element()

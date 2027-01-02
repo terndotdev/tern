@@ -23,6 +23,8 @@ use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread
 use crate::workspace::{Links, Workspace, install_listings, install_usage};
 use crate::{OpenIssues, OpenPullRequests};
 
+mod sections;
+
 const OTHER: &str = "wss://other.invalid";
 
 fn run(test: &str) {

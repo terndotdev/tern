@@ -6,6 +6,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextView;
@@ -473,7 +474,7 @@ fn render_step(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let expanded = context.expanded.contains(&step.id);
-    let (asks, uses) = (&context.asks, context.uses);
+    let (asks, uses) = (&context.asks, &context.uses);
     let theme = cx.theme();
     // Upstream's work row: the status, then the label in muted text that
     // brightens on hover, then a chevron at the end when there is more to
@@ -901,11 +902,11 @@ fn mute_action(
     row: usize,
     server: &SharedString,
     failure: McpStartupFailure,
-    uses: &'static Uses,
+    uses: &Arc<Uses>,
     cx: &App,
 ) -> AnyElement {
     let t = t(cx);
-    let server = server.clone();
+    let (server, uses) = (server.clone(), uses.clone());
     look::row_button(("mcp-notice-mute", row), Lucide::BellOff, t.mcp_notice_mute)
         .flex_none()
         .tooltip((t.mcp_notice_mute_title)(&server))

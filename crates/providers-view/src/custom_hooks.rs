@@ -2,7 +2,7 @@
 //! (`serverSettings.customHooks`), listed, added, edited and deleted, and the
 //! hooks each of the active server's agents runs from its own files. The
 //! settings page shows it and puts its functions in a [`Host`]; the agents
-//! come from [`ProvidersShown`].
+//! come from a [`Content`].
 
 mod form;
 mod text;
@@ -21,7 +21,7 @@ use tern_providers::custom_hooks::{Choice, choices, receives};
 use tern_ui::look::{self, Lucide};
 use tokio::sync::oneshot;
 
-use crate::host::ProvidersShown;
+use crate::content::{Content, listed, on_providers};
 
 pub use text::{Text, text};
 
@@ -46,24 +46,16 @@ pub trait Host {
     fn observe(&self, cx: &mut Context<HooksView>) -> Vec<Subscription>;
 }
 
-/// The active server's agents, once it listed them.
-fn providers(cx: &App) -> Option<&[ServerProvider]> {
-    cx.try_global::<ProvidersShown>()?
-        .0
-        .as_ref()?
-        .providers
-        .as_deref()
-}
-
 /// The agents the form offers.
-fn offered(cx: &App) -> Vec<Choice> {
-    choices(providers(cx).unwrap_or_default())
+fn offered(content: &Entity<Content>, cx: &App) -> Vec<Choice> {
+    choices(listed(content, cx).unwrap_or_default())
 }
 
 /// The Hooks section, which the settings page shows.
 pub struct HooksView {
     /// What the section reads from the app.
     app: Rc<dyn Host>,
+    content: Entity<Content>,
     /// Hooks with a change on its way, whose controls wait for it.
     busy: HashSet<String>,
     /// Why the last change failed.
@@ -72,11 +64,12 @@ pub struct HooksView {
 }
 
 impl HooksView {
-    pub fn new(app: Rc<dyn Host>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Rc<dyn Host>, content: Entity<Content>, cx: &mut Context<Self>) -> Self {
         let mut observe = app.observe(cx);
-        observe.push(cx.observe_global::<ProvidersShown>(|_, cx| cx.notify()));
+        observe.push(on_providers(&content, cx, |_, cx| cx.notify()));
         Self {
             app,
+            content,
             busy: HashSet::new(),
             error: None,
             _observe: observe,
@@ -87,7 +80,7 @@ impl HooksView {
     fn open_form(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.app.hooks(cx).unwrap_or_default();
         let app = self.app.clone();
-        let choices = offered(cx);
+        let choices = offered(&self.content, cx);
         let form = cx.new(|cx| form::HookForm::new(app, id, saved, choices, window, cx));
         form::open(form, window, cx);
     }
@@ -310,7 +303,7 @@ impl Render for HooksView {
             ))
             .into_any_element(),
             Some(saved) => {
-                let choices = offered(cx);
+                let choices = offered(&self.content, cx);
                 let rows: Vec<AnyElement> = saved
                     .iter()
                     .map(|(id, hook)| self.render_hook(id, hook, &choices, cx))
@@ -328,16 +321,16 @@ impl Render for HooksView {
             .child(look::section_heading(t.title, t.help, Some(add), cx).pb_2())
             .children(error)
             .child(body)
-            .children(connected.then(|| agents(cx)))
+            .children(connected.then(|| agents(&self.content, cx)))
     }
 }
 
 /// The hooks each of the server's agents runs from its own files, and
 /// whether it gets the ones written in tern.
-fn agents(cx: &App) -> AnyElement {
+fn agents(content: &Entity<Content>, cx: &App) -> AnyElement {
     let t = text(cx);
     let theme = cx.theme();
-    let rows: Vec<AnyElement> = match providers(cx) {
+    let rows: Vec<AnyElement> = match listed(content, cx) {
         None => vec![
             div()
                 .py_2p5()

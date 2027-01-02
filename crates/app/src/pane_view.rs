@@ -2,6 +2,8 @@
 //! panel. It draws what the state gives it, puts together the conversation, its composer and the
 //! pages in it, and asks the window for the rest ([`PaneAsk`]).
 
+use std::sync::Arc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -21,7 +23,7 @@ use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
-use tern_providers_view::host::AccountsShown;
+use tern_providers_view::content::{Changed, Content};
 use tern_scheduled_view::host::ScheduledTasksShown;
 use tern_ui::Sends;
 use tern_ui::scroller::ScrollerState;
@@ -138,7 +140,13 @@ impl PaneView {
         field.focus_handle(cx).focus(window, cx);
     }
 
-    pub fn new(asks: Sends<PaneAsk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `providers` has the accounts that a run a limit stopped could go on with.
+    pub fn new(
+        asks: Sends<PaneAsk>,
+        providers: &Entity<Content>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let composer = composer::new(window, cx);
         let home = composer.read(cx).field().focus_handle(cx);
         let scroller = cx.new(|cx| ScrollerState::new(0, cx));
@@ -148,7 +156,7 @@ impl PaneView {
             scroller: scroller.clone(),
             look: uses::look(cx),
             muted_notices: prefs::get(cx).muted_mcp_notices,
-            uses: &uses::USES,
+            uses: Arc::new(uses::uses(providers.clone())),
             images: asks.with(PaneAsk::Image),
             home,
             on_read: pages::follow(&pages),
@@ -172,8 +180,12 @@ impl PaneView {
         })
         .detach();
         // The rows say which accounts there are to switch to, and which task sent a message.
-        cx.observe_global::<AccountsShown>(|_, cx| cx.notify())
-            .detach();
+        cx.subscribe(providers, |_, _, changed, cx| {
+            if *changed == Changed::Accounts {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global::<ScheduledTasksShown>(|_, cx| cx.notify())
             .detach();
         let mut view = Self {

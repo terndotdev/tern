@@ -112,6 +112,7 @@ impl Workspace {
         Some(Section {
             server: &key.0,
             providers: &config.providers,
+            accounts: &self.stage.pages.providers,
             choices: prefs::get(cx).usage_providers,
             connected: server.is_connected(),
             refreshing: server.reads_limits(),

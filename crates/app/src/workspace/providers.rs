@@ -5,22 +5,25 @@ use super::*;
 use tern_backend::SetupCall;
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::shell::Shell;
-use tern_providers_view::host::{
-    AccountRequest, AccountServer, Host, ProvidersShown, ProvidersState,
-};
+use tern_providers_view::host::{AccountRequest, AccountServer, Host, ProvidersState};
 use tokio::sync::oneshot;
 
 impl Workspace {
     /// Shows the active server's providers on the settings page.
     pub(super) fn show_providers(&self, cx: &mut Context<Self>) {
-        let connected = self.is_connected();
+        let shown = self.providers_shown();
+        let content = &self.stage.pages.providers;
+        content.update(cx, |content, cx| content.show_providers(shown, cx));
+    }
+
+    /// `None` without a server.
+    fn providers_shown(&self) -> Option<ProvidersState> {
         let (Some(key), Some(server), Some(run)) = (
             self.servers().active_key(),
             self.servers().active(),
             self.active_run(),
         ) else {
-            cx.set_global(ProvidersShown(None));
-            return;
+            return None;
         };
         let local = local_server::is_loopback(key.origin());
         let config = server.config();
@@ -29,11 +32,11 @@ impl Workspace {
             .unwrap_or_default();
         let providers = config.map(|config| config.providers.clone());
         let server_name = (!local).then(|| self.state.server_name(key)).flatten();
-        let state = ProvidersState {
+        Some(ProvidersState {
             session: run.backend.session(),
             scope: Default::default(),
             origin: key.origin().to_owned(),
-            connected,
+            connected: self.is_connected(),
             local,
             server_name,
             providers,
@@ -50,8 +53,7 @@ impl Workspace {
             )
             .to_owned(),
             shell: Shell::of(config.and_then(|config| config.environment.as_ref())),
-        };
-        ProvidersShown::publish(state, cx);
+        })
     }
 
     fn active_backend_clone(&self) -> Option<Backend> {
@@ -284,7 +286,7 @@ mod tests {
     use gpui_kit::{App, TestAppContext};
 
     // Not all of it, as GPUI's `test` would take the place of Rust's.
-    use super::{ProvidersShown, RefreshProvidersInput};
+    use super::RefreshProvidersInput;
     use crate::workspace::test_support;
 
     #[test]
@@ -297,7 +299,8 @@ mod tests {
     fn card_in_scratch(cx: &mut TestAppContext) {
         let (workspace, cx) = test_support::open_window(cx);
         let checked = |cx: &App| {
-            let shown = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+            let content = workspace.read(cx).stage.pages.providers.read(cx);
+            let shown = content.providers().unwrap();
             shown.refreshing.iter().cloned().collect::<Vec<_>>()
         };
         cx.update(|_, cx| {

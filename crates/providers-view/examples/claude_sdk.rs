@@ -10,7 +10,8 @@ use gpui_kit::*;
 use serde_json::json;
 use tern_protocol::provider_setup::{InstallPhase, InstallState};
 use tern_providers::testing;
-use tern_providers_view::host::{Host, ProvidersShown, ProvidersState, SetupState};
+use tern_providers_view::content::Content;
+use tern_providers_view::host::{Host, ProvidersState, SetupState};
 use tern_providers_view::prefs::Prefs;
 use tern_providers_view::provider_settings::{ProvidersView, claude_sdk_install_alert};
 use tern_ui::text;
@@ -106,14 +107,16 @@ fn main() {
                 auth: None,
                 install: Some(install.clone()),
             };
-            cx.set_global(ProvidersShown(Some(ProvidersState {
+            let shown = ProvidersState {
                 connected: true,
                 local: !remote,
                 server_name: remote.then(|| "build-box".to_owned()),
                 providers: Some(providers),
                 setup: [("claudeAgent".to_owned(), setup)].into(),
                 ..ProvidersState::default()
-            })));
+            };
+            let content = cx.new(|_| Content::default());
+            content.update(cx, |content, cx| content.show_providers(Some(shown), cx));
             cx.set_global(Host {
                 save_provider_instance: |_, _, _| {},
                 account_request: |_, _, _| None,
@@ -147,7 +150,7 @@ fn main() {
                 Theme::sync_system_appearance(Some(window), cx);
                 // Straight to Claude Code's card, where the SDK's row is.
                 let section = cx.new(|cx| {
-                    let mut section = ProvidersView::new(window, cx);
+                    let mut section = ProvidersView::new(content, window, cx);
                     section.show_claude_accounts(window, cx);
                     section
                 });

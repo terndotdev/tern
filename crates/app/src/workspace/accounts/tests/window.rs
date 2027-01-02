@@ -9,7 +9,7 @@ use gpui_kit::Entity;
 use gpui_kit::VisualTestContext;
 use tern_backend::{ConnectionStatus, Event};
 use tern_providers::claude_shown::ShownAccounts;
-use tern_providers_view::host::{AccountsShown, AddShown, ClaudeAddShown};
+use tern_providers_view::host::AddShown;
 
 use super::super::{
     cancel_adding_claude, move_claude_account, remove_claude_account, rename_claude_account,
@@ -258,8 +258,9 @@ impl Desk<'_> {
     }
 
     fn shown<R>(&mut self, read: impl FnOnce(&ShownAccounts) -> R) -> R {
-        self.cx
-            .update(|_, cx| read(&cx.global::<AccountsShown>().0))
+        self.workspace.read_with(self.cx, |this, cx| {
+            read(this.stage.pages.providers.read(cx).accounts())
+        })
     }
 
     fn signed_in(&mut self) -> Option<String> {
@@ -279,8 +280,9 @@ impl Desk<'_> {
     }
 
     fn adding(&mut self) -> Option<AddShown> {
-        self.cx
-            .update(|_, cx| cx.global::<ClaudeAddShown>().0.clone())
+        self.workspace.read_with(self.cx, |this, cx| {
+            this.stage.pages.providers.read(cx).adding().cloned()
+        })
     }
 
     fn notice(&mut self) -> Option<String> {

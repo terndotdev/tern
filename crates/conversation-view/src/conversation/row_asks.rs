@@ -34,9 +34,9 @@ impl Conversation {
                 selected,
                 position,
             } => {
-                let (rows, uses) = (self.row_asks.clone(), self.uses);
+                let (rows, uses) = (self.row_asks.clone(), self.uses.clone());
                 let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
-                    message_menu::menu(menu, &target, link.as_ref(), &selected, &rows, uses, cx)
+                    message_menu::menu(menu, &target, link.as_ref(), &selected, &rows, &uses, cx)
                 });
                 self.asks.send(Ask::Menu(menu, position), cx);
             }
@@ -134,7 +134,7 @@ impl Conversation {
             open: &self.queue_open,
             words: (self.uses.queue)(cx),
         };
-        queue::queue(queue, &self.images, &self.queue_asks, self.uses, cx)
+        queue::queue(queue, &self.images, &self.queue_asks, &self.uses, cx)
     }
 
     /// Does what the user did to the queue.

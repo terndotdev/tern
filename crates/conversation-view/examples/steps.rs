@@ -10,6 +10,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
@@ -26,14 +27,6 @@ struct Hidden(HashSet<String>);
 
 impl Global for Hidden {}
 
-static USES: Uses = Uses {
-    mute_notices: |server, _, cx| {
-        cx.default_global::<Hidden>().0.insert(server.to_owned());
-        cx.refresh_windows();
-    },
-    ..testing::USES
-};
-
 /// The window's content: the groups, and what they are drawn with.
 struct Example {
     groups: Vec<Group>,
@@ -48,10 +41,17 @@ impl Example {
             |ask| ask,
             Self::take,
         );
+        let uses = Uses {
+            mute_notices: |server, _, cx| {
+                cx.default_global::<Hidden>().0.insert(server.to_owned());
+                cx.refresh_windows();
+            },
+            ..testing::uses()
+        };
         Self {
             groups: testing::groups(),
             context: RowContext {
-                uses: &USES,
+                uses: Arc::new(uses),
                 expanded: Rc::new(testing::expanded()),
                 ..testing::row_context(asks)
             },

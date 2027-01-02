@@ -11,9 +11,10 @@ use gpui_kit::*;
 use tern_protocol::skills::CustomSkill;
 use tern_providers::custom_skills::{Draft, Problem};
 
+use super::Host;
 use super::global::AgentSkills;
 use super::text::{Text, text};
-use super::{Host, providers};
+use crate::content::{Content, listed};
 
 /// Where the form's skill goes.
 pub(super) enum Target {
@@ -27,6 +28,7 @@ pub(super) enum Target {
 pub(super) struct SkillForm {
     /// What the form saves through.
     app: Rc<dyn Host>,
+    content: Entity<Content>,
     target: Target,
     /// The skills written in tern, so a name is not taken twice.
     saved: BTreeMap<String, CustomSkill>,
@@ -41,6 +43,7 @@ pub(super) struct SkillForm {
 impl SkillForm {
     pub(super) fn new(
         app: Rc<dyn Host>,
+        content: Entity<Content>,
         target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -90,6 +93,7 @@ impl SkillForm {
         }
         Self {
             app,
+            content,
             target,
             saved,
             name,
@@ -161,7 +165,7 @@ impl SkillForm {
         editing: Option<&str>,
         cx: &Context<Self>,
     ) -> Result<Task<Result<(), SharedString>>, Problem> {
-        let agents = providers(cx).unwrap_or_default();
+        let agents = listed(&self.content, cx).unwrap_or_default();
         let patch = draft.patch(editing, &self.saved, agents)?;
         let Some(answer) = self.app.send(patch, cx) else {
             return Ok(Task::ready(Err(text(cx).connect.into())));

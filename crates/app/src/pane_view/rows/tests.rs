@@ -5,13 +5,14 @@ use std::time::Duration;
 // built-in one its expansion uses.
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Bounds, Context, Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px, size,
+    AppContext as _, Bounds, Context, Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
 use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
+use tern_providers_view::content::Content;
 use tern_ui::Sends;
 
 use super::super::testing::show_sent;
@@ -79,7 +80,10 @@ fn listed_thread<'a>(
             hears.lock().unwrap().push(cursor);
         }
     });
-    let (view, cx) = cx.add_window_view(|window, cx| PaneView::new(asks, window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let providers = cx.new(|_| Content::default());
+        PaneView::new(asks, &providers, window, cx)
+    });
     cx.simulate_resize(size(px(720.), px(600.)));
     let snapshot: ThreadStreamItem = serde_json::from_value(json!({
         "kind": "snapshot", "snapshotSequence": 0,

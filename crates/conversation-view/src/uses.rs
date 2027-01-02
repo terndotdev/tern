@@ -14,6 +14,12 @@ use crate::queue;
 use crate::rows::Changes;
 use crate::user_messages::ScheduleLabels;
 
+/// Draws the switch on the notice that the text names, for this run.
+pub type SwitchAccount =
+    Box<dyn Fn(&SharedString, &RunId, &App) -> Option<AnyElement> + Send + Sync>;
+
+/// It is made once for a conversation, and its rows share it. What needs something that the
+/// window has holds its own way to it.
 pub struct Uses {
     /// The lines that a turn added and removed, as the Changes tab shows them.
     pub counts: fn(u64, u64, &App) -> AnyElement,
@@ -21,7 +27,7 @@ pub struct Uses {
     pub changes: fn(&ThreadProjection) -> HashMap<&TurnItemId, Changes>,
     /// The switch to another Claude account on the notice of this run, which a usage limit
     /// stopped, while it stays stopped. The text names the notice.
-    pub switch_account: fn(&SharedString, &RunId, &App) -> Option<AnyElement>,
+    pub switch_account: SwitchAccount,
     /// Hides the notices that this MCP server failed to start for this, in every thread.
     pub mute_notices: fn(&str, McpStartupFailure, &mut App),
     /// The title of a thread while it is one of this server.

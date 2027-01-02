@@ -11,7 +11,7 @@ use super::*;
 use crate::state::{ClaudeSetupChange, SetupTerminalId};
 use tern_providers::claude_install::Phase;
 use tern_providers::provider_settings::{self, Service};
-use tern_providers_view::host::{ClaudeInstallShown, InstallShown};
+use tern_providers_view::host::InstallShown;
 
 #[cfg(test)]
 mod tests;
@@ -53,7 +53,8 @@ impl Workspace {
                 terminal: terminal.map(|view| view.clone().into()),
             }
         });
-        cx.set_global(ClaudeInstallShown(shown));
+        let content = &self.stage.pages.providers;
+        content.update(cx, |content, cx| content.show_installing(shown, cx));
     }
 }
 

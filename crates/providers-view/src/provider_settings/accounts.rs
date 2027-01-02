@@ -24,8 +24,9 @@ use tern_providers::claude_usage::CheckFailure;
 use tern_providers::provider_settings::{can_add_claude_accounts, mask_email, mask_email_in};
 use tern_providers::usage_limits;
 
+use crate::content::Content;
 use crate::email;
-use crate::host::{self, AccountsShown, AddShown, ClaudeAddShown, ProvidersShown};
+use crate::host::{self, AddShown};
 use crate::prefs::{self, Prefs};
 use crate::text::{AccountStrings, t};
 use tern_ui::live_tooltip::LiveTooltip as _;
@@ -37,13 +38,10 @@ fn at(cx: &App) -> &'static AccountStrings {
 
 /// Whether Claude Code can sign an account in on the server: it is
 /// connected, and has `claude`.
-fn can_add_accounts(cx: &App) -> bool {
-    cx.try_global::<ProvidersShown>()
-        .and_then(|shown| shown.0.as_ref())
-        .is_some_and(|state| {
-            state.connected
-                && can_add_claude_accounts(state.providers.as_deref().unwrap_or_default())
-        })
+fn can_add_accounts(content: &Content) -> bool {
+    content.providers().is_some_and(|state| {
+        state.connected && can_add_claude_accounts(state.providers.as_deref().unwrap_or_default())
+    })
 }
 
 /// What an account step's failure says.
@@ -359,6 +357,7 @@ fn summary(
 
 /// The accounts, as Claude Code's card shows them.
 pub struct ClaudeAccountsView {
+    content: Entity<Content>,
     /// The account being renamed, and the field its name is typed in.
     renaming: Option<(String, Entity<InputState>)>,
     /// Where a dragged account would go: the gap before the account at
@@ -372,17 +371,17 @@ pub struct ClaudeAccountsView {
 }
 
 impl ClaudeAccountsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(content: Entity<Content>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             renaming: None,
             drop_at: None,
             dragging: None,
             list_width: Rc::new(Cell::new(px(560.))),
             _subscriptions: vec![
-                cx.observe_global_in::<AccountsShown>(window, |_, _, cx| cx.notify()),
-                cx.observe_global_in::<ClaudeAddShown>(window, |_, _, cx| cx.notify()),
+                cx.observe(&content, |_, _, cx| cx.notify()),
                 cx.observe_global_in::<Prefs>(window, |_, _, cx| cx.notify()),
             ],
+            content,
         }
     }
 
@@ -514,8 +513,8 @@ impl ClaudeAccountsView {
             .child(at.section_help)
             .children(current)
             .into_any_element();
-        let adding = host::claude_add_shown(cx);
-        let can_add = can_add_accounts(cx);
+        let content = self.content.read(cx);
+        let (adding, can_add) = (content.adding(), can_add_accounts(content));
         let add = Button::new("add-claude-account")
             .outline()
             .small()
@@ -523,7 +522,7 @@ impl ClaudeAccountsView {
             .label(at.add)
             .tooltip(at.add_help)
             .loading(matches!(
-                adding.as_ref().map(|shown| &shown.adding.phase),
+                adding.map(|shown| &shown.adding.phase),
                 Some(Phase::Preparing)
             ))
             .disabled(!shown.local || !can_add || shown.loading || shown.busy || adding.is_some())
@@ -564,8 +563,8 @@ impl ClaudeAccountsView {
         let summary = summary(account, active, check, renaming, cx);
 
         let id = account.id.clone();
-        let adding = host::claude_add_shown(cx).is_some();
-        let can_add = can_add_accounts(cx);
+        let content = self.content.read(cx);
+        let (adding, can_add) = (content.adding().is_some(), can_add_accounts(content));
         let switch = (!active).then(|| {
             let id = id.clone();
             if account.signed_in() {
@@ -709,7 +708,7 @@ impl ClaudeAccountsView {
 /// Adding an account: what it waits for, with the sign-in's terminal, or
 /// the question it ends with, as upstream's onboarding terminal sits in a
 /// bordered box with a strip above it.
-fn render_adding(shown: AddShown, cx: &App) -> AnyElement {
+fn render_adding(shown: &AddShown, cx: &App) -> AnyElement {
     let AddShown { adding, terminal } = shown;
     let at = at(cx);
     let theme = cx.theme();
@@ -763,7 +762,7 @@ fn render_adding(shown: AddShown, cx: &App) -> AnyElement {
                     div()
                         .h(px(256.))
                         .w_full()
-                        .children(terminal.map(|terminal| terminal.into_any_element())),
+                        .children(terminal.clone().map(IntoElement::into_any_element)),
                 )
                 .into_any_element()
         }
@@ -773,14 +772,14 @@ fn render_adding(shown: AddShown, cx: &App) -> AnyElement {
             .child(at.keeping_added)
             .into_any_element(),
         (Phase::Finished { .. }, _) => {
-            let Some(added) = adding.added else {
+            let Some(added) = &adding.added else {
                 return div()
                     .text_xs()
                     .text_color(muted)
                     .child(at.keeping_added)
                     .into_any_element();
             };
-            let active = adding.active.filter(|_| adding.can_switch);
+            let active = adding.active.as_ref().filter(|_| adding.can_switch);
             let buttons = h_flex()
                 .gap_1p5()
                 .flex_none()
@@ -902,7 +901,7 @@ fn saved_accounts_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
 
 impl Render for ClaudeAccountsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = host::accounts_shown(cx);
+        let shown = self.content.read(cx).accounts().clone();
         let at = at(cx);
         let count = shown.accounts.len();
         // A drag that ended outside the list leaves no line or dimmed row.

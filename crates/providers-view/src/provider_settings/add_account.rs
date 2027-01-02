@@ -21,7 +21,8 @@ use tern_providers::accounts;
 use tern_providers::provider_settings::{self as settings, Service};
 
 use super::{AccountServer, help_text, pt, server_text};
-use crate::host::{AccountRequest, ProvidersShown};
+use crate::content::Changed;
+use crate::host::AccountRequest;
 use crate::text::t;
 use tern_ui::look::{self, Lucide};
 
@@ -118,21 +119,31 @@ impl AddAccount {
                 .placeholder(pt.account_name_placeholder)
                 .default_value(pt.account_name_default)
         });
-        let subscriptions = vec![
-            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::PressEnter { .. } => this.create(window, cx),
-                    // The footer's button follows whether a name is typed.
-                    InputEvent::Change => cx.notify(),
-                    _ => {}
-                }
-            }),
-            cx.observe_global_in::<ProvidersShown>(window, |this, window, cx| {
-                this.bind_shadow(cx);
-                this.advance(window, cx);
-                cx.notify();
-            }),
-        ];
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::PressEnter { .. } => this.create(window, cx),
+                        // The footer's button follows whether a name is typed.
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
+                    }
+                }),
+            ];
+        let content = server.content();
+        subscriptions.extend(content.map(|content| {
+            cx.subscribe_in(
+                &content,
+                window,
+                |this, _, changed: &Changed, window, cx| {
+                    if *changed == Changed::Providers {
+                        this.bind_shadow(cx);
+                        this.advance(window, cx);
+                        cx.notify();
+                    }
+                },
+            )
+        }));
         if service == Service::Codex {
             Self::check_support(&server, cx);
         }

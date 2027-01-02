@@ -188,7 +188,7 @@ pub fn chip_text_view(
     context: &RowContext,
     cx: &App,
 ) -> AnyElement {
-    let (images, uses) = (&context.images, context.uses);
+    let (images, uses) = (&context.images, context.uses.clone());
     let theme = cx.theme();
     let cache = images.sent.borrow();
     let state = |attachment: &SharedString| cache.get(attachment).cloned();
@@ -242,7 +242,7 @@ pub fn chip_text_view(
         })
         .collect();
     let (chips, rows) = (text.chips.clone(), context.asks.clone());
-    let asks = images.asks.clone();
+    let (asks, opens) = (images.asks.clone(), uses.clone());
     let on_click =
         Arc::new(
             move |index: usize, window: &mut Window, cx: &mut App| match chips.get(index) {
@@ -265,7 +265,7 @@ pub fn chip_text_view(
                     rows.send(RowAsk::Window(open), cx);
                 }
                 Some(MessageChip::Thread { thread, .. }) => {
-                    (uses.open_thread)(thread.clone(), window, cx)
+                    (opens.open_thread)(thread.clone(), window, cx)
                 }
                 Some(MessageChip::Mention { .. }) | None => {}
             },
@@ -288,7 +288,7 @@ pub fn chip_text_view(
     .style(style)
     .plugin(MessageChips::new(id.clone(), looks, clickable, on_click))
     .on_link_click(move |href, event, window, cx| {
-        message_menu::follow_link(uses, href, event, window, cx)
+        message_menu::follow_link(&uses, href, event, window, cx)
     })
     .into_any_element()
 }
