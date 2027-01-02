@@ -25,11 +25,16 @@ OutputBaseFilename=tern-windows-x86_64
 Compression=lzma2
 SolidCompression=yes
 
+[InstallDelete]
+; The names under web\dist\assets change with each build, so an upgrade would pile up the old ones.
+Type: filesandordirs; Name: "{app}\web"
+
 [Files]
 Source: "{#BundleDir}\tern.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\tern-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\bridge\*"; DestDir: "{app}\bridge"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#BundleDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BundleDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{tmp}\tern"; Filename: "{app}\tern.exe"; WorkingDir: "{app}"; AppUserModelID: "{#AppIdentifier}"; Flags: uninsneveruninstall

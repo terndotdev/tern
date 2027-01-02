@@ -192,10 +192,16 @@ def check_shortcut_ownership(shortcut, account):
 def check_payload(bundle, installed):
     for source in bundle.rglob("*"):
         relative = source.relative_to(bundle)
-        if source.is_file() and relative.parts[0] in ("bridge", "licenses", "tern.exe", "tern-server.exe"):
+        if source.is_file() and relative.parts[0] in (
+                "bridge", "licenses", "web", "tern.exe", "tern-server.exe"):
             target = installed / relative
             if not target.is_file() or not filecmp.cmp(source, target, shallow=False):
                 raise RuntimeError(f"installed payload differs: {relative}")
+    # The names of the web client's files change with each build.
+    for target in (installed / "web").rglob("*"):
+        relative = target.relative_to(installed)
+        if not (bundle / relative).exists():
+            raise RuntimeError(f"Setup left a file of another build: {relative}")
 
 
 def check_registration(installed, shortcut):
@@ -269,18 +275,22 @@ def check_launch(installed, scratch):
             stdout=output, stderr=output,
         )
     try:
+        def logged():
+            if not log.is_file():
+                return ""
+            with log.open("rb") as stream:
+                stream.seek(previous)
+                return stream.read().decode("utf-8", errors="replace")
+
         def listening():
             if tern.poll() is not None:
                 raise RuntimeError(f"installed tern.exe exited ({tern.returncode})")
-            if not log.is_file():
-                return False
-            with log.open("rb") as stream:
-                stream.seek(previous)
-                return smoke["LISTENING"].encode() in stream.read()
+            return smoke["LISTENING"] in logged()
 
         smoke["wait_for"]("installed server did not listen", smoke["START_TIMEOUT"], listening)
         if not (local / "tern/server/userdata/statev2.sqlite").is_file() or not smoke["servers"]():
             raise RuntimeError("the installed server did not keep running with its scratch database")
+        smoke["check_web"](logged())
     finally:
         tern.kill()
         tern.wait(timeout=smoke["STOP_TIMEOUT"])
@@ -365,6 +375,8 @@ def run(args):
         # The CI baseline and current packages contain the same binaries. Prove
         # replacement independently of the version in the uninstall registry.
         (installed / "licenses" / "LICENSE.txt").write_bytes(b"old package contents")
+        # Nor do they differ in the names of the web client's files, as two releases do.
+        (installed / "web/dist/assets/index-00000000.js").write_bytes(b"script of an older build")
         install(args.installer, args.logs / "upgrade.log")
         if check_registration(installed, shortcut) <= old_version:
             raise RuntimeError("the upgrade did not register a newer version")

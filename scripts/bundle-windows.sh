@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds tern for Windows into <out>: tern.exe and tern-server.exe side by
-# side, the packed Claude adapter in bridge/ and the licenses. The folder runs
-# where it is unpacked, on a PC with Node and no developer tools. It holds no
-# Node: the person installs it (docs/windows.md).
+# side, the packed Claude adapter in bridge/, the web client in web/ and the
+# licenses. The folder runs where it is unpacked, on a PC with Node and no
+# developer tools. It holds no Node: the person installs it (docs/windows.md).
 #
 # Runs on Windows x86_64 in Git Bash, with the MSVC toolchain, and with Node
-# and its npm to pack the adapter. CI makes the package with it
+# and its npm to pack the adapter and the web client. CI makes the package with it
 # (.github/workflows/ci-windows-package.yml), and scripts/smoke-windows.py
 # checks the folder.
 #
@@ -39,9 +39,11 @@ export TERN_COMMIT
 
 cp "$target/release/tern.exe" "$target/release/tern-server.exe" "$out/"
 ./scripts/bundle-bridge.sh "$out/bridge"
+./scripts/bundle-web.sh "$out/web"
 mkdir "$out/licenses"
 cp LICENSE "$out/licenses/LICENSE.txt"
 cp licenses/T3-CODE "$out/licenses/T3-CODE.txt"
 cp licenses/LUCIDE "$out/licenses/LUCIDE.txt"
 cp licenses/OCTICONS "$out/licenses/OCTICONS.txt"
 cp crates/explorer-view/assets/file-icons/LICENSE.md "$out/licenses/PIERRE.txt"
+cp "$out/web/dist/THIRD-PARTY-LICENSES.txt" "$out/licenses/WEB-CLIENT.txt"

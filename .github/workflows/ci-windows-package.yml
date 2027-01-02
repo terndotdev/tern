@@ -14,6 +14,7 @@ on:
       - ".github/workflows/ci-windows-package.yml"
       - "crates/app/build.rs"
       - "crates/app/windows/**"
+      - "scripts/bundle-web.sh"
       - "scripts/bundle-windows.sh"
       - "scripts/smoke-windows.py"
       - "scripts/check-windows-installer.ps1"
@@ -60,6 +61,8 @@ jobs:
         with:
           name: tern-windows-x86_64
           path: ${{ runner.temp }}/tern-windows-x86_64
+          # The server finds the web client by web/dist/.vite/manifest.json.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
       - name: Build and exercise the installers on the disposable runner

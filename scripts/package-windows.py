@@ -15,8 +15,13 @@ from pathlib import Path
 
 ASSET = "tern-windows-x86_64.exe"
 ROOT = Path(__file__).resolve().parent.parent
-LICENSES = ("LICENSE.txt", "T3-CODE.txt", "LUCIDE.txt", "OCTICONS.txt", "PIERRE.txt")
-BUNDLE_FOLDERS = ("bridge", "licenses")
+LICENSES = ("LICENSE.txt", "T3-CODE.txt", "LUCIDE.txt", "OCTICONS.txt", "PIERRE.txt",
+            "WEB-CLIENT.txt")
+# The files of the web client whose names stay the same in every build.
+WEB_FILES = ("index.html", ".vite/manifest.json", "sw.js", "manifest.webmanifest",
+             "tern-192.png", "tern-512.png", "tern-maskable-512.png",
+             "THIRD-PARTY-LICENSES.txt")
+BUNDLE_FOLDERS = ("bridge", "licenses", "web")
 
 
 def inspect_program(path):
@@ -60,6 +65,7 @@ def validate_bundle(bundle):
         "bridge/LICENSE",
         "bridge/NOTICE",
         *(f"licenses/{name}" for name in LICENSES),
+        *(f"web/dist/{name}" for name in WEB_FILES),
     )
     for name in required:
         if not (bundle / name).is_file():

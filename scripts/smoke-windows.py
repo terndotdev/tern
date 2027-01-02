@@ -6,6 +6,7 @@
 - copied to a folder whose path has a space and Hangul, `tern.exe` starts,
   finds Node, and starts its `tern-server.exe`, which listens and keeps its
   files in `%LOCALAPPDATA%\\tern`;
+- that server answers with the web client, and a script its page names loads;
 - when tern ends, the server ends too.
 
 tern runs on a scratch profile, so nothing of the machine's own is read or
@@ -21,10 +22,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 PROGRAMS = ("tern.exe", "tern-server.exe")
-NEEDED = (*PROGRAMS, "bridge/bin.mjs", "licenses/LICENSE.txt")
+NEEDED = (
+    *PROGRAMS,
+    "bridge/bin.mjs",
+    "licenses/LICENSE.txt",
+    "web/dist/index.html",
+    "web/dist/.vite/manifest.json",
+)
 START_TIMEOUT = 120
 STOP_TIMEOUT = 20
 LISTENING = "tern-server listening on http://127.0.0.1:"
@@ -56,6 +64,32 @@ def wait_for(what, timeout, met):
         if time.monotonic() >= deadline:
             raise RuntimeError(f"{what} in {timeout} s")
         time.sleep(0.2)
+
+
+def check_web(log):
+    """Opens the web client at the address the server's log named last."""
+    _, found, tail = log.rpartition(LISTENING)
+    # Without the line, `tail` is the whole log, which can start with a date.
+    port = re.match(r"\d+", tail) if found else None
+    if port is None:
+        raise RuntimeError("the server's log names no address")
+    origin = f"http://127.0.0.1:{port[0]}"
+    # A proxy of the machine has no way to this address.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def get(path, content_type):
+        with opener.open(origin + path, timeout=30) as response:
+            found = response.headers.get_content_type()
+            if found != content_type:
+                raise RuntimeError(f"{path} answered {found}, not the web client's {content_type}")
+            return response.read()
+
+    script = re.search(rb'src="(/assets/[^"]+\.js)"', get("/", "text/html"))
+    if script is None:
+        raise RuntimeError("the web client's page names no script")
+    path = script[1].decode()
+    if not get(path, "text/javascript"):
+        raise RuntimeError(f"{path} is empty")
 
 
 def servers():
@@ -128,6 +162,7 @@ def run(folder, scratch):
             wait_for("tern-server did not listen", START_TIMEOUT, listens)
             if not (data / "server" / "userdata" / "statev2.sqlite").is_file():
                 raise RuntimeError(f"the server's database is not in {data}")
+            check_web(logged())
             if (profile / "Library").exists():
                 raise RuntimeError("tern made macOS's Library folder")
             # Long enough for a window that cannot be drawn to end tern.
@@ -169,7 +204,10 @@ def main():
     # A build takes half an hour, so one run reports every break.
     if found:
         sys.exit(1)
-    print("smoke: tern.exe started its server from a folder with a space and Hangul, and both ended")
+    print(
+        "smoke: tern.exe started its server from a folder with a space and Hangul,"
+        " the web client answered, and both ended"
+    )
 
 
 if __name__ == "__main__":
