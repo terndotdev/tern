@@ -83,20 +83,6 @@ impl<K: Eq + Hash, A> Drafts<K, A> {
     }
 }
 
-/// The draft with `text` over it, as when what became of a queued message comes back to a
-/// composer that holds something.
-pub fn under<A>(text: String, draft: Draft<A>) -> Draft<A> {
-    let below = draft.text.trim();
-    Draft {
-        text: if below.is_empty() {
-            text
-        } else {
-            format!("{text}\n\n{below}")
-        },
-        attachments: draft.attachments,
-    }
-}
-
 /// What a new thread's composer holds once the user starts it from an
 /// issue ("스레드 시작" on the Issues page): `prompt`, the request to resolve
 /// the issue, under the unsent `draft` it already held, so starting from an

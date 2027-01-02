@@ -768,8 +768,6 @@ pub enum Effect {
     Save(SaveEffect),
     /// A composer holds something else now.
     Compose(Compose),
-    /// A composer holds this over what it holds.
-    ComposeOver(Pane, String),
     /// Something came back to this composer, which takes it once nothing is being composed
     /// there ([`TalkChange::BringBack`]).
     DraftBack(Pane),
@@ -1129,7 +1127,7 @@ impl State {
                 time,
             } => {
                 let mut out = Out::nothing();
-                self.edit_answered(&command, taken.is_some(), &mut out);
+                self.edit_answered(&command, taken.is_some());
                 if taken.is_some() {
                     self.message_taken(&command);
                 }

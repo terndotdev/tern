@@ -514,7 +514,16 @@ fn an_edit_ends_as_its_message_leaves_the_queue_or_the_user_leaves_the_thread() 
             out.effects[..],
             [Effect::EditOvertaken(Pane::Main)]
         ));
-        assert_eq!(composed(overtaken(&mut window, typed)), text(kept));
+        let out = overtaken(&mut window, typed);
+        let held = match says {
+            // The composer goes on with the text that it holds, and takes the draft below it.
+            QueueNotice::Kept => {
+                assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+                window.brings_back(pane, text(typed))
+            }
+            QueueNotice::Discarded => composed(out),
+        };
+        assert_eq!(held, text(kept));
         assert_eq!(notice(&window), Some(says));
     }
 
@@ -555,11 +564,23 @@ fn an_edit_that_was_refused_comes_back_over_what_is_there() {
     };
     let answer = save(&mut window, text(""));
     let out = window.take(answer(None));
-    let [Effect::ComposeOver(Pane::Main, back)] = &out.effects[..] else {
-        panic!("the composer gets it");
-    };
-    assert_eq!(back, "One, at length");
+    assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+    let since = with_file(" Since", "shot.png");
+    let held = window.brings_back(pane, since.clone());
+    assert_eq!(held.text, "One, at length\n\n Since");
+    assert_eq!(held.attachments, since.attachments);
     assert!(window.take(answer(None)).effects.is_empty(), "once");
+
+    // While a question has the composer it waits, as a message that comes back does.
+    let answer = save(&mut window, text(""));
+    let stream = window.stream(pane);
+    window.tells(stream, questions("request", &["first"]));
+    assert!(window.take(answer(None)).effects.is_empty());
+    let out = window.tells(stream, came());
+    assert!(matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]));
+    let held = window.brings_back(pane, text(""));
+    assert_eq!(held, text("One, at length"));
+
     let answer = save(&mut window, text(""));
     assert!(window.take(answer(Some(1))).effects.is_empty());
 
@@ -609,4 +630,43 @@ fn a_file_is_read_to_its_end_where_its_draft_waits() {
     }));
     let draft = composed(window.ask_edit(EditAsk::Cancel));
     assert_eq!(draft.attachments[0].size_bytes(), Some(7));
+}
+
+#[test]
+fn a_file_is_read_to_its_end_where_its_draft_waits_to_come_back() {
+    let (mut window, _) = window_of_two();
+    let pane = Pane::Main;
+    let stream = window.stream(pane);
+    let edited = "One, at length";
+    for is_asked in [false, true] {
+        window.tells(stream, queue(&[("one", "One")]));
+        let read = file("notes.md", false);
+        let id = read.id.clone();
+        let held = Draft {
+            text: "Look".into(),
+            attachments: vec![read],
+        };
+        window.begin("one", held);
+        // The run of the message starts, and what was there waits for the composer, which an
+        // input method or a question has.
+        window.tells(stream, came());
+        let overtaken = TalkChange::EditOvertaken {
+            pane,
+            text: edited.into(),
+        };
+        window.take(Input::Talk(overtaken));
+        if is_asked {
+            window.tells(stream, questions("request", &["first"]));
+        }
+        let result = tern_composer::attachments::attach("notes.md", b"# Notes".to_vec());
+        window.take(Input::Talk(TalkChange::FileRead {
+            file: id,
+            result,
+            preview: None,
+        }));
+        window.tells(stream, came());
+        let back = window.brings_back(pane, text(edited));
+        assert_eq!(back.text, "One, at length\n\nLook");
+        assert_eq!(back.attachments[0].size_bytes(), Some(7), "{is_asked}");
+    }
 }

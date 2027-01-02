@@ -668,7 +668,7 @@ impl State {
                 Sought::Message(message) => {
                     self.tell_lost(|sent| sent.sent.message == message, &mut out);
                 }
-                Sought::Edit { command, .. } => self.edit_answered(&command, has, &mut out),
+                Sought::Edit { command, .. } => self.edit_answered(&command, has),
             }
         }
         self.let_sent_go();

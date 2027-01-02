@@ -61,7 +61,6 @@ pub fn effect(effect: &Effect) -> Option<&'static str> {
         Effect::Git(..) => "git",
         Effect::Save(..) => "save",
         Effect::Compose(..) => "compose",
-        Effect::ComposeOver(..) => "composeOver",
         Effect::DraftBack(..) => "draftBack",
         Effect::EditOvertaken(..) => "editOvertaken",
         Effect::AnswerOn(..) => "answerOn",

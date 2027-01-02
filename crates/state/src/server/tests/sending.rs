@@ -869,7 +869,7 @@ fn an_edit_by_a_connection_that_is_no_more_is_looked_for_too() {
         let looked = TalkChange::LookedFor(vec![(sought[0].clone(), has)]);
         let out = window.take(Input::Talk(looked));
         assert_eq!(
-            matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]),
+            matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]),
             !has
         );
     }
@@ -938,7 +938,7 @@ fn an_edit_by_a_connection_that_is_still_there_waits_for_the_answer_of_that() {
             command.id().clone(),
             taken.then_some(9),
         ));
-        let back = matches!(out.effects[..], [Effect::ComposeOver(Pane::Main, _)]);
+        let back = matches!(out.effects[..], [Effect::DraftBack(Pane::Main)]);
         assert_eq!(back, !taken);
     }
 }

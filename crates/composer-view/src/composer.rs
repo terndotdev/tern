@@ -133,7 +133,7 @@ pub enum Ask {
 impl Composer {
     pub fn new(uses: Uses, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = field::new(window, cx);
-        let typed = cx.subscribe_in(&field, window, |this, _, event, _, cx| match event {
+        let typed = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             // The input component also submits on the platform's secondary Enter. Once the
             // alternate send moves off that chord, it is none of a composer's keys. Other
             // commands get the key first.
@@ -145,15 +145,17 @@ impl Composer {
                     this.send(false, cx);
                 }
             }
-            InputEvent::Change => this.text_changed(cx),
+            InputEvent::Change => {
+                this.text_changed(cx);
+                // Some input methods end what they composed with this alone.
+                this.ask_for_draft(window, cx);
+            }
             _ => {}
         });
         // An input method that takes back what it composed changes no text, and only this
         // tells of it.
         let composing = cx.observe_in(&field, window, |this, _, window, cx| {
-            if this.held.draft_waits && this.text_composed(window, cx).is_none() {
-                this.ask(Ask::TakeDraft, cx);
-            }
+            this.ask_for_draft(window, cx);
         });
         Self {
             menu: Menu::default(),
@@ -281,6 +283,12 @@ impl Composer {
     }
 
     fn text_changed(&mut self, cx: &mut Context<Self>) {
+        // An input method can end what it composed in the text of the place before, as the
+        // field gets that of this one only with the next render. What is attached and answered
+        // here goes by the text that waits.
+        if self.held.text_waits() {
+            return;
+        }
         self.held.history.text_changed();
         // An attachment follows its chip, and the send button whether there is anything to
         // send.
@@ -434,6 +442,7 @@ impl Composer {
     /// Puts `prompt` in the composer of a new thread, under the draft that it held
     /// (`tern_composer::drafts::with_prompt`), and focuses it.
     pub fn fill(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.held.end_browsing();
         let held = self.held.text(cx);
         self.held.put_text(drafts::with_prompt(&held, prompt));
         self.focus(window, cx);
@@ -442,7 +451,8 @@ impl Composer {
 
     /// Puts the message `text`, which the thread was rewound to before, after what is typed.
     pub fn put_back(&mut self, text: &str, cx: &mut Context<Self>) {
-        let typed = self.held.field.read(cx).value();
+        self.held.end_browsing();
+        let typed = self.held.text(cx);
         self.held.put_text(match typed.trim().is_empty() {
             true => text.to_owned(),
             false => format!("{typed}\n\n{text}"),
@@ -461,6 +471,13 @@ impl Composer {
     pub fn draft_came(&mut self, cx: &mut Context<Self>) {
         self.held.draft_waits = true;
         self.ask(Ask::TakeDraft, cx);
+    }
+
+    /// Asks for what came back once nothing is composed.
+    fn ask_for_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held.draft_waits && self.text_composed(window, cx).is_none() {
+            self.ask(Ask::TakeDraft, cx);
+        }
     }
 
     /// The text and the ids of the files that it holds, where it is to take what came back now.
@@ -513,14 +530,6 @@ impl Composer {
             self.held.history.clear();
             self.held.put_text(text);
         }
-        cx.notify();
-    }
-
-    /// Holds `text` over what it holds.
-    pub fn compose_over(&mut self, text: String, cx: &mut Context<Self>) {
-        self.held.end_browsing();
-        let held = self.held.draft(cx);
-        self.held.put_text(drafts::under(text, held).text);
         cx.notify();
     }
 

@@ -526,10 +526,6 @@ impl Workspace {
                 let composer = self.composer(pane, cx);
                 composer.update(cx, |composer, cx| composer.compose(text, files, cx));
             }
-            Effect::ComposeOver(pane, text) => {
-                let composer = self.composer(pane, cx);
-                composer.update(cx, |composer, cx| composer.compose_over(text, cx));
-            }
             Effect::DraftBack(pane) => {
                 let composer = self.composer(pane, cx);
                 composer.update(cx, |composer, cx| composer.draft_came(cx));

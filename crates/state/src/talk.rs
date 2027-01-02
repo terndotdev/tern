@@ -524,7 +524,7 @@ impl State {
             TalkChange::BringBack { pane, text, files } => {
                 return self.bring_draft_back(pane, &text, files);
             }
-            TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, text),
+            TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, &text),
             TalkChange::FileRead {
                 file,
                 result,
