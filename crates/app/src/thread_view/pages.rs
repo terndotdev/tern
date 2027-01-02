@@ -1,7 +1,7 @@
-//! The pages agents show in the conversation: which rows show one, and what
-//! `tern_preview_view::pages`, which shows them, asks of the thread view.
+//! The pages agents show in the conversation: which rows show one, for
+//! `tern_preview_view::pages`, which shows them.
 
-use tern_preview_view::pages::{Host, PageRow, Pages};
+use tern_preview_view::pages::PageRow;
 
 use super::*;
 
@@ -28,20 +28,6 @@ impl ThreadView {
                 _ => None,
             })
             .collect();
-        self.pages.set_rows(rows, cx);
-    }
-}
-
-impl Host for ThreadView {
-    fn pages(&mut self) -> &mut Pages {
-        &mut self.pages
-    }
-
-    fn fetch_page(attachment: String, cx: &mut Context<Self>) {
-        cx.emit(ThreadViewEvent::LoadAttachment(attachment));
-    }
-
-    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_composer(window, cx);
+        self.pages.update(cx, |pages, cx| pages.set_rows(rows, cx));
     }
 }

@@ -5,8 +5,9 @@
 //! reader reaches for gets a web view of its own, and gives it back for a
 //! fresh picture once the reader has left it.
 //!
-//! The conversation's view holds the [`Pages`], says which of its rows show
-//! one ([`Pages::set_rows`]) and draws each with [`Pages::render_page`].
+//! The conversation's view has the [`Pages`], says which of its rows show
+//! one ([`Pages::set_rows`]), draws each with [`Pages::render_page`] and draws
+//! again as they notify.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_ui::Sends;
 use tern_ui::scroller::ScrollerState;
 
 use crate::frame::viewer::{PageViewer, ViewerEvent};
@@ -52,20 +54,6 @@ const LEAVES: Duration = Duration::from_secs(1);
 /// to a web view of its own, which shows it as it comes.
 const PAINTS: Duration = Duration::from_secs(5);
 
-/// The view of the conversation the pages show in.
-pub trait Host: Sized + 'static {
-    /// The pages it holds.
-    fn pages(&mut self) -> &mut Pages;
-
-    /// Asks the server for the page the attachment `attachment` holds, whose
-    /// bytes go to [`Pages::take_bytes`].
-    fn fetch_page(attachment: String, cx: &mut Context<Self>);
-
-    /// Takes the focus when a page over the whole window closes and nothing
-    /// had the focus before it opened.
-    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>);
-}
-
 /// A row of the conversation that shows a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageRow {
@@ -78,9 +66,14 @@ pub struct PageRow {
     pub height: f32,
 }
 
-/// The pages of the conversation, which its view holds and its rows read as
-/// they draw.
+/// The pages of a conversation, which its rows read as they draw.
 pub struct Pages {
+    /// Asks the server for the page that the attachment of this id holds, whose
+    /// bytes go to [`Self::take_bytes`].
+    fetch: Sends<String>,
+    /// What the keys go to as a page over the whole window closes, where nothing
+    /// had them before it opened.
+    home: FocusHandle,
     /// The list the pages' rows are in.
     scroller: Entity<ScrollerState>,
     rows: Vec<PageRow>,
@@ -108,7 +101,8 @@ pub struct Pages {
     width: Rc<Cell<Option<Pixels>>>,
     /// How tall each page was last, so its row opens at that.
     heights: HashMap<SharedString, f32>,
-    viewer: Option<(Entity<PageViewer>, Subscription, Option<FocusHandle>)>,
+    /// The page over the whole window, and where the keys go back to as it closes.
+    viewer: Option<(Entity<PageViewer>, Subscription, FocusHandle)>,
     /// Where the reader scrolled the conversation to last, and what waits for
     /// it to rest while it moves.
     scrolled: Option<ListOffset>,
@@ -153,8 +147,10 @@ enum Load {
 impl Pages {
     /// No pages yet, for a conversation whose rows are in the list of
     /// `scroller`.
-    pub fn new(scroller: Entity<ScrollerState>) -> Self {
+    pub fn new(scroller: Entity<ScrollerState>, fetch: Sends<String>, home: FocusHandle) -> Self {
         Self {
+            fetch,
+            home,
             scroller,
             rows: Vec::new(),
             loads: HashMap::new(),
@@ -236,7 +232,7 @@ impl Pages {
 
     /// Takes the rows that show a page, in their order: asks for the pages
     /// that are not fetched yet, and lets go of those no row shows any more.
-    pub fn set_rows<V: Host>(&mut self, rows: Vec<PageRow>, cx: &mut Context<V>) {
+    pub fn set_rows(&mut self, rows: Vec<PageRow>, cx: &mut Context<Self>) {
         self.rows = rows;
         let shown: HashSet<SharedString> = (self.rows.iter())
             .map(|row| row.attachment.clone())
@@ -264,19 +260,19 @@ impl Pages {
         }
     }
 
-    fn load_page<V: Host>(&mut self, id: SharedString, cx: &mut Context<V>) {
-        V::fetch_page(id.to_string(), cx);
+    fn load_page(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        self.fetch.send(id.to_string(), cx);
         self.loads.insert(id, Load::Loading);
         cx.notify();
     }
 
     /// Takes the bytes of a page, or why they did not load. Answers those of
     /// anything else back.
-    pub fn take_bytes<V: Host>(
+    pub fn take_bytes(
         &mut self,
         id: &str,
         result: Result<Vec<u8>, String>,
-        cx: &mut Context<V>,
+        cx: &mut Context<Self>,
     ) -> Option<Result<Vec<u8>, String>> {
         let Some(load) = self.loads.get_mut(id) else {
             return Some(result);
@@ -291,7 +287,7 @@ impl Pages {
 
     /// Hears that the conversation may have scrolled. While the reader scrolls
     /// it, the pages show their pictures, and no web view comes or goes.
-    pub fn scrolled<V: Host>(&mut self, cx: &mut Context<V>) {
+    pub fn scrolled(&mut self, cx: &mut Context<Self>) {
         let scroller = self.scroller.read(cx);
         let (at, follows) = (scroller.logical_scroll_top(), scroller.is_following_tail());
         let before = self.scrolled.replace(at);
@@ -302,10 +298,10 @@ impl Pages {
         for live in &self.frames {
             live.frame.read(cx).scrolled_past();
         }
-        self.resting = Some(cx.spawn(async move |view, cx| {
+        self.resting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESTS).await;
-            let _ = view.update(cx, |view, cx| {
-                view.pages().resting = None;
+            let _ = this.update(cx, |pages, cx| {
+                pages.resting = None;
                 cx.notify();
             });
         }));
@@ -376,7 +372,7 @@ impl Pages {
     /// Has the painter picture the next page: one in view, or else the one
     /// nearest to it while the pictures have room. Those without a picture go
     /// ahead of those pictured before they settled.
-    fn paint_next<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) {
+    fn paint_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scroller = self.scroller.read(cx);
         let here = scroller.reading_row().unwrap_or(scroller.item_count());
         let roomy = self.bytes(cx) < PICTURES / 4 * 3;
@@ -398,12 +394,12 @@ impl Pages {
     }
 
     /// Has the painter picture `page`, once the conversation rests.
-    fn paint_page<V: Host>(
+    fn paint_page(
         &mut self,
         page: SharedString,
         height: f32,
         window: &mut Window,
-        cx: &mut Context<V>,
+        cx: &mut Context<Self>,
     ) {
         if self.is_moving() || self.painting().is_some() || self.live(&page).is_some() {
             return;
@@ -412,10 +408,10 @@ impl Pages {
             return;
         };
         let html = html.clone();
-        let late = cx.spawn(async move |view, cx| {
+        let late = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAINTS).await;
-            let _ = view.update(cx, |view, cx| {
-                view.pages().give_up_painting();
+            let _ = this.update(cx, |pages, cx| {
+                pages.give_up_painting();
                 cx.notify();
             });
         });
@@ -438,9 +434,7 @@ impl Pages {
                 let frame = cx.new(|cx| {
                     PageFrame::new(html, height, Shows::Conversation, window, cx).paints()
                 });
-                let told = cx.subscribe(&frame, |view: &mut V, _, event, cx| {
-                    view.pages().painted(event, cx)
-                });
+                let told = cx.subscribe(&frame, |pages, _, event, cx| pages.painted(event, cx));
                 self.painter = Some(Painter {
                     frame,
                     _told: told,
@@ -452,7 +446,7 @@ impl Pages {
         cx.notify();
     }
 
-    fn painted<V: Host>(&mut self, event: &FrameEvent, cx: &mut Context<V>) {
+    fn painted(&mut self, event: &FrameEvent, cx: &mut Context<Self>) {
         let Some(painter) = &mut self.painter else {
             return;
         };
@@ -490,19 +484,20 @@ impl Pages {
     /// view shows only a line a pixel tall at the top of the conversation,
     /// under the theme's background. It asks for the next page once a frame
     /// is drawn while there is one it can take.
-    pub fn render_painter<V: Host>(&self, view: &Entity<V>, cx: &App) -> Option<AnyElement> {
+    pub fn render_painter(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let pages = this.read(cx);
         // Until a row was laid out, the painter does not know how wide to be.
-        let width = self.width.get()?;
-        let frame = (self.painter.as_ref())
+        let width = pages.width.get()?;
+        let frame = (pages.painter.as_ref())
             .filter(|painter| painter.page.is_some())
             .map(|painter| painter.frame.clone());
-        let asks = self.to_paint(cx).next().is_some().then(|| {
-            let view = view.downgrade();
+        let asks = pages.to_paint(cx).next().is_some().then(|| {
+            let this = this.downgrade();
             canvas(
                 move |_, window, cx| {
                     window.defer(cx, move |window, cx| {
-                        // The view outlives its list, so this only fails while it closes.
-                        let _ = view.update(cx, |view, cx| view.pages().paint_next(window, cx));
+                        // They outlive their list, so this only fails while it closes.
+                        let _ = this.update(cx, |pages, cx| pages.paint_next(window, cx));
                     });
                 },
                 |_, _, _, _| {},
@@ -531,13 +526,13 @@ impl Pages {
 
     /// Gives the page under the pointer a web view once the pointer rests on
     /// it and the conversation does.
-    fn reach_page<V: Host>(
+    fn reach_page(
         &mut self,
         page: SharedString,
         height: f32,
         hovered: bool,
         window: &mut Window,
-        cx: &mut Context<V>,
+        cx: &mut Context<Self>,
     ) {
         if !hovered {
             if (self.reaching.as_ref()).is_some_and(|(id, _)| *id == page) {
@@ -546,11 +541,10 @@ impl Pages {
             return;
         }
         let id = page.clone();
-        let reaching = cx.spawn_in(window, async move |view, cx| {
+        let reaching = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(REACHES).await;
-                let reached = view.update_in(cx, |view, window, cx| {
-                    let pages = view.pages();
+                let reached = this.update_in(cx, |pages, window, cx| {
                     if pages.is_moving() {
                         return false;
                     }
@@ -563,8 +557,7 @@ impl Pages {
                     break;
                 }
             }
-            let _ = view.update(cx, |view, _| {
-                let pages = view.pages();
+            let _ = this.update(cx, |pages, _| {
                 if (pages.reaching.as_ref()).is_some_and(|(reaching, _)| *reaching == id) {
                     pages.reaching = None;
                 }
@@ -575,12 +568,12 @@ impl Pages {
 
     /// Gives the page of `attachment` a web view of its own: the reader
     /// reached for it, or it gave no picture.
-    fn open_page<V: Host>(
+    fn open_page(
         &mut self,
         attachment: SharedString,
         height: f32,
         window: &mut Window,
-        cx: &mut Context<V>,
+        cx: &mut Context<Self>,
     ) {
         let Some(Load::Ready(html)) = self.loads.get(&attachment) else {
             return;
@@ -611,12 +604,11 @@ impl Pages {
             }
         });
         let id = attachment.clone();
-        let told = cx.subscribe_in(
-            &frame,
-            window,
-            move |view: &mut V, frame, event, window, cx| {
-                let pages = view.pages();
-                match event {
+        let told =
+            cx.subscribe_in(
+                &frame,
+                window,
+                move |pages, frame, event, window, cx| match event {
                     FrameEvent::Wheel(by) => pages
                         .scroller
                         .update(cx, |scroller, cx| scroller.scroll_by(-*by, cx)),
@@ -627,9 +619,8 @@ impl Pages {
                     FrameEvent::Open(url) => cx.open_url(url),
                     FrameEvent::Expand => pages.expand_page(&id, window, cx),
                     FrameEvent::Pictured(picture) => pages.live_pictured(&id, picture.clone(), cx),
-                }
-            },
-        );
+                },
+            );
         self.frames.push(Live {
             page: attachment,
             frame,
@@ -645,7 +636,7 @@ impl Pages {
 
     /// Lets the pages past [`KEPT`] farthest from the one that got a web view
     /// last, and out of view, give theirs back.
-    fn make_room<V: Host>(&mut self, cx: &mut Context<V>) {
+    fn make_room(&mut self, cx: &mut Context<Self>) {
         while let Some(newest) = self.frames.len().checked_sub(1)
             && newest >= KEPT
         {
@@ -663,15 +654,14 @@ impl Pages {
 
     /// Looks, while pages have a web view of their own, for those the reader
     /// left, which give it back for a picture.
-    fn watch_pages<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) {
+    fn watch_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.watching.is_some() {
             return;
         }
-        self.watching = Some(cx.spawn_in(window, async move |view, cx| {
+        self.watching = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(LEAVES / 4).await;
-                let watches =
-                    view.update_in(cx, |view, window, cx| view.pages().leave_pages(window, cx));
+                let watches = this.update_in(cx, |pages, window, cx| pages.leave_pages(window, cx));
                 if !matches!(watches, Ok(true)) {
                     break;
                 }
@@ -681,7 +671,7 @@ impl Pages {
 
     /// Asks the pages the reader has been away from for [`LEAVES`] for a
     /// picture to show in their place. Whether any page has a web view still.
-    fn leave_pages<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) -> bool {
+    fn leave_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.let_unseen_go(cx);
         if self.frames.is_empty() {
             self.watching = None;
@@ -722,12 +712,7 @@ impl Pages {
 
     /// Takes the picture of a page with a web view that the reader left, to
     /// show in its place.
-    fn live_pictured<V: Host>(
-        &mut self,
-        page: &str,
-        picture: Option<Picture>,
-        cx: &mut Context<V>,
-    ) {
+    fn live_pictured(&mut self, page: &str, picture: Option<Picture>, cx: &mut Context<Self>) {
         let Some(at) = self
             .frames
             .iter()
@@ -769,7 +754,7 @@ impl Pages {
     }
 
     /// Lets the web view of a page go, once its picture was drawn over it.
-    fn let_page_go<V: Host>(&mut self, page: &str, cx: &mut Context<V>) {
+    fn let_page_go(&mut self, page: &str, cx: &mut Context<Self>) {
         self.frames
             .retain(|live| live.page.as_ref() != page || live.leaving.is_none());
         cx.notify();
@@ -820,7 +805,7 @@ impl Pages {
         self.row(page).map(|row| row.at)
     }
 
-    fn page_resized<V: Host>(&mut self, id: &SharedString, height: f32, cx: &mut Context<V>) {
+    fn page_resized(&mut self, id: &SharedString, height: f32, cx: &mut Context<Self>) {
         let heights = &mut self.heights;
         if heights.len() >= REMEMBERED && !heights.contains_key(id) {
             heights.clear();
@@ -834,7 +819,7 @@ impl Pages {
         cx.notify();
     }
 
-    fn expand_page<V: Host>(&mut self, page: &str, window: &mut Window, cx: &mut Context<V>) {
+    fn expand_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Load::Ready(html)) = self.loads.get(page) else {
             return;
         };
@@ -842,33 +827,38 @@ impl Pages {
             return;
         };
         let (title, height) = (row.title.clone(), self.height(page, row.height));
-        let (html, restore) = (html.clone(), window.focused(cx));
+        let html = html.clone();
+        let before = window.focused(cx).unwrap_or_else(|| self.home.clone());
         let viewer = cx.new(|cx| PageViewer::new(html, title, height, window, cx));
         viewer.focus_handle(cx).focus(window, cx);
-        let told = cx.subscribe_in(
-            &viewer,
-            window,
-            |view: &mut V, _, event, window, cx| match event {
-                ViewerEvent::Close => close_page(view, window, cx),
-                ViewerEvent::Open(url) => cx.open_url(url),
-            },
-        );
-        self.viewer = Some((viewer, told, restore));
+        let told = cx.subscribe_in(&viewer, window, |pages, _, event, window, cx| match event {
+            ViewerEvent::Close => pages.close_page(window, cx),
+            ViewerEvent::Open(url) => cx.open_url(url),
+        });
+        self.viewer = Some((viewer, told, before));
+        cx.notify();
+    }
+
+    /// Puts the page over the whole window away, and the focus back where it was.
+    fn close_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, _, before)) = self.viewer.take() {
+            before.focus(window, cx);
+        }
         cx.notify();
     }
 
     /// The row of a page: its picture, its web view, or the room it will
     /// take until it has either, which says that the page is on its way.
-    pub fn render_page<V: Host>(
-        &self,
+    pub fn render_page(
+        this: &Entity<Self>,
         attachment: &SharedString,
         height: f32,
-        view: &Entity<V>,
         cx: &App,
     ) -> AnyElement {
+        let pages = this.read(cx);
         let row = div().w_full();
         let placeholder = Placeholder::new(format!("page-placeholder-{attachment}")).outlined();
-        if let Some(live) = self.live(attachment) {
+        if let Some(live) = pages.live(attachment) {
             let Some(picture) = &live.leaving else {
                 let waits = PageFrame::placeholder(&live.frame, placeholder, cx);
                 let page = div().relative().child(live.frame.clone()).children(waits);
@@ -876,12 +866,12 @@ impl Pages {
             };
             // The picture is drawn over the page this frame, and the web view
             // goes before the next.
-            let (view, page) = (view.downgrade(), attachment.clone());
+            let (this, page) = (this.downgrade(), attachment.clone());
             let goes = canvas(
                 move |_, window, _| {
                     window.on_next_frame(move |_, cx| {
-                        // The view outlives its list, so this only fails while it closes.
-                        let _ = view.update(cx, |view, cx| view.pages().let_page_go(&page, cx));
+                        // They outlive their list, so this only fails while it closes.
+                        let _ = this.update(cx, |pages, cx| pages.let_page_go(&page, cx));
                     })
                 },
                 |_, _, _, _| {},
@@ -894,26 +884,32 @@ impl Pages {
                 .child(goes);
             return row.child(page).into_any_element();
         }
-        let height = self.height(attachment, height);
+        let height = pages.height(attachment, height);
         let room = div().relative().w_full().h(px(height));
-        let room = match self.loads.get(attachment) {
+        let room = match pages.loads.get(attachment) {
             Some(Load::Ready(_)) => {
-                if let Some(picture) = self.picture(attachment, cx) {
-                    return self.render_picture(attachment, picture, height, placeholder, view);
+                if let Some(picture) = pages.picture(attachment, cx) {
+                    return pages.render_picture(
+                        attachment,
+                        picture,
+                        height,
+                        placeholder,
+                        this.downgrade(),
+                    );
                 }
                 // A page that gives no picture gets a web view of its own once
                 // its row is drawn and the conversation rests, as a web view
                 // joins the window. The others wait for the painter.
-                let opens = self.unpictured.contains(attachment) && !self.is_moving();
-                let (view, page) = (view.downgrade(), attachment.clone());
+                let opens = pages.unpictured.contains(attachment) && !pages.is_moving();
+                let (this, page) = (this.downgrade(), attachment.clone());
                 room.child(placeholder).when(opens, |room| {
                     room.child(
                         canvas(
                             move |_, window, cx| {
                                 window.defer(cx, move |window, cx| {
-                                    // The view outlives its list, so this only fails while it closes.
-                                    let _ = view.update(cx, |view, cx| {
-                                        view.pages().open_page(page, height, window, cx)
+                                    // They outlive their list, so this only fails while it closes.
+                                    let _ = this.update(cx, |pages, cx| {
+                                        pages.open_page(page, height, window, cx)
                                     });
                                 });
                             },
@@ -924,38 +920,38 @@ impl Pages {
                 })
             }
             Some(Load::Failed) => {
-                let (view, id) = (view.downgrade(), attachment.clone());
+                let (this, id) = (this.downgrade(), attachment.clone());
                 let again = Button::new(SharedString::from(format!("page-again-{attachment}")))
                     .small()
                     .label(t(cx).page_again)
                     .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| view.pages().load_page(id.clone(), cx));
+                        let _ = this.update(cx, |pages, cx| pages.load_page(id.clone(), cx));
                     });
                 room.child(placeholder.failed(t(cx).page_failed, again))
             }
             Some(Load::Loading) | None => room.child(placeholder),
         };
-        let measure = self.measure(&view.downgrade(), |_, _, _| {});
+        let measure = pages.measure(&this.downgrade(), |_, _, _| {});
         row.child(room.child(measure)).into_any_element()
     }
 
-    /// Notes how wide the row draws its page, and has the view drawn again
+    /// Notes how wide the row draws its page, and has all drawn again
     /// when that changed, so the painter lays its pages out as wide. Gives the
     /// page's place to `then` too.
-    fn measure<V: Host, F: Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static>(
+    fn measure<F: Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static>(
         &self,
-        view: &WeakEntity<V>,
+        this: &WeakEntity<Self>,
         then: F,
-    ) -> impl IntoElement + use<V, F> {
-        let (width, view) = (self.width.clone(), view.clone());
+    ) -> impl IntoElement + use<F> {
+        let (width, this) = (self.width.clone(), this.clone());
         canvas(
             move |bounds, window, cx| {
                 let now = bounds.size.width;
                 if width.replace(Some(now)) != Some(now) {
-                    let view = view.clone();
+                    let this = this.clone();
                     window.defer(cx, move |_, cx| {
-                        // The view outlives its list, so this only fails while it closes.
-                        let _ = view.update(cx, |_, cx| cx.notify());
+                        // They outlive their list, so this only fails while it closes.
+                        let _ = this.update(cx, |_, cx| cx.notify());
                     });
                 }
                 then(bounds, window, cx);
@@ -970,49 +966,44 @@ impl Pages {
     /// until the pointer rests on it or clicks it. One of another width or
     /// height than the row's is drawn again, and shows `placeholder` until
     /// then.
-    fn render_picture<V: Host>(
+    fn render_picture(
         &self,
         attachment: &SharedString,
         picture: &Picture,
         height: f32,
         placeholder: Placeholder,
-        view: &Entity<V>,
+        this: WeakEntity<Self>,
     ) -> AnyElement {
-        let view = view.downgrade();
         let (fits, page) = (picture.clone(), attachment.clone());
         let origin = Rc::new(Cell::new(Point::default()));
         let placed = origin.clone();
         let redraw = {
-            let painter = view.clone();
-            self.measure(&view, move |place, window, cx| {
+            let painter = this.clone();
+            self.measure(&this, move |place, window, cx| {
                 placed.set(place.origin);
                 if fits.fits_size(place.size) {
                     return;
                 }
-                let (view, page) = (painter.clone(), page.clone());
+                let (this, page) = (painter.clone(), page.clone());
                 window.defer(cx, move |window, cx| {
-                    // The view outlives its list, so this only fails while it closes.
-                    let _ = view.update(cx, |view, cx| {
-                        view.pages().paint_page(page, height, window, cx)
-                    });
+                    // They outlive their list, so this only fails while it closes.
+                    let _ = this.update(cx, |pages, cx| pages.paint_page(page, height, window, cx));
                 });
             })
         };
-        let (hover, click) = (view.clone(), view);
+        let (hover, click) = (this.clone(), this);
         let (on, at) = (attachment.clone(), attachment.clone());
         let page = div()
             .id(SharedString::from(format!("page-picture-{attachment}")))
             .w_full()
             .on_hover(move |hovered, window, cx| {
-                let _ = hover.update(cx, |view, cx| {
-                    view.pages()
-                        .reach_page(on.clone(), height, *hovered, window, cx)
+                let _ = hover.update(cx, |pages, cx| {
+                    pages.reach_page(on.clone(), height, *hovered, window, cx)
                 });
             })
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let on_page = event.position - origin.get();
-                let _ = click.update(cx, |view, cx| {
-                    let pages = view.pages();
+                let _ = click.update(cx, |pages, cx| {
                     pages.open_page(at.clone(), height, window, cx);
                     // The page takes the press the reader made on its picture.
                     if let Some(live) = pages.live(&at) {
@@ -1042,17 +1033,6 @@ impl Pages {
             .child(waits)
             .into_any_element()
     }
-}
-
-/// Puts the viewer of `view` away, and the focus back where it was.
-fn close_page<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
-    if let Some((_, _, restore)) = view.pages().viewer.take() {
-        match restore {
-            Some(focus) => focus.focus(window, cx),
-            None => view.take_focus(window, cx),
-        }
-    }
-    cx.notify();
 }
 
 /// Which of the pages with a web view, or with a picture, each at its row and

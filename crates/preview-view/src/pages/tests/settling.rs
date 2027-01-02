@@ -12,10 +12,10 @@ use tern_preview::testing::{Calls, FakeWebView};
 use tokio::sync::mpsc;
 
 use super::super::{LEAVES, Live, PAINTS, Painter};
-use super::{PAGE, View, has_picture, has_web_view, host, pages_with, pixels, window};
+use super::{PAGE, Pages, Paints, has_picture, has_web_view, host, pages_with, pixels, window};
 use crate::frame::{FrameEvent, PageFrame, Picture};
 
-/// A frame of [`View`]'s over a fake web view, and what its page says.
+/// A frame of [`Pages`] over a fake web view, and what its page says.
 pub(super) struct Page {
     frame: Entity<PageFrame>,
     pub(super) calls: Calls,
@@ -27,7 +27,7 @@ pub(super) struct Page {
 
 impl Page {
     fn new(
-        view: &Entity<View>,
+        pages: &Entity<Pages>,
         makes: impl FnOnce(PageFrame) -> PageFrame,
         cx: &mut VisualTestContext,
     ) -> Self {
@@ -45,7 +45,7 @@ impl Page {
             _ => Err("nothing to say".into()),
         }));
         let (events, hears) = mpsc::unbounded_channel();
-        let frame = view.update_in(cx, |_, window, cx| {
+        let frame = pages.update_in(cx, |_, window, cx| {
             let host = host(web_view);
             cx.new(|cx| makes(PageFrame::over(host, hears, "".into(), 300., window, cx)))
         });
@@ -90,106 +90,105 @@ impl Page {
 fn painted<'a>(
     shown: &[&'static str],
     cx: &'a mut TestAppContext,
-) -> (Entity<View>, Page, &'a mut VisualTestContext) {
-    let (view, cx) = window(shown, cx);
-    let page = Page::new(&view, PageFrame::paints, cx);
-    view.update(cx, |view, cx| {
-        let told = cx.subscribe(&page.frame, |view: &mut View, _, event: &FrameEvent, cx| {
-            view.pages.painted(event, cx)
-        });
-        view.pages.painter = Some(Painter {
+) -> (Entity<Pages>, Page, &'a mut VisualTestContext) {
+    let (pages, cx) = window(shown, cx);
+    let page = Page::new(&pages, PageFrame::paints, cx);
+    pages.update(cx, |pages, cx| {
+        let told = cx.subscribe(
+            &page.frame,
+            |pages: &mut Pages, _, event: &FrameEvent, cx| pages.painted(event, cx),
+        );
+        pages.painter = Some(Painter {
             frame: page.frame.clone(),
             _told: told,
             // The fake has no profile and drives every page in the test.
             reusable: true,
             page: None,
         });
-        view.paints = true;
+        cx.set_global(Paints);
         cx.notify();
     });
     cx.run_until_parked();
-    (view, page, cx)
+    (pages, page, cx)
 }
 
-fn painting(view: &Entity<View>, cx: &mut VisualTestContext) -> Option<String> {
-    view.read_with(cx, |view, _| {
-        view.pages.painting().map(|page| page.to_string())
-    })
+fn painting(pages: &Entity<Pages>, cx: &mut VisualTestContext) -> Option<String> {
+    pages.read_with(cx, |pages, _| pages.painting().map(|page| page.to_string()))
 }
 
 #[gpui_kit::test]
 fn a_page_is_pictured_again_once_its_scripts_have_drawn_it(cx: &mut TestAppContext) {
     // Only the last is in view.
-    let (view, page, cx) = painted(&["one", "two", "three"], cx);
-    assert_eq!(painting(&view, cx).as_deref(), Some("three"));
+    let (pages, page, cx) = painted(&["one", "two", "three"], cx);
+    assert_eq!(painting(&pages, cx).as_deref(), Some("three"));
     page.measure(500., cx);
     // A diagram's source, which shows at once while its library comes.
-    assert_eq!(pages_with(&view, has_picture, cx), ["three"]);
+    assert_eq!(pages_with(&pages, has_picture, cx), ["three"]);
     assert_eq!(page.stills(), 1);
-    assert_eq!(painting(&view, cx).as_deref(), Some("three"));
+    assert_eq!(painting(&pages, cx).as_deref(), Some("three"));
     // The diagram, which is taller, and what changes in it at one height.
     page.measure(600., cx);
     assert_eq!(page.stills(), 1);
-    let height = view.read_with(cx, |view, _| view.pages.height("three", 0.));
+    let height = pages.read_with(cx, |pages, _| pages.height("three", 0.));
     assert_eq!(height, 600.);
     page.settle(cx);
     assert_eq!(page.stills(), 1);
     // Only then does the painter go on to a page out of view.
-    assert_eq!(painting(&view, cx).as_deref(), Some("two"));
+    assert_eq!(painting(&pages, cx).as_deref(), Some("two"));
 }
 
 #[gpui_kit::test]
 fn a_page_in_view_does_not_wait_for_another_to_settle(cx: &mut TestAppContext) {
-    let (view, page, cx) = painted(&["one", "two"], cx);
-    assert_eq!(painting(&view, cx).as_deref(), Some("two"));
+    let (pages, page, cx) = painted(&["one", "two"], cx);
+    assert_eq!(painting(&pages, cx).as_deref(), Some("two"));
     page.measure(200., cx);
     // It shows its picture, so the other gets its own before either settles.
-    assert_eq!(painting(&view, cx).as_deref(), Some("one"));
+    assert_eq!(painting(&pages, cx).as_deref(), Some("one"));
     page.measure(200., cx);
-    assert_eq!(pages_with(&view, has_picture, cx), ["one", "two"]);
+    assert_eq!(pages_with(&pages, has_picture, cx), ["one", "two"]);
     // Then each is waited for, and the first is loaded again.
-    assert_eq!(painting(&view, cx).as_deref(), Some("one"));
+    assert_eq!(painting(&pages, cx).as_deref(), Some("one"));
     page.settle(cx);
-    assert_eq!(painting(&view, cx).as_deref(), Some("two"));
+    assert_eq!(painting(&pages, cx).as_deref(), Some("two"));
     page.measure(200., cx);
     page.settle(cx);
-    assert_eq!(painting(&view, cx), None);
-    assert_eq!(pages_with(&view, has_picture, cx), ["one", "two"]);
+    assert_eq!(painting(&pages, cx), None);
+    assert_eq!(pages_with(&pages, has_picture, cx), ["one", "two"]);
 }
 
 #[gpui_kit::test]
 fn a_page_that_does_not_settle_in_time_gets_a_web_view(cx: &mut TestAppContext) {
-    let (view, page, cx) = painted(&["one"], cx);
+    let (pages, page, cx) = painted(&["one"], cx);
     page.measure(120., cx);
-    assert_eq!(pages_with(&view, has_picture, cx), ["one"]);
+    assert_eq!(pages_with(&pages, has_picture, cx), ["one"]);
     cx.executor()
         .advance_clock(PAINTS + Duration::from_millis(1));
     cx.run_until_parked();
     // Its picture shows it half drawn.
-    assert!(pages_with(&view, has_picture, cx).is_empty());
-    assert_eq!(pages_with(&view, has_web_view, cx), ["one"]);
-    assert_eq!(painting(&view, cx), None);
+    assert!(pages_with(&pages, has_picture, cx).is_empty());
+    assert_eq!(pages_with(&pages, has_web_view, cx), ["one"]);
+    assert_eq!(painting(&pages, cx), None);
 }
 
 /// The page `one` in a web view of its own, `picture` in its place until then.
-fn opened(picture: bool, cx: &mut TestAppContext) -> (Entity<View>, Page, &mut VisualTestContext) {
-    let (view, cx) = window(&["one"], cx);
-    let page = reach(&view, picture, cx);
-    (view, page, cx)
+fn opened(picture: bool, cx: &mut TestAppContext) -> (Entity<Pages>, Page, &mut VisualTestContext) {
+    let (pages, cx) = window(&["one"], cx);
+    let page = reach(&pages, picture, cx);
+    (pages, page, cx)
 }
 
-pub(super) fn reach(view: &Entity<View>, picture: bool, cx: &mut VisualTestContext) -> Page {
+pub(super) fn reach(pages: &Entity<Pages>, picture: bool, cx: &mut VisualTestContext) -> Page {
     let before = cx.update(|_, cx| Picture::test(pixels(2, 2), PAGE, cx));
     let page = Page::new(
-        view,
+        pages,
         |frame| match picture {
             true => frame.stands_in(before),
             false => frame,
         },
         cx,
     );
-    view.update(cx, |view, cx| {
-        view.pages.frames.push(Live {
+    pages.update(cx, |pages, cx| {
+        pages.frames.push(Live {
             page: "one".into(),
             frame: page.frame.clone(),
             _told: Subscription::new(|| {}),
@@ -240,16 +239,16 @@ fn a_page_without_a_picture_shows_as_soon_as_it_is_measured(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_page_the_reader_left_is_pictured_only_once_it_has_settled(cx: &mut TestAppContext) {
-    let (view, page, cx) = opened(false, cx);
+    let (pages, page, cx) = opened(false, cx);
     page.measure(300., cx);
     page.stills();
     let leave = |cx: &mut VisualTestContext| {
-        view.update_in(cx, |view, window, cx| {
-            view.pages.frames[0].left = Instant::now().checked_sub(2 * LEAVES);
-            view.pages.leave_pages(window, cx);
+        pages.update_in(cx, |pages, window, cx| {
+            pages.frames[0].left = Instant::now().checked_sub(2 * LEAVES);
+            pages.leave_pages(window, cx);
         });
         cx.run_until_parked();
-        view.read_with(cx, |view, _| view.pages.frames[0].picturing)
+        pages.read_with(cx, |pages, _| pages.frames[0].picturing)
     };
     assert!(!leave(cx));
     assert_eq!(page.stills(), 0);

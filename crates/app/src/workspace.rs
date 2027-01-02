@@ -129,11 +129,11 @@ mod no_project;
 mod node_lock;
 mod open_files;
 mod open_in_editor;
-mod over;
 mod own_panel;
 mod pages;
 mod palette;
 mod panel_agents;
+mod panes;
 mod perf;
 mod performance;
 mod preview_agents;
@@ -222,9 +222,9 @@ impl Workspace {
         let locale = text::locale(cx);
         let connect_fields = Fields::new(locale, window, cx);
         let door = Door::new(window, cx);
-        let opens = |pane| door.sending(move |opens| (pane, opens), Self::open_over, cx);
-        let (opens, beside_opens) = (opens(Pane::Main), opens(Pane::Beside));
-        let thread_view = cx.new(|cx| ThreadView::new(opens, window, cx));
+        let asks = |pane| door.sending(move |ask| (pane, ask), Self::take_ask, cx);
+        let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
+        let thread_view = cx.new(|cx| ThreadView::new(asks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -286,7 +286,7 @@ impl Workspace {
         let thread_view_events = cx.subscribe_in(&thread_view, window, Self::thread_view_event);
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
-            let mut view = ThreadView::new(beside_opens, window, cx);
+            let mut view = ThreadView::new(beside_asks, window, cx);
             view.set_side_pane();
             view
         });
@@ -548,11 +548,6 @@ impl Workspace {
                 this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
             }
             ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
-            ThreadViewEvent::LoadAttachment(id) => {
-                if let Some(backend) = this.backend() {
-                    backend.load_attachment(id.clone());
-                }
-            }
             ThreadViewEvent::OpenAttachment(id, name) => {
                 let opening = OpeningFile {
                     name: name.clone(),
@@ -1087,11 +1082,10 @@ impl Workspace {
         self.state.selected_thread()
     }
 
-    /// The conversation, drawn again only when it or the workspace changed,
-    /// or its place did. A device's frames notify only the device's panel,
-    /// and drawing every row's Markdown again for each made the whole window
-    /// slow while a device showed.
-    /// The thread's conversation, with what it has open over the window.
+    /// The thread's conversation, with what it has open over the window. It is
+    /// drawn again only when it or the workspace changed, or its place did. A
+    /// device's frames notify only the device's panel, and drawing every row's
+    /// Markdown again for each made the whole window slow while a device showed.
     fn render_thread_view(&self) -> impl IntoElement + use<> {
         let view = self.stage.conversations.main.clone();
         div()

@@ -20,7 +20,7 @@ use tern_protocol::project::{ReadFileError, ReadFileResult};
 
 use super::*;
 use crate::state::{FileAsked, FileChange};
-use crate::thread_view::Opens;
+use crate::thread_view::PaneAsk;
 
 #[cfg(test)]
 mod tests;
@@ -115,8 +115,8 @@ impl Workspace {
         match opening {
             Opening::ViewerHere => {
                 let image = ViewerItem::file(PathBuf::from(&file.path));
-                let opens = Opens::Image(ImageAsk::view(image));
-                self.open_over((Pane::Main, opens), window, cx);
+                let ask = PaneAsk::Image(ImageAsk::view(image));
+                self.take_ask((Pane::Main, ask), window, cx);
             }
             Opening::ViewerFromServer => {
                 let (Some(backend), Some(thread)) =
@@ -130,8 +130,8 @@ impl Workspace {
                 let images = self.stage.conversations.main.read(cx).images();
                 let key = server_file_key(&file.path);
                 images.sent.borrow_mut().insert(key, SentImage::Loading);
-                let opens = Opens::Image(ImageAsk::view(ViewerItem::server_file(&file.path)));
-                self.open_over((Pane::Main, opens), window, cx);
+                let ask = PaneAsk::Image(ImageAsk::view(ViewerItem::server_file(&file.path)));
+                self.take_ask((Pane::Main, ask), window, cx);
             }
             Opening::DefaultApp => cx.open_with_system(std::path::Path::new(&file.path)),
             Opening::BrowserFromServer => {

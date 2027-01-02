@@ -25,7 +25,7 @@ impl message_menu::Host for ThreadView {
         let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             message_menu::menu(menu, &target, link.as_ref(), &selected, &view, cx)
         });
-        self.opens.send(Opens::Menu(menu, position), cx);
+        self.asks.send(PaneAsk::Menu(menu, position), cx);
     }
 
     fn link_items(href: &str, cx: &App) -> Vec<LinkItem> {

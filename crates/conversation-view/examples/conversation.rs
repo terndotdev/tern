@@ -274,13 +274,7 @@ impl rows::Host for Example {
 
     /// The page's place with its attachment, as a page is drawn in a web view
     /// of the app's.
-    fn render_page(
-        &self,
-        attachment: &SharedString,
-        height: f32,
-        _: &Entity<Self>,
-        cx: &App,
-    ) -> AnyElement {
+    fn render_page(&self, attachment: &SharedString, height: f32, cx: &App) -> AnyElement {
         let theme = cx.theme();
         h_flex()
             .h(px(height))

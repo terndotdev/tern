@@ -172,14 +172,8 @@ impl rows::Host for ThreadView {
         self.render_queued(view, window, cx)
     }
 
-    fn render_page(
-        &self,
-        attachment: &SharedString,
-        height: f32,
-        view: &Entity<Self>,
-        cx: &App,
-    ) -> AnyElement {
-        self.pages.render_page(attachment, height, view, cx)
+    fn render_page(&self, attachment: &SharedString, height: f32, cx: &App) -> AnyElement {
+        Pages::render_page(&self.pages, attachment, height, cx)
     }
 }
 

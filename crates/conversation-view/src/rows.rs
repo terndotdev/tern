@@ -46,14 +46,8 @@ pub trait Host:
     fn render_queue(&self, view: &Entity<Self>, window: &Window, cx: &App) -> AnyElement;
 
     /// The page an agent shows that the attachment `attachment` holds,
-    /// `height` tall until it is measured. `view` is this view.
-    fn render_page(
-        &self,
-        attachment: &SharedString,
-        height: f32,
-        view: &Entity<Self>,
-        cx: &App,
-    ) -> AnyElement;
+    /// `height` tall until it is measured.
+    fn render_page(&self, attachment: &SharedString, height: f32, cx: &App) -> AnyElement;
 }
 
 /// One entry of the conversation as the list draws it. Texts are shared
@@ -425,7 +419,7 @@ fn render_row<V: Host>(
             attachment, height, ..
         } => view
             .upgrade()
-            .map(|view| view.read(cx).render_page(attachment, *height, &view, cx))
+            .map(|view| view.read(cx).render_page(attachment, *height, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Row::Message {
             id,
