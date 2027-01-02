@@ -7,8 +7,10 @@
 //!   accounts, updates and other devices stay with this computer ([`admit`]).
 //! - A page of another site cannot use a visitor's browser to reach it ([`same_origin`]).
 //! - Pairing codes and credentials are not there to be guessed ([`limits`]).
+//! - Behind tern's tailnet helper, a visitor is who the helper says it is ([`proxy_header`]).
 
 pub mod limits;
+pub mod proxy_header;
 
 use std::net::IpAddr;
 
