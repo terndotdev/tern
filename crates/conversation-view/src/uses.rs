@@ -18,6 +18,9 @@ use crate::user_messages::ScheduleLabels;
 pub type SwitchAccount =
     Box<dyn Fn(&SharedString, &RunId, &App) -> Option<AnyElement> + Send + Sync>;
 
+/// The title of a scheduled task of the server on screen.
+pub type TaskTitle = Box<dyn Fn(&ScheduledTaskId, &App) -> Option<String> + Send + Sync>;
+
 /// It is made once for a conversation, and its rows share it. What needs something that the
 /// window has holds its own way to it.
 pub struct Uses {
@@ -34,7 +37,7 @@ pub struct Uses {
     pub thread_title: fn(&ThreadId, &App) -> Option<String>,
     pub open_thread: fn(ThreadId, &mut Window, &mut App),
     /// The title of a scheduled task, once the tasks are known.
-    pub task_title: fn(&ScheduledTaskId, &App) -> Option<String>,
+    pub task_title: TaskTitle,
     pub open_scheduled_tasks: fn(&mut Window, &mut App),
     /// What the line of a schedule's prompt and its link say, as the scheduled tasks name
     /// them.

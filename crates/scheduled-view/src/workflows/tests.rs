@@ -288,7 +288,7 @@ pub(super) fn link(
     fake: &Entity<Fake>,
     content: &Entity<Content>,
     window: AnyWindowHandle,
-    cx: &App,
+    cx: &mut App,
 ) -> Rc<Link> {
     let of = fake.read(cx).of();
     let named = of.clone();
@@ -317,7 +317,13 @@ pub(super) fn link(
         agent_picker: Box::new(agent_picker),
         badge: |_, _| None,
     });
-    Rc::new(Link::new(of, content.clone(), asks, drawn))
+    Rc::new(Link::new(
+        of,
+        content.clone(),
+        launcher::tasks(cx),
+        asks,
+        drawn,
+    ))
 }
 
 /// Gives `content` what `fake` has now, as the app does after each change.
@@ -522,6 +528,7 @@ impl<'a> Shown<'a> {
                 "ws://home" => "ws://there",
                 _ => "ws://home",
             };
+            launcher::show_offered(cx);
         });
         self.fake.update(self.cx, |fake, _| {
             for thread in &mut fake.shell.threads {

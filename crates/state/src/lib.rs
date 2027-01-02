@@ -103,7 +103,7 @@ pub use sending::{CannotSend, SendAsk, Sought};
 use server::is_of_projects;
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
-    ServerStatus,
+    ServerStatus, TaskChoicesAsOf,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
@@ -827,6 +827,8 @@ pub struct Shown {
     pub step_agent: Option<StepAgent>,
     /// As of when the scheduled tasks of the server on screen are.
     pub scheduled: Option<(ServerId, Unique)>,
+    /// As of when what such a task can be made of is.
+    pub task_choices: Option<TaskChoicesAsOf>,
     /// The alerts about what the user sees, which they need no longer. There are none while
     /// the window is not the active one.
     pub seen: Vec<DismissToasts>,
@@ -1873,11 +1875,17 @@ impl State {
             workflows: self.shown_workflows(),
             step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),
+            task_choices: self.task_choices_as_of(),
             seen: match self.window.active() {
                 true => self.alerts_on_screen(),
                 false => Vec::new(),
             },
         }
+    }
+
+    fn task_choices_as_of(&self) -> Option<TaskChoicesAsOf> {
+        let options = self.window.options_as_of();
+        Some(self.servers.active()?.task_choices_as_of(options))
     }
 
     /// When to look again. It takes no `now`, so that no time can depend on it.

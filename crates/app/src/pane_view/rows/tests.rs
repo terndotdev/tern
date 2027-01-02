@@ -15,7 +15,7 @@ use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamIt
 use tern_providers_view::content::Content;
 use tern_ui::Sends;
 
-use super::super::testing::show_sent;
+use super::super::testing::{no_tasks, show_sent};
 use super::super::{PaneAsk, PaneView, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
@@ -82,7 +82,7 @@ fn listed_thread<'a>(
     });
     let (view, cx) = cx.add_window_view(|window, cx| {
         let providers = cx.new(|_| Content::default());
-        PaneView::new(asks, &providers, window, cx)
+        PaneView::new(asks, &providers, &no_tasks(cx), window, cx)
     });
     cx.simulate_resize(size(px(720.), px(600.)));
     let snapshot: ThreadStreamItem = serde_json::from_value(json!({

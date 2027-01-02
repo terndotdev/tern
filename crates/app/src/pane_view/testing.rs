@@ -34,6 +34,11 @@ impl Said {
     }
 }
 
+/// No server with scheduled tasks.
+pub(super) fn no_tasks(cx: &mut App) -> Entity<Tasks> {
+    cx.new(|_| Tasks::new(|choice, _, _| choice.selection()))
+}
+
 /// What the user does in the composer.
 impl PaneView {
     pub(crate) fn field(&self, cx: &App) -> Entity<TextareaState> {
@@ -71,7 +76,7 @@ impl PaneView {
     /// One with no window around it, over which nothing opens.
     pub(crate) fn alone(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let providers = cx.new(|_| Content::default());
-        Self::new(Sends::unheard(), &providers, window, cx)
+        Self::new(Sends::unheard(), &providers, &no_tasks(cx), window, cx)
     }
 
     /// Sends the queued message that starts `run` now.

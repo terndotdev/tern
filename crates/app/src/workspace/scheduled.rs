@@ -1,17 +1,81 @@
 //! The active server's scheduled tasks, as the settings page reaches them.
 
+use std::collections::HashMap;
+
 use super::*;
 use tern_git::branches;
 use tern_protocol::scheduled_task::ScheduledTask;
 use tern_protocol::vcs::ListRefsResult;
-use tern_scheduled_view::host::{Host, ServerId, TaskChoices, TaskProject};
+use tern_scheduled::schedule::latest_run_thread;
+use tern_scheduled_view::host::{Ask, OfServer, ServerId, TaskChoices, TaskProject};
 
 impl Workspace {
-    /// Shows the active server's scheduled tasks on the settings page.
+    /// Shows the active server's scheduled tasks in the settings and in the conversations.
     pub(super) fn show_scheduled(&self, cx: &mut Context<Self>) {
         let server = self.servers().active();
         let tasks = server.map(|server| server.scheduled().clone());
-        cx.set_global(ScheduledTasksShown(tasks));
+        let content = &self.stage.pages.tasks;
+        content.update(cx, |content, cx| content.show_tasks(tasks, cx));
+    }
+
+    /// Gives the forms what a task on the active server can be made of.
+    pub(super) fn show_task_choices(&self, cx: &mut Context<Self>) {
+        let server = self.tasks_of_server(cx);
+        let content = &self.stage.pages.tasks;
+        if content.update(cx, |content, cx| content.show_server(server, cx)) {
+            // The dialogs are drawn with the window.
+            cx.notify();
+        }
+    }
+
+    /// `None` without a server.
+    fn tasks_of_server(&self, cx: &Context<Self>) -> Option<OfServer> {
+        let server = self.servers().active()?;
+        let id = ServerId {
+            address: self.servers().active_key()?.origin().to_owned(),
+            environment: self.environment().map(str::to_owned),
+        };
+        let latest_run = |task: &ScheduledTask| {
+            let thread = latest_run_thread(task, &self.shell().threads)?;
+            Some((task.id.clone(), thread.clone()))
+        };
+        let latest_runs = match server.scheduled() {
+            ScheduledState::Loaded(list) => list.tasks.iter().filter_map(latest_run).collect(),
+            ScheduledState::Loading | ScheduledState::Unavailable => HashMap::new(),
+        };
+        let of = server.id();
+        let named = move |ask| (of, ask);
+        Some(OfServer {
+            id: Some(id),
+            choices: self.task_choices(),
+            latest_runs,
+            asks: self.sending(named, Self::take_task_ask, cx),
+        })
+    }
+
+    /// Does what the user asked of the tasks while `server` was on screen.
+    fn take_task_ask(
+        &mut self,
+        (server, ask): (state::ServerId, Ask),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ask {
+            Ask::Call(call, reply) => {
+                if let Some(backend) = self.runs.backend(server) {
+                    let answer = tern_scheduled::server::call(backend, call);
+                    Self::pass_on(async { Some(answer.await) }, reply, cx);
+                }
+            }
+            Ask::FindBase(cwd, reply) => {
+                if let Some(backend) = self.runs.backend(server) {
+                    let found = backend.find_refs(cwd);
+                    let base = async { found.await.ok()?.ok().map(default_base) };
+                    Self::pass_on(base, reply, cx);
+                }
+            }
+            Ask::OpenThread(thread) => self.open_run_thread(thread, window, cx),
+        }
     }
 
     fn task_choices(&self) -> TaskChoices {
@@ -23,8 +87,14 @@ impl Workspace {
             .collect();
         // A new task starts with the first, which is a project if there is one.
         projects.sort_by_key(|project| self.is_no_project_here(project));
+        let defaults = projects.iter().filter_map(|project| {
+            let new = new_thread::Overrides::default();
+            let (model, _, _) = self.state.settings_of_new(&project.id, &new)?;
+            Some((project.id.clone(), model))
+        });
         TaskChoices {
             connected: self.is_connected(),
+            defaults: defaults.collect(),
             projects: projects
                 .into_iter()
                 .map(|project| TaskProject {
@@ -62,36 +132,6 @@ fn workspace(cx: &App) -> Option<Entity<Workspace>> {
         .and_then(|Links(workspace)| workspace.upgrade())
 }
 
-/// Lets the scheduled tasks section reach the active server and the
-/// threads.
-pub fn install_scheduled(cx: &mut App) {
-    cx.set_global(Host {
-        server,
-        backend,
-        task_choices,
-        default_task_model,
-        task_model,
-        latest_run_thread,
-        open_thread,
-        default_base,
-    });
-}
-
-/// Which server is active, if there is one.
-fn server(cx: &App) -> Option<ServerId> {
-    let workspace = workspace(cx)?;
-    let workspace = workspace.read(cx);
-    Some(ServerId {
-        address: workspace.servers().active_key()?.origin().to_owned(),
-        environment: workspace.environment().map(str::to_owned),
-    })
-}
-
-/// The active server's backend, if there is one.
-fn backend(cx: &App) -> Option<tern_backend::Backend> {
-    workspace(cx)?.read(cx).backend().cloned()
-}
-
 /// The branch a project's runs branch from, and whether its folder is in a
 /// repository.
 fn default_base(found: ListRefsResult) -> (Option<String>, bool) {
@@ -100,35 +140,14 @@ fn default_base(found: ListRefsResult) -> (Option<String>, bool) {
     (base, refs.is_repo)
 }
 
-/// The projects and models a task can use on the active server.
-fn task_choices(cx: &App) -> TaskChoices {
-    workspace(cx).map_or_else(TaskChoices::default, |workspace| {
-        workspace.read(cx).task_choices()
-    })
-}
-
-/// The model a new task in `project` starts with, as a new thread there
-/// would.
-fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
-    let workspace = workspace(cx)?;
-    let workspace = workspace.read(cx);
-    workspace
-        .state
-        .settings_of_new(project, &new_thread::Overrides::default())
-        .map(|(model, _, _)| model)
-}
-
 /// The selection that picks `choice` for a task in place of `current`, with
 /// the options the user last chose for it, as the model picker brings them.
-fn task_model(choice: &ModelChoice, current: Option<&ModelSelection>, cx: &App) -> ModelSelection {
+pub(super) fn pick_model(
+    choice: &ModelChoice,
+    current: Option<&ModelSelection>,
+    cx: &App,
+) -> ModelSelection {
     prefs::get(cx).model_options.selection(choice, current)
-}
-
-/// The thread `task`'s latest run went to, if it is listed.
-fn latest_run_thread(task: &ScheduledTask, cx: &App) -> Option<ThreadId> {
-    let workspace = workspace(cx)?;
-    let threads = &workspace.read(cx).shell().threads;
-    tern_scheduled::schedule::latest_run_thread(task, threads).cloned()
 }
 
 /// The title of `thread` on the server on screen, when the sidebar holds it.

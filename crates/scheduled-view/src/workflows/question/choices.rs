@@ -14,7 +14,6 @@ use tern_scheduled::workflows::state::Workflows;
 use tern_ui::look;
 
 use super::Decisions;
-use crate::host;
 use crate::workflows::Link;
 
 /// The choices that a digit picks, 1 to 9.
@@ -76,8 +75,8 @@ impl Decisions {
         enabled: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let models = host::task_choices(cx).models;
-        let names = self.names(&question.run_id, cx).with_models(&models);
+        let models = &self.app.choices(cx).models;
+        let names = self.names(&question.run_id, cx).with_models(models);
         let choices = question.choices.iter().enumerate();
         // The radios stand under the question, and their rows reach past them.
         v_flex()

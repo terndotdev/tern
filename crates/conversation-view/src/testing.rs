@@ -53,10 +53,10 @@ pub fn uses() -> Uses {
             (thread.as_str() == sender).then(|| title.to_owned())
         },
         open_thread: |thread, _, _| println!("Open the thread {}", thread.as_str()),
-        task_title: |task, _| {
+        task_title: Box::new(|task, _| {
             let (id, title) = TASK;
             (task.0 == id).then(|| title.to_owned())
-        },
+        }),
         open_scheduled_tasks: |_, _| println!("Open the scheduled tasks"),
         schedule_labels: |_| ScheduleLabels {
             message: "Automation",

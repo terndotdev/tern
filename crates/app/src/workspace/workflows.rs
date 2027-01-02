@@ -150,7 +150,8 @@ impl Workspace {
             },
         });
         let content = self.stage.pages.workflows_content.clone();
-        let link = Rc::new(Link::new(of, content, asks, drawn));
+        let tasks = self.stage.pages.tasks.clone();
+        let link = Rc::new(Link::new(of, content, tasks, asks, drawn));
         self.stage.pages.workflows_link = Some(link.clone());
         link
     }

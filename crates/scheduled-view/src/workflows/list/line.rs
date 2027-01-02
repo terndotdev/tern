@@ -336,7 +336,7 @@ impl WorkflowsPage {
     ) -> AnyElement {
         let row = match entry {
             Entry::Run(run) => run_row(workflows, run, cx),
-            Entry::Graph(graph) => coordination::row(graph, cx),
+            Entry::Graph(graph) => coordination::row(&self.app, graph, cx),
         };
         let entry = entry.id();
         let folds = match (&entry, unfolded) {

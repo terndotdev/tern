@@ -4,6 +4,7 @@
 //! that starts one, the bar over a step's thread, the thread panel's sections
 //! for both, and their text.
 
+pub mod content;
 pub mod host;
 mod pickers;
 mod schedule_editor;
