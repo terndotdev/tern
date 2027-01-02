@@ -17,6 +17,7 @@ use tern_core::RpcError;
 use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
+use tern_ui::number_setting;
 
 use super::*;
 use crate::state::{OpenFile, Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
@@ -77,7 +78,7 @@ fn leave_when_saved(leave: Leave, cx: &mut App) {
     if ask_before_leaving(leave, cx) {
         return;
     }
-    if !save_files(cx) {
+    if !save_all(cx) {
         wait_then_leave(leave, cx);
     } else {
         leave(cx);
@@ -91,7 +92,7 @@ pub fn close_when_saved(cx: &mut App) -> bool {
     if ask_before_leaving(quit, cx) {
         return false;
     }
-    if save_files(cx) {
+    if save_all(cx) {
         return true;
     }
     wait_then_leave(quit, cx);
@@ -120,6 +121,7 @@ fn ask_before_leaving(leave: Leave, cx: &mut App) -> bool {
 /// auto save off too, since there is no one to ask and an edit let go
 /// without a word is worse than one written.
 pub fn finish_file_saves(cx: &mut App) {
+    number_setting::save_all(cx);
     let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
         return;
     };
@@ -135,6 +137,13 @@ pub fn finish_file_saves(cx: &mut App) {
     let _ = cx
         .foreground_executor()
         .block_with_timeout(LAST_WRITES_WAIT, all);
+}
+
+/// Saves what was entered in the settings and writes every file's last edits
+/// now, and whether all of it is done.
+fn save_all(cx: &mut App) -> bool {
+    let numbers = number_setting::save_all(cx);
+    save_files(cx) && numbers
 }
 
 /// Writes every file's last edits now, and whether all are written.
@@ -165,7 +174,7 @@ fn wait_then_leave(leave: Leave, cx: &mut App) {
                     })
                     .unwrap_or(true)
             });
-            if saved {
+            if saved && cx.update(|cx| number_setting::all_saved(cx)) {
                 break;
             }
         }

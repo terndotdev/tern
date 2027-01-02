@@ -1,15 +1,18 @@
 //! The Sidebar settings section's rows: whether the threads at work show
 //! first, how projects group and sort, which line of a thread's card shows
-//! each of its items, and putting them back.
+//! each of its items, and putting them back. After how many days without
+//! activity a thread settles is the server's setting, and has a row of its own.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_protocol::limits::SETTLE_AFTER_DAYS;
 use tern_sidebar::row_layout::{Item as RowItem, Line};
 use tern_sidebar::settings::{Grouping, ProjectSort, ThreadSort};
 use tern_ui::look;
+use tern_ui::number_setting::{NumberSetting, Save};
 
 use crate::prefs;
 use crate::text::{Text, t};
@@ -157,6 +160,30 @@ pub fn row(item: Item, cx: &App) -> AnyElement {
             .into_any_element(),
     };
     look::setting_row(label, Some(look::with_code(help, cx)), control, cx)
+}
+
+/// The label of [`settle_row`], what it does, and words it is also found by.
+pub fn settle_texts(cx: &App) -> [&'static str; 3] {
+    t(cx).setting_settle_after
+}
+
+/// After how many `days` without activity threads settle, `None` for never, on
+/// the server that `id` names.
+pub fn settle_row(id: ElementId, days: Option<u32>, save: Save, cx: &App) -> AnyElement {
+    let [label, help, _] = settle_texts(cx);
+    NumberSetting {
+        id,
+        label,
+        help,
+        value: days,
+        range: SETTLE_AFTER_DAYS.range,
+        default: SETTLE_AFTER_DAYS.default,
+        step: 1,
+        unit: Some(t(cx).days),
+        can_be_off: true,
+        save,
+    }
+    .into_any_element()
 }
 
 /// What settings call a row layout's item.

@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tern_server_provider::instance_environment::HostEnvironment;
-use tern_server_store::settings::Settings;
+use tern_server_store::settings::{Settings, background_activity};
 
 use crate::auth::AuthFlow;
-use crate::background::{self, Background};
+use crate::background::Background;
 use crate::manifest::Manifest;
 use crate::snapshot::ManagedSnapshot;
 
@@ -131,6 +131,9 @@ pub struct Host {
     pub server_version: String,
     /// The models each driver offers and the provider versions that work.
     pub manifest: Arc<Manifest>,
+    /// How often a test has the providers checked, which is more often than a user may.
+    #[cfg(test)]
+    pub check_every: std::sync::OnceLock<std::time::Duration>,
 }
 
 impl Host {
@@ -140,8 +143,18 @@ impl Host {
     }
 
     /// The background activity settings now.
-    pub fn background_settings(&self) -> background::Resolved {
-        background::resolve(&self.settings.current())
+    pub fn background_settings(&self) -> background_activity::Resolved {
+        let settings = background_activity::resolve(&self.settings.current());
+        #[cfg(test)]
+        let settings = background_activity::Resolved {
+            provider_health_interval: self
+                .check_every
+                .get()
+                .copied()
+                .unwrap_or(settings.provider_health_interval),
+            ..settings
+        };
+        settings
     }
 
     /// Where provider status files are kept.

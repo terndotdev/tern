@@ -1,9 +1,14 @@
 //! Every way an edit reaches the disk, and every way it is held back.
 
+use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, Context, Entity, Global, TestAppContext, VisualTestContext, Window, px};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Global, IntoElement, Modifiers, Render, TestAppContext,
+    VisualTestContext, Window, point, px, size,
+};
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, RecordedCall};
 use tern_connections::saved;
@@ -14,6 +19,7 @@ use tern_core::panel::PanelTab;
 use tern_core::{Endpoint, RpcError};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{READ_FILE, WRITE_FILE};
+use tern_ui::number_setting::NumberSetting;
 
 use super::{Links, QUIT_WAIT, Workspace, close_when_saved, finish_file_saves, leave_when_saved};
 use crate::prefs;
@@ -654,6 +660,61 @@ fn quit_in_scratch(cx: &mut TestAppContext) {
     assert!(!left(LOOK, cx));
     std::thread::sleep(QUIT_WAIT);
     assert!(left(LOOK, cx));
+}
+
+/// A row of the settings whose server takes a while.
+struct Number;
+
+impl Number {
+    const SAVES_IN: Duration = Duration::from_millis(500);
+}
+
+impl Render for Number {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        NumberSetting {
+            id: "number".into(),
+            label: "Number",
+            help: "",
+            value: Some(7),
+            range: 1..=90,
+            default: 7,
+            step: 1,
+            unit: None,
+            can_be_off: false,
+            save: Rc::new(|_, cx| {
+                let saved = cx.background_executor().timer(Self::SAVES_IN);
+                cx.spawn(async move |_| {
+                    saved.await;
+                    Ok(())
+                })
+            }),
+        }
+    }
+}
+
+#[test]
+fn tern_ends_once_a_number_stepped_to_in_the_settings_is_saved() {
+    run("number_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn number_in_scratch(cx: &mut TestAppContext) {
+    const LOOK: Duration = Duration::from_millis(50);
+    let (_workspace, _server, _) = open_window(cx);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let number = cx.new(|_| Number);
+        Root::new(number, window, cx)
+    });
+    cx.simulate_resize(size(px(600.), px(400.)));
+    draw(cx);
+    cx.simulate_click(point(px(580.), px(32.)), Modifiers::none());
+    draw(cx);
+    cx.simulate_keystrokes("up");
+    cx.update(|_, cx| assert!(!close_when_saved(cx)));
+    cx.update(|_, cx| leave_when_saved(leave, cx));
+    assert!(!left(LOOK, cx));
+    assert!(left(Number::SAVES_IN, cx));
 }
 
 #[test]

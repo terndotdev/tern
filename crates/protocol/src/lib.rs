@@ -19,6 +19,7 @@ pub mod global_skills;
 pub mod hooks;
 pub mod ids;
 pub mod issue_list;
+pub mod limits;
 pub mod mac_app;
 pub mod mcp;
 pub mod performance;

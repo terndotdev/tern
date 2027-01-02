@@ -25,6 +25,7 @@ use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
 use super::{secrets, settings_secrets};
+pub use tern_server_settings_secrets::{background_activity, limits};
 
 mod google;
 mod mcp_servers;
@@ -36,6 +37,9 @@ mod source_control;
 mod usage_prices;
 pub mod workflow_agent_limit;
 pub mod workflow_autonomy;
+
+#[cfg(test)]
+mod number_tests;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
 const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
@@ -67,6 +71,9 @@ const APPLIED: &[&str] = &[
     new_thread_defaults::ENFORCE_FOR_AGENTS,
     workflow_autonomy::SETTING,
     workflow_agent_limit::SETTING,
+    limits::SETTLE,
+    background_activity::PROVIDER_CHECKS,
+    background_activity::GIT_FETCH,
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -304,6 +311,8 @@ impl Settings {
         // What the file says of it means nothing.
         settings[workflow_autonomy::SETTING] = json!(WorkflowAutonomy::default());
         settings[workflow_agent_limit::SETTING] = json!(workflow_agent_limit::of(&settings));
+        settings[limits::SETTLE] = limits::settle_after(&settings);
+        background_activity::say(&mut settings);
         idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
         usage_prices::normalize(&mut settings);
@@ -484,6 +493,15 @@ impl Settings {
         if let Some(limit) = patch.get(workflow_agent_limit::SETTING) {
             let limit = workflow_agent_limit::checked(limit).map_err(|cause| invalid(&cause))?;
             self.set(&mut file, workflow_agent_limit::SETTING, json!(limit));
+        }
+        if let Some(days) = patch.get(limits::SETTLE) {
+            let days = limits::checked_settle_after(days).map_err(|cause| invalid(&cause))?;
+            self.set(&mut file, limits::SETTLE, days);
+        }
+        for (key, value) in
+            background_activity::changes(&current, &patch).map_err(|cause| invalid(&cause))?
+        {
+            self.set(&mut file, key, value);
         }
         if let Some(enabled) = patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());

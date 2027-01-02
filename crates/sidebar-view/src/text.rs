@@ -108,6 +108,10 @@ pub struct Text {
     pub setting_thread_order: &'static str,
     pub setting_thread_order_help: &'static str,
     pub setting_thread_order_keywords: &'static str,
+    /// Its label, what it does, and words it is also found by.
+    pub setting_settle_after: [&'static str; 3],
+    /// What it counts, for one and for more.
+    pub days: [&'static str; 2],
     pub order_last_message: &'static str,
     pub order_manual: &'static str,
     pub order_created: &'static str,
@@ -289,6 +293,12 @@ static EN: Text = Text {
     setting_thread_order: "Thread order",
     setting_thread_order_help: "Drag threads within a group to switch to manual order.",
     setting_thread_order_keywords: "sort threads manual drag",
+    setting_settle_after: [
+        "Settle threads with no activity",
+        "Settles a thread and closes its terminals after this long. More days leave a longer list. Fewer settle many at once. Up to 90, 7 by default.",
+        "settled automatic auto inactive idle days clean up terminal",
+    ],
+    days: ["day", "days"],
     order_last_message: "Last user message",
     order_created: "Created at",
     order_manual: "Manual",
@@ -488,6 +498,12 @@ static KO: Text = Text {
     setting_thread_order: "스레드 순서",
     setting_thread_order_help: "그룹 안에서 스레드를 끌어 옮기면 직접 정렬로 바뀌어요.",
     setting_thread_order_keywords: "정렬 스레드 직접 드래그 sort",
+    setting_settle_after: [
+        "활동이 없는 스레드 완료하기",
+        "이만큼 쉰 스레드를 ‘완료됨’으로 옮기고 터미널을 닫아요. 늘리면 목록에 쌓이고 줄이면 한꺼번에 완료돼요. 최대 90일, 기본값은 7일이에요.",
+        "완료 완료됨 자동 정리 기간 날짜 일 터미널 settle auto inactive days",
+    ],
+    days: ["일", "일"],
     order_last_message: "마지막 사용자 메시지",
     order_created: "만든 시각",
     order_manual: "직접 정렬",

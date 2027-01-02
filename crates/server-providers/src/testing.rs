@@ -269,6 +269,8 @@ pub fn host(dir: &Path, settings: &Value) -> io::Result<Arc<Host>> {
             Arc::new(|| Box::pin(async { None })),
             Arc::new(|| false),
         ),
+        #[cfg(test)]
+        check_every: Default::default(),
     }))
 }
 

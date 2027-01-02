@@ -10227,6 +10227,7 @@ version = "1.20261231.1"
 dependencies = [
  "serde",
  "serde_json",
+ "tern-protocol",
  "tern-server-wire",
  "tracing",
  "url",

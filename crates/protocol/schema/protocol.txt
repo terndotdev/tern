@@ -2649,6 +2649,7 @@ type server::EnvironmentCapabilities (read) = {
   workflowDefinitions?: bool
   workflowRunEditing?: bool
   coordination?: bool
+  limitSettings?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
@@ -2814,6 +2815,9 @@ type server::ServerSettings (read) = {
   workflowsEnabled?: bool
   workflowAutonomy?: server::WorkflowAutonomy | null (read by `setting`)
   workflowAgentLimit?: u32 | null (read by `setting`)
+  sidebarAutoSettleAfterDays?: u32 | null | null (read by `number_or_off`)
+  providerHealthRefreshInterval?: u32 | null (read by `setting`)
+  automaticGitFetchInterval?: u32 | null (read by `setting`)
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2837,6 +2841,9 @@ type server::SettingsPatch (written) = {
   workflowsEnabled?: bool
   workflowAutonomy?: server::WorkflowAutonomyPatch
   workflowAgentLimit?: u32
+  sidebarAutoSettleAfterDays?: u32 | null
+  providerHealthRefreshInterval?: u32
+  automaticGitFetchInterval?: u32
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>

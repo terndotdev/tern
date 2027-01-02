@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 
 use tern_server_claude::pipe::fake::FakeSdk;
 use tern_server_claude::pipe::{Probe as SdkProbe, SdkError};
@@ -361,6 +362,59 @@ async fn a_ready_check_gates_models_by_version_and_reads_the_limits() {
     let state = scratch.host.state_dir.display().to_string();
     assert_eq!(probes[0].options["cwd"], json!(state));
     assert_eq!(probes[0].options["env"]["MISE_OFFLINE"], "1");
+}
+
+/// Checked every minute, Claude showed limits that were up to five minutes old.
+#[tokio::test]
+async fn what_a_check_read_is_kept_no_longer_than_until_the_next_one() {
+    let scratch = scratch();
+    let sdk = &scratch.sdk;
+    sdk.answer_probes(|_| Ok(answer(json!({}), 42.0))).unwrap();
+    let config = json!({ "binaryPath": scratch.released() });
+    let instance = scratch.instance(config).await;
+    for _ in 0..2 {
+        instance.snapshot().refresh().await;
+    }
+    assert_eq!(sdk.probes().unwrap().len(), 1);
+    // The user sets less time between the checks, which holds for what was read before too.
+    let every = Duration::from_millis(1);
+    scratch.host.check_every.set(every).unwrap();
+    for read in [2, 3] {
+        tokio::time::sleep(every).await;
+        instance.snapshot().refresh().await;
+        assert_eq!(sdk.probes().unwrap().len(), read);
+    }
+}
+
+/// Anthropic may refuse a read, the sooner the more often it is asked.
+#[tokio::test]
+async fn limits_stay_while_reading_them_again_is_refused() {
+    let scratch = scratch();
+    let refused = Arc::new(Mutex::new(false));
+    let script = refused.clone();
+    scratch
+        .sdk
+        .answer_probes(move |_| {
+            let mut answer = answer(json!({}), 42.0);
+            if *lock(&script) {
+                answer["usage"] = json!({ "error": "429 rate_limit_error" });
+            }
+            Ok(answer)
+        })
+        .unwrap();
+    let every = Duration::from_millis(1);
+    scratch.host.check_every.set(every).unwrap();
+    let config = json!({ "binaryPath": scratch.released() });
+    let instance = scratch.instance(config).await;
+    let read = instance.snapshot().refresh().await["usageLimits"].clone();
+    *lock(&refused) = true;
+    for _ in 0..3 {
+        tokio::time::sleep(every).await;
+        let snapshot = instance.snapshot().refresh().await;
+        assert_eq!(snapshot["status"], "ready");
+        assert_eq!(snapshot["usageLimits"], read);
+    }
+    assert_eq!(scratch.sdk.probes().unwrap().len(), 4);
 }
 
 #[tokio::test]

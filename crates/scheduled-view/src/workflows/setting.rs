@@ -10,7 +10,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::server::{
-    ConfirmPublishing, ServerSettings, SettingsPatch, WORKFLOW_AGENT_LIMITS, WorkflowAutonomyPatch,
+    ConfirmPublishing, DEFAULT_WORKFLOW_AGENT_LIMIT, ServerSettings, SettingsPatch,
+    WORKFLOW_AGENT_LIMITS, WorkflowAutonomyPatch,
 };
 use tern_scheduled::workflows::Failure;
 use tern_ui::look;
@@ -42,6 +43,11 @@ pub enum WorkflowItem {
     AgentsStart,
     TriggersStart,
     ConfirmPublishing,
+}
+
+/// Why a change that was asked with [`Ask`] was not made, in a sentence.
+pub fn not_saved(failure: &Failure, cx: &App) -> SharedString {
+    t(cx).not_saved(failure).into()
 }
 
 /// The title of the workflows' own section, and what it holds.
@@ -110,10 +116,10 @@ pub fn row(item: WorkflowItem, settings: Settings, cx: &App) -> AnyElement {
             switch("workflows-enabled", label, on, change, save)
         }
         WorkflowItem::AgentLimit => match limit {
-            Some(limit) => {
+            limit @ Some(_) => {
                 let save = move |limit, cx: &mut App| {
                     let change = SettingsPatch {
-                        workflow_agent_limit: Some(limit),
+                        workflow_agent_limit: limit,
                         ..SettingsPatch::default()
                     };
                     let answer = ask(change, cx);
@@ -128,6 +134,10 @@ pub fn row(item: WorkflowItem, settings: Settings, cx: &App) -> AnyElement {
                     help,
                     value: limit,
                     range: WORKFLOW_AGENT_LIMITS,
+                    default: DEFAULT_WORKFLOW_AGENT_LIMIT,
+                    step: 1,
+                    unit: None,
+                    can_be_off: false,
                     save: Rc::new(save),
                 };
                 return row.into_any_element();

@@ -226,6 +226,28 @@ pub fn resolve_after_probe(published: Option<&Value>, probed: Option<&Value>) ->
     probed.cloned()
 }
 
+/// Whether the check that answered `checked` could not read the limits: the read failed or had no
+/// window in it, or the whole check failed. An account without limits, or one whose sign-in or
+/// leave to read them is missing, was not refused anything.
+pub fn read_failed(checked: &Value) -> bool {
+    if checked["enabled"] != true
+        || checked["installed"] == false
+        || checked["auth"]["status"] == "unauthenticated"
+    {
+        return false;
+    }
+    let Some(limits) = limits_of(checked) else {
+        return checked["status"] != "ready";
+    };
+    match unavailable_reason(limits) {
+        Some(reason) => reason == Unavailable::ProbeFailed.reason(),
+        None => {
+            limits["needsUsageAccess"] != true
+                && limits["windows"].as_array().is_none_or(Vec::is_empty)
+        }
+    }
+}
+
 /// A usage report a session pushes (`ProviderUsageLimitsReport`): its windows, when it read
 /// them, the plan it names, and whether it is a full reading.
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -27,6 +27,10 @@ mod usage;
 
 /// How soon a periodic check that failed over a ready snapshot is checked again.
 const FAILED_CHECK_RECHECK: Duration = Duration::from_secs(30);
+/// How soon after a check that could not read the limits the next one comes, where the user has the
+/// providers checked more often: as often as they were before that could be set, so a provider that
+/// refuses them is not asked every minute.
+const UNREAD_RECHECK: Duration = Duration::from_secs(5 * 60);
 /// What the interval loop sleeps while periodic checks are off.
 const IDLE_INTERVAL: Duration = Duration::from_secs(60);
 /// How long after a window's reset its limits are read again, so the provider has rolled over.
@@ -100,6 +104,8 @@ pub struct ManagedSnapshot {
     usage_queued: Mutex<Option<PendingUsage>>,
     next_claim: AtomicU64,
     recheck_pending: AtomicBool,
+    /// Whether the last check could not read the limits.
+    limits_unread: AtomicBool,
     interval_changed: Notify,
     changes: watch::Sender<Value>,
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -144,6 +150,7 @@ impl ManagedSnapshot {
             usage_queued: Mutex::new(None),
             next_claim: AtomicU64::new(0),
             recheck_pending: AtomicBool::new(false),
+            limits_unread: AtomicBool::new(false),
             interval_changed: Notify::new(),
             changes: watch::channel(initial).0,
             tasks: Mutex::new(Vec::new()),
@@ -255,6 +262,7 @@ impl ManagedSnapshot {
         if *current_revision != revision {
             return self.get();
         }
+        self.note_limits_read(!usage_limits::read_failed(&probed));
         // One failed periodic check over a ready provider is often passing; check again first.
         if defer_failure
             && probed["status"] == "error"
@@ -386,6 +394,20 @@ impl ManagedSnapshot {
         })
     }
 
+    /// Keeps whether the last check read the limits. The periodic checks wait anew where that
+    /// changes how long they do.
+    fn note_limits_read(&self, read: bool) {
+        let was_unread = self.limits_unread.swap(!read, Ordering::SeqCst);
+        let interval = self.host.background_settings().provider_health_interval;
+        if was_unread == read && self.waits_longer_while_unread(interval) {
+            self.interval_changed.notify_one();
+        }
+    }
+
+    fn waits_longer_while_unread(&self, interval: Duration) -> bool {
+        !interval.is_zero() && interval < UNREAD_RECHECK
+    }
+
     /// Whether a client asks for this instance's status in the background.
     fn wanted(&self) -> bool {
         let settings = self.host.background_settings();
@@ -504,7 +526,8 @@ fn after_check(
 }
 
 /// Checks the instance every provider health interval while a client asks for its status; a
-/// failure held back is checked again after 30 seconds.
+/// failure held back is checked again after 30 seconds, and limits that could not be read after
+/// [`UNREAD_RECHECK`] at the soonest.
 async fn interval_loop(snapshot: Weak<ManagedSnapshot>) {
     loop {
         let Some(this) = snapshot.upgrade() else {
@@ -514,6 +537,10 @@ async fn interval_loop(snapshot: Weak<ManagedSnapshot>) {
         let pending = this.recheck_pending.load(Ordering::SeqCst);
         let wait = if pending && !interval.is_zero() {
             FAILED_CHECK_RECHECK
+        } else if this.waits_longer_while_unread(interval)
+            && this.limits_unread.load(Ordering::SeqCst)
+        {
+            UNREAD_RECHECK
         } else {
             interval
         };

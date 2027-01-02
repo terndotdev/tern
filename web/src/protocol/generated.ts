@@ -1557,6 +1557,7 @@ export type server$EnvironmentCapabilities = {
   "workflowDefinitions"?: boolean;
   "workflowRunEditing"?: boolean;
   "coordination"?: boolean;
+  "limitSettings"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;
@@ -1693,6 +1694,9 @@ export type server$ServerSettings = {
   "workflowsEnabled"?: boolean;
   "workflowAutonomy"?: server$WorkflowAutonomy | null;
   "workflowAgentLimit"?: number | null;
+  "sidebarAutoSettleAfterDays"?: number | null;
+  "providerHealthRefreshInterval"?: number | null;
+  "automaticGitFetchInterval"?: number | null;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1714,6 +1718,9 @@ export type server$SettingsPatch = {
   "workflowsEnabled"?: boolean;
   "workflowAutonomy"?: server$WorkflowAutonomyPatch;
   "workflowAgentLimit"?: number;
+  "sidebarAutoSettleAfterDays"?: number | null;
+  "providerHealthRefreshInterval"?: number;
+  "automaticGitFetchInterval"?: number;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;
