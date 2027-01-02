@@ -92,6 +92,11 @@ jobs:
         with:
           node-version: 26.13.1
           package-manager-cache: false
+      # Builds the helper that joins a tailnet.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tailnet/go.mod
+          cache: false
       # Signed ad hoc with the hardened runtime: what the test below runs is
       # what `release-macos` signs again with the certificate.
       - run: ./scripts/bundle-macos.sh
@@ -110,6 +115,9 @@ jobs:
           ./scripts/stage-claude-sdk.sh "$RUNNER_TEMP/claude-agent-sdk"
           TERN_SMOKE_CLAUDE_SDK="$RUNNER_TEMP/claude-agent-sdk" \
             node scripts/smoke-server.mjs "$app/Contents/MacOS/tern-server" "$app/Contents/Resources/bridge" "$RUNNER_TEMP/smoke" --check-web
+      # The helper in the app, against the control server and relay of
+      # Tailscale's own tests: among the rest, it opens no port.
+      - run: ./scripts/check-tailnet.sh --packaged target/release/tern.app/Contents/MacOS/tern-tailnet
       # Runs only after the smoke check passed, on the app it tested. The
       # script mounts the image and checks it again for the SDK. On a release
       # tag `release-macos` packs the image again from the signed app.
