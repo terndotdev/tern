@@ -517,10 +517,10 @@ pub fn project_root(
         .optional()
 }
 
-/// Whether `root` is this base dir's `scratchFolderRoot`, the folder of the No project's
+/// Whether `root` is this server's `scratchFolderRoot`, the folder of the No project's
 /// threads.
-pub fn is_scratch_root(state_dir: &Path, root: &str) -> bool {
-    let Some(scratch) = super::scratch::scratch_root(state_dir) else {
+pub fn is_scratch_root(state_dir: &Path, home: Option<&Path>, root: &str) -> bool {
+    let Some(scratch) = super::scratch::scratch_root(state_dir, home) else {
         return false;
     };
     let resolve =
@@ -988,16 +988,22 @@ impl Threads {
         )))
     }
 
-    /// The project's folder when it is the No project's, this base dir's `scratch`.
+    /// Whether `root` is this server's No project folder ([`is_scratch_root`]).
+    pub fn is_scratch_root(&self, root: &str) -> bool {
+        is_scratch_root(&self.state_dir, self.home(), root)
+    }
+
+    /// The project's folder when it is the No project's, this server's `scratch`.
     async fn scratch_project_root(&self, project_id: &str) -> Option<String> {
         let db = self.db.clone();
         let state_dir = self.state_dir.clone();
+        let home = self.home().map(Path::to_path_buf);
         let project_id = project_id.to_owned();
         tokio::task::spawn_blocking(move || {
             db.read(|transaction| project_root(transaction, &project_id))
                 .ok()
                 .flatten()
-                .filter(|root| is_scratch_root(&state_dir, root))
+                .filter(|root| is_scratch_root(&state_dir, home.as_deref(), root))
         })
         .await
         .ok()
@@ -1098,7 +1104,7 @@ impl Threads {
                     // A new No project launch works in a folder of its own, which
                     // `scratch_folder` made; without one it would share the folder of them all.
                     if let Some(failure) = decided::scratch_root_refusal(
-                        is_scratch_root(&self.state_dir, &root),
+                        is_scratch_root(&self.state_dir, self.home(), &root),
                         matches!(launch.strategy, Strategy::Root { .. }),
                     ) {
                         return Ok(Err(failure));

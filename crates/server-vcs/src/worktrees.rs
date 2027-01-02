@@ -124,6 +124,11 @@ impl Worktrees {
         &self.worktrees_dir
     }
 
+    /// The home folder the server uses for managed folders (`~/.tern/...`), when it has one.
+    pub fn home(&self) -> Option<&std::path::Path> {
+        (!self.home.is_empty()).then(|| std::path::Path::new(&self.home))
+    }
+
     /// The shared config lock of `cwd`'s repository, or `None` outside one.
     async fn config_lock(&self, cwd: &str) -> run::Result<Option<OwnedMutexGuard<()>>> {
         let Some(common_dir) = self.common_dir(cwd).await? else {

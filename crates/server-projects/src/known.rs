@@ -37,13 +37,15 @@ pub struct Project {
 impl Workspaces {
     /// The projects and thread worktrees in the database, with the managed
     /// folders from the settings, the server's own `worktrees_dir`, the
-    /// `former_worktrees_dir` new worktrees went to before it, and `home`
+    /// `former_worktrees_dir` new worktrees went to before it, the
+    /// `former_scratch_dir` earlier No project threads still work in, and `home`
     /// for `~`.
     pub fn read(
         transaction: &Transaction<'_>,
         settings: &Value,
         worktrees_dir: &str,
         former_worktrees_dir: &str,
+        former_scratch_dir: &str,
         home: &str,
     ) -> rusqlite::Result<Self> {
         let mut statement = transaction.prepare(
@@ -80,8 +82,12 @@ impl Workspaces {
                 Err(error) => Some(Err(error)),
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut managed = managed_directories(settings, worktrees_dir, former_worktrees_dir, home);
+        if !former_scratch_dir.is_empty() && !managed.iter().any(|dir| dir == former_scratch_dir) {
+            managed.push(former_scratch_dir.to_owned());
+        }
         Ok(Self {
-            managed: managed_directories(settings, worktrees_dir, former_worktrees_dir, home),
+            managed,
             projects,
             threads,
         })

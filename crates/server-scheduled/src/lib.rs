@@ -20,7 +20,6 @@ pub mod schedule;
 pub mod workflows;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -551,7 +550,6 @@ pub struct Ran {
 pub struct ScheduledTasks {
     db: Arc<Database>,
     threads: Arc<Threads>,
-    state_dir: PathBuf,
     /// `activeRuns`: the tasks a run is under way for.
     active: Mutex<HashSet<String>>,
 }
@@ -653,11 +651,10 @@ fn failure_message(error: &Value) -> String {
 }
 
 impl ScheduledTasks {
-    pub fn new(db: Arc<Database>, threads: Arc<Threads>, state_dir: PathBuf) -> Arc<Self> {
+    pub fn new(db: Arc<Database>, threads: Arc<Threads>) -> Arc<Self> {
         Arc::new(Self {
             db,
             threads,
-            state_dir,
             active: Mutex::default(),
         })
     }
@@ -722,7 +719,7 @@ impl ScheduledTasks {
                 })
                 .map_err(store("Could not save schedule task.", Some(&id)))?;
             root.as_deref().is_some_and(|root| {
-                tern_server_threads::threads::launch::is_scratch_root(&self.state_dir, root)
+                self.threads.is_scratch_root(root)
                     || !tern_server_threads::turns::intake::in_repository(root)
             })
         };

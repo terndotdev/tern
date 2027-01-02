@@ -1,12 +1,13 @@
 //! The No project's folders, ported from `project/ManagedProjectFolders.ts`
 //! (`scratchFolderRoot`, `folderForThread`) and `@t3tools/shared/path`
 //! (`foldLatinDiacritics`, which `tern-server-text-generation` keeps for branch names too):
-//! each No project thread works in a folder of its own, directly in
-//! `<base dir>/scratch`.
+//! each new No project thread works in a folder of its own, directly in
+//! `~/.tern/scratch` (or `<base dir>/scratch` when there is no home).
 //!
-//! A database copied from another base dir keeps that base's scratch folders. Own mode moves
-//! what it finds there into its own scratch when it opens (`repoint_worktree`, and the project
-//! side in `tern-server-projects`), and never writes under the other base.
+//! Earlier threads stay in `<base dir>/scratch` where they were made so their agent sessions keep
+//! working. A database copied from another base dir keeps that base's scratch folders; own mode
+//! moves what it finds there into this server's scratch when it opens (`repoint_worktree`, and
+//! the project side in `tern-server-projects`), and never writes under the other base.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,10 +20,19 @@ use super::decide::{Event, Plan, Refusal};
 use super::launch::commit_internal;
 use super::{Threads, thread};
 
-/// `scratchFolderRoot`: where the No project's threads keep their folders, for the base dir
-/// whose `userdata` is `state_dir`.
-pub fn scratch_root(state_dir: &Path) -> Option<PathBuf> {
+/// The base dir's `scratch`, where No project threads kept their folders before
+/// `~/.tern/scratch`, and where new ones still go when there is no home.
+pub fn former_scratch_root(state_dir: &Path) -> Option<PathBuf> {
     Some(state_dir.parent()?.join("scratch"))
+}
+
+/// `scratchFolderRoot`: where new No project threads keep their folders: `~/.tern/scratch`
+/// beside `~/.tern/worktrees`, or `<base dir>/scratch` without a home.
+pub fn scratch_root(state_dir: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    match home.filter(|home| !home.as_os_str().is_empty()) {
+        Some(home) => Some(home.join(".tern").join("scratch")),
+        None => former_scratch_root(state_dir),
+    }
 }
 
 /// `folderWords`: up to five ASCII words of the text, at most 48 characters.
@@ -127,10 +137,23 @@ pub(super) fn repoint(
 }
 
 impl Threads {
-    /// Where the No project's threads keep their folders on this server ([`scratch_root`]), as an
+    /// The home folder this server uses for managed folders (`~/.tern/...`), when it has one.
+    pub fn home(&self) -> Option<&Path> {
+        self.worktrees.home()
+    }
+
+    /// Where new No project threads keep their folders on this server ([`scratch_root`]), as an
     /// absolute path.
     pub fn scratch_root(&self) -> io::Result<PathBuf> {
-        let root = scratch_root(&self.state_dir)
+        let root = scratch_root(&self.state_dir, self.home())
+            .ok_or_else(|| io::Error::other("the server's data folder has no parent folder"))?;
+        std::path::absolute(root)
+    }
+
+    /// The base dir's `scratch`, where earlier No project threads kept their folders before
+    /// `~/.tern/scratch`, as an absolute path.
+    pub fn former_scratch_root(&self) -> io::Result<PathBuf> {
+        let root = former_scratch_root(&self.state_dir)
             .ok_or_else(|| io::Error::other("the server's data folder has no parent folder"))?;
         std::path::absolute(root)
     }

@@ -31,7 +31,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use tern_protocol::project::{FolderChange, FolderRefusal, MemoryLeft};
 use tern_server_projection::enrich::Available;
 use tern_server_projection::identity::Identity;
-use tern_server_threads::threads::{self, launch, project_folder};
+use tern_server_threads::threads::{self, project_folder};
 
 use self::moves::Moves;
 use self::repository::{Checkout, Fit};
@@ -101,7 +101,7 @@ impl Projects {
         if root == row.workspace_root {
             return Ok(None);
         }
-        if launch::is_scratch_root(self.threads.state_dir(), &row.workspace_root) {
+        if self.threads.is_scratch_root(&row.workspace_root) {
             return Err(Failure::Invalid(
                 "The folder of threads without a project cannot be changed.".to_owned(),
             ));

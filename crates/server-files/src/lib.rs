@@ -165,6 +165,12 @@ impl ServerPaths {
         node::join(&[&self.base_dir, "worktrees"])
     }
 
+    /// The base folder's `scratch`, where No project threads kept their folders before
+    /// `~/.tern/scratch`. Earlier threads stay there and keep working.
+    pub fn former_scratch_dir(&self) -> String {
+        node::join(&[&self.base_dir, "scratch"])
+    }
+
     /// Upstream's `isServerInternalPath`: its secrets and databases, which
     /// file reads do not serve.
     pub fn is_internal(&self, file: &str) -> bool {
@@ -263,6 +269,7 @@ mod tests {
         let with_home = ServerPaths::own(base, state, Some(Path::new(&home)));
         assert_eq!(with_home.worktrees_dir(), local("/home/me/.tern/worktrees"));
         assert_eq!(with_home.former_worktrees_dir(), local("/base/worktrees"));
+        assert_eq!(with_home.former_scratch_dir(), local("/base/scratch"));
         // Without a home, new worktrees stay where they went before.
         for home in [None, Some(Path::new(""))] {
             let without = ServerPaths::own(base, state, home);
