@@ -4,7 +4,7 @@ To install tern, start from [Installing tern](install.en.md#windows). This page
 covers verifying a release, building the setup program and testing it.
 
 The unsigned setup program targets Windows 11 x86_64. It packages the folder
-from [the Windows ZIP build](windows.md), including the two executables, the
+from [the Windows ZIP build](windows.md), including the three executables, the
 Claude adapter, the web client and licenses. Setup and removal work without
 Node. Install Node 18.14 or later separately for the desktop app to start the
 local server. Setup does not download Node or start tern.
