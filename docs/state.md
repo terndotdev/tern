@@ -186,6 +186,8 @@ The conversation, composer and settings sections follow the same rules. `Layers`
 
 `Desk` holds `state`, `stage`, `open`, `shown`, `runs` (connections), `wake`, `place`, `asks`, `door` and the window's subscriptions. `Stage` groups the GPUI objects into `conversations`, `pages`, `pickers`, `panels`, `terminals`, `devices`, `chrome` and `modals`.
 
+What a conversation asks of the window is a `PaneAsk`, which the window takes for the pane that it is in (`Workspace::take_ask`). What the user does in the question banner, in the notice of a usage limit and in the queue names the question, the command or the run that was drawn.
+
 What a conversation has open over the window, the image viewer and the menu of an image or a message, is an `Over` in `Stage.modals`, one for each conversation. It is drawn where the conversation is, so what covers the one covers the other, and it stays open while the conversation goes to another thread. The viewer has the sent images that it steps through stay (`SentImages`).
 
 The window's presence, which each connection reports to its server, stays in `Stage`. It hears of every move of the pointer, and as an input each would draw the window again. Whether the window is active, which decides about alerts, is in the state.

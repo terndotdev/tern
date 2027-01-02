@@ -388,6 +388,25 @@ fn a_single_choice_moves_on_by_itself_while_its_question_shows() {
 }
 
 #[test]
+fn an_option_is_picked_only_for_the_question_that_shows() {
+    let (mut window, _) = window_of_two();
+    let stream = window.stream(Pane::Main);
+    window.tells(stream, questions("next", &["first", "second"]));
+    window.types(key("next", 0), "Because");
+    // What was drawn is over by then, or its turn is.
+    for passed in [key("request", 0), key("next", 1)] {
+        let question = passed.clone();
+        let value = "yes".into();
+        let out = window.answers(Pane::Main, AnswerAsk::Pick { question, value });
+        assert!(out.effects.is_empty(), "{passed:?}");
+        window.now += PICKED;
+        let time = window.time();
+        assert!(window.take(Input::Woke(time)).effects.is_empty());
+        assert_eq!(window.shown_question(), Some((key("next", 0), true)));
+    }
+}
+
+#[test]
 fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_comes_back() {
     let reconnect = |window: &mut Window, server| {
         let link = Link::Connecting;

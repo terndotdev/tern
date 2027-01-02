@@ -1,8 +1,8 @@
 //! Messages waiting for the run under way, as upstream's
 //! `QueuedRunsControl`: each a dashed bubble with Send now, edit in the
-//! composer and remove, and a long queue folded to its first two. The thread
-//! view keeps the queue, what is open and what the composer edits, and acts
-//! on it; it gives them through [`Host`].
+//! composer and remove, and a long queue folded to its first two. It draws a
+//! [`Queue`] and sends what the user does to it, by the run that the message
+//! starts.
 
 use std::collections::HashSet;
 
@@ -13,43 +13,32 @@ use gpui_kit::*;
 use tern_conversation::user_message::{self, Attribution};
 use tern_conversation::{QueuedMessage, SentAttachment};
 use tern_protocol::ids::RunId;
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::cover;
 
-use crate::images::{self, ImageHost, Images, SentImage, SentImageRef};
+use crate::images::{self, Images, SentImage, SentImageRef};
 use crate::user_messages;
 
 /// A longer queue shows its first messages and a button that shows the
 /// rest, as upstream's `QUEUE_VISIBLE_ROWS`.
 const QUEUE_VISIBLE_ROWS: usize = 3;
 
-/// The view the queue shows in: it sends, edits and removes a queued
-/// message, opens a folded one, and shows the whole queue. A queued message
-/// names its sender as a sent one does, and its images open as a sent
-/// message's do.
-pub trait Host: ImageHost + user_messages::Host {
-    /// Starts the run of the queued message that starts `run`, or sends it
-    /// into the run under way.
-    fn send_queued_now(&mut self, run: &RunId, cx: &mut Context<Self>);
-
-    /// Puts the queued message that starts `run` in the composer to edit.
-    fn begin_queued_edit(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Ends the edit and gives the composer back what it held before.
-    fn cancel_queued_edit(&mut self, cx: &mut Context<Self>);
-
-    /// Takes the queued message that starts `run` off the queue.
-    fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>);
-
-    /// Opens or closes the folded queued message that starts `run`.
-    fn toggle_queued_fold(&mut self, run: &RunId, cx: &mut Context<Self>);
-
-    /// Shows the whole queue, or folds it to its first messages again.
-    fn toggle_show_all(&mut self, cx: &mut Context<Self>);
-
-    /// What the queue's buttons say, as the composer names them.
-    fn labels(cx: &App) -> Labels;
+/// What the user does to the queue.
+pub enum QueueAsk {
+    /// They start the run of this message, or send it into the run under way.
+    SendNow(RunId),
+    /// They edit this message in the composer.
+    Edit(RunId),
+    /// They end the edit, and the composer has what it held before.
+    CancelEdit,
+    /// They take this message off the queue.
+    Remove(RunId),
+    /// They open this folded message, or close it.
+    Fold(RunId),
+    /// They show the whole queue, or fold it to its first messages again.
+    ShowAll,
 }
 
 /// What the queue's buttons and lines say.
@@ -101,10 +90,18 @@ pub struct Queue<'a> {
     pub steer_shortcut: Option<String>,
     /// The shortcut that edits the last message.
     pub edit_shortcut: Option<String>,
+    /// What its buttons say, as the composer names them.
+    pub labels: Labels,
 }
 
-/// The messages waiting behind the run in the timeline footer.
-pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &App) -> AnyElement {
+/// The messages waiting behind the run in the timeline footer. A message names
+/// its sender as a sent one does, and its images open as a sent message's do.
+pub fn queue<V: user_messages::Host>(
+    queue: Queue<'_>,
+    images: &Images,
+    asks: &Sends<QueueAsk>,
+    cx: &App,
+) -> AnyElement {
     let Queue {
         queued,
         sending,
@@ -114,6 +111,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
         open,
         steer_shortcut,
         edit_shortcut,
+        labels: t,
     } = queue;
     let total = queued.len() + sending.len();
     if total == 0 {
@@ -125,8 +123,10 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
     } else {
         total
     };
-    let t = V::labels(cx);
-    let images = view.read(cx).images();
+    let sends = |ask: fn(RunId) -> QueueAsk, run: &RunId| {
+        let (asks, run) = (asks.clone(), run.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| asks.send(ask(run.clone()), cx)
+    };
     let last = queued.len().saturating_sub(1);
     let mut items: Vec<AnyElement> = Vec::new();
     for (index, message) in queued.iter().enumerate() {
@@ -153,20 +153,16 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
             } else {
                 (t.send_now_steer_tooltip)(shortcut)
             };
-            let run = run.clone();
-            controls =
-                controls.child(
-                    Button::new(SharedString::from(format!("send-now-{}", run.as_str())))
-                        .ghost()
-                        .xsmall()
-                        .text_color(muted)
-                        .icon(Icon::new(Lucide::ArrowUp).size_3p5())
-                        .label(t.send_now)
-                        .tooltip(tooltip)
-                        .on_click(window.listener_for(view, move |this, _, _, cx| {
-                            this.send_queued_now(&run, cx)
-                        })),
-                );
+            controls = controls.child(
+                Button::new(SharedString::from(format!("send-now-{}", run.as_str())))
+                    .ghost()
+                    .xsmall()
+                    .text_color(muted)
+                    .icon(Icon::new(Lucide::ArrowUp).size_3p5())
+                    .label(t.send_now)
+                    .tooltip(tooltip)
+                    .on_click(sends(QueueAsk::SendNow, &run)),
+            );
         }
         if is_editing {
             controls = controls
@@ -181,9 +177,10 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                         .ghost()
                         .xsmall()
                         .label(t.cancel)
-                        .on_click(
-                            window.listener_for(view, |this, _, _, cx| this.cancel_queued_edit(cx)),
-                        ),
+                        .on_click({
+                            let asks = asks.clone();
+                            move |_, _, cx| asks.send(QueueAsk::CancelEdit, cx)
+                        }),
                 );
         } else {
             let shortcut = (index == last)
@@ -193,8 +190,6 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                 Some(reason) => reason.into(),
                 None => (t.edit_in_composer)(shortcut).into(),
             };
-            let edit_run = run.clone();
-            let remove_run = run.clone();
             controls = controls
                 .child(
                     Button::new(SharedString::from(format!("edit-{}", run.as_str())))
@@ -204,9 +199,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                         .icon(Icon::new(Lucide::Pencil).size_3p5())
                         .disabled(blocked.is_some())
                         .tooltip(tooltip)
-                        .on_click(window.listener_for(view, move |this, _, window, cx| {
-                            this.begin_queued_edit(edit_run.clone(), window, cx)
-                        })),
+                        .on_click(sends(QueueAsk::Edit, &run)),
                 )
                 .child(
                     Button::new(SharedString::from(format!("remove-{}", run.as_str())))
@@ -215,9 +208,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                         .text_color(muted)
                         .icon(Icon::new(Lucide::X).size_3p5())
                         .tooltip(t.remove_from_queue)
-                        .on_click(window.listener_for(view, move |this, _, _, cx| {
-                            this.cancel_queued(remove_run.clone(), cx)
-                        })),
+                        .on_click(sends(QueueAsk::Remove, &run)),
                 );
         }
         // A queued message from another sender folds as a sent one does.
@@ -238,7 +229,6 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                     cx,
                 )
             });
-            let toggle = run.clone();
             let header = user_messages::fold_header::<V>(
                 SharedString::from(format!("queued-fold-{}", run.as_str())),
                 fold,
@@ -248,9 +238,7 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                 open,
                 cx,
             )
-            .on_click(window.listener_for(view, move |this, _, _, cx| {
-                this.toggle_queued_fold(&toggle, cx)
-            }));
+            .on_click(sends(QueueAsk::Fold, &run));
             let source = user_messages::fold_source::<V>(
                 SharedString::from(format!("queued-source-{}", run.as_str())),
                 fold,
@@ -330,7 +318,10 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
                 })
                 .size_3p5(),
             )
-            .on_click(window.listener_for(view, |this, _, _, cx| this.toggle_show_all(cx)))
+            .on_click({
+                let asks = asks.clone();
+                move |_, _, cx| asks.send(QueueAsk::ShowAll, cx)
+            })
     });
     v_flex()
         .w_full()

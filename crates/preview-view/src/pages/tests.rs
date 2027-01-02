@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-    ParentElement as _, Pixels, Render, RenderImage, Size, Styled as _, Subscription,
-    TestAppContext, VisualTestContext, Window, div, point, px, size,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    Modifiers, MouseButton, ParentElement as _, Pixels, Render, RenderImage, Size, Styled as _,
+    Subscription, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use tern_preview::testing::FakeWebView;
 use tern_ui::Sends;
@@ -12,6 +12,7 @@ use tern_ui::scroller::{Scroller, ScrollerState};
 use tokio::sync::mpsc;
 
 use super::{Live, PICTURES, PageRow, Pages, to_make_room};
+use crate::frame::viewer::ViewerEvent;
 use crate::frame::{PageFrame, Picture};
 
 mod settling;
@@ -502,4 +503,30 @@ fn a_page_out_of_view_gives_its_web_view_back_as_its_picture_comes(cx: &mut Test
         pages.leave_pages(window, cx);
     });
     assert!(pages_with(&pages, has_web_view, cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_page_over_the_window_gives_the_keys_back_as_it_closes(cx: &mut TestAppContext) {
+    let (pages, cx) = window(&["one"], cx);
+    let home = pages.read_with(cx, |pages, _| pages.home.clone());
+    let before = cx.update(|_, cx| cx.focus_handle());
+    // To what had them, or, where nothing had, to what the pages were given.
+    for (had, gets) in [(Some(&before), &before), (None, &home)] {
+        pages.update_in(cx, |pages, window, cx| {
+            match had {
+                Some(had) => had.focus(window, cx),
+                None => window.blur(cx),
+            }
+            pages.expand_page("one", window, cx);
+        });
+        let viewer = pages.read_with(cx, |pages, _| pages.viewer().unwrap());
+        let has_keys = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| viewer.focus_handle(cx).contains_focused(window, cx))
+        };
+        assert!(has_keys(cx));
+        viewer.update(cx, |_, cx| cx.emit(ViewerEvent::Close));
+        assert!(pages.read_with(cx, |pages, _| pages.viewer().is_none()));
+        assert!(!has_keys(cx));
+        assert!(cx.update(|window, _| gets.is_focused(window)));
+    }
 }

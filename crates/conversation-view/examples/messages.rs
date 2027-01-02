@@ -28,18 +28,19 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex}
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_conversation::file_links::{self, LinkItem};
-use tern_conversation::questions::{self, ActiveQuestion, Draft};
+use tern_conversation::questions::{self, ShownQuestion};
 use tern_conversation_view::images::{ImageAsk, ImageHost, Images};
 use tern_conversation_view::message_menu::{self, MessageTarget};
 use tern_conversation_view::over::Over;
-use tern_conversation_view::question_banner;
+use tern_conversation_view::question_banner::{self, QuestionAsk};
+use tern_conversation_view::queue::{self, QueueAsk};
 use tern_conversation_view::rewind_dialog::{self, Rewind};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
 use tern_conversation_view::user_messages::{self, ScheduleLabels};
-use tern_conversation_view::{answers, older, queue};
+use tern_conversation_view::{answers, older};
 use tern_conversation_view::{chip_text, sent_images};
 use tern_l10n::Locale;
-use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
+use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
 use tern_ui::{Sends, text};
 
 /// Where the older rows stand, which the pill over the top shows.
@@ -66,10 +67,18 @@ struct Example {
     over: Entity<Over>,
     older: Older,
     images: Images,
-    question: ActiveQuestion,
-    folded: bool,
-    draft: Option<Draft>,
+    question: ShownQuestion,
     focus: FocusHandle,
+}
+
+/// The question, with nothing picked for it yet.
+fn asked(multi: bool) -> ShownQuestion {
+    ShownQuestion {
+        active: testing::question(multi),
+        folded: false,
+        draft: None,
+        responding: false,
+    }
 }
 
 impl Example {
@@ -97,20 +106,36 @@ impl Example {
                 asks,
                 sent: testing::sent_images(),
             },
-            question: testing::question(false),
-            folded: false,
-            draft: None,
+            question: asked(false),
             focus: cx.focus_handle(),
         }
     }
 
-    /// Picks `value`, as a click on its option does.
-    fn pick(&mut self, value: &str, cx: &mut Context<Self>) {
-        self.draft = Some(questions::toggle(
-            &self.question.question,
-            self.draft.as_ref(),
-            value,
-        ));
+    fn take_question_ask(&mut self, ask: QuestionAsk, _: &mut Window, cx: &mut Context<Self>) {
+        let shown = &mut self.question;
+        match ask {
+            QuestionAsk::Fold(_) => shown.folded = !shown.folded,
+            QuestionAsk::Pick { value, .. } => {
+                let (question, draft) = (&shown.active.question, shown.draft.as_ref());
+                shown.draft = Some(questions::toggle(question, draft, &value));
+            }
+        }
+        cx.notify();
+    }
+
+    fn take_queue_ask(&mut self, ask: QueueAsk, _: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            QueueAsk::SendNow(run) => println!("Send {} now", run.as_str()),
+            QueueAsk::Edit(run) => self.editing = Some(run),
+            QueueAsk::CancelEdit => self.editing = None,
+            QueueAsk::Remove(run) => self.queue.retain(|queued| queued.run != run),
+            QueueAsk::Fold(run) => {
+                if !self.queue_open.remove(&run) {
+                    self.queue_open.insert(run);
+                }
+            }
+            QueueAsk::ShowAll => self.show_all = !self.show_all,
+        }
         cx.notify();
     }
 }
@@ -293,86 +318,24 @@ impl message_menu::Host for Example {
     }
 }
 
-impl queue::Host for Example {
-    fn send_queued_now(&mut self, run: &RunId, _: &mut Context<Self>) {
-        println!("Send {} now", run.as_str());
-    }
-
-    fn begin_queued_edit(&mut self, run: RunId, _: &mut Window, cx: &mut Context<Self>) {
-        self.editing = Some(run);
-        cx.notify();
-    }
-
-    fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
-        self.editing = None;
-        cx.notify();
-    }
-
-    fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>) {
-        self.queue.retain(|queued| queued.run != run);
-        cx.notify();
-    }
-
-    fn toggle_queued_fold(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        if !self.queue_open.remove(run) {
-            self.queue_open.insert(run.clone());
-        }
-        cx.notify();
-    }
-
-    fn toggle_show_all(&mut self, cx: &mut Context<Self>) {
-        self.show_all = !self.show_all;
-        cx.notify();
-    }
-
-    /// The labels in English, as the composer's are another feature's.
-    fn labels(_: &App) -> queue::Labels {
-        queue::Labels {
-            send_now: "Send now",
-            send_now_start_tooltip: |_| "Start this message's run now".to_owned(),
-            send_now_steer_tooltip: |_| "Send into the run under way".to_owned(),
-            saving: "Saving",
-            editing_in_composer: "Editing in the composer",
-            cancel: "Cancel",
-            edit_in_composer: |_| "Edit in the composer".to_owned(),
-            remove_from_queue: "Remove from queue",
-            show_all_queued: |count| format!("Show all {count} queued"),
-            show_fewer: "Show fewer",
-        }
-    }
-}
+/// The labels in English, as the composer's are another feature's.
+const LABELS: queue::Labels = queue::Labels {
+    send_now: "Send now",
+    send_now_start_tooltip: |_| "Start this message's run now".to_owned(),
+    send_now_steer_tooltip: |_| "Send into the run under way".to_owned(),
+    saving: "Saving",
+    editing_in_composer: "Editing in the composer",
+    cancel: "Cancel",
+    edit_in_composer: |_| "Edit in the composer".to_owned(),
+    remove_from_queue: "Remove from queue",
+    show_all_queued: |count| format!("Show all {count} queued"),
+    show_fewer: "Show fewer",
+};
 
 impl older::Host for Example {
     fn load_older(&mut self, cx: &mut Context<Self>) {
         self.older = Older::Loading;
         cx.notify();
-    }
-}
-
-impl question_banner::Host for Example {
-    fn toggle_question_fold(&mut self, _: (RuntimeRequestId, usize), cx: &mut Context<Self>) {
-        self.folded = !self.folded;
-        cx.notify();
-    }
-
-    fn option_clicked(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-        self.pick(&value, cx);
-    }
-
-    fn question_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(option) = event
-            .keystroke
-            .key
-            .parse::<usize>()
-            .ok()
-            .and_then(|digit| digit.checked_sub(1))
-            .and_then(|index| self.question.question.options.get(index))
-        else {
-            return;
-        };
-        let value = questions::option_value(option).to_owned();
-        self.pick(&value, cx);
     }
 }
 
@@ -458,7 +421,7 @@ impl Render for Page {
             })
             .collect::<Vec<_>>();
         let (sending, sending_text) = testing::SENDING;
-        let queue = queue::queue(
+        let queue = queue::queue::<Example>(
             queue::Queue {
                 queued: example.queue.iter().map(Queued::message).collect(),
                 sending: vec![queue::Sending {
@@ -472,9 +435,15 @@ impl Render for Page {
                 open: &example.queue_open,
                 steer_shortcut: Some("⌘↵".to_owned()),
                 edit_shortcut: Some("⌥↑".to_owned()),
+                labels: LABELS,
             },
-            &self.host,
-            window,
+            &example.images,
+            &Sends::new(
+                view.clone(),
+                window.window_handle(),
+                |ask| ask,
+                Example::take_queue_ask,
+            ),
             cx,
         );
         let older = older::status(
@@ -486,14 +455,16 @@ impl Render for Page {
         let over = example.over.clone();
         let banner = question_banner::banner(
             &example.question,
-            example.folded,
-            example.draft.as_ref(),
-            false,
             &example.focus,
-            &view,
+            &Sends::new(
+                view.clone(),
+                window.window_handle(),
+                |ask| ask,
+                Example::take_question_ask,
+            ),
             cx,
         );
-        let multi = example.question.question.multi_select == Some(true);
+        let multi = example.question.active.question.multi_select == Some(true);
         let next = match example.older {
             Older::Loading => Older::Failed,
             Older::Failed => Older::Done,
@@ -521,8 +492,7 @@ impl Render for Page {
             })
             .on_click(move |_, _, cx| {
                 host.update(cx, |example, cx| {
-                    example.question = testing::question(!multi);
-                    example.draft = None;
+                    example.question = asked(!multi);
                     cx.notify();
                 })
             });

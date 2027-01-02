@@ -59,7 +59,7 @@ impl ThreadView {
         }
         let (messages, handoffs): (Vec<_>, Vec<_>) = settled.into_iter().unzip();
         images::hand_over(&self.images.sent, handoffs.concat());
-        cx.emit(ThreadViewEvent::Echoed(messages));
+        self.asks.send(PaneAsk::Echoed(messages), cx);
     }
 
     /// Whether the server's copy of the open thread has `sought`.

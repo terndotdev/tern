@@ -12,7 +12,7 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 
-use crate::thread_view::{ThreadView, ThreadViewEvent};
+use crate::thread_view::{PaneAsk, ThreadView};
 use crate::workspace::test_support::{self, SERVER, answer, open_window, snapshot, thread};
 use crate::workspace::{Picker, Target, Workspace};
 
@@ -204,11 +204,9 @@ fn files(this: &Workspace, of: &str) -> Vec<String> {
 }
 
 fn click_attachment(this: &Workspace, attachment: &str, cx: &mut Context<Workspace>) {
-    let open = ThreadViewEvent::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
-    this.stage
-        .conversations
-        .main
-        .update(cx, |_, cx| cx.emit(open));
+    let open = PaneAsk::OpenAttachment(attachment.into(), format!("{attachment}.txt"));
+    let view = this.stage.conversations.main.clone();
+    view.update(cx, |view, cx| view.ask_window(open, cx));
 }
 
 #[test]

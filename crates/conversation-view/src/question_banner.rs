@@ -1,14 +1,13 @@
 //! The question the provider waits on, as a banner attached above the
-//! composer. The thread view keeps which question shows, what was picked
-//! and whether the banner is folded, and answers it; it gives them through
-//! [`Host`].
+//! composer. It draws a [`ShownQuestion`] and sends what the user does about
+//! it, by the question that was drawn.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_conversation::questions::{self, ActiveQuestion, Draft};
+use tern_conversation::questions::{self, ActiveQuestion, QuestionKey, ShownQuestion};
 use tern_l10n::Locale;
-use tern_protocol::ids::RuntimeRequestId;
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::{t, text};
@@ -20,19 +19,15 @@ const BANNER_TUCK: f32 = 17.;
 /// upstream's `--chat-composer-drawer-inset`.
 const BANNER_INSET: f32 = 22.;
 
-/// The view the banner shows in: it folds the banner, picks an option and
-/// takes a digit for one.
-pub trait Host: Sized + 'static {
-    /// Folds the banner of the question `key` names, its request and its
-    /// place among the request's questions, or opens it when folded.
-    fn toggle_question_fold(&mut self, key: (RuntimeRequestId, usize), cx: &mut Context<Self>);
-
-    /// Picks `value` for the question shown, as a click on its option does.
-    fn option_clicked(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Takes a key pressed while the banner has focus, which picks an option
-    /// by its digit.
-    fn question_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>);
+/// What the user does in the banner.
+pub enum QuestionAsk {
+    /// They fold it, or open it when it is folded.
+    Fold(QuestionKey),
+    /// They pick `value` for the question, by its option or its digit.
+    Pick {
+        question: QuestionKey,
+        value: String,
+    },
 }
 
 /// What the composer's button says while `active` waits: that it moves on to
@@ -66,26 +61,30 @@ pub fn placeholder(active: &ActiveQuestion, locale: Locale) -> &'static str {
 
 /// The question shown, as a banner attached above the composer: upstream's
 /// `ComposerPendingUserInputPanel`. Its header line folds it; under it the
-/// question and its options, each with its digit. `draft` is what was picked
-/// for it, `responding` whether its answers are on their way, and `focus`
-/// the banner's focus.
-pub fn banner<V: Host>(
-    active: &ActiveQuestion,
-    folded: bool,
-    draft: Option<&Draft>,
-    responding: bool,
+/// question and its options, each with its digit. While it has `focus`, which a
+/// click on an option gives it, a digit picks one.
+pub fn banner(
+    shown: &ShownQuestion,
     focus: &FocusHandle,
-    view: &WeakEntity<V>,
+    asks: &Sends<QuestionAsk>,
     cx: &App,
 ) -> AnyElement {
+    let ShownQuestion {
+        active,
+        folded,
+        draft,
+        responding,
+    } = shown;
+    let (folded, draft, responding) = (*folded, draft.as_ref(), *responding);
     let theme = cx.theme();
     let t = t(cx);
-    let key = (active.request.clone(), active.index);
+    let key = active.key();
     let disabled = responding || !active.can_respond;
     let multi = active.question.multi_select == Some(true);
     let row_hover = theme.foreground.opacity(0.05);
     let header = h_flex()
         .id("question-header")
+        .debug_selector(|| "question-header".into())
         .w_full()
         .min_w_0()
         .gap_1()
@@ -134,12 +133,8 @@ pub fn banner<V: Host>(
             .text_color(theme.muted_foreground),
         )
         .on_click({
-            let view = view.clone();
-            move |_, _, cx| {
-                let key = key.clone();
-                // The view outlives the banner, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| view.toggle_question_fold(key, cx));
-            }
+            let asks = asks.clone();
+            move |_, _, cx| asks.send(QuestionAsk::Fold(key.clone()), cx)
         });
     let options = active
         .question
@@ -194,6 +189,7 @@ pub fn banner<V: Host>(
             };
             h_flex()
                 .id(("question-option", index))
+                .debug_selector(move || format!("question-option-{index}"))
                 .w_full()
                 .items_start()
                 .gap(px(10.))
@@ -207,14 +203,14 @@ pub fn banner<V: Host>(
                 })
                 .when(disabled, |this| this.opacity(0.5))
                 .when(!disabled, |this| {
-                    let view = view.clone();
+                    let (asks, focus) = (asks.clone(), focus.clone());
+                    let question = active.key();
                     this.cursor_pointer()
                         .when(!selected, |this| this.hover(move |style| style.bg(hover)))
                         .on_click(move |_, window, cx| {
-                            let value = value.clone();
-                            // The view outlives the banner, so the update only fails while it closes.
-                            let _ =
-                                view.update(cx, |view, cx| view.option_clicked(value, window, cx));
+                            focus.focus(window, cx);
+                            let (question, value) = (question.clone(), value.clone());
+                            asks.send(QuestionAsk::Pick { question, value }, cx);
                         })
                 })
                 .child(h_flex().flex_none().h_5().items_center().child(mark))
@@ -289,13 +285,20 @@ pub fn banner<V: Host>(
                     .child(t.provider_gone),
             )
         });
-    let keys = view.clone();
+    let (keys, asks) = (active.clone(), asks.clone());
     v_flex()
         .id("question-banner")
         .track_focus(focus)
-        .on_key_down(move |event, window, cx| {
-            // The view outlives the banner, so the update only fails while it closes.
-            let _ = keys.update(cx, |view, cx| view.question_key(event, window, cx));
+        // As upstream's shortcuts, 1 to 9.
+        .on_key_down(move |event, _, cx| {
+            if folded || event.keystroke.modifiers.modified() {
+                return;
+            }
+            if let Some(value) = keys.option_for_key(&event.keystroke.key) {
+                let (question, value) = (keys.key(), value.to_owned());
+                cx.stop_propagation();
+                asks.send(QuestionAsk::Pick { question, value }, cx);
+            }
         })
         // Tucked under the composer card, which covers its bottom
         // edge, as upstream's attached banner.

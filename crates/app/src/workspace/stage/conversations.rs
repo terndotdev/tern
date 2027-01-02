@@ -30,8 +30,6 @@ pub(in crate::workspace) struct Conversations {
     /// Where that and the pinned card beside it were last laid out, in window coordinates,
     /// to tell whether the card fits.
     pub(in crate::workspace) area: Rc<Cell<Bounds<Pixels>>>,
-    pub(in crate::workspace) _main_events: Subscription,
-    pub(in crate::workspace) _beside_events: Subscription,
     /// Keeps the tabs of the changes and the files on what its turns did, until the panel
     /// is in the state.
     pub(in crate::workspace) _main_changes: Subscription,

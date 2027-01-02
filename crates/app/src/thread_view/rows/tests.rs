@@ -1,21 +1,21 @@
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Bounds, Context, Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, Subscription,
-    TestAppContext, VisualTestContext, point, px, size,
+    Bounds, Context, Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
 use tern_conversation::outbox::{Intent, Sent};
 use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
+use tern_ui::Sends;
 
 use super::super::testing::show_sent;
-use super::super::{ThreadView, ThreadViewEvent, conversation};
+use super::super::{PaneAsk, ThreadView, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -49,18 +49,16 @@ fn page(rows: Vec<Value>, next: Option<&str>) -> ThreadHistoryPage {
     }
 }
 
+/// The cursors of the older pages that the view asked for.
+type Asked = Arc<Mutex<Vec<String>>>;
+
 /// The thread view, 600 high, showing a snapshot of `rows` with older rows
 /// before `cursor`, and the cursors it asks for older pages with.
 fn thread<'a>(
     cx: &'a mut TestAppContext,
     rows: Vec<Value>,
     cursor: Option<&str>,
-) -> (
-    Entity<ThreadView>,
-    Rc<RefCell<Vec<String>>>,
-    Subscription,
-    &'a mut VisualTestContext,
-) {
+) -> (Entity<ThreadView>, Asked, &'a mut VisualTestContext) {
     listed_thread(cx, rows, None, cursor)
 }
 
@@ -71,26 +69,17 @@ fn listed_thread<'a>(
     rows: Vec<Value>,
     questions: Option<Vec<Value>>,
     cursor: Option<&str>,
-) -> (
-    Entity<ThreadView>,
-    Rc<RefCell<Vec<String>>>,
-    Subscription,
-    &'a mut VisualTestContext,
-) {
+) -> (Entity<ThreadView>, Asked, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(ThreadView::alone);
-    cx.simulate_resize(size(px(720.), px(600.)));
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let subscription = cx.update({
-        let asked = asked.clone();
-        |_, cx| {
-            cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
-                if let ThreadViewEvent::LoadOlder(_, cursor) = event {
-                    asked.borrow_mut().push(cursor.clone());
-                }
-            })
+    let asked = Asked::default();
+    let hears = asked.clone();
+    let asks = Sends::heard_by(move |ask, _| {
+        if let PaneAsk::LoadOlder(_, cursor) = ask {
+            hears.lock().unwrap().push(cursor);
         }
     });
+    let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(asks, window, cx));
+    cx.simulate_resize(size(px(720.), px(600.)));
     let snapshot: ThreadStreamItem = serde_json::from_value(json!({
         "kind": "snapshot", "snapshotSequence": 0,
         "projection": {
@@ -108,7 +97,7 @@ fn listed_thread<'a>(
         view.apply(&thread, snapshot, cx);
     });
     cx.run_until_parked();
-    (view, asked, subscription, cx)
+    (view, asked, cx)
 }
 
 fn answer(
@@ -129,9 +118,9 @@ fn shows_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
 
 #[gpui_kit::test]
 fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppContext) {
-    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..1, 0), Some("c1"));
+    let (view, asked, cx) = thread(cx, prompts("newest", 0..1, 0), Some("c1"));
     // The one row leaves room, so the page before it is asked for at once.
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
     // A row more still leaves room, and the next page follows it.
     answer(
         &view,
@@ -139,7 +128,7 @@ fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppCo
         Ok(page(prompts("older", 0..1, 0), Some("c2"))),
         cx,
     );
-    assert_eq!(*asked.borrow(), ["c1", "c2"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1", "c2"]);
     // Rows taller than the view fill it, and nothing more is asked for.
     answer(
         &view,
@@ -147,7 +136,7 @@ fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppCo
         Ok(page(prompts("oldest", 0..4, 12), Some("c3"))),
         cx,
     );
-    assert_eq!(*asked.borrow(), ["c1", "c2"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1", "c2"]);
 
     let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
     scroller.read_with(cx, |state, _| {
@@ -163,14 +152,14 @@ fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn a_thread_on_one_page_asks_for_nothing(cx: &mut TestAppContext) {
-    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..1, 0), None);
-    assert!(asked.borrow().is_empty());
+    let (view, asked, cx) = thread(cx, prompts("newest", 0..1, 0), None);
+    assert!(asked.lock().unwrap().is_empty());
     assert!(!shows_status(&view, cx));
 }
 
 #[gpui_kit::test]
 fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppContext) {
-    let (view, _, _subscription, cx) = thread(cx, prompts("newest", 0..5, 0), None);
+    let (view, _, cx) = thread(cx, prompts("newest", 0..5, 0), None);
     for (side_pane, room) in [(false, 24.), (true, 12.)] {
         view.update(cx, |view, cx| {
             view.side_pane = side_pane;
@@ -193,8 +182,8 @@ fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestAppContext) {
-    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
-    assert!(asked.borrow().is_empty());
+    let (view, asked, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
+    assert!(asked.lock().unwrap().is_empty());
     // On the last mark, in the margin a pane this narrow leaves.
     let scroller = view.read_with(cx, |view, _| view.scroller().clone());
     let marks = cx.debug_bounds("rail-marks").unwrap();
@@ -217,21 +206,21 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
         cx.run_until_parked();
     };
     up(cx);
-    assert!(top(cx) > 10 && asked.borrow().is_empty());
+    assert!(top(cx) > 10 && asked.lock().unwrap().is_empty());
     for _ in 0..60 {
         up(cx);
     }
     assert_eq!(top(cx), 0);
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
     // The events that went on meanwhile ask for no page after it.
     let older = page(prompts("older", 0..20, 8), Some("c2"));
     answer(&view, "c1", Ok(older), cx);
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
 }
 
 #[gpui_kit::test]
 fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContext) {
-    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
+    let (view, asked, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
     let scroller = view.read_with(cx, |view, _| view.scroller().clone());
     let up = |distance: f32, cx: &mut VisualTestContext| {
         cx.simulate_event(ScrollEvent {
@@ -255,7 +244,7 @@ fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContex
     };
 
     // A flick that goes on while the page is on its way.
-    while asked.borrow().is_empty() {
+    while asked.lock().unwrap().is_empty() {
         up(100., cx);
     }
     for _ in 0..5 {
@@ -264,24 +253,24 @@ fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContex
     let place = reading(cx);
     let tall = page(prompts("tall", 0..20, 8), Some("c2"));
     answer(&view, "c1", Ok(tall), cx);
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
     assert_eq!(reading(cx), place);
 
     // A jump near the top asks for nothing, and the least scroll there does.
     jump(2, cx);
-    assert_eq!(asked.borrow().len(), 1);
+    assert_eq!(asked.lock().unwrap().len(), 1);
     up(1., cx);
-    assert_eq!(*asked.borrow(), ["c1", "c2"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1", "c2"]);
     // Pages of one low row follow each other with no more scrolling, until
     // the reader is two screens from the top.
     let place = reading(cx);
     let mut landed = 1;
-    while asked.borrow().len() > landed {
+    while asked.lock().unwrap().len() > landed {
         landed += 1;
         let (cursor, next) = (format!("c{landed}"), format!("c{}", landed + 1));
         let low = page(prompts(&cursor, 0..1, 0), Some(&next));
         answer(&view, &cursor, Ok(low), cx);
-        assert!(asked.borrow().len() <= landed + 1);
+        assert!(asked.lock().unwrap().len() <= landed + 1);
         assert_eq!(reading(cx), place);
     }
     assert!((4..20).contains(&landed), "{landed} pages");
@@ -289,11 +278,11 @@ fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContex
     // A reader who left the top meanwhile needs no page after the one asked.
     jump(2, cx);
     up(1., cx);
-    assert_eq!(asked.borrow().len(), landed + 1);
+    assert_eq!(asked.lock().unwrap().len(), landed + 1);
     scroller.update(cx, |state, cx| state.scroll_to_end(cx));
     let low = page(prompts("last", 0..1, 0), Some("next"));
     answer(&view, &format!("c{}", landed + 1), Ok(low), cx);
-    assert_eq!(asked.borrow().len(), landed + 1);
+    assert_eq!(asked.lock().unwrap().len(), landed + 1);
 }
 
 /// Questions and answers of many heights, with tables, code and lists.
@@ -408,7 +397,7 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
         ("a wheel", wheel, 1),
         ("a slow computer", trackpad, 4),
     ] {
-        let (view, asked, _subscription, cx) =
+        let (view, asked, cx) =
             listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
         let rail = |cx: &mut VisualTestContext| {
             let marks = marks(cx);
@@ -429,7 +418,7 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
             let (row, before) = place(&view, None, cx);
             // A page lands a few frames after it is asked for, and up to four
             // events wait for it.
-            let lands = asked.borrow().len() > landed && frame % 3 == 0;
+            let lands = asked.lock().unwrap().len() > landed && frame % 3 == 0;
             let events = if lands { landed + 1 } else { 1 + frame % 2 };
             cx.update(|window, cx| {
                 if lands {
@@ -504,24 +493,24 @@ fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestApp
         ),
     ];
     for (name, stop, pages) in stops {
-        let (view, asked, _subscription, cx) =
+        let (view, asked, cx) =
             listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
         let mark = marks(cx)[2].0.center();
         cx.simulate_mouse_move(mark, None, Default::default());
         cx.run_until_parked();
         cx.simulate_click(mark, Default::default());
         cx.run_until_parked();
-        assert_eq!(*asked.borrow(), ["c1"]);
+        assert_eq!(*asked.lock().unwrap(), ["c1"]);
         view.update(cx, stop);
         answer(&view, "c1", Ok(page(turns(51..71), Some("c2"))), cx);
-        assert_eq!(asked.borrow().len(), pages, "{name}");
+        assert_eq!(asked.lock().unwrap().len(), pages, "{name}");
     }
 }
 
 #[gpui_kit::test]
 fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
-    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..1, 0), Some("c1"));
-    assert_eq!(*asked.borrow(), ["c1"]);
+    let (view, asked, cx) = thread(cx, prompts("newest", 0..1, 0), Some("c1"));
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
     answer(&view, "c1", Err("offline".into()), cx);
     assert!(shows_status(&view, cx));
     // The rows still fall short, and a new layout does not ask again.
@@ -529,11 +518,11 @@ fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     scroller.update(cx, |state, cx| state.remeasure(cx));
     cx.run_until_parked();
     assert!(scroller.read_with(cx, |state, _| state.falls_short()));
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
     // The button asks once more.
     view.update(cx, conversation::load_older);
     cx.run_until_parked();
-    assert_eq!(*asked.borrow(), ["c1", "c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1", "c1"]);
 }
 
 /// A row of the conversation at `position`, of the run `run-1`.
@@ -610,7 +599,7 @@ fn a_thread_opens_with_texts_the_markdown_parser_panics_on(cx: &mut TestAppConte
             }),
         ),
     ];
-    let (view, _asked, _subscription, cx) = thread(cx, rows, None);
+    let (view, _asked, cx) = thread(cx, rows, None);
     assert_eq!(shown(&view, cx), ["u1", "a1"]);
 }
 
@@ -626,9 +615,9 @@ fn what_shows_does_not_fold_away_when_older_rows_land(cx: &mut TestAppContext) {
             json!({ "type": "assistant_message", "messageId": "a1", "text": "Done." }),
         ),
     ];
-    let (view, asked, _subscription, cx) = thread(cx, newest, Some("c1"));
+    let (view, asked, cx) = thread(cx, newest, Some("c1"));
     assert_eq!(shown(&view, cx), ["step c2", "a1"]);
-    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(*asked.lock().unwrap(), ["c1"]);
 
     // The page before it brings the prompt, which folds the turn, and the
     // step before, which joins the one shown under one line. Both stay open.
@@ -677,7 +666,7 @@ fn show(
 
 #[gpui_kit::test]
 fn what_a_turn_changed_shows_after_its_last_row_folded_or_open(cx: &mut TestAppContext) {
-    let (view, _asked, _subscription, cx) = thread(cx, Vec::new(), None);
+    let (view, _asked, cx) = thread(cx, Vec::new(), None);
     let prompt = |position: usize, id: &str| {
         item(
             position,
@@ -735,7 +724,7 @@ fn a_running_command_shows_its_output_as_it_streams(cx: &mut TestAppContext) {
     let mut running = command(0, "c1");
     running["item"]["status"] = json!("running");
     running["item"]["exitCode"] = json!(null);
-    let (view, _asked, _subscription, cx) = thread(cx, vec![running], None);
+    let (view, _asked, cx) = thread(cx, vec![running], None);
     let output = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match &view.conversation.rows()[..] {
             [Row::Work(group)] => match &group.steps[0].detail {
