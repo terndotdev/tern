@@ -20,12 +20,17 @@ python="$(command -v python3 || command -v python)"
 built=$(cargo metadata --format-version 1 --no-deps --locked |
 	"$python" -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 tools="$built/web-tools-$(cksum < scripts/fetch-web-tools.sh | cut -d ' ' -f 1)"
-if [[ (-z "${WASM_BINDGEN:-}" || -z "${WASM_OPT:-}") && ! -d "$tools" ]]; then
+bindgen=${WASM_BINDGEN:-$tools/wasm-bindgen/wasm-bindgen}
+opt=${WASM_OPT:-$tools/binaryen/bin/wasm-opt}
+# Whether the program at the path is there, which on Windows ends in .exe.
+there() { [[ -x "$1" || -x "$1.exe" ]]; }
+if { [[ -z "${WASM_BINDGEN:-}" ]] && ! there "$bindgen"; } ||
+	{ [[ -z "${WASM_OPT:-}" ]] && ! there "$opt"; }; then
+	# The folder can be there without them: CI's cache of the target folder brings it back empty.
+	rm -rf "${tools:?}"
 	mkdir -p "$built"
 	scripts/fetch-web-tools.sh "$tools"
 fi
-bindgen=${WASM_BINDGEN:-$tools/wasm-bindgen/wasm-bindgen}
-opt=${WASM_OPT:-$tools/binaryen/bin/wasm-opt}
 version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
 # The module and the program must be of one version, which it says less plainly itself.
 if [[ $("$bindgen" --version) != "wasm-bindgen $version" ]]; then
