@@ -9,7 +9,7 @@ use tern_protocol::global_skills::{
     CREATE_GLOBAL_SKILL, DELETE_GLOBAL_SKILL, GlobalSkillInput, LIST_GLOBAL_SKILLS,
     READ_GLOBAL_SKILL, UPDATE_GLOBAL_SKILL,
 };
-use tern_protocol::server::{ServerConfig, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::{ServerConfig, SettingsPatch};
 use tern_protocol::skills::CustomSkill;
 use tern_providers_view::content::Content;
 use tern_providers_view::custom_skills::{
@@ -44,13 +44,21 @@ impl Host for Way {
         self.given(cx).on_screen().is_some()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<CustomSkill>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = self.given(cx).on_screen()?;
-        let input = UpdateSettingsInput::patch(SettingsPatch {
+    fn server(&self, cx: &App) -> Option<String> {
+        self.on_screen(cx)
+    }
+
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<CustomSkill>>,
+        cx: &App,
+    ) -> Option<Answer> {
+        let patch = SettingsPatch {
             custom_skills: Some(patch),
             ..SettingsPatch::default()
-        });
-        Some(backend.call(UPDATE_SETTINGS, input))
+        };
+        self.send_settings(server, patch, cx)
     }
 
     fn manages_global_skills(&self, cx: &App) -> bool {

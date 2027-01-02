@@ -7,9 +7,11 @@ use tern_backend::Backend;
 use tern_connections::servers::ServerKey;
 use tern_connections_view::local::local_origin;
 use tern_conversation::mcp::{Asked, NoticeState};
-use tern_core::Unique;
+use tern_core::{RpcError, Unique};
 use tern_protocol::ids::ProjectId;
-use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
+use tern_protocol::server::{
+    ServerConfig, ServerSettings, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput,
+};
 use tern_protocol::shell::ProjectShell;
 use tern_providers::models::ModelChoice;
 use tern_scheduled::workflows::Failure;
@@ -229,6 +231,24 @@ pub(super) struct Way(pub(super) Entity<Given>);
 impl Way {
     pub(super) fn given<'a>(&self, cx: &'a App) -> &'a Given {
         self.0.read(cx)
+    }
+
+    /// What names the server on screen, connected or not.
+    pub(super) fn on_screen(&self, cx: &App) -> Option<String> {
+        let server = self.given(cx).server()?;
+        Some(server.origin().to_owned())
+    }
+
+    /// Changes the settings of `server`, whichever server is on screen by then. `None` when
+    /// tern is not connected to it.
+    pub(super) fn send_settings(
+        &self,
+        server: &str,
+        patch: SettingsPatch,
+        cx: &App,
+    ) -> Option<oneshot::Receiver<Result<ServerSettings, RpcError>>> {
+        let (_, backend) = self.given(cx).connected(server)?;
+        Some(backend.call(UPDATE_SETTINGS, UpdateSettingsInput::patch(patch)))
     }
 
     /// The origin of the server on screen and its backend, while tern is connected to it.

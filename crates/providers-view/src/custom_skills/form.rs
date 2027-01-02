@@ -28,6 +28,8 @@ pub(super) enum Target {
 pub(super) struct SkillForm {
     /// What the form saves through.
     app: Rc<dyn Host>,
+    /// The server on screen as it opened, which is the one it saves on.
+    server: Option<String>,
     content: Entity<Content>,
     target: Target,
     /// The skills written in tern, so a name is not taken twice.
@@ -92,6 +94,7 @@ impl SkillForm {
             );
         }
         Self {
+            server: app.server(cx),
             app,
             content,
             target,
@@ -167,7 +170,8 @@ impl SkillForm {
     ) -> Result<Task<Result<(), SharedString>>, Problem> {
         let agents = listed(&self.content, cx).unwrap_or_default();
         let patch = draft.patch(editing, &self.saved, agents)?;
-        let Some(answer) = self.app.send(patch, cx) else {
+        let server = self.server.as_deref();
+        let Some(answer) = server.and_then(|server| self.app.send(server, patch, cx)) else {
             return Ok(Task::ready(Err(text(cx).connect.into())));
         };
         Ok(cx.spawn(async move |_, cx| {

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription};
 use tern_protocol::hooks::CustomHook;
-use tern_protocol::server::{ServerConfig, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::{ServerConfig, SettingsPatch};
 use tern_providers_view::content::Content;
 use tern_providers_view::custom_hooks::{Answer, HooksView, Host};
 
@@ -38,13 +38,21 @@ impl Host for Way {
         self.given(cx).on_screen().is_some()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<CustomHook>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = self.given(cx).on_screen()?;
-        let input = UpdateSettingsInput::patch(SettingsPatch {
+    fn server(&self, cx: &App) -> Option<String> {
+        self.on_screen(cx)
+    }
+
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<CustomHook>>,
+        cx: &App,
+    ) -> Option<Answer> {
+        let patch = SettingsPatch {
             custom_hooks: Some(patch),
             ..SettingsPatch::default()
-        });
-        Some(backend.call(UPDATE_SETTINGS, input))
+        };
+        self.send_settings(server, patch, cx)
     }
 
     fn observe(&self, cx: &mut Context<HooksView>) -> Vec<Subscription> {

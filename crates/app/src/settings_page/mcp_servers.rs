@@ -9,7 +9,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use tern_conversation::mcp::{Asked, MutedNotices, NoticeState};
 use tern_conversation_view::mcp_servers::{Answer, Host, McpServersView};
 use tern_protocol::mcp::McpServerConfig;
-use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::SettingsPatch;
 use tern_protocol::thread::McpStartupFailure;
 
 use super::given::{Given, Way};
@@ -33,13 +33,21 @@ impl Host for Way {
         self.given(cx).on_screen().is_some()
     }
 
-    fn send(&self, patch: BTreeMap<String, Option<McpServerConfig>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = self.given(cx).on_screen()?;
-        let input = UpdateSettingsInput::patch(SettingsPatch {
+    fn server(&self, cx: &App) -> Option<String> {
+        self.on_screen(cx)
+    }
+
+    fn send(
+        &self,
+        server: &str,
+        patch: BTreeMap<String, Option<McpServerConfig>>,
+        cx: &App,
+    ) -> Option<Answer> {
+        let patch = SettingsPatch {
             mcp_servers: Some(patch),
             ..SettingsPatch::default()
-        });
-        Some(backend.call(UPDATE_SETTINGS, input))
+        };
+        self.send_settings(server, patch, cx)
     }
 
     fn sign_in_request(&self, server: &str, cx: &App) -> Option<(Asked, NoticeState)> {
