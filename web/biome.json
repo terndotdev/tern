@@ -12,7 +12,43 @@
 			"!!package-lock.json"
 		]
 	},
+	"css": {
+		"parser": {
+			"tailwindDirectives": true
+		}
+	},
+	"tailwind": {
+		"stylesheet": "./src/styles.css",
+		"mergeFunctions": ["cx"]
+	},
 	"linter": {
-		"enabled": true
+		"enabled": true,
+		"domains": {
+			"playwright": "recommended",
+			"react": "recommended",
+			"test": "recommended",
+			"tailwind": "recommended"
+		},
+		"rules": {
+			"nursery": {
+				"noTailwindConflictingClasses": "error",
+				"useTailwindShorthandClasses": "error",
+				"useTailwindSortedClasses": "error",
+				"useTailwindStaticClassStrings": "error",
+				"useTailwindVariablesShorthand": "error"
+			}
+		}
+	},
+	"assist": {
+		"actions": {
+			"source": {
+				"noDuplicateClasses": {
+					"level": "on",
+					"options": {
+						"functions": ["cx"]
+					}
+				}
+			}
+		}
 	}
 }
