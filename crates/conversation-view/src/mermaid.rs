@@ -1,7 +1,7 @@
 //! A Mermaid diagram in Markdown, drawn where its code fence is, as GitHub
 //! shows one: the picture on the code block's surface, in the theme's
 //! colors. A diagram that cannot be drawn shows as its code block, as any
-//! other fence does ([`tern_conversation::mermaid`]).
+//! other fence does. `tern-mermaid` draws them.
 //!
 //! The file panel's preview draws each diagram as it is ([`render`]). The
 //! conversation draws one under a code block's header, whose button
@@ -16,7 +16,8 @@ use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::*;
 use tern_conversation::image_viewer::DRAG_SLOP;
-use tern_conversation::mermaid::{self, Palette};
+use tern_conversation::mermaid;
+use tern_mermaid::Palette;
 use tern_ui::Sends;
 use tern_ui::code_block::{self, Extras};
 use tern_ui::live_tooltip::LiveTooltip as _;
@@ -365,7 +366,7 @@ pub(crate) fn key(source: &SharedString, palette: &Palette) -> Key {
 pub(crate) fn image(source: &SharedString, cx: &App) -> Task<Option<Arc<Image>>> {
     let (source, palette) = (source.clone(), palette(cx));
     cx.background_spawn(async move {
-        let svg = mermaid::render(&source, &palette)?;
+        let svg = tern_mermaid::render(&source, &palette)?;
         Some(Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             svg.into_bytes(),
@@ -388,7 +389,7 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 /// The SVG of the diagram `source`, once `fonts` are read to draw it. One that
 /// cannot be drawn does not wait for them, and shows its code at once.
 async fn svg(source: &str, palette: &Palette, fonts: impl Future<Output = ()>) -> Option<Vec<u8>> {
-    let svg = step("laying it out", || mermaid::render(source, palette))?;
+    let svg = step("laying it out", || tern_mermaid::render(source, palette))?;
     fonts.await;
     Some(svg.into_bytes())
 }
@@ -405,7 +406,7 @@ mod tests {
 
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::{SvgRenderer, SvgTextFont, TestAppContext};
-    use tern_conversation::mermaid::{Palette, render};
+    use tern_mermaid::{Palette, render};
     use tern_ui::code_block::is_closed;
     use usvg::fontdb::Database;
 

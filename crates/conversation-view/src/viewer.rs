@@ -20,7 +20,7 @@ use gpui_kit::*;
 use tern_conversation::image_viewer::{
     self as logic, Arrow, EmptyPress, Extent, Gallery, ZoomView,
 };
-use tern_conversation::mermaid::Palette;
+use tern_mermaid::Palette;
 
 use crate::text::t;
 use tern_core::label_text::composed;

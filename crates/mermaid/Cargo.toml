@@ -1,0 +1,18 @@
+[package]
+name = "tern-mermaid"
+description = "Mermaid diagrams: the SVG a diagram's source draws in the theme's colors, for the app and, as a module of its own, for a page in a browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "foundation"
+
+[dependencies]
+selkie-rs.workspace = true
+unicode-width.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "tern-conversation"
-description = "The conversation: the thread's state, its timeline and work log, messages, tool output, MCP notices, Markdown and its Mermaid diagrams, rewinds, questions, the context meter, the image viewer, links to files and where they open, and the commands it sends"
+description = "The conversation: the thread's state, its timeline and work log, messages, tool output, MCP notices, Markdown and which of its code is a Mermaid diagram, rewinds, questions, the context meter, the image viewer, links to files and where they open, and the commands it sends"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,14 +20,12 @@ testing = []
 base64.workspace = true
 jiff.workspace = true
 markdown.workspace = true
-selkie-rs.workspace = true
 serde_json.workspace = true
 tern-conversation-interface.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
 unicode-segmentation.workspace = true
-unicode-width.workspace = true
 uuid.workspace = true
 
 # Times following, reading and searching a conversation, with a `main` of its

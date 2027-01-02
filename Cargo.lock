@@ -9255,14 +9255,12 @@ dependencies = [
  "base64 0.23.1",
  "jiff",
  "markdown",
- "selkie-rs",
  "serde_json",
  "tern-conversation-interface",
  "tern-core",
  "tern-l10n",
  "tern-protocol",
  "unicode-segmentation",
- "unicode-width",
  "uuid",
 ]
 
@@ -9290,6 +9288,7 @@ dependencies = [
  "tern-conversation-view",
  "tern-core",
  "tern-l10n",
+ "tern-mermaid",
  "tern-protocol",
  "tern-ui",
  "tokio",
@@ -9499,6 +9498,14 @@ dependencies = [
  "tern-listings",
  "tern-protocol",
  "tern-ui",
+]
+
+[[package]]
+name = "tern-mermaid"
+version = "1.20261231.1"
+dependencies = [
+ "selkie-rs",
+ "unicode-width",
 ]
 
 [[package]]
