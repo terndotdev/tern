@@ -34,8 +34,8 @@ impl Host for Workspace {
         self.unsay(notice, cx);
     }
 
-    fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
-        Workspace::sync_node_lock(self, cx)
+    fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
+        Workspace::follow_node_lock(self, cx)
     }
 
     fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {

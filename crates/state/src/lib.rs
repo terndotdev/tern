@@ -59,6 +59,7 @@ mod step_agents;
 mod subagents;
 mod talk;
 mod terminals;
+mod tools;
 mod watches;
 mod workflows;
 
@@ -160,6 +161,7 @@ use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
 use tern_thread_panel::agents::{Fold, SubagentsFold};
+pub use tools::ShownTools;
 pub use watches::{Said, Watch, WatchId};
 pub use workflows::WorkflowsChange;
 
@@ -836,6 +838,8 @@ pub struct Shown {
     pub providers: Option<ProvidersAsOf>,
     /// What the trees of the Files tabs on screen show, if there are any.
     pub trees: Option<Trees>,
+    /// What the other tools of the panel on screen go by.
+    pub tools: ShownTools,
     pub docker: Option<ShownDocker>,
     pub archive: Option<(LayerId, ShownArchive)>,
     pub settings: Option<OpenSettings>,
@@ -1899,6 +1903,7 @@ impl State {
             installing: self.shown_install(),
             providers: self.servers.active().map(Server::providers_as_of),
             trees: self.trees(),
+            tools: self.shown_tools(),
             docker: self.shown_docker(),
             archive: self.shown_archive(),
             settings: self.settings_page().cloned(),

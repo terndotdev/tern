@@ -50,7 +50,7 @@ impl Host for Example {
 
     fn withdraw_notice(&mut self, _: &SharedString, _: &mut Context<Self>) {}
 
-    fn sync_node_lock(&mut self, _: &mut Context<Self>) -> bool {
+    fn follow_node_lock(&mut self, _: &mut Context<Self>) -> bool {
         false
     }
 

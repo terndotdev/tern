@@ -290,8 +290,8 @@ impl Workspace {
             view
         });
         let main_changes = cx.observe(&pane_view, |this, _, cx| {
-            this.sync_changes(cx);
-            this.sync_files_changes(cx);
+            this.show_turns(cx);
+            this.reread_trees(cx);
         });
         // Desktop delivery can finish after the shell update drew the sidebar.
         let unseen_changes = cx.observe_global::<notify::Unseen>(|this, cx| {
@@ -648,7 +648,7 @@ impl Workspace {
             token,
         };
         self.take(followed, cx);
-        self.sync_node_lock(cx);
+        self.follow_node_lock(cx);
         cx.notify();
         Some(key)
     }
@@ -666,7 +666,6 @@ impl Workspace {
     /// ([`Effect::ServerCame`](state::Effect)).
     fn server_came(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
-        self.sync_project_search(cx);
         self.show_workflows_anew(cx);
     }
 
@@ -695,7 +694,7 @@ impl Workspace {
         if active && let Some(next) = self.servers().active_key() {
             saved::set_active(next.origin());
         }
-        self.sync_node_lock(cx);
+        self.follow_node_lock(cx);
         cx.notify();
     }
 
@@ -1039,7 +1038,7 @@ impl Render for Workspace {
         let drawer = (show_workspace && self.selected_thread().is_some())
             .then(|| self.render_terminal_drawer(cx))
             .flatten();
-        self.sync_previews(tools.is_some(), window, cx);
+        self.place_previews(tools.is_some(), window, cx);
         let inspector = self.render_workflow_inspector(window, cx);
         let beside = tools.is_some() || inspector.is_some();
         let layout = self.arrange_docks(beside, drawer.is_some(), window, cx);

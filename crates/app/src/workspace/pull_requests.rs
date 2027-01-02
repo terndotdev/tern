@@ -47,12 +47,10 @@ impl Workspace {
     /// Shows the Pull Request tab.
     pub(super) fn open_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.place_pull_request(self.panel().slot(), window, cx);
-        self.sync_pull_request(cx);
         cx.notify();
     }
 
-    /// Puts the Pull Request tab in the panel at `slot`, for
-    /// [`Self::sync_pull_request`] to tell it what it shows.
+    /// Puts the Pull Request tab in the panel at `slot`.
     pub(super) fn place_pull_request(
         &mut self,
         slot: Slot,
@@ -60,7 +58,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pull_request = &mut self.stage.panels.views_mut(slot).pull_request;
-        if pull_request.is_none() {
+        let is_new = pull_request.is_none();
+        if is_new {
             let panel = cx.new(PullRequestPanel::new);
             let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                 this.pull_request_event(event, window, cx)
@@ -68,11 +67,14 @@ impl Workspace {
             *pull_request = Some((panel, events));
         }
         self.open_tab(slot, PanelTab::Tool(ToolTab::PullRequest), cx);
+        if is_new && slot == self.panel().slot() {
+            self.give_pull_request(cx);
+        }
     }
 
     /// Tells the Pull Request tab, if open, which pull request the thread
     /// on screen is about.
-    pub(super) fn sync_pull_request(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn give_pull_request(&self, cx: &mut Context<Self>) {
         let views = self.views();
         let Some((panel, _)) = views.and_then(|views| views.pull_request.as_ref()) else {
             return;

@@ -22,7 +22,7 @@ mod tests;
 impl Workspace {
     /// Follows whether tern is held to its start screen, and says whether it
     /// is.
-    pub(super) fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn follow_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
         let lock = front::node_lock(self.servers().keys().map(ServerKey::origin), cx);
         let locked = lock.is_some();
         let changed = locked != self.state.lock_reason().is_some();
@@ -123,7 +123,7 @@ impl Workspace {
     ) -> AnyElement {
         // What watched or drew over the window for the thread on screen stops.
         self.follow_performance(cx);
-        self.sync_previews(false, window, cx);
+        self.place_previews(false, window, cx);
         let title_bar = self.render_title_bar(None, window, cx);
         let shown = match self.stage.pages.settings() {
             Some(page) => page.clone().into_any_element(),

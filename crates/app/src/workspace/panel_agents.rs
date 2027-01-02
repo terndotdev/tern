@@ -218,9 +218,6 @@ impl Workspace {
                 this.place_project_search(slot, window, cx);
             }
         });
-        if on_screen && tool == ToolTab::Search {
-            self.sync_project_search(cx);
-        }
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-//! Where the window goes on the server on screen, and what of it follows. Where
+//! Where the window goes on the server on screen, with the conversation there. Where
 //! it is, the state knows.
 
 use super::*;
@@ -36,19 +36,9 @@ impl Workspace {
         self.take(select, cx);
     }
 
-    /// Has the rest of the window follow to where the state went
-    /// ([`Effect::Moved`](crate::state::Effect)). Each part has a line of its own,
-    /// which goes once the part follows from the state by itself.
-    pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
-        self.open_conversation(cx);
-        self.sync_devices(cx);
-        self.sync_pull_request(cx);
-        self.sync_project_search(cx);
-    }
-
-    /// Has the main view show the selected thread, whose items the state has the server
-    /// send.
-    fn open_conversation(&mut self, cx: &mut Context<Self>) {
+    /// Has the main view show the thread that the state went to
+    /// ([`Effect::Moved`](crate::state::Effect)), before an item of it comes.
+    pub(super) fn open_conversation(&mut self, cx: &mut Context<Self>) {
         let (talk, folder) = (self.state.talk(Pane::Main), self.thread_folder());
         self.stage.conversations.main.update(cx, |view, cx| {
             view.open(talk, cx);

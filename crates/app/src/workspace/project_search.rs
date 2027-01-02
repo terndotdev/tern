@@ -29,7 +29,6 @@ impl Workspace {
         if !self.place_project_search(self.panel().slot(), window, cx) {
             return;
         }
-        self.sync_project_search(cx);
         if let Some(panel) = self.search_panel() {
             panel.update(cx, |panel, cx| panel.focus(window, cx));
         }
@@ -42,8 +41,7 @@ impl Workspace {
         Some(panel)
     }
 
-    /// Puts the Search tab in the panel at `slot`, for [`Self::sync_project_search`] to
-    /// tell it what it searches. False when the user hid the tool.
+    /// Puts the Search tab in the panel at `slot`. False when the user hid the tool.
     pub(super) fn place_project_search(
         &mut self,
         slot: Slot,
@@ -52,7 +50,8 @@ impl Workspace {
     ) -> bool {
         let tab = PanelTab::Tool(ToolTab::Search);
         let search = &mut self.stage.panels.views_mut(slot).project_search;
-        if search.is_none() {
+        let is_new = search.is_none();
+        if is_new {
             let panel = cx.new(|cx| SearchPanel::new(window, cx));
             let events = cx.subscribe(&panel, move |this, panel, event, cx| {
                 this.search_event(slot, &panel, event, cx)
@@ -65,18 +64,19 @@ impl Workspace {
             self.stage.panels.views_mut(slot).project_search = None;
             return false;
         }
+        if is_new && slot == self.panel().slot() {
+            self.give_search_folder(cx);
+        }
         true
     }
 
     /// Tells the Search tab, if open, which folder to search: the thread's
     /// worktree or project folder, or the project a new thread starts in.
-    pub(super) fn sync_project_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn give_search_folder(&self, cx: &mut Context<Self>) {
         let Some(panel) = self.search_panel() else {
             return;
         };
-        let folder = self
-            .thread_folder()
-            .or_else(|| self.state.draft_root().map(str::to_owned));
+        let folder = self.state.composer_folder().map(str::to_owned);
         panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
     }
 

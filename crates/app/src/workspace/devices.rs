@@ -35,9 +35,8 @@ impl Workspace {
             return;
         };
         tern_devices_view::device_panel::forget_turned_off(&said.devices, cx);
-        self.sync_device_setup(from, cx);
+        self.give_setup_devices(from, cx);
         if active {
-            self.sync_devices(cx);
             for shown in &self.stage.devices.shown {
                 // The backend can have reconnected while the device stayed open.
                 shown.panel.update(cx, |panel, cx| panel.follow(cx));
@@ -144,7 +143,7 @@ impl Workspace {
 
     /// The list shows in the panel on screen, as the user or an agent asked for it.
     pub(super) fn device_list_shown(&mut self, cx: &mut Context<Self>) {
-        self.sync_devices(cx);
+        self.give_devices(cx);
         if let Some(list) = self.device_list() {
             list.update(cx, |list, cx| list.probe(cx));
         }
@@ -169,7 +168,7 @@ impl Workspace {
                 *held = Some(Self::make_device_list(set_up, cx));
                 // One that is put away is told as its thread comes on screen.
                 if panel.slot == self.panel().slot() {
-                    self.sync_devices(cx);
+                    self.give_devices(cx);
                 }
             }
         }
@@ -199,7 +198,7 @@ impl Workspace {
     }
 
     /// Tells the list what the server on screen has now.
-    pub(super) fn sync_devices(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn give_devices(&self, cx: &mut Context<Self>) {
         let backend = self.backend().cloned();
         let state = self.state.devices().cloned();
         let thread = self.state.selected().cloned();
@@ -210,7 +209,7 @@ impl Workspace {
 
     /// Tells the setup what the server at `from` says of its devices, if it is that one's.
     /// The window may have gone to another server under it.
-    fn sync_device_setup(&self, from: &ServerKey, cx: &mut Context<Self>) {
+    fn give_setup_devices(&self, from: &ServerKey, cx: &mut Context<Self>) {
         let (Some((of, setup)), Some(server)) =
             (&self.stage.devices.setup, self.servers().get(from))
         else {

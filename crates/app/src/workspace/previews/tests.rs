@@ -72,7 +72,7 @@ fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext
         panel.update(cx, |panel, cx| panel.open(web(url), window, cx));
         workspace.update(cx, |this, cx| {
             let tab = this.open_browser_over(panel, window, cx);
-            this.sync_previews(true, window, cx);
+            this.place_previews(true, window, cx);
             tab
         })
     });

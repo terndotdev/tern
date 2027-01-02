@@ -502,7 +502,7 @@ impl Workspace {
             Effect::TitleFailed(reason) => {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
-            Effect::Moved => self.follow_selection(cx),
+            Effect::Moved => self.open_conversation(cx),
             Effect::ServerCame => self.server_came(cx),
             Effect::DeviceListShown => self.device_list_shown(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
@@ -659,6 +659,7 @@ impl Workspace {
                 installing,
                 providers,
                 trees,
+                tools,
                 docker,
                 archive,
                 settings,
@@ -709,6 +710,9 @@ impl Workspace {
             }
             if *trees != self.shown.trees {
                 self.show_trees(cx);
+            }
+            if *tools != self.shown.tools {
+                self.show_tools(tools, cx);
             }
             if *docker != self.shown.docker {
                 self.show_docker(docker.as_ref(), cx);
