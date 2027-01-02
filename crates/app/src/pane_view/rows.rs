@@ -62,7 +62,7 @@ impl PaneView {
 
     /// Whether the server's copy of the open thread has `sought`.
     pub fn has(&self, sought: &Sought, cx: &App) -> bool {
-        let Some(projection) = &self.conversation.read(cx).thread.projection else {
+        let Some(projection) = &self.conversation.read(cx).reading.thread.projection else {
             return false;
         };
         let mut messages = projection.messages.iter();

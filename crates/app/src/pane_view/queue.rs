@@ -58,7 +58,7 @@ impl PaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let thread = &self.conversation.read(cx).thread;
+        let thread = &self.conversation.read(cx).reading.thread;
         let last = thread.queued_messages().last().map(|last| last.run.clone());
         match last {
             Some(run) if self.talk.editing().is_none() && self.question().is_none() => {

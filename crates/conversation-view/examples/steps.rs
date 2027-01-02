@@ -64,8 +64,8 @@ impl Example {
             // there is.
             RowAsk::Toggle { id, .. } => {
                 let expanded = Rc::make_mut(&mut self.context.expanded);
-                if !expanded.remove(&id) {
-                    expanded.insert(id);
+                if !expanded.remove(id.as_ref()) {
+                    expanded.insert(id.to_string());
                 }
             }
             RowAsk::ToggleGroup(group) => {

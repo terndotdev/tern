@@ -241,7 +241,7 @@ fn take(example: &mut Example, ask: Ask, _: &mut Window, cx: &mut Context<Exampl
     testing::tell(&ask);
     if let Ask::Respond { request, .. } = ask {
         example.conversation.update(cx, |conversation, cx| {
-            if let Some(projection) = &mut conversation.thread.projection {
+            if let Some(projection) = &mut conversation.reading.thread.projection {
                 let requests = &mut projection.runtime_requests;
                 requests.retain(|pending| pending.id != request);
             }

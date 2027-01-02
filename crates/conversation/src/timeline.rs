@@ -90,6 +90,37 @@ pub struct Work<'a> {
     pub updated_at: Option<&'a str>,
 }
 
+impl Work<'_> {
+    /// What opening it asks of the server.
+    pub fn need(&self) -> Need {
+        let command = matches!(self.detail, Some(Detail::Command { .. }));
+        Need::of(self.fetch, self.status, command)
+    }
+}
+
+/// What opening a step asks of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Nothing,
+    /// The whole item, for what the stream left out of it.
+    Fetch,
+    /// The output of a running command, as it streams.
+    Follow,
+}
+
+impl Need {
+    /// That of a step in `status`, of which the server holds more where `fetch`.
+    pub fn of(fetch: bool, status: WorkStatus, command: bool) -> Self {
+        if fetch {
+            Self::Fetch
+        } else if command && status == WorkStatus::InProgress {
+            Self::Follow
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
 /// An MCP server a notice asks the user to sign in to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignInNotice<'a> {

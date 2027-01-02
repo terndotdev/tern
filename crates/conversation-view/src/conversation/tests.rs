@@ -10,6 +10,7 @@ use gpui_kit::{
     point, px, size,
 };
 use serde_json::{Value, json};
+use tern_conversation::timeline::Need;
 use tern_core::Unique;
 use tern_protocol::ids::{MessageId, ThreadId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
@@ -19,7 +20,6 @@ use tern_ui::scroller::{Scroller, ScrollerState};
 use super::rail::{GRACE, REST};
 use super::{Ask, Conversation, Fetch, Look, Setup};
 use crate::find::Find;
-use crate::steps::Need;
 use crate::testing;
 
 mod gestures;
@@ -302,7 +302,7 @@ fn what_hides_the_selected_match_opens(cx: &mut TestAppContext) {
     // A folded or long message of the user's opens in full.
     open_find(&view, "clamp", None, cx);
     read(&view, cx, |conversation, _| {
-        let expanded = &conversation.expanded;
+        let expanded = &conversation.reading.expanded;
         assert!(expanded.contains("u1") && expanded.contains("full-u1"));
         assert!(!expanded.contains("note"));
     });
@@ -357,7 +357,10 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert_eq!(asked_for(&view, cx), ["Fetch c1"]);
-    assert!(read(&view, cx, |this, _| this.expanded.contains("c1")));
+    assert!(read(&view, cx, |this, _| this
+        .reading
+        .expanded
+        .contains("c1")));
 }
 
 #[gpui_kit::test]
@@ -1106,6 +1109,7 @@ fn a_page_that_fails_on_the_way_shows_why_at_the_first_message(cx: &mut TestAppC
     older(&view, "c1", Err("offline"), cx);
     assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
     assert!(read(&view, cx, |this, _| this
+        .reading
         .thread
         .older_error()
         .is_some()));
@@ -1162,7 +1166,7 @@ fn a_rewind_of_questions_not_loaded_takes_their_marks(cx: &mut TestAppContext) {
         });
         change(&view, cx, |conversation, cx| {
             let event = serde_json::from_value(event).unwrap();
-            assert!(conversation.thread.apply(event));
+            assert!(conversation.reading.thread.apply(event));
             conversation.set_rows(cx);
         });
     }

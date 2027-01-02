@@ -1,25 +1,24 @@
-//! Reads the conversation's rows from its work log. A row that did not
-//! change shares its texts with the row it takes the place of.
+//! Makes the rows that are drawn of those that the conversation comes to
+//! ([`Rows`]). A row that did not change shares its texts with the row it takes
+//! the place of.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::SharedString;
-use tern_command_output::CommandOutput;
 use tern_conversation::markdown::composed_link_labels;
 use tern_conversation::mcp::Notices;
 use tern_conversation::message_context::{answer_text, display_text};
+use tern_conversation::reading::{LiveOutputs, Placed, Retry, Rows};
 use tern_conversation::timeline::{Detail, Work};
 use tern_conversation::tool_output::ToolInput;
-use tern_conversation::user_message::{self, Attribution};
-use tern_conversation::{Author, Message, PendingApproval, work_log};
+use tern_conversation::{Author, PendingApproval, work_log};
 use tern_core::label_text::composed;
 use tern_core::timestamps;
 use tern_l10n::Locale;
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::CommandOutputFrame;
 use tern_ui::long_text::LongText;
 
 use super::{Changes, Row};
@@ -30,182 +29,81 @@ use crate::steps::{
 use crate::text::text;
 use crate::{Uses, chip_text};
 
-/// What the rows show beyond the work log itself.
+/// What the rows show beyond what the conversation comes to.
 pub struct Source<'a> {
     /// The rows on screen, whose texts are used again.
     pub old: &'a [Row],
     pub uses: &'a Uses,
     /// The thread that the rows are of, once it is there.
     pub thread: Option<&'a ThreadId>,
-    /// The turn count a rewind to before each of the user's messages goes to.
-    pub rewinds: &'a HashMap<&'a TurnItemId, u64>,
-    /// The answers that close their response.
-    pub closing: &'a HashSet<&'a TurnItemId>,
     /// Where each MCP sign-in a notice asks for is.
     pub notices: &'a Notices,
-    /// The notice of a turn a server restart cancelled that offers a retry.
-    pub retry: Option<&'a (TurnItemId, StepRetry)>,
-    pub live: &'a LiveOutput,
+    /// What the notice of a turn that a server restart cancelled offers.
+    pub retry: Option<&'a Retry>,
+    /// The output of the running commands that are open, and its texts.
+    pub live: (&'a LiveOutputs, &'a LiveTexts),
     /// What the turns changed, by the last item each shows.
     pub changes: &'a HashMap<&'a TurnItemId, Changes>,
-    /// The approvals the provider waits on, whose steps the work log leaves
-    /// out.
-    pub approvals: Vec<PendingApproval<'a>>,
-    /// Whether messages wait in the queue.
-    pub queue: bool,
     pub locale: Locale,
 }
 
-/// The output of the running commands opened to show it, as it streams.
-#[derive(Default)]
-pub struct LiveOutput(HashMap<TurnItemId, (CommandOutput, CommandText)>);
+/// The output of each running command that is open, as its step shows it.
+pub type LiveTexts = HashMap<TurnItemId, CommandText>;
 
-impl LiveOutput {
-    /// Adds a frame of `item`'s output.
-    pub fn apply(&mut self, item: TurnItemId, frame: &CommandOutputFrame) {
-        let (output, text) = self.0.entry(item).or_default();
-        output.apply(frame);
-        *text = CommandText::new(SharedString::default(), output, Some(text));
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-}
-
-/// The rows of the conversation, from `shown`, the rows of its work log.
-pub fn build(shown: Vec<work_log::Row<'_>>, source: Source<'_>) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
-    // What a folded turn changed shows after the rows of its turn that
-    // stay, as it would after its last row.
-    let mut folded: Option<&Changes> = None;
-    // The user's message before, for a run of steers that shows one mark.
-    let mut previous_message: Option<(Option<Attribution>, bool)> = None;
-    for shown in shown {
-        let this_message = match &shown {
-            work_log::Row::Message(message) if message.author == Author::User => {
-                Some((message.attribution, message.steer.is_some()))
+/// The rows of the conversation, as `shown` says which they are.
+pub fn build(shown: Rows<'_>, source: Source<'_>) -> Vec<Row> {
+    let Rows {
+        placed,
+        closing,
+        rewinds,
+    } = shown;
+    let mut rows: Vec<Row> = Vec::with_capacity(placed.len());
+    for placed in placed {
+        rows.extend(match placed {
+            Placed::Row(shown) => {
+                let old = source.old.get(rows.len());
+                Some(row(old, shown, &closing, &rewinds, &source))
             }
-            _ => None,
-        };
-        let continues = this_message
-            .is_some_and(|this| user_message::continues_steer(previous_message.take(), this));
-        previous_message = this_message;
-        let starts_turn = matches!(
-            &shown,
-            work_log::Row::Turn(_)
-                | work_log::Row::Working { .. }
-                | work_log::Row::Message(Message {
-                    author: Author::User,
-                    ..
-                })
-        );
-        if starts_turn && let Some(turn) = folded.take() {
-            rows.push(Row::Changes(turn.clone()));
-        }
-        let changes = row_ids(&shown).find_map(|id| source.changes.get(id));
-        let fold = matches!(&shown, work_log::Row::Turn(turn) if !turn.open);
-        let built = row(source.old.get(rows.len()), shown, &source);
-        let mut built = with_live_output(built, source.live);
-        if continues && let Row::Message { steer, .. } = &mut built {
-            *steer = None;
-        }
-        rows.push(built);
-        match changes {
-            Some(turn) if fold => folded = Some(turn),
-            Some(turn) => rows.push(Row::Changes(turn.clone())),
-            None => {}
-        }
+            Placed::Changes(item) => source.changes.get(item).cloned().map(Row::Changes),
+            Placed::Approval(approval) => Some(approval_row(approval)),
+            Placed::Queue => Some(Row::Queue),
+        });
     }
-    if let Some(turn) = folded {
-        rows.push(Row::Changes(turn.clone()));
-    }
-    // The approvals the provider waits on end the conversation, as
-    // upstream's pending approval rows; their steps are left out above.
-    rows.extend(source.approvals.into_iter().map(|approval| {
-        Row::Approval {
-            id: SharedString::from(format!("approval-{}", approval.request_id.0)),
-            request: approval.request_id.clone(),
-            kind: approval.kind,
-            prompt: approval
-                .prompt
-                .map(|prompt| SharedString::from(prompt.to_owned())),
-            server: approval.server,
-            reason: approval
-                .reason
-                .map(|reason| SharedString::from(reason.to_owned())),
-            options: approval.options,
-            can_respond: approval.can_respond,
-        }
-    }));
-    rows.extend(source.queue.then_some(Row::Queue));
     rows
 }
 
-/// The turn items a row stands for: those it draws, or those a folded turn
-/// hides.
-fn row_ids<'a>(row: &work_log::Row<'a>) -> impl Iterator<Item = &'a TurnItemId> {
-    let ids: Vec<&'a TurnItemId> = match row {
-        work_log::Row::Message(message) => vec![message.id],
-        work_log::Row::Plan { id, .. } | work_log::Row::Page { id, .. } => vec![*id],
-        work_log::Row::Work(group) => group.steps.iter().map(|step| step.id).collect(),
-        work_log::Row::Turn(turn) if !turn.open => turn.hidden.clone(),
-        work_log::Row::Turn(_) | work_log::Row::Working { .. } => Vec::new(),
-    };
-    ids.into_iter()
-}
-
-/// `row` with the streamed output of its running commands. A finished command
-/// shows what the server keeps instead, once fetched.
-fn with_live_output(row: Row, live: &LiveOutput) -> Row {
-    let Row::Work(group) = &row else {
-        return row;
-    };
-    let streamed = |step: &Step| {
-        live.0
-            .get(&TurnItemId(step.id.to_string()))
-            .map(|(_, text)| text)
-    };
-    if !group.steps.iter().any(|step| {
-        matches!(step.detail, Some(StepDetail::Command { output: None, .. }))
-            && streamed(step).is_some()
-    }) {
-        return row;
+fn approval_row(approval: PendingApproval<'_>) -> Row {
+    Row::Approval {
+        id: SharedString::from(format!("approval-{}", approval.request_id.0)),
+        request: approval.request_id.clone(),
+        kind: approval.kind,
+        prompt: approval
+            .prompt
+            .map(|prompt| SharedString::from(prompt.to_owned())),
+        server: approval.server,
+        reason: approval
+            .reason
+            .map(|reason| SharedString::from(reason.to_owned())),
+        options: approval.options,
+        can_respond: approval.can_respond,
     }
-    Row::Work(Group {
-        steps: group
-            .steps
-            .iter()
-            .map(|step| match (&step.detail, streamed(step)) {
-                (
-                    Some(StepDetail::Command {
-                        input,
-                        output: None,
-                    }),
-                    Some(output),
-                ) if !output.text.as_str().is_empty() => Step {
-                    detail: Some(StepDetail::Command {
-                        input: input.clone(),
-                        output: Some(output.clone()),
-                    }),
-                    ..step.clone()
-                },
-                _ => step.clone(),
-            })
-            .collect(),
-        ..group.clone()
-    })
 }
 
-/// The row for `shown`, reusing what `old` already holds of it.
-fn row(old: Option<&Row>, shown: work_log::Row<'_>, source: &Source<'_>) -> Row {
+/// The row for `shown`, reusing what `old` already holds of it. `closing` and `rewinds` are
+/// those of [`Rows`].
+fn row(
+    old: Option<&Row>,
+    shown: work_log::Row<'_>,
+    closing: &HashSet<&TurnItemId>,
+    rewinds: &HashMap<&TurnItemId, u64>,
+    source: &Source<'_>,
+) -> Row {
     let Source {
         uses,
         thread,
-        rewinds,
-        closing,
         notices,
         retry,
+        live,
         locale,
         ..
     } = *source;
@@ -332,7 +230,7 @@ fn row(old: Option<&Row>, shown: work_log::Row<'_>, source: &Source<'_>) -> Row 
                 .steps
                 .iter()
                 .enumerate()
-                .map(|(index, work)| step(old_steps.get(index), work, notices, retry))
+                .map(|(index, work)| step(old_steps.get(index), work, notices, retry, live))
                 .collect();
             let steps = match old {
                 Some(old) if old.steps == steps => old.steps.clone(),
@@ -378,7 +276,8 @@ fn step(
     old: Option<&Step>,
     work: &Work<'_>,
     notices: &Notices,
-    retry: Option<&(TurnItemId, StepRetry)>,
+    retry: Option<&Retry>,
+    (live, live_texts): (&LiveOutputs, &LiveTexts),
 ) -> Step {
     let old = old.filter(|old| old.id.as_ref() == work.id.as_str());
     let old_detail = old.and_then(|old| match &old.detail {
@@ -416,7 +315,11 @@ fn step(
                 input: CommandLine::shared(old_input, input),
                 output: debug_output()
                     .or(output)
-                    .map(|output| CommandText::finished(old_output, output)),
+                    .map(|output| CommandText::finished(old_output, output))
+                    .or_else(|| {
+                        let text = live.of(work).and_then(|_| live_texts.get(work.id))?;
+                        (!text.text.as_str().is_empty()).then(|| text.clone())
+                    }),
             },
             Detail::Tool { input, output, app } => StepDetail::Tool {
                 input: match input {
@@ -457,8 +360,11 @@ fn step(
             .startup
             .map(|notice| (notice.server.clone().into(), notice.failure)),
         retry: retry
-            .filter(|(notice, _)| notice == work.id)
-            .map(|(_, retry)| retry.clone()),
+            .filter(|retry| retry.notice == *work.id)
+            .map(|retry| StepRetry {
+                run: retry.run.clone(),
+                pending: retry.pending,
+            }),
     }
 }
 

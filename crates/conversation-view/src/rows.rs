@@ -33,7 +33,7 @@ mod images;
 mod relayout;
 mod texts;
 
-pub use build::{LiveOutput, Source, build};
+pub use build::{LiveTexts, Source, build};
 pub use context::{Kept, RowAsk, RowContext, Titles};
 pub use images::{preload_opened, unfetched};
 pub use relayout::{Relayout, relayout};
@@ -341,7 +341,7 @@ fn is_long(row: &Row) -> bool {
 // Count wrapped lines in approximate Latin character widths. A three-byte
 // CJK character occupies about twice the space of a Latin character. The text
 // is read once, and its lines are wrapped anew at each width.
-fn estimate_height(row: &Row, lane: Option<Pixels>, expanded: &HashSet<SharedString>) -> HeightAt {
+fn estimate_height(row: &Row, lane: Option<Pixels>, expanded: &HashSet<String>) -> HeightAt {
     let (text, user, can_fold) = match row {
         Row::Message {
             text,
@@ -354,7 +354,7 @@ fn estimate_height(row: &Row, lane: Option<Pixels>, expanded: &HashSet<SharedStr
             if tern_conversation::user_message::fold(*attribution, scheduled_task.is_some(), text)
                 .is_some()
             {
-                if !expanded.contains(id) {
+                if !expanded.contains(id.as_ref()) {
                     return Box::new(|_| px(90.));
                 }
                 (text, true, false)

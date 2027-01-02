@@ -21,6 +21,7 @@ base64.workspace = true
 jiff.workspace = true
 markdown.workspace = true
 serde_json.workspace = true
+tern-command-output.workspace = true
 tern-conversation-interface.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true

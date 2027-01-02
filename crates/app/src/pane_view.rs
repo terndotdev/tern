@@ -131,7 +131,13 @@ pub fn init(cx: &mut App) {
 
 impl PaneView {
     pub(super) fn subagents<'a>(&self, cx: &'a App) -> &'a [tern_protocol::thread::Subagent] {
-        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        let projection = self
+            .conversation
+            .read(cx)
+            .reading
+            .thread
+            .projection
+            .as_ref();
         projection.map_or(&[], |projection| projection.subagents.as_slice())
     }
 
@@ -250,7 +256,10 @@ impl PaneView {
         id: &ThreadId,
         cx: &'a App,
     ) -> Option<&'a tern_protocol::thread::ThreadProjection> {
-        let Conversation { thread, closed, .. } = self.conversation.read(cx);
+        let Conversation {
+            reading, closed, ..
+        } = self.conversation.read(cx);
+        let thread = &reading.thread;
         if self.talk.thread() != Some(id) || closed.is_some() || !thread.synchronized {
             return None;
         }
@@ -272,7 +281,13 @@ impl PaneView {
 
     /// What the open thread's turns changed, latest first.
     pub fn turn_changes(&self, cx: &App) -> Vec<TurnChanges> {
-        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        let projection = self
+            .conversation
+            .read(cx)
+            .reading
+            .thread
+            .projection
+            .as_ref();
         let turns = projection.map(|projection| changes::turns(&projection.checkpoints));
         turns.unwrap_or_default()
     }
@@ -280,13 +295,19 @@ impl PaneView {
     /// A key that changes each time the agent may have changed the open
     /// thread's files.
     pub fn folder_change_key(&self, cx: &App) -> Option<String> {
-        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        let projection = self
+            .conversation
+            .read(cx)
+            .reading
+            .thread
+            .projection
+            .as_ref();
         tern_conversation::folder_changes::key(projection?)
     }
 
     /// The provider's own id of the open thread's conversation, once known.
     pub fn provider_session_id(&self, cx: &App) -> Option<String> {
-        let thread = &self.conversation.read(cx).thread;
+        let thread = &self.conversation.read(cx).reading.thread;
         thread.provider_session_id().map(str::to_owned)
     }
 
@@ -334,7 +355,7 @@ impl PaneView {
     /// The agent's newest task list in the open thread, for the thread panel.
     pub(crate) fn task_list(&self, cx: &App) -> Option<Vec<tern_protocol::thread::PlanStep>> {
         self.talk.thread()?;
-        let thread = &self.conversation.read(cx).thread;
+        let thread = &self.conversation.read(cx).reading.thread;
         thread.task_list().map(<[_]>::to_vec)
     }
 
@@ -362,7 +383,8 @@ impl PaneView {
         }
         if changes_facts {
             let context = conversation.context_usage().cloned();
-            self.talk.tell(Facts::of(&conversation.thread, context))
+            self.talk
+                .tell(Facts::of(&conversation.reading.thread, context))
         } else {
             None
         }

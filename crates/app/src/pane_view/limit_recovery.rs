@@ -21,7 +21,7 @@ impl PaneView {
         Some(limit_banner::banner(
             &recovery,
             Timestamp::now(),
-            self.conversation.read(cx).locale,
+            self.conversation.read(cx).reading.locale,
             &sends,
             cx,
         ))

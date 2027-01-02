@@ -15,6 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_conversation::timeline::Need;
 use tern_conversation::user_message::{self, Attribution, Fold, SteerMark};
 use tern_protocol::ids::{ScheduledTaskId, ThreadId};
 use tern_ui::Sends;
@@ -27,7 +28,6 @@ use crate::find_marks::RowMarks;
 use crate::message_actions;
 use crate::rewind_dialog::Rewind;
 use crate::rows::{RowAsk, RowContext, Titles};
-use crate::steps::Need;
 use crate::text::t;
 
 /// What the line of a schedule's prompt and its link say.
@@ -126,7 +126,7 @@ pub fn message(
     // Messages from another agent, scheduled prompts and
     // long server messages fold to one line.
     let fold = user_message::fold(attribution, scheduled_task.is_some(), text);
-    let open = expanded.contains(id);
+    let open = expanded.contains(id.as_ref());
     let header = fold.map(|fold| {
         let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
             sender_title(thread, title.clone(), *linked, &context.titles)
@@ -173,7 +173,7 @@ pub fn message(
             .borrow()
             .get(id)
             .is_some_and(|height| user_message::tall_enough_to_fold(*height, rem));
-    let collapsed = foldable && !expanded.contains(&full_key);
+    let collapsed = foldable && !expanded.contains(full_key.as_ref());
     let body = show_text.then(|| {
         let measure = {
             let (heights, key, asks) = (heights.clone(), id.clone(), asks.clone());
