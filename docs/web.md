@@ -78,7 +78,8 @@ inline. It needs Safari 16.4, Chrome 111 or Firefox 128.
   `crates/ui/themes/tern.json` as `@theme` tokens, and [CI](ci.md#jobs) fails while the two
   differ. A color of the desktop is a class by its own name: `sidebar.accent.background` is
   `bg-sidebar-accent`, `ring` is `border-ring`, and `muted.foreground` is
-  `text-muted-foreground`. The 16 colors of a terminal are `terminal-red` and the like.
+  `text-muted-foreground`. The 16 colors of a terminal are `terminal-red` and the like, those
+  of code are `syntax-keyword` and the like, and those of the editor start with `editor`.
   Each holds its light and its dark color. Tailwind's own palette
   is taken out, so `bg-red-500` gives nothing.
 - **`web/src/styles.css`** has the rest that all screens share: the sizes of
@@ -170,8 +171,8 @@ Each thing is tested once, where it shows best:
 checks each screen for WCAG A and AA at 1440, 820 and 390 px in light and dark.
 Two things are left out, each with its reason beside it: the hidden buttons with
 which Base UI keeps the focus in a dialog in Safari, and the themes' red button.
-`web/e2e/gallery/` has a page of every control and one of [a terminal](#terminal) for these
-tests. No release has them.
+`web/e2e/gallery/` has a page of every control and those of [a terminal](#terminal),
+[an editor and a diff](#editor-and-diff) for these tests. No release has them.
 
 No browser in these tests has a phone's keyboard, so try a change to the composer,
 the top bar or `useRoomOverKeyboard` in an iOS Simulator too, which opens a server on
@@ -230,6 +231,93 @@ with the panel.
 To try a change to `typing.ts` or `touch.ts` on a phone, run
 `npx vite build -c e2e/gallery/vite.config.ts` and `PORT=4320 node e2e/server.ts` in `web/`, and
 open `http://localhost:4320/gallery/terminal.html` in an iOS Simulator.
+
+## Editor and diff
+
+`web/src/editor/` has two parts for the right panel of
+[#1904](https://github.com/terndotdev/tern/issues/1904): `Editor` shows the code of a file, which
+the user can edit, and `Diff` what changed in one. No screen has them yet. The panel hands the
+first a `FileText` (`file-text.ts`) that follows the file, and the second the lines that
+`tern_git::diff` read. When to save, what a file that changed on disk replaces and which language
+a file's name means stay the shared code's to say. `web/e2e/gallery/editor.html` and `diff.html`
+have them with made-up files.
+
+**Each comes when one shows.** `editor.tsx` and `diff.tsx` load the rest by `import()`, and the
+editor then gets the parser of the file's language by itself. Import nothing else from
+`code-editor.ts` and `diff-table.tsx` but types. A client that keeps its files for offline use gets
+them all, after the page is there.
+
+### The editor
+
+It is [CodeMirror](https://codemirror.net) 6, under the MIT license. These were compared at the
+start of 2027, each size in gzip, and each tried on a page with the policy of `tern-server` in
+Chromium and WebKit:
+
+| | Size | Under the policy | On a phone, with an input method, and read out | Else |
+| --- | --- | --- | --- | --- |
+| CodeMirror 6, `@codemirror/view` 6.44.5 | 100 KB, and 1 to 58 KB for a language | One `<style>` is refused, and goes in by another way from `policy.ts` | The page's own text, selection and caret. Another's change leaves a syllable alone | Draws only the lines in sight |
+| `monaco-editor` 0.58.0 | 718 KB without a language | 8 styles refused, among them those of where its lines are | Made for a mouse, and its authors name no phone as supported | The one of VS Code |
+| `ace-builds` 1.45.2 | 127 KB without a language | Nothing refused, with an option for it | Types into a hidden field, so a phone does not select the text itself | Draws only the lines in sight |
+| `prism-code-editor` 5.4.1 | 9 KB with a language | Nothing refused | A plain field under the colors, which is the best for typing. Its text can only be set as a whole, which ends a syllable | Keeps every line on the page: 3,000 elements for 200 lines |
+| tern's own, of a field and `tern-state`'s colors | not built | Nothing to refuse | As the one above | Undo, indenting and long files would be tern's to write |
+
+- **The policy stays as it is.** CodeMirror writes its styles with `style-mod`, which has a way
+  through the CSSOM, though only for a shadow root. `policy.ts` has it take that way for the page.
+  It reaches past the public interface for that, so **every version is exact**. After an update,
+  `npm run test:browser` says whether it still holds.
+- **What another writes** goes in as the least that differs, so the caret, the place and the
+  user's own undo stay. The desktop lets the undo go, as there it would bring all of the old text
+  back. If the change is in the line where the user is composing a word, it waits for the word. Who
+  reads the text meanwhile gets it with the change, so that saving does not write the old one over
+  it. iOS does not tell when a Korean syllable is being composed, and takes such a change without
+  losing it.
+- **Line ends** are written back as they were, also where a file mixes them. A new line gets the
+  one that most lines have, and so does one that undo brings back.
+- **Tab** indents by what the file does, where the desktop always takes two spaces. Escape and
+  then Tab leave the editor, as its name says to a screen reader.
+- **A file that is only read** has no caret, and no keyboard comes up on a phone. The arrows
+  scroll it.
+- **Colors** are the desktop's. What counts as a type or a property can differ, as the parsers
+  do, and plain names have the text's color. In dark, comments and punctuation are fainter than
+  WCAG asks, and in light the line numbers are, on the desktop as here. Only the themes can change
+  that, so the tests leave out these three.
+- **On iOS** Enter comes later after a Korean syllable than CodeMirror waits for it, and made two
+  lines. `late-keys.ts` has it count once.
+
+Find, the minimap and going to a line come with the panel. The browser's own find sees only the
+lines in sight.
+
+### The diff
+
+It is tern's own, a table of 2 KB with `react-virtuoso`, which the client has already. The server
+gives a patch and not the two files, and the desktop draws one in a plain color:
+
+| | Size | Under the policy | Else |
+| --- | --- | --- | --- |
+| tern's own | 2 KB | Nothing to refuse | Draws only the lines in sight of a long one |
+| `@codemirror/merge` 6.13.0 | 85 KB, most of which the editor has too | As the editor | Needs both files whole, which the client does not get |
+| `@pierre/diffs` 1.7.3, which T3 Code has | 258 KB at first | 31 styles refused | Colors the code |
+| `react-diff-view` 3.3.3 | 18 KB without React | Nothing refused | Keeps every line on the page, and reads patches by rules of its own |
+| `diff2html` 3.8.34 | 17 KB | Nothing refused | Makes HTML as text, with every line |
+
+- **One column or two.** Where it has 64rem or more, the file before and after are beside each
+  other. In less room one line is under the other, as on the desktop. Lines wrap in two columns and
+  on a phone, and scroll sideways otherwise. The first line in sight stays as the one turns into
+  the other.
+- **Up to 1,000 rows** all are on the page, so the browser finds and selects in the whole diff. Of a
+  longer one only those in sight are, and a selection ends with them.
+- **A screen reader** finds a table with the number of all its rows, and hears "Added" or
+  "Removed" with a line.
+- **A selection** takes the code alone, without numbers and signs, and in two columns only the
+  side where it began.
+- **Colors** are the desktop's, but for the numbers of added and removed lines. Those have the
+  text's color, since the desktop's has too little contrast there.
+
+### On a phone
+
+To try a change to either on a phone, open `http://localhost:4320/gallery/editor.html` or
+`diff.html` in an iOS Simulator, served as the [terminal](#terminal)'s page is. Type Korean, take a
+syllable apart with Backspace, and press Enter right after one.
 
 ## Served by tern-server
 
@@ -428,8 +516,9 @@ changed, and draws those in sight.
   on it, not even one at a loopback address, and there are no Claude accounts.
 - **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
   comes worded with the row, and the few words that stand by themselves as `Words`. What only
-  the web client says, such as how to install it, is in `web/src/status.ts`, and the words of
-  a terminal are in `web/src/terminal/text.ts`.
+  the web client says, such as how to install it, is in `web/src/status.ts`, the words of
+  a terminal are in `web/src/terminal/text.ts`, and those of the editor and of a diff in
+  `web/src/editor/text.ts`.
 
 ### When the module panics
 
