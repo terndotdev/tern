@@ -217,7 +217,7 @@ impl Workspace {
     #[cfg(target_os = "macos")]
     pub(super) fn keep_mac_app(&mut self, wants: bool, cx: &mut Context<Self>) {
         use tern_devices::mini_player::Source;
-        use tern_devices_view::mac_app_panel::{CloseMacApp, MacAppPanel};
+        use tern_devices_view::mac_app_panel::{CloseMacApp, MacAppPanel, NoteCame};
         use tern_devices_view::place::{Float, OpenWindow};
         if !wants {
             if self.stage.devices.mac_app.take().is_some() {
@@ -236,6 +236,11 @@ impl Workspace {
         .detach();
         cx.subscribe(&panel, |this, _, _: &OpenWindow, cx| {
             this.change_devices(DevicesChange::ToggleWindow(Source::MacApp), cx);
+        })
+        .detach();
+        cx.subscribe(&panel, |this, panel, _: &NoteCame, cx| {
+            let take = |cx: &mut Context<Self>| panel.update(cx, |panel, cx| panel.take_note(cx));
+            this.say_of_screen(&Source::MacApp, take, cx);
         })
         .detach();
         cx.subscribe(&panel, |this, _, _: &CloseMacApp, cx| {
@@ -379,8 +384,7 @@ impl Workspace {
                 let device = DeviceKey::of_tab(&active)?;
                 self.device_panel(&device)?.clone().into_any_element()
             }
-            // Nothing opens it yet.
-            PanelTab::DeviceTools => return None,
+            PanelTab::DeviceTools => self.stage.devices.tools.clone()?.into_any_element(),
             PanelTab::Tool(ToolTab::Device) => {
                 let (list, _) = self.views()?.devices.as_ref()?;
                 list.clone().into_any_element()

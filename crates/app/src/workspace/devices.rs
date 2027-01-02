@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::notification::{Notification, NotificationDelivery};
-use tern_devices::device_tabs::LIST;
+use tern_devices::device_tabs::{LIST, TOOLS};
 use tern_devices::mini_player::Source;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent};
 use tern_devices::{self as devices, DeviceKey};
@@ -16,7 +16,9 @@ use super::stage::ShownDevice;
 use super::*;
 use crate::state::{DevicesChange, DrawnDevice, OpenPanel};
 use tern_devices_view::device_list::{DeviceList, DeviceListEvent, SetUpDevices};
-use tern_devices_view::device_panel::{CloseDevicePanel, PanelDevice, PowerOffDevice, ShowDevices};
+use tern_devices_view::device_panel::{
+    CloseDevicePanel, DeviceTools, NoteCame, PanelDevice, PowerOffDevice, ShowDevices,
+};
 use tern_devices_view::device_setup::{DeviceSetup, SetupDone};
 
 #[cfg(test)]
@@ -82,9 +84,36 @@ impl Workspace {
     fn say_paste_failed(&self, cx: &mut Context<Self>) {
         struct PasteFailed;
 
-        let note = Notification::error(tern_devices_view::text::t(cx).rail.paste_failed)
-            .id::<PasteFailed>()
-            .delivery(NotificationDelivery::InApp);
+        let note = Notification::error(tern_devices_view::text::t(cx).rail.paste_failed);
+        self.say_in_toast(note.id::<PasteFailed>(), cx);
+    }
+
+    /// Says in a toast what came of a press on the remote of `source`, such as where a
+    /// screenshot is, and whether that `failed`. In the panel its tab says it.
+    pub(super) fn say_of_screen(
+        &self,
+        source: &Source,
+        take: impl FnOnce(&mut Context<Self>) -> Option<(SharedString, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        struct OfScreen;
+
+        if self.state.screen_in_panel().as_ref() == Some(source) {
+            return;
+        }
+        let Some((text, failed)) = take(cx) else {
+            return;
+        };
+        let note = if failed {
+            Notification::error(text)
+        } else {
+            Notification::info(text)
+        };
+        self.say_in_toast(note.id::<OfScreen>(), cx);
+    }
+
+    fn say_in_toast(&self, note: Notification, cx: &mut Context<Self>) {
+        let note = note.delivery(NotificationDelivery::InApp);
         let window = self.door.window();
         // The event came in while the window is under update.
         cx.defer(move |cx| {
@@ -273,9 +302,28 @@ impl Workspace {
         }
         for DrawnDevice { device, waits } in drawn {
             if let Some(panel) = self.stage.devices.panel(&device) {
-                panel.update(cx, |panel, cx| panel.set_waiting(waits, cx));
+                let in_tab = self.state.tools_device() == Some(&device);
+                let shows_in_tab = self.panel().tabs().contains(&device.tab())
+                    && !self.state.floats(&Source::Device(device));
+                panel.update(cx, |panel, cx| {
+                    panel.set_waiting(waits, cx);
+                    panel.set_tools_in_tab(in_tab, shows_in_tab, cx);
+                });
             }
         }
+        self.keep_tools(cx);
+    }
+
+    /// Has the tab of the tools draw those of the device it is about now.
+    fn keep_tools(&mut self, cx: &mut Context<Self>) {
+        let device = self.state.tools_device();
+        let panel = device.and_then(|device| self.stage.devices.panel(device));
+        let of = self.stage.devices.tools.as_ref();
+        if of.map(|tools| tools.read(cx).panel()) == panel {
+            return;
+        }
+        let panel = panel.cloned();
+        self.stage.devices.tools = panel.map(|panel| cx.new(|cx| DeviceTools::new(panel, cx)));
     }
 
     /// What draws the device of `session` and tells the workspace what the
@@ -327,10 +375,19 @@ impl Workspace {
         let power_off = cx.subscribe(&panel, |this, panel, _: &PowerOffDevice, cx| {
             this.power_off_device(panel, cx);
         });
+        let source = Source::Device(device.clone());
+        let note = cx.subscribe(&panel, move |this, panel, came: &NoteCame, cx| {
+            let sees_tools =
+                this.panel().tabs().is_active(&TOOLS) && this.state.shows_tools(&source);
+            let take = |cx: &mut Context<Self>| {
+                panel.update(cx, |panel, cx| panel.take_note(*came, sees_tools, cx))
+            };
+            this.say_of_screen(&source, take, cx);
+        });
         ShownDevice {
             device,
             panel,
-            _events: [input, float, open, list, close, power_off],
+            _events: [input, float, open, list, close, power_off, note],
         }
     }
 

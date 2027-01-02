@@ -12,6 +12,8 @@ mod build;
 mod picker;
 mod rail;
 
+pub(crate) use rail::remote_menu;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -56,6 +58,11 @@ pub struct CloseMacApp;
 /// what macOS allows, or none. The workspace tells this Mac's server.
 pub struct ShareWindow(pub Option<SharedWindow>);
 
+/// The panel has something to say of what the user did to the window beside it, which only
+/// its tab shows. Where that does not show, the workspace says it ([`MacAppPanel::take_note`]).
+pub struct NoteCame;
+
+impl EventEmitter<NoteCame> for MacAppPanel {}
 impl EventEmitter<Float> for MacAppPanel {}
 impl EventEmitter<OpenWindow> for MacAppPanel {}
 impl EventEmitter<CloseMacApp> for MacAppPanel {}
@@ -719,6 +726,7 @@ impl MacAppPanel {
                     }
                     Err(_) => Note::Error(strings.screenshot_failed.into()),
                 });
+                cx.emit(NoteCame);
                 cx.notify();
             });
             if shown.is_ok() && saved {
@@ -733,6 +741,17 @@ impl MacAppPanel {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Gives what the tab would say over the picture, for a place that says it instead, and
+    /// whether that is a failure.
+    pub fn take_note(&mut self, cx: &mut Context<Self>) -> Option<(SharedString, bool)> {
+        let note = self.note.take()?;
+        cx.notify();
+        Some(match note {
+            Note::Error(text) => (text, true),
+            Note::Saved(text) => (text, false),
+        })
     }
 
     fn set_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) {
@@ -796,6 +815,8 @@ impl MacAppPanel {
         }
         window.focus(&self.focus, cx);
         self.pressed = Some(button);
+        // The remote takes no part in a drag that goes on over it.
+        cx.notify();
         self.mouse(
             Mouse::Down(button),
             event.position,
@@ -821,10 +842,11 @@ impl MacAppPanel {
         }
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, bounds: Bounds<Pixels>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let Some(button) = self.pressed.take() else {
             return;
         };
+        cx.notify();
         self.mouse(
             Mouse::Up(button),
             event.position,
@@ -963,19 +985,19 @@ impl MacAppPanel {
             .on_mouse_move(cx.listener(move |this, event, _, _| this.mouse_move(event, moved())))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(move |this, event, _, _| this.mouse_up(event, up_left())),
+                cx.listener(move |this, event, _, cx| this.mouse_up(event, up_left(), cx)),
             )
             .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(move |this, event, _, _| this.mouse_up(event, up_right())),
+                cx.listener(move |this, event, _, cx| this.mouse_up(event, up_right(), cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(move |this, event, _, _| this.mouse_up(event, out_left())),
+                cx.listener(move |this, event, _, cx| this.mouse_up(event, out_left(), cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Right,
-                cx.listener(move |this, event, _, _| this.mouse_up(event, out_right())),
+                cx.listener(move |this, event, _, cx| this.mouse_up(event, out_right(), cx)),
             )
     }
 

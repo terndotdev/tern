@@ -1,5 +1,6 @@
 //! The controls rail beside a device's screen: which controls it shows for
-//! the device's platform and host, and which of them take a press now.
+//! the device's platform and host, and which of them take a press now. The
+//! remote beside a floating device has the same ones ([`Rail::remote`]).
 //!
 //! Ported from `upstream/apps/web/src/components/device/DeviceControlsRail.tsx`
 //! and `useDeviceControls.ts`.
@@ -38,15 +39,8 @@ pub struct RailInput {
     pub screenshot_pending: bool,
     /// Whether the screen is drawn in the device's frame.
     pub framed: bool,
-}
-
-/// How the rail turns the device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rotate {
-    /// A press turns it a quarter, through the hub.
-    Turn,
-    /// A menu of portrait and landscape, set on the device's host.
-    Menu,
+    /// Whether the device folds.
+    pub folds: bool,
 }
 
 /// A control the rail shows, and whether it takes a press.
@@ -66,7 +60,8 @@ pub struct Rail {
     /// Android's Back and Recents.
     pub back: Option<Control>,
     pub recents: Option<Control>,
-    pub rotate: Option<(Rotate, Control)>,
+    /// Turns the device a quarter.
+    pub rotate: Option<Control>,
     /// Switches the device between light and dark.
     pub appearance: Option<Control>,
     /// The look a press of `appearance` switches the device to.
@@ -84,6 +79,131 @@ pub struct Rail {
     pub framed_view: Control,
     /// Brings the framed view back upright. Shown only in it.
     pub restore: Option<Control>,
+    /// Folds and unfolds a device that does.
+    pub fold: Option<Control>,
+}
+
+/// One of the rail's controls, by what it is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Home,
+    AppSwitcher,
+    Back,
+    Recents,
+    Rotate,
+    Appearance,
+    TextSize,
+    Keyboard,
+    Tools,
+    Screenshot,
+    Frame,
+    Restore,
+    Fold,
+}
+
+/// Where the remote has a control of the rail, and how far down there.
+enum OnRemote {
+    Button(u8),
+    /// In its menu of more.
+    Menu(u8),
+    Nowhere,
+}
+
+impl Part {
+    /// The app switcher of both platforms stands right below Home, so a hand
+    /// that knows one remote knows the other.
+    fn on_remote(self) -> OnRemote {
+        match self {
+            Part::Home => OnRemote::Button(0),
+            Part::AppSwitcher | Part::Recents => OnRemote::Button(1),
+            Part::Back => OnRemote::Button(2),
+            Part::Rotate => OnRemote::Button(3),
+            Part::Screenshot => OnRemote::Button(4),
+            Part::Tools => OnRemote::Button(5),
+            Part::Appearance => OnRemote::Menu(0),
+            Part::TextSize => OnRemote::Menu(1),
+            Part::Keyboard => OnRemote::Menu(2),
+            Part::Frame => OnRemote::Menu(3),
+            Part::Fold => OnRemote::Menu(4),
+            // Rotate brings the device upright too.
+            Part::Restore => OnRemote::Nowhere,
+        }
+    }
+}
+
+/// What the remote beside a floating device has of the rail, each from top to
+/// bottom. The card's own, such as the grip it is moved by, are not among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Remote {
+    pub buttons: Vec<(Part, Control)>,
+    pub menu: Vec<(Part, Control)>,
+}
+
+impl Rail {
+    /// Those the device has, as the rail has them from top to bottom.
+    pub fn parts(&self) -> Vec<(Part, Control)> {
+        let Rail {
+            home,
+            app_switcher,
+            back,
+            recents,
+            rotate,
+            appearance,
+            next_appearance: _,
+            text_size,
+            keyboard,
+            keyboard_unread: _,
+            tools,
+            screenshot,
+            framed_view,
+            restore,
+            fold,
+        } = *self;
+        let parts = [
+            (Part::Home, Some(home)),
+            (Part::AppSwitcher, app_switcher),
+            (Part::Back, back),
+            (Part::Recents, recents),
+            (Part::Rotate, rotate),
+            (Part::Appearance, appearance),
+            (Part::TextSize, text_size),
+            (Part::Keyboard, keyboard),
+            (Part::Tools, tools),
+            (Part::Screenshot, screenshot),
+            (Part::Frame, Some(framed_view)),
+            (Part::Restore, restore),
+            (Part::Fold, fold),
+        ];
+        let there = parts.into_iter();
+        there
+            .filter_map(|(part, control)| Some((part, control?)))
+            .collect()
+    }
+
+    /// The same for the remote of a floating device. None of them takes a press
+    /// while the device is `away`, as it restarts.
+    pub fn remote(&self, away: bool) -> Remote {
+        let (mut buttons, mut menu) = (Vec::new(), Vec::new());
+        for (part, control) in self.parts() {
+            let control = Control {
+                enabled: control.enabled && !away,
+            };
+            match part.on_remote() {
+                OnRemote::Button(at) => buttons.push((at, part, control)),
+                OnRemote::Menu(at) => menu.push((at, part, control)),
+                OnRemote::Nowhere => {}
+            }
+        }
+        let in_order = |mut parts: Vec<(u8, Part, Control)>| {
+            parts.sort_by_key(|(at, ..)| *at);
+            let parts = parts.into_iter();
+            parts.map(|(_, part, control)| (part, control)).collect()
+        };
+        Remote {
+            buttons: in_order(buttons),
+            menu: in_order(menu),
+        }
+    }
 }
 
 impl RailInput {
@@ -108,15 +228,13 @@ impl RailInput {
         let host_commands = self.runs_host_commands();
         let simlock = self.host_kind == Some(HostKind::Simlock);
         let settings = self.settings.as_ref();
+        // An emulator turns by a command on its host, a simulator through the hub.
         let rotate = if android {
-            host_commands.then_some((
-                Rotate::Menu,
-                Control {
-                    enabled: !self.settings_locked(),
-                },
-            ))
+            host_commands.then_some(Control {
+                enabled: !self.settings_locked(),
+            })
         } else {
-            (!simlock).then_some((Rotate::Turn, input))
+            (!simlock).then_some(input)
         };
         let appearance = settings.and_then(|settings| settings.appearance);
         let keyboard = settings.and_then(|settings| settings.keyboard);
@@ -149,6 +267,7 @@ impl RailInput {
                 enabled: self.streaming,
             },
             restore: self.framed.then_some(Control { enabled: true }),
+            fold: self.folds.then_some(input),
         }
     }
 }
@@ -255,7 +374,7 @@ mod tests {
         assert_eq!(rail.app_switcher, Some(Control { enabled: true }));
         assert_eq!(rail.back, None);
         assert_eq!(rail.recents, None);
-        assert_eq!(rail.rotate, Some((Rotate::Turn, Control { enabled: true })));
+        assert_eq!(rail.rotate, Some(Control { enabled: true }));
         assert_eq!(rail.appearance, Some(Control { enabled: true }));
         assert_eq!(rail.next_appearance, DeviceAppearance::Dark);
         assert_eq!(rail.text_size, Some(Control { enabled: true }));
@@ -364,12 +483,83 @@ mod tests {
         assert!(!rail.keyboard_unread);
         assert_eq!(rail.back, Some(Control { enabled: true }));
         assert_eq!(rail.recents, Some(Control { enabled: true }));
-        assert_eq!(rail.rotate, Some((Rotate::Menu, Control { enabled: true })));
+        assert_eq!(rail.rotate, Some(Control { enabled: true }));
         let remote = RailInput {
             host_kind: Some(HostKind::Eas),
             ..android
         };
         assert_eq!(remote.rail().rotate, None);
+        // Its host turns it, so it waits as its settings do.
+        let changing = RailInput {
+            pending: true,
+            ..ios_local()
+        };
+        for (platform, enabled) in [
+            (DevicePlatform::Android, false),
+            (DevicePlatform::Ios, true),
+        ] {
+            let input = RailInput {
+                platform: Some(platform),
+                ..changing.clone()
+            };
+            assert_eq!(input.rail().rotate, Some(Control { enabled }));
+        }
+    }
+
+    fn named(parts: &[(Part, Control)]) -> Vec<Part> {
+        parts.iter().map(|(part, _)| *part).collect()
+    }
+
+    #[test]
+    fn the_remotes_of_both_platforms_have_their_buttons_at_the_same_place() {
+        let simulator = ios_local();
+        let emulator = RailInput {
+            platform: Some(DevicePlatform::Android),
+            ..ios_local()
+        };
+        let simulator = simulator.rail().remote(false);
+        let emulator = emulator.rail().remote(false);
+        use Part::*;
+        assert_eq!(
+            named(&simulator.buttons),
+            [Home, AppSwitcher, Rotate, Screenshot, Tools]
+        );
+        assert_eq!(
+            named(&emulator.buttons),
+            [Home, Recents, Back, Rotate, Screenshot, Tools]
+        );
+        assert_eq!(
+            named(&simulator.menu),
+            [Appearance, TextSize, Keyboard, Frame]
+        );
+        assert_eq!(named(&emulator.menu), [Appearance, TextSize, Frame]);
+
+        let folds = RailInput {
+            folds: true,
+            ..ios_local()
+        };
+        assert_eq!(
+            named(&folds.rail().remote(false).menu),
+            [Appearance, TextSize, Keyboard, Frame, Fold]
+        );
+    }
+
+    #[test]
+    fn the_remote_goes_by_the_rules_of_the_rail_and_rests_while_the_device_is_away() {
+        let lent = RailInput {
+            host_kind: Some(HostKind::Simlock),
+            input_connected: false,
+            ..ios_local()
+        };
+        let remote = lent.rail().remote(false);
+        assert_eq!(named(&remote.buttons), [Part::Home, Part::AppSwitcher]);
+        assert!(remote.buttons.iter().all(|(_, control)| !control.enabled));
+        assert_eq!(remote.menu, [(Part::Frame, Control { enabled: true })]);
+
+        let restarting = ios_local().rail().remote(true);
+        let all = restarting.buttons.iter().chain(&restarting.menu);
+        assert!(all.clone().count() > 0);
+        assert!(all.clone().all(|(_, control)| !control.enabled));
     }
 
     #[test]
@@ -383,10 +573,7 @@ mod tests {
         .rail();
         assert!(!rail.home.enabled);
         assert_eq!(rail.app_switcher, Some(Control { enabled: false }));
-        assert_eq!(
-            rail.rotate,
-            Some((Rotate::Turn, Control { enabled: false }))
-        );
+        assert_eq!(rail.rotate, Some(Control { enabled: false }));
         assert_eq!(rail.screenshot, Some(Control { enabled: false }));
         assert!(!rail.framed_view.enabled);
         let capturing = RailInput {
