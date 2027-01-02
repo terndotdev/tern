@@ -1,14 +1,26 @@
-import { Pin, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, Pin, Search } from "lucide-react";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Button, IconButton, Tooltips } from "../../src/controls/button";
+import {
+	Button,
+	IconButton,
+	InlineAction,
+	Tooltips,
+} from "../../src/controls/button";
+import { cx } from "../../src/controls/classes";
+import { CodeBlock } from "../../src/controls/code-block";
+import { Dot } from "../../src/controls/dot";
+import { Empty } from "../../src/controls/empty";
+import { Field } from "../../src/controls/field";
 import { Confirm, Dialog, Menu, Popover } from "../../src/controls/overlays";
 import { Problem } from "../../src/controls/problem";
+import { Count, groupName, PickRow, shelfName } from "../../src/controls/rows";
 import { Tabs } from "../../src/controls/tabs";
 import { Toasts, useToast } from "../../src/controls/toasts";
-import "../../src/theme.css";
-import "../../src/controls/controls.css";
 import "./gallery.css";
+
+const group = cx("flex flex-wrap items-center gap-3");
+const name = cx("w-full text-muted-foreground");
 
 /** Every control once, for the tests and the eye. A control that is new goes here too. */
 function Gallery() {
@@ -17,10 +29,10 @@ function Gallery() {
 	const [done, say] = useState("nothing");
 	const toast = useToast();
 	return (
-		<main>
+		<main className="grid max-w-[40rem] gap-6 p-6">
 			<h1>Controls</h1>
-			<section>
-				<h2>Buttons</h2>
+			<section className={group}>
+				<h2 className={name}>Buttons</h2>
 				<Button look="primary">Primary</Button>
 				<Button>Outline</Button>
 				<Button look="ghost">Ghost</Button>
@@ -30,14 +42,18 @@ function Gallery() {
 				</Button>
 				<IconButton icon={Search} label="Search" />
 				<IconButton icon={Pin} label="Pin" disabled />
+				<IconButton look="floating" icon={ArrowDown} label="Down" />
+				<IconButton look="primary" icon={ArrowUp} label="Up" />
+				<InlineAction strong>Approve</InlineAction>
+				<InlineAction>Decline</InlineAction>
 			</section>
-			<section>
-				<h2>Field</h2>
-				<input className="field" aria-label="Name" placeholder="Name" />
+			<section className={group}>
+				<h2 className={name}>Field</h2>
+				<Field aria-label="Name" placeholder="Name" />
 				<Problem>The name is taken.</Problem>
 			</section>
-			<section>
-				<h2>Over the page</h2>
+			<section className={group}>
+				<h2 className={name}>Over the page</h2>
 				<Menu
 					trigger={<Button>Menu</Button>}
 					groups={[
@@ -69,7 +85,7 @@ function Gallery() {
 						</Button>
 					}
 				>
-					<input className="field" aria-label="Title" />
+					<Field aria-label="Title" />
 				</Dialog>
 				<Button onClick={() => openConfirm(true)}>Confirm</Button>
 				<Confirm
@@ -86,8 +102,8 @@ function Gallery() {
 					Toast
 				</Button>
 			</section>
-			<section>
-				<h2>Tabs</h2>
+			<section className={group}>
+				<h2 className={name}>Tabs</h2>
 				<Tabs
 					label="Views"
 					tabs={[
@@ -95,6 +111,30 @@ function Gallery() {
 						{ id: "files", name: "Files", content: <p>No files.</p> },
 					]}
 				/>
+			</section>
+			<section className={group}>
+				<h2 className={name}>Rows</h2>
+				<div className="w-full">
+					<h3 className={shelfName}>
+						Pinned <Count>{1}</Count>
+					</h3>
+					<PickRow picked>Open row</PickRow>
+					<h3 className={groupName}>
+						Project <Count>{1}</Count>
+					</h3>
+					<PickRow picked={false} indented>
+						Another row
+					</PickRow>
+				</div>
+			</section>
+			<section className={group}>
+				<h2 className={name}>What is shown</h2>
+				<Dot color="info" />
+				<Dot color="success" />
+				<Dot color="warning" />
+				<Dot color="danger" />
+				<CodeBlock>cargo test</CodeBlock>
+				<Empty>Nothing here yet.</Empty>
 			</section>
 			<output>{done}</output>
 		</main>

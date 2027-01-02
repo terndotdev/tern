@@ -19,7 +19,9 @@ import {
 } from "react";
 import { Virtuoso } from "react-virtuoso";
 import { browserFetch } from "./auth";
-import { Button, IconButton } from "./controls/button";
+import { Button, IconButton, InlineAction } from "./controls/button";
+import { cx } from "./controls/classes";
+import { Empty } from "./controls/empty";
 import { Menu } from "./controls/overlays";
 import { Problem } from "./controls/problem";
 import { useFollow } from "./follow";
@@ -43,7 +45,13 @@ import {
 	rowKey,
 	ThreadProjection,
 } from "./thread";
-import { ConversationRow, MessageMarkdown } from "./thread-content";
+import {
+	ConversationRow,
+	MessageMarkdown,
+	rowClass,
+	stepClass,
+	underStepClass,
+} from "./thread-content";
 import type { ThreadText } from "./thread-text";
 
 type Reply = Extract<command$Command, { type: "message.dispatch" }>;
@@ -155,12 +163,12 @@ function Approval({
 
 	const Icon = approvalIcons[item.requestKind] ?? Wrench;
 	return (
-		<section className="approval" aria-label={heading}>
-			<div className="step-line">
-				<Icon size={16} className="step-icon" />
+		<section aria-label={heading}>
+			<div className={cx(stepClass, "items-start text-foreground")}>
+				<Icon size={16} className="mt-1 w-6 text-muted-foreground" />
 				{item.prompt ? (
 					item.requestKind === "command" ? (
-						<code>{item.prompt}</code>
+						<code className="text-code leading-[1.5rem]">{item.prompt}</code>
 					) : (
 						<MessageMarkdown text={item.prompt} />
 					)
@@ -168,32 +176,30 @@ function Approval({
 					<span>{heading}</span>
 				)}
 			</div>
-			<div className="approval-under">
+			<div className={cx(underStepClass, "text-xs text-muted-foreground")}>
 				{item.reason && <MessageMarkdown text={item.reason} />}
-				<div className="approval-actions">
-					<p role="status">
-						<Shield size={12} />
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-1 touch:gap-2">
+					<p
+						role="status"
+						className="inline-flex items-center gap-1 text-foreground touch:w-full"
+					>
+						<Shield size={12} className="text-warning" />
 						{busy ? text.submitting : text.waiting}
 					</p>
 					{inline.map(({ decision, label }) => (
-						<button
+						<InlineAction
 							key={decision}
-							type="button"
-							className={`inline-action ${decision === "accept" ? "strong" : ""}`}
+							strong={decision === "accept"}
 							disabled={disabled(decision)}
 							onClick={() => void answer(decision)}
 						>
 							{label}
-						</button>
+						</InlineAction>
 					))}
 					{others.length > 0 && (
 						<Menu
 							disabled={!enabled || busy}
-							trigger={
-								<button type="button" className="inline-action">
-									{text.more}
-								</button>
-							}
+							trigger={<InlineAction>{text.more}</InlineAction>}
 							groups={[
 								others.map((option) => ({
 									label: option.label,
@@ -212,6 +218,8 @@ function Approval({
 		</section>
 	);
 }
+
+const aboveComposer = cx("flex items-center gap-2 px-3 pb-2");
 
 type Ends = { older: ReactNode; asks: ReactNode };
 
@@ -403,7 +411,7 @@ export function ThreadView({
 	}
 
 	const older = (
-		<div className="older">
+		<div className="column grid justify-items-center py-3">
 			{view.cursor && (
 				<Button
 					look="ghost"
@@ -417,7 +425,7 @@ export function ThreadView({
 		</div>
 	);
 	const asks = (
-		<div className="row asks">
+		<div className={cx(rowClass, "pt-1 pb-3")}>
 			{pending.map((request) => {
 				const item = approvalItems.get(request.id);
 				return item ? (
@@ -438,10 +446,10 @@ export function ThreadView({
 				) : null;
 			})}
 			{pending.some((request) => !canAnswer(request)) && (
-				<p className="aside">{text.unavailable}</p>
+				<p className="text-muted-foreground">{text.unavailable}</p>
 			)}
 			{pending.some((request) => !approvalItems.has(request.id)) && (
-				<p className="aside">{text.desktopAnswer}</p>
+				<p className="text-muted-foreground">{text.desktopAnswer}</p>
 			)}
 		</div>
 	);
@@ -454,12 +462,15 @@ export function ThreadView({
 				? text.queue
 				: text.send;
 	return (
-		<section className="conversation" aria-label={thread.title}>
+		<section
+			className="flex min-h-0 flex-1 flex-col [--gutter:24px] phone:[--gutter:16px]"
+			aria-label={thread.title}
+		>
 			{rows.length ? (
 				<Virtuoso
 					{...follow}
 					key={`${retry}/${view.revision}/${loadedRpc === rpc}`}
-					className="conversation-scroll"
+					className="min-h-0 flex-1 overscroll-contain"
 					data={rows}
 					firstItemIndex={view.firstIndex}
 					initialTopMostItemIndex={{ index: rows.length - 1, align: "end" }}
@@ -477,34 +488,42 @@ export function ThreadView({
 					)}
 				/>
 			) : (
-				<div className="conversation-scroll empty-view">
-					<p role="status">{connected ? text.empty : text.loading}</p>
-				</div>
+				<Empty role="status">{connected ? text.empty : text.loading}</Empty>
 			)}
-			<div className="composer-lane">
+			<div className="relative column shrink-0 pb-[max(16px,var(--spacing-safe-bottom))] phone:pb-[max(12px,var(--spacing-safe-bottom))] phone:[--gutter:12px] keyboard:pb-2">
 				{!atEnd && rows.length > 0 && (
 					<IconButton
-						className="latest"
+						look="floating"
+						className="absolute bottom-[calc(100%+12px)] left-1/2 -translate-x-1/2"
 						icon={ArrowDown}
 						label={text.latest}
 						onClick={toEnd}
 					/>
 				)}
 				{streamError && (
-					<div className="above-composer">
-						<Problem role="alert">{text.loadError}</Problem>
+					<div className={aboveComposer}>
+						<Problem role="alert" className="flex-1">
+							{text.loadError}
+						</Problem>
 						<Button look="ghost" onClick={() => setRetry((value) => value + 1)}>
 							{labels.retry}
 						</Button>
 					</div>
 				)}
 				{(attempt?.state === "failed" || attempt?.state === "uncertain") && (
-					<div className="above-composer">
-						<Problem role="alert">{text[attempt.state]}</Problem>
+					<div className={aboveComposer}>
+						<Problem role="alert" className="flex-1">
+							{text[attempt.state]}
+						</Problem>
 					</div>
 				)}
-				<form className="composer" onSubmit={send}>
+				<form
+					className="grid gap-1 rounded-2xl border border-input-border bg-background p-1.5 shadow-field focus-within:border-ring dark:bg-popover dark:shadow-none"
+					onSubmit={send}
+				>
 					<textarea
+						// Two lines at first, growing to ten where the browser can.
+						className="field-sizing-content max-h-[min(10lh,40dvh)] min-h-[calc(2lh+8px)] w-full resize-none px-1.5 pt-2 leading-relaxed outline-none"
 						aria-label={text.reply}
 						placeholder={text.placeholder}
 						value={draft}
@@ -513,13 +532,17 @@ export function ThreadView({
 						readOnly={underWay || attempt?.state === "uncertain"}
 						aria-describedby={reason ? "reply-reason" : undefined}
 					/>
-					<div className="composer-controls">
-						<p id="reply-reason" role="status">
+					<div className="flex items-center gap-2">
+						<p
+							id="reply-reason"
+							role="status"
+							className="flex-1 pl-1.5 text-xs text-muted-foreground"
+						>
 							{reason && text[reason]}
 						</p>
 						<IconButton
 							type="submit"
-							className="send"
+							look="primary"
 							icon={running ? ListPlus : ArrowUp}
 							label={sendLabel}
 							disabled={Boolean(reason) || !draft.trim() || underWay}

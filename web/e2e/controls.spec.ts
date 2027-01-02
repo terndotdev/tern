@@ -8,7 +8,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 		test("each control is accessible, closed and open", async ({ page }) => {
 			// The themes' red behind white words is too faint for words this small, on the
 			// desktop as here. Only the theme can change that.
-			const check = () => expectAccessible(page, ".button.danger");
+			const check = () => expectAccessible(page, ".bg-danger");
 			await page.goto("/gallery/");
 			await check();
 			for (const [name, role] of [

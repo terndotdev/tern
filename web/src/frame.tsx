@@ -13,6 +13,7 @@ import {
 	useState,
 } from "react";
 import { IconButton } from "./controls/button";
+import { cx } from "./controls/classes";
 import { Menu, type MenuItem } from "./controls/overlays";
 import { useKept, useLayout } from "./layout";
 
@@ -23,6 +24,9 @@ const widest = 480;
 function within(width: number) {
 	return Math.min(widest, Math.max(narrowest, Math.round(width) || narrowest));
 }
+
+/** A menu or a dialog, by the roles Base UI gives them. */
+const overSidebar = "[role=menu], [role=dialog], [role=alertdialog]";
 
 /** The sidebar's right edge, which a drag or the arrow keys move. */
 function Edge({
@@ -56,7 +60,7 @@ function Edge({
 		// biome-ignore lint/a11y/useSemanticElements: an hr takes no focus and no drag
 		<div
 			role="separator"
-			className="edge"
+			className="absolute inset-y-0 -right-1 z-1 w-2 cursor-col-resize touch-none outline-none after:absolute after:inset-x-[3px] after:inset-y-0 hover:after:bg-ring focus-visible:after:bg-ring active:after:bg-ring"
 			aria-label={label}
 			aria-orientation="vertical"
 			aria-valuenow={width}
@@ -72,6 +76,17 @@ function Edge({
 		/>
 	);
 }
+
+/** Where the sidebar is. The bar stays over it where it lies `over` the conversation. */
+const places = {
+	beside: cx(
+		"relative w-(--sidebar-width) shrink-0 border-r border-sidebar-border phone:w-full phone:border-r-0",
+	),
+	over: cx(
+		"fixed top-(--frame-top,0) bottom-0 left-0 z-2 w-[calc(20rem+var(--spacing-safe-left))] border-r border-sidebar-border pt-top-bar pl-safe-left shadow-drawer before:absolute before:inset-x-0 before:top-0 before:h-top-bar before:border-b before:border-title-bar-border before:bg-title-bar",
+	),
+	away: cx("invisible absolute w-(--sidebar-width) phone:w-full"),
+};
 
 export type FrameText = {
 	appMenu: string;
@@ -146,7 +161,7 @@ export function Frame({
 		function close(event: globalThis.KeyboardEvent) {
 			// A menu or dialog over the sidebar takes Escape first. This asks before it does, and
 			// a tooltip, which takes it too, leaves it to both.
-			if (event.key === "Escape" && !document.querySelector(".menu, .dialog"))
+			if (event.key === "Escape" && !document.querySelector(overSidebar))
 				setOver(false);
 		}
 		window.addEventListener("keydown", close, true);
@@ -161,13 +176,21 @@ export function Frame({
 	const phone = layout === "phone";
 	return (
 		<div
-			className="frame"
-			data-layout={layout}
-			data-sidebar={!shown ? "away" : drawer ? "over" : "beside"}
+			// A finger on the bar or the composer would pull the page, which has no more to show.
+			className="fixed inset-x-0 top-(--frame-top,0) flex h-(--frame-height,100dvh) touch-pinch-zoom flex-col pr-safe-right pl-safe-left"
 			style={{ "--sidebar-width": `${width}px` } as React.CSSProperties}
 		>
-			<header className="top-bar">
-				<div className="lead">
+			{/* On its side, a phone with its keyboard up has room for the composer alone. */}
+			<header className="flex h-top-bar shrink-0 items-center border-b border-title-bar-border bg-title-bar pt-safe-top keyboard-tight:hidden">
+				<div
+					className={cx(
+						"flex shrink-0 items-center gap-1 self-stretch pl-2 phone:pl-1",
+						layout === "wide" &&
+							shown &&
+							"w-(--sidebar-width) border-r border-sidebar-border",
+						drawer && "z-3",
+					)}
+				>
 					{phone && thread ? (
 						<IconButton
 							icon={ChevronLeft}
@@ -179,7 +202,7 @@ export function Frame({
 						<>
 							<Menu
 								trigger={<IconButton icon={MenuIcon} label={text.appMenu} />}
-								className="app-menu"
+								className="w-[13rem]"
 								groups={menu}
 							/>
 							{!phone && (
@@ -190,14 +213,16 @@ export function Frame({
 									onClick={toggle}
 								/>
 							)}
-							<span className="wordmark">tern</span>
+							<span className="mr-3 ml-1 font-semibold phone:text-lg">
+								tern
+							</span>
 						</>
 					)}
 				</div>
-				{thread ? place : <h1 className="unseen">{text.threads}</h1>}
+				{thread ? place : <h1 className="sr-only">{text.threads}</h1>}
 				{!(layout === "wide" && shown) && thread && state}
 			</header>
-			<div className="under-bar">
+			<div className="flex min-h-0 flex-1">
 				{/*
 				 * It stays there while hidden, and as a phone turns, so its scroll does too. A phone
 				 * shows it in place of the conversation, so it is the page's main part there.
@@ -206,7 +231,10 @@ export function Frame({
 				<div
 					ref={side}
 					role={phone ? "main" : "complementary"}
-					className="sidebar"
+					className={cx(
+						"flex flex-col bg-sidebar text-sidebar-foreground outline-none",
+						places[!shown ? "away" : drawer ? "over" : "beside"],
+					)}
 					tabIndex={-1}
 					aria-label={text.threads}
 				>
@@ -221,10 +249,18 @@ export function Frame({
 				</div>
 				{drawer && (
 					// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Escape and the button do the same
-					<div className="behind-sidebar" onClick={() => setOver(false)} />
+					<div
+						className="fixed inset-0 z-1 bg-overlay"
+						onClick={() => setOver(false)}
+					/>
 				)}
 				{!(phone && !thread) && (
-					<main ref={main} className="main" tabIndex={-1} inert={drawer}>
+					<main
+						ref={main}
+						className="flex min-w-0 flex-1 flex-col outline-none"
+						tabIndex={-1}
+						inert={drawer}
+					>
 						{!shown && connection}
 						{children}
 					</main>

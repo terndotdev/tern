@@ -1,12 +1,15 @@
 import { Pin } from "lucide-react";
 import { type CSSProperties, memo, useSyncExternalStore } from "react";
 import { type ListRange, Virtuoso } from "react-virtuoso";
+import { cx } from "../controls/classes";
+import { Count, groupName, pickable, shelfName } from "../controls/rows";
 import type { Desk } from "./desk";
 import type {
 	wire$Badge as Badge,
 	wire$Card as Card,
 	wire$Item as Item,
 	wire$Row as Row,
+	wire$Status as Status,
 } from "./generated";
 import type { Words } from "./words";
 
@@ -27,20 +30,53 @@ function nameOf(row: Row) {
 	}
 }
 
+const badgeClass = cx(
+	"size-4 shrink-0 rounded-sm bg-current/14 text-center font-mono text-[8.25px] leading-4 font-bold",
+);
+
 function ProjectBadge({ badge }: { badge: Badge }) {
-	if (badge.kind === "noProject") return <span className="badge">–</span>;
+	if (badge.kind === "noProject") return <span className={badgeClass}>–</span>;
 	const color = `light-dark(${badge.light}, ${badge.dark})`;
 	return (
-		<span className="badge" style={{ color }}>
+		<span className={badgeClass} style={{ color }}>
 			{badge.text}
 		</span>
 	);
 }
 
-function Piece({ item, card, text }: { item: Item; card: Card; text: Words }) {
+const statusColors: Partial<Record<Status, string>> = {
+	working: cx("text-info"),
+	settingUp: cx("text-info"),
+	input: cx("text-info"),
+	approval: cx("text-warning"),
+	limited: cx("text-warning"),
+	failed: cx("text-danger"),
+	done: cx("text-success"),
+};
+
+function Piece({
+	item,
+	card,
+	working,
+	text,
+}: {
+	item: Item;
+	card: Card;
+	working: boolean;
+	text: Words;
+}) {
 	switch (item.kind) {
 		case "title":
-			return <span className="thread-title">{card.title}</span>;
+			return (
+				<span
+					className={cx(
+						"flex-1 truncate text-sm text-foreground",
+						working ? "font-semibold" : "font-medium",
+					)}
+				>
+					{card.title}
+				</span>
+			);
 		case "projectIcon":
 			return (
 				<>
@@ -50,16 +86,16 @@ function Piece({ item, card, text }: { item: Item; card: Card; text: Words }) {
 			);
 		case "projectName":
 		case "environment":
-			return <span className="detail">{item.name}</span>;
+			return <span className="truncate">{item.name}</span>;
 		case "branch":
-			return <span className="detail">{text.branch(item.branch)}</span>;
+			return <span className="truncate">{text.branch(item.branch)}</span>;
 		case "pullRequests":
 			return <span>{item.label}</span>;
 		case "agent":
 			return <span>{item.driver}</span>;
 		case "status":
 			return (
-				<span className={`status ${item.status}`}>
+				<span className={statusColors[item.status]}>
 					{text.status[item.status]}
 					{item.elapsed && ` ${text.elapsed(item.elapsed)}`}
 				</span>
@@ -67,7 +103,7 @@ function Piece({ item, card, text }: { item: Item; card: Card; text: Words }) {
 		case "ago":
 			return <span>{text.ago(item.ago)}</span>;
 		case "spacer":
-			return <span className="spacer" />;
+			return <span className="flex-1" />;
 	}
 }
 
@@ -86,10 +122,12 @@ function ThreadCard({
 	const card = useSyncExternalStore(desk.subscribe, () => desk.card(thread));
 	return (
 		<div
-			className="pickable card"
+			className={cx(
+				pickable,
+				"flex h-[calc(16px+var(--lines)*22px)] gap-2 py-2 pr-[9px] text-xs text-muted-foreground",
+				row.grouped ? "pl-[35px]" : "pl-[9px]",
+			)}
 			data-thread={thread}
-			data-grouped={row.grouped}
-			data-working={row.working}
 			aria-current={card?.selected ? "page" : undefined}
 			// Its height is known before its card is here.
 			style={{ "--lines": row.lines } as CSSProperties}
@@ -98,21 +136,30 @@ function ThreadCard({
 				<>
 					<button
 						type="button"
-						className="lines"
+						className="grid min-w-0 flex-1 gap-0.5 text-start"
 						onClick={() => desk.ask({ kind: "open", thread })}
 					>
 						{card.lines.map((line, index) => (
-							// biome-ignore lint/suspicious/noArrayIndexKey: a card's lines keep their order
-							<span className="line" key={index}>
+							<span
+								className="flex h-5 min-w-0 items-center gap-1.5 whitespace-nowrap"
+								// biome-ignore lint/suspicious/noArrayIndexKey: a card's lines keep their order
+								key={index}
+							>
 								{line.pin && <Pinned text={text} />}
 								{line.items.map((item, place) => (
-									// biome-ignore lint/suspicious/noArrayIndexKey: as its items do
-									<Piece key={place} item={item} card={card} text={text} />
+									<Piece
+										// biome-ignore lint/suspicious/noArrayIndexKey: as its items do
+										key={place}
+										item={item}
+										card={card}
+										working={row.working}
+										text={text}
+									/>
 								))}
 							</span>
 						))}
 					</button>
-					<span className="actions">
+					<span className="grid">
 						<button
 							type="button"
 							onClick={() =>
@@ -145,30 +192,30 @@ const RowView = memo(function RowView({
 	switch (row.kind) {
 		case "pinned":
 		case "found":
-			return <h2 className="shelf-name">{text[row.kind]}</h2>;
+			return <h2 className={shelfName}>{text[row.kind]}</h2>;
 		case "shelf":
 			return (
 				<button
 					type="button"
-					className="shelf-name"
+					className={cx(shelfName, "w-full")}
 					aria-expanded={row.open}
 					onClick={() => desk.ask({ kind: "unfold", shelf: row.shelf })}
 				>
 					{text[row.shelf]}
-					<span className="count">{row.count}</span>
+					<Count>{row.count}</Count>
 				</button>
 			);
 		case "group":
 			return (
 				<button
 					type="button"
-					className="project-name"
+					className={cx(groupName, "w-full")}
 					aria-expanded={row.open}
 					onClick={() => desk.ask({ kind: "fold", group: row.group })}
 				>
 					<ProjectBadge badge={row.badge} />
-					<span>{row.title}</span>
-					<span className="count">{row.count}</span>
+					<span className="truncate">{row.title}</span>
+					<Count>{row.count}</Count>
 				</button>
 			);
 		case "thread":

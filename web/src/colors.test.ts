@@ -10,8 +10,9 @@ test("nothing names a color but the theme", () => {
 	const styles = readdirSync(new URL(".", import.meta.url), {
 		recursive: true,
 		encoding: "utf8",
-	}).filter((path) => path.endsWith(".css") && path !== "theme.css");
-	expect(styles).toContain("frame.css");
+	}).filter((path) => /\.(css|tsx)$/.test(path) && path !== "theme.css");
+	expect(styles).toContain("styles.css");
+	expect(styles).toContain("frame.tsx");
 	for (const path of styles) {
 		const css = read(`src/${path}`)
 			// A shadow is black at some strength in every theme.

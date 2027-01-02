@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import Markdown, { defaultUrlTransform } from "react-markdown";
+import { cx } from "./controls/classes";
+import { CodeBlock } from "./controls/code-block";
 import { Problem } from "./controls/problem";
 import type {
 	thread$ProjectedTurnItem,
@@ -36,9 +38,18 @@ function assetUrl(src: string) {
 	return "";
 }
 
-export function MessageMarkdown({ text }: { text: string }) {
+const picture = cx("max-h-[20rem] max-w-full rounded-lg object-contain");
+
+/** `className` is for the bubble it may be in. What its elements look like is in styles.css. */
+export function MessageMarkdown({
+	text,
+	className,
+}: {
+	text: string;
+	className?: string;
+}) {
 	return (
-		<div className="markdown">
+		<div className={cx("markdown", className)}>
 			<Markdown
 				urlTransform={(url, key) =>
 					key === "src" ? assetUrl(url) : defaultUrlTransform(url)
@@ -50,6 +61,7 @@ export function MessageMarkdown({ text }: { text: string }) {
 					img: ({ src, alt }) =>
 						src ? (
 							<img
+								className={cx(picture, "inline align-baseline")}
 								src={src}
 								alt={alt ?? ""}
 								loading="lazy"
@@ -58,6 +70,7 @@ export function MessageMarkdown({ text }: { text: string }) {
 						) : (
 							<span>{alt}</span>
 						),
+					pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
 				}}
 			>
 				{text}
@@ -102,7 +115,7 @@ function AttachmentImage({
 		};
 	}, [id, rpc]);
 	return src ? (
-		<img className="attachment-image" src={src} alt={name} loading="lazy" />
+		<img className={picture} src={src} alt={name} loading="lazy" />
 	) : name ? (
 		<span>{name}</span>
 	) : null;
@@ -187,17 +200,30 @@ function ToolOutput({
 									? JSON.stringify(body.results, null, 2)
 									: null;
 	return (
-		<div className="step-detail">
+		<div className={cx(underStepClass, "pt-1 pb-3")}>
 			{failed && <Problem>{text.outputError}</Problem>}
 			{omitted && !running && !detail && !failed && rpc && (
 				<p>{text.loading}</p>
 			)}
 			{running && stream?.truncated && <p>{text.clipped}</p>}
-			{body.type === "command_execution" && <pre>{body.input}</pre>}
-			{output && <pre>{output}</pre>}
+			{body.type === "command_execution" && <CodeBlock>{body.input}</CodeBlock>}
+			{output && <CodeBlock>{output}</CodeBlock>}
 		</div>
 	);
 }
+
+/** A row of the conversation, for what the agent and the user say, do and ask. */
+export const rowClass = cx("column leading-relaxed wrap-anywhere");
+
+/** What the agent does or asks: an icon in a slot of 24px, then the words. */
+export const stepClass = cx(
+	"flex min-h-[max(1.75rem,0.8*var(--spacing-row))] gap-1.5 p-0.5",
+);
+
+/** What is under the words of a step. */
+export const underStepClass = cx("ml-8 grid gap-2");
+
+const aside = cx(rowClass, "py-2 text-muted-foreground");
 
 const stepIcons: Record<string, LucideIcon> = {
 	command_execution: Terminal,
@@ -225,10 +251,22 @@ export const ConversationRow = memo(function ConversationRow({
 			const user = item.type === "user_message";
 			return (
 				<article
-					className={user ? "row user-message" : "row agent-message"}
+					className={cx(
+						rowClass,
+						user
+							? "grid justify-items-end gap-2 pt-3 pb-5"
+							: "py-2 text-foreground/90",
+					)}
 					aria-label={user ? text.you : text.agent}
 				>
-					<MessageMarkdown text={item.text} />
+					<MessageMarkdown
+						text={item.text}
+						className={
+							user
+								? "max-w-[80%] rounded-2xl bg-surface-message p-3"
+								: undefined
+						}
+					/>
 					{user &&
 						item.attachments?.map((attachment, index) => (
 							<AttachmentImage
@@ -246,9 +284,9 @@ export const ConversationRow = memo(function ConversationRow({
 		}
 		case "proposed_plan":
 			return (
-				<article className="row plan">
-					<div>
-						<h2 className="plan-name">
+				<article className={cx(rowClass, "py-2")}>
+					<div className="rounded-2xl border border-border p-4">
+						<h2 className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
 							<ListChecks size={14} />
 							{text.plan}
 						</h2>
@@ -257,15 +295,15 @@ export const ConversationRow = memo(function ConversationRow({
 				</article>
 			);
 		case "system_notice":
-			return <p className="row aside">{item.message}</p>;
+			return <p className={aside}>{item.message}</p>;
 		case "error":
 			return (
-				<div className="row">
+				<div className={cx(rowClass, "py-2")}>
 					<Problem>{item.failure.message}</Problem>
 				</div>
 			);
 		case "notification":
-			return <p className="row aside">{item.summary}</p>;
+			return <p className={aside}>{item.summary}</p>;
 		default: {
 			const label =
 				item.title ||
@@ -279,17 +317,28 @@ export const ConversationRow = memo(function ConversationRow({
 			const Icon = stepIcons[item.type] ?? Wrench;
 			return (
 				<details
-					className={`row step ${item.status === "failed" ? "failed" : ""}`}
+					className={cx(rowClass, "group")}
 					onToggle={(event) => setOpen(event.currentTarget.open)}
 				>
-					<summary className="step-line">
-						{item.status === "running" ? (
-							<LoaderCircle size={16} className="step-icon spin" />
-						) : (
-							<Icon size={16} className="step-icon" />
+					<summary
+						className={cx(
+							stepClass,
+							"cursor-pointer list-none items-center text-muted-foreground marker:hidden",
 						)}
-						<span>{label || text.tool}</span>
-						<ChevronRight size={14} className="step-chevron" />
+					>
+						{item.status === "running" ? (
+							<LoaderCircle
+								size={16}
+								className="w-6 motion-safe:animate-spin"
+							/>
+						) : (
+							<Icon
+								size={16}
+								className={cx("w-6", item.status === "failed" && "text-danger")}
+							/>
+						)}
+						<span className="flex-1 truncate">{label || text.tool}</span>
+						<ChevronRight size={14} className="group-open:rotate-90" />
 					</summary>
 					{open && <ToolOutput item={row.item} rpc={rpc} text={text} />}
 				</details>

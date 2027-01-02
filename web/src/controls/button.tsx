@@ -1,32 +1,75 @@
 import { Tooltip } from "@base-ui/react/tooltip";
 import type { LucideIcon } from "lucide-react";
 import type { ComponentProps } from "react";
+import { cx, surface } from "./classes";
 
 /** `primary` is for a screen's one main action, and `danger` for the confirm of a deletion. */
-type Look = "primary" | "outline" | "ghost" | "danger";
+const looks = {
+	primary: cx(
+		"border-transparent bg-primary text-primary-foreground enabled:hover:bg-primary-hover",
+	),
+	outline: cx(
+		"border-input-border enabled:hover:bg-accent enabled:hover:text-accent-foreground",
+	),
+	ghost: cx(
+		"border-transparent text-muted-foreground enabled:hover:bg-accent enabled:hover:text-accent-foreground",
+	),
+	danger: cx(
+		"border-transparent bg-danger text-danger-foreground enabled:hover:bg-danger-hover",
+	),
+};
 
-export function buttonClass(look: Look) {
-	return `button ${look}`;
+/** For a button that Base UI makes. Anything else takes a [Button]. */
+export function buttonClass(look: keyof typeof looks) {
+	return cx(
+		"inline-flex min-h-button items-center justify-center rounded-lg border px-[0.75rem] font-medium",
+		looks[look],
+	);
 }
 
 export function Button({
 	look = "outline",
 	...props
-}: Omit<ComponentProps<"button">, "className"> & { look?: Look }) {
+}: Omit<ComponentProps<"button">, "className"> & {
+	look?: keyof typeof looks;
+}) {
 	return <button type="button" {...props} className={buttonClass(look)} />;
 }
 
-/** A button that shows only an icon. `label` names it, in its tooltip and to a screen reader. */
+/** `floating` lies over what scrolls, and `primary` is the main action where words have no room. */
+const iconLooks = {
+	plain: cx(
+		"size-icon-button rounded-lg enabled:hover:bg-accent data-popup-open:bg-accent",
+	),
+	floating: cx(
+		"size-icon-button rounded-full border border-border bg-background enabled:hover:bg-accent data-popup-open:bg-accent",
+	),
+	primary: cx(
+		"size-[max(2rem,0.82*var(--spacing-icon-button))] rounded-full bg-primary text-primary-foreground enabled:hover:bg-primary-hover disabled:bg-muted-foreground/60 disabled:text-background disabled:opacity-100",
+	),
+};
+
+/** For a button that Base UI makes. Anything else takes an [IconButton]. */
+export function iconButtonClass(look: keyof typeof iconLooks) {
+	return cx("inline-grid shrink-0 place-items-center", iconLooks[look]);
+}
+
+/**
+ * A button that shows only an icon. `label` names it, in its tooltip and to a screen reader, and
+ * `className` only places it.
+ */
 export function IconButton({
 	icon: Icon,
 	label,
 	size = 16,
+	look = "plain",
 	className,
 	...props
 }: ComponentProps<"button"> & {
 	icon: LucideIcon;
 	label: string;
 	size?: number;
+	look?: keyof typeof iconLooks;
 }) {
 	return (
 		<Tooltip.Root>
@@ -37,7 +80,7 @@ export function IconButton({
 						type="button"
 						{...props}
 						aria-label={label}
-						className={["icon-button", className].filter(Boolean).join(" ")}
+						className={cx(iconButtonClass(look), className)}
 					/>
 				}
 			>
@@ -51,10 +94,34 @@ export function IconButton({
 function TooltipPopup({ children }: { children: string }) {
 	return (
 		<Tooltip.Portal>
-			<Tooltip.Positioner className="positioner" sideOffset={6}>
-				<Tooltip.Popup className="tooltip">{children}</Tooltip.Popup>
+			<Tooltip.Positioner className="z-10" sideOffset={6}>
+				<Tooltip.Popup
+					className={cx(surface, "rounded-md px-[0.5rem] py-[0.25rem] text-xs")}
+				>
+					{children}
+				</Tooltip.Popup>
 			</Tooltip.Positioner>
 		</Tooltip.Portal>
+	);
+}
+
+/**
+ * Plain words that act, beside others in a line. `strong` is the one most take. A finger needs
+ * more than the words themselves, so it gets a button.
+ */
+export function InlineAction({
+	strong = false,
+	...props
+}: Omit<ComponentProps<"button">, "className"> & { strong?: boolean }) {
+	return (
+		<button
+			type="button"
+			{...props}
+			className={cx(
+				"font-medium enabled:hover:text-foreground enabled:hover:underline enabled:data-popup-open:text-foreground touch:min-h-button touch:rounded-lg touch:border touch:border-input-border touch:px-[1rem] touch:text-sm",
+				strong ? "text-foreground" : "text-muted-foreground",
+			)}
+		/>
 	);
 }
 
