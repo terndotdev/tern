@@ -170,6 +170,9 @@ shell cache across tabs. The cache stays empty until you pair again.
 do what the desktop does by the same code. For that, `tern-state` and the crates
 under it build for `wasm32-unknown-unknown`. One page uses that build, which no
 release carries ([The boundary](#the-boundary)): `npm run build` leaves it out.
+`tern-listings`, the rules of the Pull Requests and Issues pages, builds for it
+too, ahead of the pages that will use it
+([#1905](https://github.com/terndotdev/tern/issues/1905)).
 
 What a browser cannot run is left out of it by
 `#[cfg(not(target_family = "wasm"))]`, with the crates only that needs, so no
@@ -189,14 +192,17 @@ rule stands in by an empty one:
   local ACP agent's path (`tern-providers`), and how much tern itself uses
   (`tern-thread-panel`)
 
-`tern-state` uses none of these. Its tests and those of `tern-web` pass in the
-browser's build as they do natively, and [CI](ci.md#jobs) runs them there. To run them here, with
-`wasm-bindgen` of the version in `Cargo.lock`:
+`tern-state` uses none of these. Its tests and those of `tern-web`,
+`tern-listings`, `tern-scheduled` and `tern-usage` pass in the browser's build as
+they do natively, and [CI](ci.md#jobs) runs them there. Only the tests of
+`tern-scheduled` that play a server on a real socket stay native. To run them
+here, with `wasm-bindgen` of the version in `Cargo.lock`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/scripts/wasm-test-runner.mjs"
-WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web --lib --target wasm32-unknown-unknown
+WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web -p tern-listings -p tern-scheduled \
+  -p tern-usage --lib --target wasm32-unknown-unknown
 ```
 
 `std::time::Instant::now()` panics in a browser, so the shared crates take
