@@ -9505,7 +9505,11 @@ name = "tern-mermaid"
 version = "1.20261231.1"
 dependencies = [
  "selkie-rs",
+ "serde",
+ "serde_json",
  "unicode-width",
+ "uuid",
+ "wasm-bindgen",
 ]
 
 [[package]]

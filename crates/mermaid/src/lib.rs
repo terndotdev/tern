@@ -4,12 +4,19 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(target_family = "wasm")]
+use selkie::diagrams::DiagramType;
 use selkie::diagrams::{Diagram, detect_type, parse, remove_directives};
 use selkie::render::{RenderConfig, Theme, render_with_config};
+use serde::Deserialize;
 
 mod colors;
+#[cfg(any(test, target_family = "wasm"))]
+mod commits;
 mod flowchart;
 mod labels;
+#[cfg(target_family = "wasm")]
+mod page;
 mod style;
 mod text;
 
@@ -19,7 +26,8 @@ pub const MAX_SOURCE: usize = 64 * 1024;
 
 /// The theme's colors a diagram is drawn in, as CSS colors (`#rrggbb` or
 /// `#rrggbbaa`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Palette {
     /// Whether the theme is dark.
     pub dark: bool,
@@ -72,12 +80,18 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
         ..RenderConfig::default()
     };
     // The renderer is another project's code: a diagram it cannot lay out
-    // must not take the app down with it.
+    // must not take the app down with it. A browser's build cannot catch a
+    // panic, so there the page does (`page`).
     catch_unwind(AssertUnwindSafe(|| {
         // An `%%{init}%%` directive would pick Mermaid's own colors over
         // the app's, so directives are left out.
         let source = remove_directives(source);
         let kind = detect_type(&source).ok()?;
+        #[cfg(target_family = "wasm")]
+        let source = match kind {
+            DiagramType::Git => commits::named(&source),
+            _ => source,
+        };
         let diagram = text::spaced(kind, &source)
             .and_then(|spaced| parse(kind, &spaced).ok())
             .or_else(|| parse(kind, &source).ok())?;
@@ -88,6 +102,10 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
             Diagram::Sequence(_) => render_with_config(&diagram, &config)
                 .ok()
                 .map(style::sequence),
+            #[cfg(target_family = "wasm")]
+            Diagram::Git(_) => render_with_config(&diagram, &config)
+                .ok()
+                .map(|svg| commits::unlabeled(&svg)),
             _ => render_with_config(&diagram, &config).ok(),
         }?;
         let svg = colors::finish(kind, svg, palette);
@@ -207,6 +225,17 @@ mod tests {
     fn a_sequence_diagram_draws() {
         let source = "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi";
         assert!(render(source, &palette(true)).is_some());
+    }
+
+    // In a browser it ended the module, as did a chart that reads what day it is.
+    #[test]
+    fn what_goes_by_the_clock_draws() {
+        for source in [
+            "gitGraph\n  commit\n  branch fix\n  commit\n  checkout main\n  merge fix",
+            "gantt\n  dateFormat YYYY-MM-DD\n  A :a, after nothing, 5d",
+        ] {
+            assert!(render(source, &palette(true)).is_some(), "{source:?}");
+        }
     }
 
     /// Every kind of diagram the renderer draws, in Korean. It reads none in

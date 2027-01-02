@@ -37,7 +37,7 @@ const WIDE_LETTER: f64 = 1.;
 /// Stands behind a wide letter while the renderer reads and lays out a
 /// diagram, so that it counts for more than one ([`spaced`]). A control
 /// character, which no diagram holds: an SVG may not have one.
-const SPACER: char = '\u{1}';
+pub(super) const SPACER: char = '\u{1}';
 
 /// The fonts to draw the diagram `source` in, or `None` for the renderer's own.
 pub(super) fn fonts(source: &str) -> Option<&'static str> {

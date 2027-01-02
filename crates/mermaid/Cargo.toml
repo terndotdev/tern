@@ -12,7 +12,15 @@ layer = "foundation"
 
 [dependencies]
 selkie-rs.workspace = true
+serde.workspace = true
 unicode-width.workspace = true
+
+# What only a page needs. The renderer uses `uuid`, which in a browser takes its
+# random numbers from a feature that is off by default.
+[target.'cfg(target_family = "wasm")'.dependencies]
+serde_json.workspace = true
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen = "0.2"
 
 [lints]
 workspace = true
