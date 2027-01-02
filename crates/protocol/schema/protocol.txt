@@ -973,6 +973,7 @@ type device::DeviceSettings (read) = {
   liquidGlass?: device::LiquidGlass | null
   colorFilter?: device::DeviceColorFilter | null
   networkEnabled?: bool | null
+  orientation?: device::DeviceOrientation | null
 }
 type device::DeviceShutdownInput (written) = {
   hostId: string

@@ -633,6 +633,7 @@ export type device$DeviceSettings = {
   "liquidGlass"?: device$LiquidGlass | null;
   "colorFilter"?: device$DeviceColorFilter | null;
   "networkEnabled"?: boolean | null;
+  "orientation"?: device$DeviceOrientation | null;
 };
 export type device$DeviceShutdownInput = {
   "hostId": string;
