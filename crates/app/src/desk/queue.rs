@@ -51,7 +51,7 @@ impl Desk {
         let After {
             effects,
             refused,
-            // For what is left of the old code of an event.
+            // For what the window does of an event itself.
             changed: _,
             moved: _,
             // Who needs it takes it by `take_for_reply`.
@@ -764,8 +764,8 @@ impl Desk {
         cx.background_spawn(pass).detach();
     }
 
-    /// What on screen counts the seconds, from the parts that have not moved to
-    /// the state.
+    /// What of the thread panel counts the seconds. Whether that shows goes by the
+    /// layout, which the state does not know.
     fn counts(&self, cx: &App) -> Counts {
         Counts {
             limits: self.thread_panel_shows() && self.limits_checked_lately(),

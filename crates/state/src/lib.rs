@@ -452,9 +452,9 @@ pub struct Out {
     /// where to say so. Only [`Input::CommandAnswered`] can tell it.
     pub refused: Option<Origin>,
     /// Whether [`Input::Shell`] changed a row, or [`Input::Linked`] made the server
-    /// reachable or ended that it was. What is left of the old code goes by it.
+    /// reachable or ended that it was. The pages that read again go by it.
     pub changed: bool,
-    /// The projects that have another folder since [`Input::Shell`]. The old code
+    /// The projects that have another folder since [`Input::Shell`]. The window
     /// takes along what it keeps by the folder.
     pub moved: Vec<ProjectMoved>,
     pub reply: Option<Reply>,

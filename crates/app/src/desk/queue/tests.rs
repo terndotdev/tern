@@ -1,5 +1,5 @@
 //! What the window draws as inputs and events come in, and how the state and the
-//! code that has not moved to it share one event.
+//! window share one event.
 
 use std::time::Duration;
 

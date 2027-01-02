@@ -47,7 +47,7 @@ pub(super) type Channel = (
 
 impl Desk {
     /// Applies what came over the channel of `server`: the state takes its part
-    /// first, then the old code what is left, and what the state's part leads to
+    /// first, then the window does what is left, and what the state's part leads to
     /// comes last.
     pub(super) fn take_in(&mut self, server: ServerId, incoming: Incoming, cx: &mut Context<Self>) {
         let Some(from) = self.state.key_of(server).cloned() else {
@@ -338,7 +338,7 @@ impl Desk {
                 }
                 return;
             }
-            // Moved into the state, which leaves something else of them.
+            // The state has these, and leaves something else of them or nothing.
             Event::Shell(_)
             | Event::Config(_)
             | Event::Providers(_)

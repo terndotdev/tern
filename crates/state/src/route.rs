@@ -223,7 +223,7 @@ pub fn route(
         | Event::OlderPage { .. }
         | Event::TurnItem(..)
         | Event::CommandOutput(..) => (None, whole(event)),
-        // Not moved yet.
+        // Whoever follows the server does these: it words them, or a view of its own asked.
         Event::SendFailed(..)
         | Event::ResetCreditUsed(_)
         | Event::Entries { .. }

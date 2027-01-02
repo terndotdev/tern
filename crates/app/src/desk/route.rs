@@ -4,10 +4,9 @@
 //!
 //! Each source has a function of its own that names every kind it sends, so a
 //! new kind does not build until someone says where it goes. That of a server's
-//! connection is [`state::route`], which a page in a browser goes by too. What
-//! has not moved to the state yet is in the last arm of each and goes to its old
-//! handler, as does what is [`Left`] of an event the state takes a part of
-//! ([`Desk::take_in`]).
+//! connection is [`state::route`], which a page in a browser goes by too. What is
+//! [`Left`] of an event, all of it where the state has no part in it, the window
+//! does itself ([`Desk::take_in`]).
 
 use std::time::Instant;
 
@@ -23,7 +22,7 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::state::{DevicesChange, LeftOfEvent, TerminalChange};
 
-/// What the old code gets of an event.
+/// What the window does of an event itself.
 pub(super) enum Left {
     /// What a server says over its connection, as [`state::route`] leaves it.
     Server(LeftOfEvent),
@@ -136,14 +135,14 @@ fn device(server: ServerId, event: DeviceEvent) -> (Option<Input>, Left) {
 #[cfg(target_os = "macos")]
 fn mac_app(event: &MacAppEvent) -> Option<Input> {
     match event {
-        // Not moved yet.
+        // The view that mirrors the app does these.
         MacAppEvent::Ready | MacAppEvent::Request { .. } => None,
     }
 }
 
 fn preview(event: &PreviewEvent) -> Option<Input> {
     match event {
-        // Not moved yet.
+        // Straight to the browser tabs, which offer them.
         PreviewEvent::Servers(_) => None,
     }
 }
