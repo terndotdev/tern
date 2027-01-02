@@ -50,18 +50,6 @@ fn model_details(instance: Option<String>, effort: Option<String>) -> Option<Str
     }
 }
 
-/// What names `branch`: its own name, or words for one that is not known for certain.
-pub fn branch_label(branch: &Branch<impl AsRef<str>>, cx: &App) -> SharedString {
-    let text = t(cx);
-    match branch {
-        Branch::CheckedOut(branch) => branch.as_ref().to_owned().into(),
-        Branch::Detached => text.branch_detached.into(),
-        Branch::Reading => text.branch_checking.into(),
-        Branch::Unavailable => text.branch_unavailable.into(),
-        Branch::Recorded(branch) => (text.branch_recorded)(branch.as_ref()).into(),
-    }
-}
-
 /// The thread's recorded branch when it differs from the checkout.
 pub fn branch_context(thread: &ThreadShell, checkout: Checkout<'_>, cx: &App) -> Option<String> {
     let recorded = checkout.mismatch(thread)?;
@@ -109,7 +97,7 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
         card = card.line(line(icon("icons/laptop.svg"), machine, cx));
     }
     if let Some(branch) = Branch::of(thread, checkout) {
-        let name = branch_label(&branch, cx);
+        let name = branch.words(t(cx));
         card = card.line(line(icon("icons/git-branch.svg"), name, cx));
     }
     if let Some(recorded) = branch_context(thread, checkout, cx) {

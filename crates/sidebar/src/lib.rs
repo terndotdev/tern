@@ -15,8 +15,8 @@
 //! order, snoozes, settles and their undo, which of these still wait for the
 //! server's answer, the archive, the threads picked together, title
 //! regeneration, which threads the user saw, what a thread's hover card lists,
-//! which project is the No project, and the search of the threads' messages. It
-//! knows nothing about the UI.
+//! which project is the No project, the search of the threads' messages, and the
+//! sidebar's text (`text`). It knows nothing about the UI.
 
 pub mod archive;
 pub mod awaited;
@@ -40,6 +40,7 @@ pub mod spot;
 pub mod status;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text;
 pub mod thread_order;
 pub mod title;
 pub mod undo;
