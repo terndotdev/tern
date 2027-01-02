@@ -32,6 +32,7 @@ Type: filesandordirs; Name: "{app}\web"
 [Files]
 Source: "{#BundleDir}\tern.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\tern-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BundleDir}\tern-tailnet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BundleDir}\bridge\*"; DestDir: "{app}\bridge"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#BundleDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#BundleDir}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -265,7 +266,7 @@ end;
 function BusyPrograms: String;
 begin
   Result := '';
-  if not (CanReplace('tern.exe') and CanReplace('tern-server.exe')) then
+  if not (CanReplace('tern.exe') and CanReplace('tern-server.exe') and CanReplace('tern-tailnet.exe')) then
     Result := 'Close tern and its local server, then try again.';
 end;
 

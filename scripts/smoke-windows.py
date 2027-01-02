@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the folder scripts/bundle-windows.sh made, as a person's PC runs it:
 
-- it holds what tern needs, and neither program asks for a Visual C++ runtime
+- it holds what tern needs, and no program asks for a Visual C++ runtime
   DLL, which a PC without developer tools does not have;
 - copied to a folder whose path has a space and Hangul, `tern.exe` starts,
   finds Node, and starts its `tern-server.exe`, which listens and keeps its
@@ -27,7 +27,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-PROGRAMS = ("tern.exe", "tern-server.exe")
+PROGRAMS = ("tern.exe", "tern-server.exe", "tern-tailnet.exe")
 NEEDED = (
     *PROGRAMS,
     "bridge/bin.mjs",

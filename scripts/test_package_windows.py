@@ -31,8 +31,8 @@ def fake_pe(subsystem, machine=0x8664):
 
 def make_bundle(bundle):
     bundle.mkdir()
-    (bundle / "tern.exe").write_bytes(fake_pe(2))
-    (bundle / "tern-server.exe").write_bytes(fake_pe(3))
+    for name, subsystem in PACKAGER["PROGRAMS"].items():
+        (bundle / name).write_bytes(fake_pe(subsystem))
     for name in (
         "bridge/bin.mjs",
         "bridge/package.json",
@@ -136,7 +136,7 @@ class PackageWindows(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_rejects_wrong_subsystems(self):
-        for name, subsystem in (("tern.exe", 3), ("tern-server.exe", 2)):
+        for name, subsystem in (("tern.exe", 3), ("tern-server.exe", 2), ("tern-tailnet.exe", 2)):
             with self.subTest(name=name):
                 path = self.bundle / name
                 original = path.read_bytes()
@@ -173,7 +173,7 @@ class PackageWindows(unittest.TestCase):
             self.assertNotEqual(payload, self.bundle)
             self.assertEqual(
                 {path.name for path in payload.iterdir()},
-                {"bridge", "licenses", "web", "tern.exe", "tern-server.exe"},
+                {"bridge", "licenses", "web", "tern.exe", "tern-server.exe", "tern-tailnet.exe"},
             )
             validate_bundle(payload)
             self.assertRegex(env["TERN_INSTALLER_VERSION"], r"^1\.\d{8}\.\d+$")
@@ -194,7 +194,7 @@ class PackageWindows(unittest.TestCase):
         def compile_installer(command, *, env, **_):
             self.assertEqual(env["TERN_INSTALLER_VERSION"], "0.0.0")
             staged = Path(env["TERN_INSTALLER_BUNDLE"])
-            for name in ("tern.exe", "tern-server.exe"):
+            for name in PACKAGER["PROGRAMS"]:
                 self.assertEqual((staged / name).read_bytes(), (self.bundle / name).read_bytes())
             (Path(command[1][2:]) / PACKAGER["ASSET"]).write_bytes(fake_pe(2))
 

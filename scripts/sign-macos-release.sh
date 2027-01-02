@@ -112,7 +112,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
 	fail 'A macOS release is signed with codesign, which needs macOS.'
 fi
 if [[ -L "$app" || ! -f "$app/Contents/Info.plist" || ! -f "$app/Contents/MacOS/tern" ||
-	! -f "$app/Contents/MacOS/tern-server" || ! -d "$app/Contents/Resources/bridge" ]]; then
+	! -f "$app/Contents/MacOS/tern-server" || ! -f "$app/Contents/MacOS/tern-tailnet" || ! -d "$app/Contents/Resources/bridge" ]]; then
 	fail "$app is not a tern.app bundle. Pass the app the release build tested."
 fi
 for key in CFBundleShortVersionString CFBundleVersion; do
@@ -232,11 +232,11 @@ sign() {
 
 # The digests of the executables as the build left them, to compare with the
 # build's log.
-shasum -a 256 "$app/Contents/MacOS/tern" "$app/Contents/MacOS/tern-server"
+shasum -a 256 "$app/Contents/MacOS/tern" "$app/Contents/MacOS/tern-server" "$app/Contents/MacOS/tern-tailnet"
 
-# Nested code is signed before the bundle that seals it: tern-server, then any
-# native file under the Claude adapter's folder, then the app.
-nested=("$app/Contents/MacOS/tern-server")
+# Nested code is signed before the bundle that seals it: tern-server and
+# tern-tailnet, then any native file under the Claude adapter's folder, then the app.
+nested=("$app/Contents/MacOS/tern-server" "$app/Contents/MacOS/tern-tailnet")
 while IFS= read -r -d '' file; do
 	if [[ "$(file -b "$file")" == Mach-O* ]]; then
 		nested+=("$file")

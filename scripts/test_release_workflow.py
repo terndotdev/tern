@@ -324,6 +324,25 @@ class PlatformContract(unittest.TestCase):
             "RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
         ])
 
+    def test_every_platform_runs_the_packaged_tailnet_helper_before_it_hands_anything_over(self):
+        # On Linux check-linux-packages.sh runs it from each installed package.
+        runs = {
+            MACOS_WORKFLOW: ("      - run: ./scripts/bundle-macos.sh",
+                             "      - run: ./scripts/check-tailnet.sh --packaged target/release/tern.app/Contents/MacOS/tern-tailnet"),
+            LINUX_WORKFLOW: ("        run: ./scripts/bundle-linux.sh", "        run: ./scripts/check-linux-packages.sh"),
+            WINDOWS_WORKFLOW: ("        run: ./scripts/bundle-windows.sh",
+                               '        run: ./scripts/check-tailnet.sh --packaged "$RUNNER_TEMP/tern-windows-x86_64/tern-tailnet.exe"'),
+        }
+        for workflow, steps in runs.items():
+            with self.subTest(workflow=workflow.name):
+                build = job_lines(workflow, "try-1")
+                go = build.index("          go-version-file: tailnet/go.mod")
+                packs, tries = ([line.startswith(step) for line in build].index(True) for step in steps)
+                handoff = build.index("        if: inputs.upload-artifacts")
+                self.assertEqual(sorted([go, packs, tries, handoff]), [go, packs, tries, handoff])
+        packages = (ROOT / "scripts/check-linux-packages.sh").read_text(encoding="utf-8")
+        self.assertIn("TERN_TAILNET=/usr/lib/tern-desktop/tern-tailnet /check/tailnet-tests", packages)
+
     def test_every_platform_uses_the_installed_app_before_it_hands_anything_over(self):
         runs = {
             MACOS_WORKFLOW: ("        run: ./scripts/bundle-macos-zip.sh", "          ./scripts/check-macos-installation.sh"),

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Builds tern for Windows into <out>: tern.exe and tern-server.exe side by
-# side, the packed Claude adapter in bridge/, the web client in web/ and the
+# Builds tern for Windows into <out>: tern.exe, tern-server.exe and
+# tern-tailnet.exe side by side, the packed Claude adapter in bridge/, the web client in web/ and the
 # licenses. The folder runs where it is unpacked, on a PC with Node and no
 # developer tools. It holds no Node: the person installs it (docs/windows.md).
 #
 # Runs on Windows x86_64 in Git Bash, with the MSVC toolchain, and with Node
-# and its npm to pack the adapter and the web client. CI makes the package with it
+# and its npm to pack the adapter and the web client, and the version of Go
+# tailnet/go.mod names. CI makes the package with it
 # (.github/workflows/ci-windows-package.yml), and scripts/smoke-windows.py
 # checks the folder.
 #
@@ -41,6 +42,7 @@ cp "$target/release/tern.exe" "$target/release/tern-server.exe" "$out/"
 ./scripts/bundle-bridge.sh "$out/bridge"
 ./scripts/bundle-web.sh "$out/web"
 mkdir "$out/licenses"
+./scripts/bundle-tailnet.sh "$out" "$out/licenses/TAILNET.txt"
 cp LICENSE "$out/licenses/LICENSE.txt"
 cp licenses/T3-CODE "$out/licenses/T3-CODE.txt"
 cp licenses/LUCIDE "$out/licenses/LUCIDE.txt"

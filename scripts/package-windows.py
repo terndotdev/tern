@@ -16,7 +16,9 @@ from pathlib import Path
 ASSET = "tern-windows-x86_64.exe"
 ROOT = Path(__file__).resolve().parent.parent
 LICENSES = ("LICENSE.txt", "T3-CODE.txt", "LUCIDE.txt", "OCTICONS.txt", "AWS-LC.txt", "PIERRE.txt",
-            "WEB-CLIENT.txt")
+            "WEB-CLIENT.txt", "TAILNET.txt")
+# The programs, each with its PE subsystem: 2 opens windows, 3 is a console program.
+PROGRAMS = {"tern.exe": 2, "tern-server.exe": 3, "tern-tailnet.exe": 3}
 # The files of the web client whose names stay the same in every build.
 WEB_FILES = ("index.html", ".vite/manifest.json", "sw.js", "manifest.webmanifest",
              "tern-192.png", "tern-512.png", "tern-maskable-512.png",
@@ -57,8 +59,7 @@ def validate_tree(path):
 def validate_bundle(bundle):
     validate_tree(bundle)
     required = (
-        "tern.exe",
-        "tern-server.exe",
+        *PROGRAMS,
         "bridge/bin.mjs",
         "bridge/package.json",
         "bridge/dist/bin.js",
@@ -71,7 +72,7 @@ def validate_bundle(bundle):
         if not (bundle / name).is_file():
             raise ValueError(f"missing bundle file: {name}")
 
-    for name, subsystem in (("tern.exe", 2), ("tern-server.exe", 3)):
+    for name, subsystem in PROGRAMS.items():
         if inspect_program(bundle / name) != (0x8664, 0x20B, subsystem):
             expected = "GUI" if subsystem == 2 else "console"
             raise ValueError(f"{name} must be an x86_64 Windows {expected} executable")
@@ -88,7 +89,7 @@ def package(compiler, bundle, output, *, test_baseline=False):
         # Freeze the inputs and keep the compiler output outside the input bundle.
         payload = staging / "bundle"
         payload.mkdir()
-        for name in ("tern.exe", "tern-server.exe"):
+        for name in PROGRAMS:
             shutil.copyfile(bundle / name, payload / name)
         for name in BUNDLE_FOLDERS:
             shutil.copytree(bundle / name, payload / name)

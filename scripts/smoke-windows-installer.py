@@ -193,7 +193,7 @@ def check_payload(bundle, installed):
     for source in bundle.rglob("*"):
         relative = source.relative_to(bundle)
         if source.is_file() and relative.parts[0] in (
-                "bridge", "licenses", "web", "tern.exe", "tern-server.exe"):
+                "bridge", "licenses", "web", "tern.exe", "tern-server.exe", "tern-tailnet.exe"):
             target = installed / relative
             if not target.is_file() or not filecmp.cmp(source, target, shallow=False):
                 raise RuntimeError(f"installed payload differs: {relative}")
