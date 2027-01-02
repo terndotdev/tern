@@ -1,5 +1,5 @@
+import { Late } from "../controls/late";
 import type { DiffLine } from "./diff-rows";
-import { Late } from "./late";
 import type { EditorText } from "./text";
 
 type Props = {

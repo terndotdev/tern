@@ -2,8 +2,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 /**
- * Builds the page of every control and those of a terminal, an editor and a diff, which the browser
- * tests alone open. No release has them.
+ * Builds the page of every control and those of a terminal, an editor, a diff and a device, which
+ * the browser tests alone open. No release has them.
  */
 export default defineConfig({
 	plugins: [tailwindcss()],
@@ -15,7 +15,13 @@ export default defineConfig({
 		emptyOutDir: true,
 		assetsInlineLimit: 0,
 		rolldownOptions: {
-			input: ["index.html", "terminal.html", "editor.html", "diff.html"],
+			input: [
+				"index.html",
+				"terminal.html",
+				"editor.html",
+				"diff.html",
+				"device.html",
+			],
 		},
 	},
 });
