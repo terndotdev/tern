@@ -1,6 +1,6 @@
 use jiff::Timestamp;
-use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
+use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 
 use super::*;
 use crate::testing::{

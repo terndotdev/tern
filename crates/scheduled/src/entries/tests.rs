@@ -1,5 +1,5 @@
 use jiff::Timestamp;
-use tern_backend::WorkflowEvent;
+use tern_core::server_events::WorkflowEvent;
 
 use super::*;
 use crate::testing;

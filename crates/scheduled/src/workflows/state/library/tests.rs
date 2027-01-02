@@ -9,7 +9,7 @@ use crate::testing::{
 use crate::workflows::Done;
 use crate::workflows::server::Answer;
 use crate::workflows::state::tests::now;
-use tern_backend::WorkflowEvent;
+use tern_core::server_events::WorkflowEvent;
 
 const DRAFT: &str = "custom/fix-and-review";
 const CHANGED: &str = "custom/nightly-check";

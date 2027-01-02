@@ -1,6 +1,6 @@
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::server_events::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::WorkflowRunId;
 
 use super::*;

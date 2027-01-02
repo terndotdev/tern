@@ -32,9 +32,11 @@ tern-backend.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-# The workflow calls' tests play a server on a real socket.
-futures-util.workspace = true
 tern-core = { workspace = true, features = ["testing"] }
+
+# The workflow calls' tests play a server on a real socket.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+futures-util.workspace = true
 tokio-tungstenite.workspace = true
 
 [lints]

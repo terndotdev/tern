@@ -603,6 +603,17 @@ class Workspace(unittest.TestCase):
         self.assertEqual(selection["windows"], selection["crates"])
         self.assertFalse(selection["node"] or selection["bridge"])
 
+    def test_a_crate_that_common_wasm_builds_or_tests_runs_it(self):
+        _, text = Workflow.WORKFLOW.read_text(encoding="utf-8").split("\n  common-wasm:\n")
+        job = re.split(r"^  [\w-]+:\n", text, maxsplit=1, flags=re.MULTILINE)[0]
+        built = re.search(r"cargo clippy (.*) --locked", job)[1]
+        self.assertEqual(tuple(re.findall(r"-p (\S+)", built)), ci_changes.BROWSER)
+        named = set(re.findall(r"-p (tern-\S+)", job))
+        for name in named:
+            with self.subTest(crate=name):
+                folder = self.graph()[name]["folder"]
+                self.assertTrue(self.select(f"{folder}/src/lib.rs")["wasm"])
+
     def test_the_protocol_selects_the_client_and_server_crates_that_use_it(self):
         selection = self.select("crates/protocol/src/rpc.rs")
         client, server = self.sides(selection["crates"])

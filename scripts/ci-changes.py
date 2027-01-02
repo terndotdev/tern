@@ -22,7 +22,8 @@ It prints, as GitHub Actions takes outputs:
   lint, bridge, web      true or false: whether common-lint, common-bridge, and
                          common-web with common-web-browser run
   wasm                   true or false: whether common-wasm runs, which it does
-                         when tern-web is affected, as by every crate under it
+                         when a crate in BROWSER is affected, as by every crate
+                         under it
   macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
@@ -72,7 +73,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LINT = "lint"
 BRIDGE = "bridge"
 WEB = "web"
-# The build of tern-web and the crates under it for a browser.
+# The build of the crates in BROWSER and those under them for a browser.
 WASM = "wasm"
 # tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
 NODE = "node"
@@ -90,8 +91,9 @@ EVERYTHING = (*EVERY_CRATE, MACOS)
 
 # The crate whose tests need Node and whose smoke run common-bridge makes.
 SERVER = "tern-server"
-# The crate a browser loads, with the crates under it.
-BROWSER = "tern-web"
+# What common-wasm builds for a browser, each with the crates under it: tern-web,
+# which a page loads, and what tern-web does not use until its pages are there.
+BROWSER = ("tern-web", "tern-listings")
 
 # Its tests that need Node and build on Windows, and the list of the tests Windows
 # leaves out. While the list holds all of them, Windows has no use for Node.
@@ -361,7 +363,7 @@ def resolve(needs, changed, graph):
     return {
         "lint": LINT in needs,
         "web": WEB in needs,
-        "wasm": WASM in needs or BROWSER in crates,
+        "wasm": WASM in needs or any(name in crates for name in BROWSER),
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
         "windows-node": windows_node and windows_runs_node_tests(),

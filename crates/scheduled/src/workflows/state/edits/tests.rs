@@ -1,6 +1,6 @@
 use serde_json::json;
-use tern_backend::WorkflowEvent;
 use tern_core::RpcError;
+use tern_core::server_events::WorkflowEvent;
 use tern_protocol::workflow::{WorkflowErrorReason, WorkflowRunsSnapshot};
 
 use super::super::tests::{detail, finish, id, loaded, receive, receive_run, refusal, runs};
