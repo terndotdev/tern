@@ -96,13 +96,13 @@ pub(super) fn tls_config() -> &'static Arc<rustls::ClientConfig> {
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         #[expect(
             clippy::expect_used,
-            reason = "ring defaults include TLS 1.3 AES suites and X25519, and ECDHE groups for its TLS 1.2 suites"
+            reason = "aws-lc-rs defaults include TLS 1.3 AES suites and X25519, and ECDHE groups for its TLS 1.2 suites"
         )]
         let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions");
+        .expect("aws-lc-rs supports the default TLS versions");
         Arc::new(builder.with_root_certificates(roots).with_no_client_auth())
     });
     &TLS

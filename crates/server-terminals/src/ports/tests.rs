@@ -21,7 +21,7 @@ async fn configured_https_preview_is_discovered_after_tls_probe() {
     let key = rustls_pki_types::PrivatePkcs8KeyDer::from(
         include_bytes!("../../tests/fixtures/preview-test-key.der").to_vec(),
     );
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -75,7 +75,7 @@ async fn https_probe_rejects_untrusted_certificates() {
         include_bytes!("../../tests/fixtures/preview-test-key.der").to_vec(),
     );
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

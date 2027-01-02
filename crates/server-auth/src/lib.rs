@@ -482,8 +482,8 @@ fn signed_claims(
     }
     let key = sessions.signing_key().map_err(Failure::Undecided)?;
     let signed = base64url(signature).is_some_and(|tag| {
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
-        ring::hmac::verify(&key, payload.as_bytes(), &tag).is_ok()
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &key);
+        aws_lc_rs::hmac::verify(&key, payload.as_bytes(), &tag).is_ok()
     });
     if !signed {
         return refuse(Cause::BadSignature);

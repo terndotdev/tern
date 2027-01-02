@@ -47,7 +47,7 @@ fn package(base: &Path, version: &str, probe_version: &str) -> (Release, PathBuf
 }
 
 fn write_archive(base: &Path, version: &str, bytes: &[u8]) -> (Release, PathBuf) {
-    let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes)
+    let digest: String = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))

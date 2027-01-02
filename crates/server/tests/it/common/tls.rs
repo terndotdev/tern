@@ -19,7 +19,7 @@ pub fn loopback() -> TestResult<(rustls::RootCertStore, TlsAcceptor)> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(CA))?;
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()

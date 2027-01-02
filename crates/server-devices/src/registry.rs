@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
+use aws_lc_rs::digest::{SHA256, digest};
 use futures_util::{StreamExt, stream};
-use ring::digest::{SHA256, digest};
 use serde_json::Value;
 
 use crate::agent::Cli;

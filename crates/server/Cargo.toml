@@ -20,6 +20,7 @@ layer = "server"
 tier = "app"
 
 [dependencies]
+aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
@@ -27,8 +28,6 @@ hyper.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
 regex = "1"
-# HMAC for session tokens and tickets, ECDSA P-256 for DPoP proofs.
-ring = "0.17"
 # The database; bundled SQLite has FTS5, which message search uses.
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
@@ -89,7 +88,7 @@ windows-registry = "0.6"
 
 [dev-dependencies]
 flate2 = "1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 sha2 = "0.11"
 tar = "0.4"
 tempfile = "3"
@@ -97,7 +96,7 @@ tern-server-claude = { workspace = true, features = ["testing"] }
 tern-server-paths = { workspace = true, features = ["testing"] }
 tern-server-stand-ins.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 zip.workspace = true
 
 [lints]

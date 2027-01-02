@@ -58,7 +58,7 @@ pub(super) fn worktrees_directory(setting: &str, default: &str, home: &str) -> O
 /// the first 16 hex digits of the SHA-256 of `<common dir>\0<branch>`.
 pub(super) fn folder_name(common_dir: &str, branch: &str) -> String {
     let identity = format!("{common_dir}\0{branch}");
-    let digest = ring::digest::digest(&ring::digest::SHA256, identity.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, identity.as_bytes());
     let hash: String = digest.as_ref()[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -619,13 +619,10 @@ mod tests {
 
     #[test]
     fn a_worktree_folder_is_stable_per_repository_and_branch() {
+        // The hash comes from Python's `hashlib`. Were it to change, the worktrees a version
+        // before made would not be found.
         let name = folder_name("/r/.git", "feature/a-very-long-branch-name");
-        assert!(name.starts_with("feature-a-very-long-bra-"), "{name}");
-        assert_eq!(name.len(), 23 + 1 + 16);
-        assert_eq!(
-            name,
-            folder_name("/r/.git", "feature/a-very-long-branch-name")
-        );
+        assert_eq!(name, "feature-a-very-long-bra-860088cc2b4a03c5");
         assert_ne!(
             name,
             folder_name("/s/.git", "feature/a-very-long-branch-name")

@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use aws_lc_rs::digest::{Context, SHA256};
 use flate2::read::GzDecoder;
-use ring::digest::{Context, SHA256};
 
 use super::{Error, Release};
 

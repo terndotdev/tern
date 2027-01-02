@@ -103,7 +103,7 @@ pub struct Mcp {
 }
 
 fn sha256_hex(text: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes())
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))

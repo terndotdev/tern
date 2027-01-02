@@ -3,7 +3,7 @@
 use super::{Answer, Caller, SetupError, invalid, setup_failure};
 use crate::auth::{Sessions, scopes};
 use crate::own::Own;
-use ring::digest::{Context, SHA256};
+use aws_lc_rs::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use tern_protocol::provider_setup::{CODEX_CREATE_SHADOW, CODEX_SHADOW_SUPPORT};

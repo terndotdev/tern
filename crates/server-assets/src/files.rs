@@ -174,7 +174,7 @@ pub enum Received {
 }
 
 fn sha256_file(path: &str) -> io::Result<Vec<u8>> {
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut file = File::open(path)?;
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {

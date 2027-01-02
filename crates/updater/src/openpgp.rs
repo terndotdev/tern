@@ -6,9 +6,9 @@
 //! one (27), and a version 4 binary detached signature over SHA-256 or
 //! SHA-512. Anything else is refused, never guessed at.
 
+use aws_lc_rs::digest;
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine as _;
-use ring::digest;
-use ring::signature::{ED25519, UnparsedPublicKey};
 
 /// The release key's public half, as `tern-release.asc` ships it with every
 /// release.

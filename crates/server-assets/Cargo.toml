@@ -12,6 +12,7 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+aws-lc-rs.workspace = true
 bytes.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true
@@ -20,7 +21,6 @@ hyper.workspace = true
 jiff.workspace = true
 quick-xml.workspace = true
 regex = "1"
-ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 tern-server-files.workspace = true

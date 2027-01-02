@@ -200,8 +200,8 @@ impl Access {
     /// `<base64url claims>.<base64url HMAC>`, as `PayloadSigner` signs.
     fn sign(&self, claims: &Map<String, Value>) -> io::Result<String> {
         let payload = base64url_encode(Value::Object(claims.clone()).to_string().as_bytes());
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &self.key()?);
-        let tag = ring::hmac::sign(&key, payload.as_bytes());
+        let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &self.key()?);
+        let tag = aws_lc_rs::hmac::sign(&key, payload.as_bytes());
         Ok(format!("{payload}.{}", base64url_encode(tag.as_ref())))
     }
 

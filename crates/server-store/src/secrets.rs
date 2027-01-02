@@ -36,13 +36,13 @@ fn read_secret(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Random bytes from the system.
+/// Random bytes from the system, on Windows through the generator it seeds in aws-lc-rs.
 pub fn random(bytes: usize) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0_u8; bytes];
     #[cfg(unix)]
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buffer)?;
     #[cfg(windows)]
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut buffer)
+    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut buffer)
         .map_err(|_| io::Error::other("Windows gave no random bytes for a new secret."))?;
     Ok(buffer)
 }

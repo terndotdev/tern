@@ -5,7 +5,7 @@
 //! check here covers everything but replay; own mode records the [`Proof`] a
 //! check returns (`own::access`).
 
-use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde_json::{Map, Value};
 
 use super::encoding::{base64url, sha256_base64url};
@@ -150,7 +150,7 @@ pub fn verify(proof: Option<&str>, expected: &Expected<'_>) -> Result<Proof, Pro
     }
     let public_key = [&[0x04][..], &x, &y].concat();
     let signed = &proof[..proof.len() - parts[2].len() - 1];
-    // noble's p256 accepts high-S signatures, and so does ring.
+    // noble's p256 accepts high-S signatures, and so does aws-lc-rs.
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, public_key)
         .verify(signed.as_bytes(), &signature)
         .map_err(|_| ProofError::InvalidSignature)?;

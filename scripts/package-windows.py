@@ -15,7 +15,7 @@ from pathlib import Path
 
 ASSET = "tern-windows-x86_64.exe"
 ROOT = Path(__file__).resolve().parent.parent
-LICENSES = ("LICENSE.txt", "T3-CODE.txt", "LUCIDE.txt", "OCTICONS.txt", "PIERRE.txt",
+LICENSES = ("LICENSE.txt", "T3-CODE.txt", "LUCIDE.txt", "OCTICONS.txt", "AWS-LC.txt", "PIERRE.txt",
             "WEB-CLIENT.txt")
 # The files of the web client whose names stay the same in every build.
 WEB_FILES = ("index.html", ".vite/manifest.json", "sw.js", "manifest.webmanifest",

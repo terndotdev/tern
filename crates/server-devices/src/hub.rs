@@ -36,11 +36,11 @@ pub(crate) fn client() -> ClientTransport {
     tcp.set_connect_timeout(Some(Duration::from_secs(10)));
     #[expect(
         clippy::expect_used,
-        reason = "ring's provider has cipher suites for both of rustls's default TLS versions"
+        reason = "aws-lc-rs's provider has cipher suites for both of rustls's default TLS versions"
     )]
     let transport = HttpsConnectorBuilder::new()
-        .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
-        .expect("ring supports the default TLS versions")
+        .with_provider_and_webpki_roots(rustls::crypto::aws_lc_rs::default_provider())
+        .expect("aws-lc-rs supports the default TLS versions")
         .https_or_http()
         .enable_http1()
         .wrap_connector(tcp);

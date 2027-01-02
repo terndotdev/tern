@@ -168,7 +168,7 @@ pub fn listed_digest(checksums: &str, name: &str) -> Result<String, ReleaseError
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+    hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref())
 }
 
 pub fn hex(bytes: &[u8]) -> String {

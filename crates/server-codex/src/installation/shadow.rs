@@ -5,7 +5,7 @@ use super::local::runnable;
 use super::{
     Active, Error, Installation, PROGRAMS, Release, Target, blocking, read_record, verify_existing,
 };
-use ring::digest::{Context, SHA256};
+use aws_lc_rs::digest::{Context, SHA256};
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};

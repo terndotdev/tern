@@ -49,6 +49,7 @@ install -Dm644 LICENSE "$stage/usr/share/licenses/tern-desktop/LICENSE"
 install -Dm644 licenses/T3-CODE "$stage/usr/share/licenses/tern-desktop/T3-CODE"
 install -Dm644 licenses/LUCIDE "$stage/usr/share/licenses/tern-desktop/LUCIDE"
 install -Dm644 licenses/OCTICONS "$stage/usr/share/licenses/tern-desktop/OCTICONS"
+install -Dm644 licenses/AWS-LC "$stage/usr/share/licenses/tern-desktop/AWS-LC"
 install -Dm644 crates/explorer-view/assets/file-icons/LICENSE.md "$stage/usr/share/licenses/tern-desktop/PIERRE"
 install -Dm644 "$lib/web/dist/THIRD-PARTY-LICENSES.txt" "$stage/usr/share/licenses/tern-desktop/WEB-CLIENT"
 
@@ -70,6 +71,7 @@ copyright_block() {
 	copyright_block "Code ported from T3 Code: MIT" licenses/T3-CODE
 	copyright_block "Lucide icons: ISC, with Feather-derived icons under MIT" licenses/LUCIDE
 	copyright_block "GitHub Octicons: MIT" licenses/OCTICONS
+	copyright_block "AWS-LC cryptography: ISC, Apache-2.0, MIT and BSD-3-Clause" licenses/AWS-LC
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
 	copyright_block "npm packages in the web client: each under the license it names" "$lib/web/dist/THIRD-PARTY-LICENSES.txt"
 } > "$stage/usr/share/doc/tern-desktop/copyright"

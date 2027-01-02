@@ -380,7 +380,7 @@ pub fn download_folder() -> Option<PathBuf> {
 /// The SHA-256 of a file, in lowercase hex.
 pub fn file_digest(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut buffer = vec![0u8; 256 * 1024];
     loop {
         match file.read(&mut buffer) {
@@ -396,7 +396,7 @@ pub fn file_digest(path: &Path) -> io::Result<String> {
 /// A file that hashes what is written to it.
 struct Hashing {
     file: File,
-    context: ring::digest::Context,
+    context: aws_lc_rs::digest::Context,
     written: u64,
 }
 
@@ -404,7 +404,7 @@ impl Hashing {
     fn new(file: File) -> Self {
         Self {
             file,
-            context: ring::digest::Context::new(&ring::digest::SHA256),
+            context: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
             written: 0,
         }
     }

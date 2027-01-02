@@ -5,8 +5,8 @@ use std::{
     time::Duration,
 };
 
+use aws_lc_rs::digest::{SHA256, digest};
 use hyper::{HeaderMap, Method, StatusCode};
-use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use url::Url;
 
