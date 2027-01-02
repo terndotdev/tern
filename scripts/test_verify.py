@@ -354,7 +354,13 @@ class Verify(unittest.TestCase):
             [
                 {
                     "what": "bridge/src/main.ts",
-                    "jobs": ["common-bridge", "linux-server", "macos", "windows-server-test"],
+                    "jobs": [
+                        "common-web-module",
+                        "common-bridge",
+                        "linux-server",
+                        "macos",
+                        "windows-server-test",
+                    ],
                 },
                 {"what": "docs/ci.md", "jobs": []},
             ],

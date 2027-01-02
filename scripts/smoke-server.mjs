@@ -25,8 +25,8 @@
 // Use "-" for the adapter path to test the server's installed lookup.
 // TERN_NODE names the Node that runs the adapter (default: this Node).
 // TERN_SMOKE_CLAUDE_SDK names the pinned Claude Agent SDK's package folder to install first.
-// --check-web verifies the installed browser client and routing on the same listener. With
-// TERN_WEB_STATE=1, as for scripts/bundle-web.sh, the client has to hold the desktop's rules too.
+// --check-web verifies the installed browser client, with the desktop's rules it runs on, and
+// routing on the same listener.
 // --seed-linux-profile leaves a test profile for the native package upgrade check.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -172,7 +172,7 @@ async function checkWeb(address) {
     }
     await checkEncodings(file);
   }
-  if (process.env.TERN_WEB_STATE === "1") await checkModule();
+  await checkModule();
   /** Each form of a file goes to who takes it, and all are the same file. `fetch` reads them. */
   async function checkEncodings(file) {
     const whole = Buffer.from(await (await get(file, "identity")).arrayBuffer());
@@ -191,9 +191,8 @@ async function checkWeb(address) {
   }
 
   async function checkModule() {
-    const page = await (await request("/state.html")).text();
-    const script = /src="(\/assets\/state-[^"]+\.js)"/.exec(page)?.[1];
-    if (!script) fail("the bundled web client has no page for the desktop's rules");
+    const script = /src="(\/assets\/index-[^"]+\.js)"/.exec(index)?.[1];
+    if (!script) fail("the bundled web client's entry names no script of its own");
     const file = /\/assets\/tern_web_bg-[\w-]+\.wasm/.exec(await (await request(script)).text())?.[0];
     if (!file) fail(`${script} names no module`);
     const answer = await get(file, "gzip");

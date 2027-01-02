@@ -59,6 +59,7 @@ jobs:
     outputs:
       lint: ${{ steps.jobs.outputs.lint }}
       bridge: ${{ steps.jobs.outputs.bridge }}
+      web-module: ${{ steps.jobs.outputs.web-module }}
       web: ${{ steps.jobs.outputs.web }}
       tailnet: ${{ steps.jobs.outputs.tailnet }}
       wasm: ${{ steps.jobs.outputs.wasm }}
@@ -377,8 +378,33 @@ jobs:
         if: needs.changes.outputs.windows-node == 'true'
         run: ./scripts/ci-rust.sh node "$CRATES"
 
-  common-web:
+  # The desktop's rules as the WebAssembly that the web client runs on
+  # (docs/web.md), for the jobs below that build the client. It fails when the
+  # module is over its size.
+  common-web-module:
     needs: changes
+    if: needs.changes.outputs.web-module == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: common-web-module
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+      - run: ./scripts/build-web-state
+      - run: node scripts/check-web-module.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-module
+          path: web/src/state/pkg
+          if-no-files-found: error
+          retention-days: 1
+
+  common-web:
+    needs: [changes, common-web-module]
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     defaults:
@@ -389,6 +415,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-module
+          path: web/src/state/pkg
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
@@ -400,7 +430,7 @@ jobs:
   # opening a thread by its address, answering, replying, losing the
   # connection, going back on a phone, and what axe finds of each screen.
   common-web-browser:
-    needs: changes
+    needs: [changes, common-web-module]
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -412,6 +442,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-module
+          path: web/src/state/pkg
       - run: npm ci
       - run: npx playwright install --with-deps --only-shell chromium webkit
       - run: npm run test:browser
@@ -428,9 +462,7 @@ jobs:
   # tern-web, tern-listings and the crates under them, which are the desktop's
   # rules, build for a browser (wasm32-unknown-unknown) without a warning, and the
   # tests of the crates named below pass there, in Node (docs/web.md). BROWSER in
-  # scripts/ci-changes.py names what the first step builds. Then a web client
-  # with tern-web builds as a package would take it, and its module keeps to its
-  # size.
+  # scripts/ci-changes.py names what the first step builds.
   common-wasm:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
@@ -445,14 +477,9 @@ jobs:
         with:
           shared-key: common-wasm
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The program and the crate have to be of one version.
-      - id: bindgen
-        shell: bash
-        run: |
-          sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/version=\1/p;}' Cargo.lock | tee -a "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - run: |
+          ./scripts/fetch-web-tools.sh "$RUNNER_TEMP/web-tools"
+          echo "$RUNNER_TEMP/web-tools/wasm-bindgen" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
@@ -460,11 +487,6 @@ jobs:
       - run: |
           cargo test -p tern-state -p tern-web -p tern-listings -p tern-scheduled -p tern-usage \
             --lib --locked --target wasm32-unknown-unknown
-      - run: |
-          ./scripts/fetch-binaryen.sh "$RUNNER_TEMP/binaryen"
-          TERN_WEB_STATE=1 WASM_OPT="$RUNNER_TEMP/binaryen/bin/wasm-opt" \
-            ./scripts/bundle-web.sh "$RUNNER_TEMP/web"
-          node scripts/check-web-module.mjs "$RUNNER_TEMP/web/dist"
 
   # The Go helper that joins a tailnet (tailnet/), with the Go version and the
   # modules tailnet/go.mod and go.sum pin: it builds for macOS, Linux and
@@ -496,7 +518,7 @@ jobs:
   # checks Claude through it, and the pack answers its handshake on Node
   # 18.14.0, the SDK's floor.
   common-bridge:
-    needs: changes
+    needs: [changes, common-web-module]
     if: needs.changes.outputs.bridge == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -515,6 +537,13 @@ jobs:
           shared-key: common-bridge
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8
+        with:
+          name: web-module
+          path: web/src/state/pkg
+      - if: ${{ !cancelled() }}
+        env:
+          TERN_WEB_MODULE: built
         run: |
           cargo build -p tern-server --locked
           mkdir "$RUNNER_TEMP/server-bundle"
@@ -537,12 +566,13 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
+    needs: [changes, common-lint, common-web-module, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
       contains(fromJSON('["abandoned","cancelled"]'), needs.macos.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-lint.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-web-module.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-bridge.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web-browser.result) &&
@@ -593,7 +623,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
+    needs: [changes, common-lint, common-web-module, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

@@ -20,11 +20,14 @@ post-merge on pushes to main instead.
 It prints, as GitHub Actions takes outputs:
 
   lint, bridge, web      true or false: whether common-lint, common-bridge, and
-                         common-web with common-web-browser run
+                         common-web with common-web-browser run. Those two also do
+                         when tern-web is affected, which the web client runs on
   tailnet                true or false: whether common-tailnet runs
   wasm                   true or false: whether common-wasm runs, which it does
                          when a crate in BROWSER is affected, as by every crate
                          under it
+  web-module             true or false: whether common-web-module builds tern-web for
+                         the jobs that build the web client
   macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
@@ -97,6 +100,8 @@ SERVER = "tern-server"
 # What common-wasm builds for a browser, each with the crates under it: tern-web,
 # which a page loads, and what tern-web does not use until its pages are there.
 BROWSER = ("tern-web", "tern-listings")
+# The one of them that the web client runs on.
+PAGE = "tern-web"
 
 # Its tests that need Node and build on Windows, and the list of the tests Windows
 # leaves out. While the list holds all of them, Windows has no use for Node.
@@ -123,18 +128,9 @@ WORKSPACE = ("Cargo.toml", "Cargo.lock")
 # where `*` also matches `/`.
 RULES = [
     (("web/src/protocol/generated.ts", "web/src/state/generated.ts"), (LINT, WEB, BRIDGE)),
-    # What the client with the desktop's rules is built from besides, which common-wasm does.
-    (
-        (
-            "web/src/state/*",
-            "web/state.html",
-            "web/sw.js",
-            "web/vite.config.ts",
-            "web/package-lock.json",
-        ),
-        (WEB, BRIDGE, WASM),
-    ),
     (("web/*", "assets/icons/tern-*.svg"), (WEB, BRIDGE)),
+    # The marks of agents, which both clients draw.
+    (("crates/providers-view/assets/providers/*",), (LINT, CRATE, WEB, BRIDGE)),
     (("crates/protocol/schema/*",), (LINT, CRATE, WEB, BRIDGE)),
     # What the web client's tests in a browser read besides web/: the policy its pages
     # are served with, and the frames of a real server.
@@ -175,18 +171,14 @@ RULES = [
         ),
         (TAILNET,),
     ),
-    # How the browser's build is tested, and made for the page that no release carries.
-    (
-        (
-            "scripts/wasm-test-runner.mjs",
-            "scripts/build-web-state",
-            "scripts/fetch-binaryen.sh",
-            "scripts/check-web-module.mjs",
-        ),
-        (WASM,),
-    ),
-    # Every build of the web client, without the desktop's rules and with them.
-    (("scripts/bundle-web.sh", "scripts/compress-web.mjs"), (BRIDGE, WASM)),
+    # How the browser's build is tested.
+    (("scripts/wasm-test-runner.mjs",), (WASM,)),
+    # How it is made, and what makes it.
+    (("scripts/build-web-state", "scripts/fetch-web-tools.sh"), (WASM, WEB, BRIDGE)),
+    # The limit to its size, which common-web-module checks.
+    (("scripts/check-web-module.mjs",), (WEB,)),
+    # Every build of the web client for a package.
+    (("scripts/bundle-web.sh", "scripts/compress-web.mjs"), (BRIDGE,)),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
     # Finds cargo for the scripts, and its tests run in common-lint.
@@ -395,7 +387,7 @@ def resolve(needs, changed, graph):
     windows_node = NODE in needs or SERVER in windows
     return {
         "lint": LINT in needs,
-        "web": WEB in needs,
+        "web": WEB in needs or PAGE in crates,
         "tailnet": TAILNET in needs,
         "wasm": WASM in needs or any(name in crates for name in BROWSER),
         "bridge": BRIDGE in needs or SERVER in crates,
@@ -440,6 +432,7 @@ def outputs(selection, crates):
         ("tailnet", flag(selection["tailnet"])),
         ("wasm", flag(selection["wasm"])),
         ("bridge", flag(selection["bridge"])),
+        ("web-module", flag(selection["web"] or selection["bridge"])),
         ("macos", flag(selection["macos"])),
         ("node", flag(selection["node"])),
         *sides(selection["crates"]),
@@ -458,6 +451,7 @@ def job_names(selection):
     windows_server = [name for name in selection["windows"] if is_server(name)]
     jobs = [
         ("common-lint", selection["lint"]),
+        ("common-web-module", selection["web"] or selection["bridge"]),
         ("common-bridge", selection["bridge"]),
         ("common-web", selection["web"]),
         ("common-web-browser", selection["web"]),

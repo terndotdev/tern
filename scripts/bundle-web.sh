@@ -3,9 +3,9 @@
 # or under the macOS bundle's Contents/Resources. Its files are there as they are
 # and compressed. On Windows it runs in Git Bash.
 #
-# TERN_WEB_STATE=1 adds the desktop's rules as WebAssembly, with the page that runs
-# them (docs/web.md, "In a package"). That takes the wasm32-unknown-unknown target,
-# and WASM_BINDGEN and WASM_OPT as scripts/build-web-state does. No release sets it.
+# It builds the desktop's rules as WebAssembly first, with scripts/build-web-state.
+# TERN_WEB_MODULE=built takes them as they are in web/src/state/pkg, for a build that
+# has just made them.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,11 +19,7 @@ fi
 node_dir="$(cd "$(dirname "$node")" && pwd)"
 export PATH="$node_dir:$PATH"
 
-if [[ "${TERN_WEB_STATE:-}" == 1 ]]; then
-	if [[ -z "${WASM_OPT:-$(command -v wasm-opt || true)}" ]]; then
-		echo "wasm-opt was not found, and without it the module is a third larger. Set WASM_OPT to it (scripts/fetch-binaryen.sh gets one)." >&2
-		exit 1
-	fi
+if [[ "${TERN_WEB_MODULE:-}" != built ]]; then
 	"$root/scripts/build-web-state"
 fi
 
@@ -32,7 +28,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 marks=crates/providers-view/assets/providers
 mkdir -p "$stage/web" "$stage/assets/icons" "$stage/$marks"
-cp -R "$root/web"/{index.html,state.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src,sw.js,public} "$stage/web/"
+cp -R "$root/web"/{index.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src,sw.js,public} "$stage/web/"
 cp "$root/assets/icons"/tern-{light,dark}.svg "$stage/assets/icons/"
 cp "$root/$marks"/* "$stage/$marks/"
 mkdir -p "$(dirname "$out")"
@@ -47,6 +43,7 @@ dist="$(cd "$out" && pwd)/dist"
 )
 "$node" "$root/scripts/compress-web.mjs" "$dist"
 test -s "$dist/index.html"
+test -s "$(echo "$dist"/assets/tern_web_bg-*.wasm)"
 test -s "$dist/.vite/manifest.json"
 test -s "$dist/sw.js"
 test -s "$dist/sw.js.gz"

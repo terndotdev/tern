@@ -39,7 +39,9 @@ scripts/cargo-slot cargo build -p tern-server --locked
 target/debug/tern-server --own "$(mktemp -d)" --listen 127.0.0.1:4319 --no-dev-session
 ```
 
-In another terminal, run `cd web && npm ci && npm run dev` and open the local
+In another terminal, run `scripts/build-web-state`, which builds the desktop's
+rules for the browser and [is run again](docs/web.md#build-it) when a crate under
+`tern-web` changes. Then run `cd web && npm ci && npm run dev` and open the local
 URL Vite prints. The [web client](docs/web.md) can pair with that server and list its threads. Stop both processes with Ctrl-C.
 
 From `web/`, run `npm run lint`, `npm run typecheck`, `npm test` and
