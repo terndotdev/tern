@@ -87,6 +87,7 @@ mod tests {
             run: run.clone(),
             text: "queued".into(),
             has_attachments: false,
+            now: None,
         }
     }
 

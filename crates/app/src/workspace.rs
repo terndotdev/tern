@@ -615,7 +615,7 @@ impl Workspace {
                 editing,
                 alternate,
             } => {
-                let (held, mode, next) = view.read(cx).offer(*alternate, cx);
+                let held = view.read(cx).held(cx);
                 let composed = view.update(cx, |view, cx| view.text_composed(window, cx));
                 let ask = Box::new(SendAsk {
                     place: place.clone(),
@@ -623,8 +623,8 @@ impl Workspace {
                     editing: editing.clone(),
                     held: this.stage.conversations.pictures.give_draft(held),
                     composed,
-                    mode,
-                    next: next.map(Box::new),
+                    follow_up: prefs::get(cx).follow_up,
+                    alternate: *alternate,
                     time: Timestamp::now(),
                 });
                 let pane = if side_pane { Pane::Beside } else { Pane::Main };
@@ -687,11 +687,6 @@ impl Workspace {
             ThreadViewEvent::ShowChanges(_) if side_pane => {}
             ThreadViewEvent::ShowChanges(turn_count) => {
                 this.open_changes(Some(Scope::Turn(*turn_count)), cx)
-            }
-            ThreadViewEvent::ContextUsageChanged => {
-                if !side_pane && this.thread_panel_shows() {
-                    cx.notify();
-                }
             }
             ThreadViewEvent::SearchFiles(query) => {
                 match (this.backend(), this.composer_folder()) {
@@ -846,9 +841,7 @@ impl Workspace {
                     for incoming in batch.drain(..) {
                         this.take_in(id, incoming, cx);
                     }
-                    for view in this.stage.conversations.views() {
-                        view.update(cx, |view, cx| view.flush_rows(cx));
-                    }
+                    this.flush_rows(cx);
                     this.show(cx);
                 });
                 if taken.await.is_none() {

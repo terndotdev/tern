@@ -1,7 +1,7 @@
 use gpui_kit::{Context, TestAppContext};
 use serde_json::json;
 use tern_backend::{Backend, Event};
-use tern_composer::dispatch::DispatchMode;
+use tern_composer::dispatch::FollowUp;
 use tern_composer::drafts::Draft;
 use tern_core::panel::PanelTab;
 use tern_core::panel::launcher::{Surface, Unavailable};
@@ -66,8 +66,8 @@ fn start(
             attachments: Vec::new(),
         },
         composed: None,
-        mode: DispatchMode::Auto,
-        next: None,
+        follow_up: FollowUp::Steer,
+        alternate: false,
         time: jiff::Timestamp::now(),
     };
     let ask = Box::new(ask);

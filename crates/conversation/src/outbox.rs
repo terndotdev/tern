@@ -80,6 +80,11 @@ impl Sent {
         self
     }
 
+    /// Whether it waits for the run under way to end, and shows in the queue until then.
+    pub fn waits(&self) -> bool {
+        self.intent == Intent::Queue
+    }
+
     /// The message as the conversation shows it until the server's copy
     /// does.
     pub fn as_message(&self) -> Message<'_> {
@@ -163,17 +168,16 @@ impl Outbox {
     /// Those that show in the conversation. While there are any, one starts or
     /// joins a run the server has not shown yet, so the thread shows as working.
     pub fn shown(&self) -> impl Iterator<Item = &Sent> {
-        self.of(|intent| intent != Intent::Queue)
+        self.all().filter(|sent| !sent.waits())
     }
 
     /// Those that show in the queue.
     pub fn queued(&self) -> impl Iterator<Item = &Sent> {
-        self.of(|intent| intent == Intent::Queue)
+        self.all().filter(|sent| sent.waits())
     }
 
-    fn of(&self, is_there: impl Fn(Intent) -> bool) -> impl Iterator<Item = &Sent> {
-        let sent = self.0.iter().map(|sent| &**sent);
-        sent.filter(move |sent| is_there(sent.intent))
+    fn all(&self) -> impl Iterator<Item = &Sent> {
+        self.0.iter().map(|sent| &**sent)
     }
 
     /// The images the messages carry, by their local ids.

@@ -13,12 +13,16 @@ impl Thread {
         let Some(projection) = &self.projection else {
             return Vec::new();
         };
+        let queued = queued(projection);
+        if queued.is_empty() {
+            return Vec::new();
+        }
         let steer_target = steer_target(projection);
         // As `canSendNow` in upstream's `deriveThreadQueueWorkflowState`.
         let starts_now = active_run(projection).is_none()
             && projection.thread.archived_at.is_none()
             && projection.thread.deleted_at.is_none();
-        queued(projection)
+        queued
             .into_iter()
             .map(|(run, message)| {
                 let (_, attribution) = user_message::presentation(
@@ -52,18 +56,15 @@ impl Thread {
             .collect()
     }
 
-    /// What an edit has to know of them.
+    /// What the window has to know of them.
     pub(crate) fn queued_texts(&self) -> Vec<QueuedText> {
-        let Some(projection) = &self.projection else {
-            return Vec::new();
-        };
-        let queued = queued(projection).into_iter();
+        let queued = self.queued_messages().into_iter();
         queued
-            .map(|(run, message)| QueuedText {
-                run: run.id.clone(),
-                text: message.text.clone(),
-                has_attachments: (message.attachments.iter())
-                    .any(|attachment| SentAttachment::from_value(attachment).is_some()),
+            .map(|message| QueuedText {
+                run: message.run.clone(),
+                text: message.text.to_owned(),
+                has_attachments: !message.attachments.is_empty(),
+                now: message.now(),
             })
             .collect()
     }

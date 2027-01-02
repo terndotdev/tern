@@ -130,6 +130,15 @@ impl Workspace {
         }
     }
 
+    /// Has both conversations read their rows once after the items that came together.
+    pub(super) fn flush_rows(&mut self, cx: &mut Context<Self>) {
+        for view in self.stage.conversations.views() {
+            if let Some(told) = view.update(cx, |view, cx| view.flush_rows(cx)) {
+                self.hear(told, cx);
+            }
+        }
+    }
+
     /// Changes the state by `input`, keeps the connections and the views there have
     /// to be and asks what it calls for.
     pub(super) fn apply(&mut self, input: Input, cx: &mut Context<Self>) -> After {
@@ -654,6 +663,7 @@ impl Workspace {
                 half_minutes,
                 toolbar,
                 conversation,
+                context,
                 talks,
                 controls,
                 beside,
@@ -683,6 +693,10 @@ impl Workspace {
                     .conversations
                     .main
                     .update(cx, |view, cx| view.show(conversation, cx));
+            }
+            if *context != self.shown.context && self.thread_panel_shows() {
+                // The window draws the panel itself.
+                cx.notify();
             }
             let views = self.stage.conversations.views();
             for (view, (talk, before)) in views.iter().zip(talks.iter().zip(&self.shown.talks)) {
@@ -732,7 +746,6 @@ impl Workspace {
             }
             self.shown = shown;
         }
-        // As the conversations are now: one works from the moment that it is given a message.
         let counts = self.counts(cx);
         if counts != self.state.counts() {
             self.take(Input::Counts(counts), cx);
@@ -746,7 +759,6 @@ impl Workspace {
         Counts {
             limits: self.thread_panel_shows() && self.limits_checked_lately(),
             agents: self.thread_panel_agent_clock(cx),
-            talks: (self.stage.conversations.views().iter()).any(|view| view.read(cx).working()),
         }
     }
 

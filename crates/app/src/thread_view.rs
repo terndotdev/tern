@@ -234,8 +234,6 @@ pub enum ThreadViewEvent {
     /// The changes of a turn, by its turn count, to show beside the
     /// conversation.
     ShowChanges(u64),
-    /// The context usage shown in the thread panel changed.
-    ContextUsageChanged,
     /// The files of the folder on screen that match a query, for the `@`
     /// menu.
     SearchFiles(String),
@@ -543,11 +541,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// The active thread's context usage, if the provider reported it.
-    pub(crate) fn context_usage(&self) -> Option<&tern_conversation::context::ContextUsage> {
-        self.conversation.context_usage()
-    }
-
     /// The agent's newest task list in the open thread, for the thread panel.
     pub(crate) fn task_list(&self) -> Option<Vec<tern_protocol::thread::PlanStep>> {
         self.open.as_ref()?;
@@ -582,17 +575,26 @@ impl ThreadView {
         }
         cx.notify();
         if changes_facts {
-            self.talk.tell(Facts::of(&self.conversation.thread))
+            let context = self.conversation.context_usage().cloned();
+            self.talk
+                .tell(Facts::of(&self.conversation.thread, context))
         } else {
             None
         }
     }
 
-    /// Rebuilds the rows after the stream items that arrived together.
-    pub fn flush_rows(&mut self, cx: &mut Context<Self>) {
+    /// Rebuilds the rows after the stream items that arrived together, and gives what the state
+    /// has to hear of what was read with them, also where something had the rows read before.
+    pub fn flush_rows(&mut self, cx: &mut Context<Self>) -> Option<TalkChange> {
         if self.conversation.stale {
             self.set_rows(cx);
         }
+        self.tell_context()
+    }
+
+    /// What the state has to hear as the rows were read.
+    fn tell_context(&mut self) -> Option<TalkChange> {
+        self.talk.tell_context(self.conversation.context_usage())
     }
 
     pub fn close(&mut self, thread: &ThreadId, reason: String, cx: &mut Context<Self>) {

@@ -306,7 +306,7 @@ impl Workspace {
     /// The model's context window, shown only when the thread has usage to
     /// show.
     fn render_context_section(&self, cx: &App) -> Option<(AnyElement, String)> {
-        let usage = self.stage.conversations.main.read(cx).context_usage()?;
+        let usage = self.state.context_usage()?;
         Some(tern_conversation_view::context_usage::section(usage, cx))
     }
 }

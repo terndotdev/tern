@@ -223,13 +223,9 @@ impl Conversation {
         self.context.as_ref()
     }
 
-    /// Reads how full the model's context is again. Returns whether it
-    /// changed.
-    pub fn read_context_usage(&mut self) -> bool {
-        let usage = self.thread.context_usage();
-        let changed = self.context != usage;
-        self.context = usage;
-        changed
+    /// Reads how full the model's context is again.
+    pub fn read_context_usage(&mut self) {
+        self.context = self.thread.context_usage();
     }
 
     /// Whether the step or message `id` is open.

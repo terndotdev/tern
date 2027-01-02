@@ -157,7 +157,7 @@ pub(super) mod testing {
                 return;
             };
             view.update(cx, |view, cx| {
-                let (held, mode, _) = view.offer(*alternate, cx);
+                let (held, mode) = (view.held(cx), view.dispatch_mode(*alternate, cx));
                 let mut files = ComposerAttachments::from_items(held.attachments);
                 let (text, files) = files.outgoing(&held.text);
                 let thread = ThreadId("thread".into());

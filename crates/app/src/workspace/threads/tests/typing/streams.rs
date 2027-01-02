@@ -23,17 +23,12 @@ fn stop_in_scratch(cx: &mut TestAppContext) {
     let stopping = |desk: &mut Desk<'_>| view.read_with(desk.cx, |view, _| view.stopping());
     assert!(stopping(&mut desk));
 
-    let update = |sequence: u64, run: &str, ordinal: u64, status: &str| {
-        json!({ "kind": "event", "sequence": sequence, "event": {
-            "threadId": "a", "type": "run.updated", "payload": run_of(run, ordinal, status),
-        }})
-    };
     // Both in one update of the window.
     desk.hears(
         "a",
         [
-            update(1, "run", 1, "interrupted"),
-            update(2, "next", 2, "running"),
+            run_updated(1, "run", 1, "interrupted"),
+            run_updated(2, "next", 2, "running"),
         ],
     );
     assert!(!stopping(&mut desk));

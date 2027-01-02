@@ -184,7 +184,6 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     let nothing = Counts {
         limits: false,
         agents: false,
-        talks: false,
     };
     let send = |event| {
         let sent = server.send(Incoming::Backend(Box::new(event)));
@@ -245,6 +244,129 @@ fn counts_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(counts(cx), limits);
     send(config(Timestamp::now() - 2 * SECOND * 60));
     assert_eq!(counts(cx), nothing);
+}
+
+#[test]
+fn the_thread_panel_follows_how_full_the_context_is() {
+    run("context_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn context_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let server = follow_channel(&workspace, cx);
+    // All of it comes in one update.
+    let send_all = |events: Vec<Event>, cx: &mut VisualTestContext| {
+        for event in events {
+            let sent = server.send(Incoming::Backend(Box::new(event)));
+            assert!(sent.is_ok(), "the window follows the server");
+        }
+        cx.run_until_parked();
+    };
+    let send = |items: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
+        let items = items.into_iter();
+        let items = items.map(|item| Event::Thread(id("a"), serde_json::from_value(item).unwrap()));
+        send_all(items.collect(), cx);
+    };
+    // How much of it the thread panel says is used.
+    let used = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |this, _| Some(this.state.context_usage()?.used))
+    };
+    let snapshot = json!({
+        "kind": "snapshot", "snapshotSequence": 0, "historyCursor": "older",
+        "hasMoreHistory": true,
+        "projection": {
+            "thread": { "id": "a" }, "runs": [], "messages": [], "attempts": [],
+            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": [],
+        },
+    });
+    let report = |sequence: u64, used: u64| {
+        json!({ "kind": "event", "sequence": sequence, "event": {
+            "threadId": "a", "type": "provider-turn.updated", "payload": {
+                "id": "turn", "ordinal": 1, "status": "running", "tokenUsage": {
+                    "usedTokens": used, "maxTokens": 1000,
+                    "updatedAt": "2026-12-01T12:00:00Z",
+                },
+            },
+        }})
+    };
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        if !this.thread_panel_shows() {
+            this.toggle_thread_panel(cx);
+        }
+    });
+    send(vec![snapshot.clone()], cx);
+    assert_eq!(used(cx), None);
+
+    let window = draws(&workspace, cx);
+    send(vec![report(1, 100), report(2, 200)], cx);
+    assert_eq!(used(cx), Some(200));
+    assert!(window.take() > 0);
+    // The same again is nothing new.
+    send(vec![report(3, 200)], cx);
+    assert_eq!((used(cx), window.take()), (Some(200), 0));
+    // Something else in the batch can have the rows read before that ends.
+    let fetched = json!({
+        "id": "fetched", "threadId": "a", "runId": null, "nodeId": null, "ordinal": 1,
+        "status": "completed", "type": "compaction", "completedAt": "2026-12-01T12:00:00Z",
+    });
+    let fetched = Event::TurnItem(id("a"), serde_json::from_value(fetched).unwrap());
+    let report_of = |item| Event::Thread(id("a"), serde_json::from_value(item).unwrap());
+    send_all(vec![report_of(report(4, 250)), fetched], cx);
+    assert_eq!(used(cx), Some(250));
+    assert!(window.take() > 0);
+
+    // Nothing says it while the panel is closed, and it is right once that opens.
+    workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
+    cx.run_until_parked();
+    window.set(0);
+    send(vec![report(5, 300)], cx);
+    assert_eq!(window.take(), 0);
+    workspace.update(cx, |this, cx| this.toggle_thread_panel(cx));
+    assert_eq!(used(cx), Some(300));
+
+    // An older page can have the compaction that the thread goes on from.
+    cx.run_until_parked();
+    window.set(0);
+    let page = json!({
+        "hasMoreHistory": false, "nextCursor": null,
+        "items": [{
+            "position": 0, "visibility": "local", "sourceThreadId": "a", "sourceItemId": "compacted",
+            "item": {
+                "id": "compacted", "threadId": "a", "runId": null, "nodeId": null, "ordinal": 1,
+                "status": "completed", "type": "compaction", "afterTokenCount": 40,
+                "completedAt": "2026-12-01T13:00:00Z",
+            },
+        }],
+    });
+    let page = Event::OlderPage {
+        thread: id("a"),
+        cursor: "older".into(),
+        result: Ok(serde_json::from_value(page).unwrap()),
+    };
+    workspace.update(cx, |this, cx| {
+        let main = this.stage.conversations.main.clone();
+        main.update(cx, |view, cx| {
+            use tern_conversation_view::older::Host as _;
+            view.load_older(cx);
+        });
+    });
+    send_all(vec![page], cx);
+    assert_eq!(used(cx), Some(40));
+    assert!(window.take() > 0);
+
+    // Another connection sends the thread anew, and another thread has its own.
+    workspace.update(cx, |this, cx| {
+        let down = tern_backend::ConnectionStatus::Connecting;
+        this.receive(&ServerKey(SERVER.into()), Event::Status(down), cx);
+    });
+    assert_eq!(used(cx), None);
+    send(vec![snapshot, report(1, 500)], cx);
+    assert_eq!(used(cx), Some(500));
+    workspace.update(cx, |this, cx| this.select(Some(id("b")), cx));
+    assert_eq!(used(cx), None);
 }
 
 /// `CommandFailed` is an event the state takes a part of, the wait for the answer

@@ -82,21 +82,10 @@ impl Workspace {
         askers.all(|side| Some(side) == self.state.starting_side_chat())
     }
 
-    /// The conversation that shows `thread`: the side chat pane's when it
-    /// shows it, else the thread's, which drops what is not its own.
-    pub(super) fn view_of(&self, thread: &ThreadId, cx: &App) -> Entity<ThreadView> {
-        self.stage
-            .conversations
-            .of(self.pane_of(thread, cx))
-            .clone()
-    }
-
-    pub(super) fn pane_of(&self, thread: &ThreadId, cx: &App) -> Pane {
-        if self.stage.conversations.beside.read(cx).open_thread() == Some(thread) {
-            Pane::Beside
-        } else {
-            Pane::Main
-        }
+    /// The conversation that shows `thread`, if one does.
+    pub(super) fn view_of(&self, thread: &ThreadId) -> Option<Entity<ThreadView>> {
+        let pane = self.state.pane_of(thread)?;
+        Some(self.stage.conversations.of(pane).clone())
     }
 
     /// Whether the side chat `side` was deleted while its tab is open, which

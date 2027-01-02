@@ -1,18 +1,19 @@
 //! What each message becomes that the user sends, and where what it held is until its server
 //! has it.
 
-use tern_composer::dispatch::DispatchMode;
+use tern_composer::dispatch::FollowUp;
 use tern_composer::drafts::Draft;
+use tern_conversation::facts::{Facts, UnderWay};
 use tern_conversation::side_chat::Blocked;
-use tern_core::command::delete_thread;
+use tern_conversation::{QueuedText, SendsNow};
 use tern_protocol::command::{Command, started_subagent_message};
 use tern_protocol::ids::{MessageId, RunId, ThreadId};
 use tern_providers::setup::Progress;
 
 use super::super::super::{
     CannotSend, ClaudeSetupChange, Compose, DraftPlace, EditAsk, File, HeldBack, NoSideChat, Pane,
-    PictureId, Reply, SendAsk, SideChatEnd, Sought, SubagentChange, TalkChange, TalkFailure,
-    ToSend,
+    PictureId, Reply, SendAsk, SideChatEnd, Sought, SubagentChange, TalkAsk, TalkChange,
+    TalkFailure, ToSend,
 };
 use super::answers::{file, questions};
 use super::beside::{id, listing, select, window};
@@ -108,15 +109,15 @@ impl Window {
     }
 
     fn sends_held(&mut self, pane: Pane, held: Draft<File>) -> Out {
-        self.sends_as(pane, held, DispatchMode::Auto, None)
+        self.sends_as(pane, held, FollowUp::Steer, false)
     }
 
     fn sends_as(
         &mut self,
         pane: Pane,
         held: Draft<File>,
-        mode: DispatchMode,
-        next: Option<Command>,
+        follow_up: FollowUp,
+        alternate: bool,
     ) -> Out {
         let shown = self.talk_shown(pane);
         let ask = SendAsk {
@@ -125,8 +126,8 @@ impl Window {
             editing: shown.editing,
             held,
             composed: None,
-            mode,
-            next: next.map(Box::new),
+            follow_up,
+            alternate,
             time: self.time(),
         };
         let ask = Box::new(ask);
@@ -389,8 +390,8 @@ fn a_question_is_answered_only_by_what_was_sent_for_it() {
         editing: None,
         held: text("Because"),
         composed: None,
-        mode: DispatchMode::Auto,
-        next: None,
+        follow_up: FollowUp::Steer,
+        alternate: false,
         time: window.time(),
     };
     // The key was pressed before the question came, so it was for no question.
@@ -429,15 +430,99 @@ fn nothing_typed_sends_the_first_of_the_queue_where_the_keys_say_so() {
     let (mut window, _) = window();
     let out = window.sends(MAIN, " \n");
     assert!(out.requests.is_empty() && out.effects.is_empty());
-    let next = delete_thread(id("queued"));
-    let out = window.sends_as(MAIN, text(""), DispatchMode::Steer, Some(next.clone()));
-    let [Request::Dispatch { command, .. }] = &out.requests[..] else {
-        panic!("it goes");
+    let joins = |message: &QueuedText| QueuedText {
+        now: Some(SendsNow::Joins(RunId("run".into()))),
+        ..message.clone()
     };
-    assert_eq!(**command, next);
+    let waiting = queue(&[("first", "One"), ("second", "Two")]);
+    let can_go = Facts {
+        under_way: Some(UnderWay { can_steer: true }),
+        queued: waiting.queued.iter().map(joins).collect(),
+        ..waiting.clone()
+    };
+    let stream = window.stream(MAIN);
+    window.fail(MAIN, TalkFailure::NoFolder("/gone".into()));
+    let ends_it = |window: &Window| window.talk_shown(MAIN).failure.is_none();
+    // One that cannot go yet stays, and so does what was said.
+    window.tells(
+        stream,
+        Facts {
+            under_way: can_go.under_way,
+            ..waiting
+        },
+    );
+    let out = window.sends_as(MAIN, text(""), FollowUp::Queue, true);
+    assert!(out.requests.is_empty() && !ends_it(&window));
+
+    window.tells(stream, can_go);
+    // Only the keys that would steer do so.
+    for (follow_up, alternate) in [
+        (FollowUp::Queue, false),
+        (FollowUp::Steer, false),
+        (FollowUp::Steer, true),
+    ] {
+        let out = window.sends_as(MAIN, text(""), follow_up, alternate);
+        assert!(out.requests.is_empty() && out.effects.is_empty());
+    }
+    let out = window.sends_as(MAIN, text(""), FollowUp::Queue, true);
+    assert_eq!(joined(&out), ["first"]);
+    assert!(ends_it(&window));
     // What is typed goes itself.
-    let out = window.sends_as(MAIN, text("Now"), DispatchMode::Steer, Some(next));
+    let out = window.sends_as(MAIN, text("Now"), FollowUp::Queue, true);
     assert_eq!(went(&out).len(), 1);
+
+    // The command does so whatever is typed, and a button for its own message.
+    let asked = |ask| Input::Talk(TalkChange::Asked { stream, ask });
+    let out = window.take(asked(TalkAsk::SendNext));
+    assert_eq!(joined(&out), ["first"]);
+    let of = |run: &str| TalkAsk::SendQueued(RunId(run.into()));
+    let out = window.take(asked(of("second")));
+    assert_eq!(joined(&out), ["second"]);
+    assert!(window.take(asked(of("gone"))).requests.is_empty());
+}
+
+/// The runs of the queued messages that `out` has join the one under way.
+fn joined(out: &Out) -> Vec<String> {
+    let joined = out.requests.iter().filter_map(|request| {
+        let Request::Dispatch { command, .. } = request else {
+            return None;
+        };
+        let Command::QueuedMessagePromoteToSteer { queued_run_id, .. } = &**command else {
+            return None;
+        };
+        Some(queued_run_id.0.clone())
+    });
+    joined.collect()
+}
+
+#[test]
+fn a_message_steers_the_run_under_way_or_waits_for_it_as_the_user_and_the_provider_say() {
+    use tern_protocol::command::DispatchMode::{QueueAfterActive, StartImmediately};
+    let (mut window, _) = window();
+    let stream = window.stream(MAIN);
+    let runs = |can_steer| Some(UnderWay { can_steer });
+    for (under_way, follow_up, alternate, mode) in [
+        (None, FollowUp::Queue, false, StartImmediately),
+        (None, FollowUp::Steer, true, StartImmediately),
+        (runs(true), FollowUp::Steer, false, StartImmediately),
+        (runs(true), FollowUp::Steer, true, QueueAfterActive),
+        (runs(true), FollowUp::Queue, false, QueueAfterActive),
+        (runs(true), FollowUp::Queue, true, StartImmediately),
+        (runs(false), FollowUp::Steer, false, QueueAfterActive),
+        (runs(false), FollowUp::Queue, true, QueueAfterActive),
+    ] {
+        window.tells(
+            stream,
+            Facts {
+                under_way,
+                ..came()
+            },
+        );
+        let out = window.sends_as(MAIN, text("Hi"), follow_up, alternate);
+        let goes = Went::Message("a".into(), "Hi".into(), mode);
+        let case = format!("{under_way:?}, {follow_up:?}, {alternate}");
+        assert_eq!(went(&out), [(goes, Vec::new())], "{case}");
+    }
 }
 
 #[test]

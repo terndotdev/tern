@@ -112,36 +112,6 @@ impl ThreadView {
         }
     }
 
-    /// What sends the first queued message now, as upstream's
-    /// `thread.steerQueuedMessage` does, when it can go.
-    pub(super) fn first_queued_now(&self) -> Option<Command> {
-        let queued = self.conversation.thread.queued_messages();
-        command::send_queued_now(self.open.clone()?, queued.first()?)
-    }
-
-    pub fn steer_next(&mut self, cx: &mut Context<Self>) {
-        if let Some(command) = self.first_queued_now() {
-            self.dispatch(command, cx);
-            cx.notify();
-        }
-    }
-
-    /// Starts the run of the queued message that starts `run`, or sends it
-    /// into the run under way.
-    pub(super) fn send_queued_now(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        let Some(thread) = self.open.clone() else {
-            return;
-        };
-        let queued = self.conversation.thread.queued_messages();
-        let Some(message) = queued.iter().find(|message| message.run == run) else {
-            return;
-        };
-        if let Some(command) = command::send_queued_now(thread, message) {
-            self.dispatch(command, cx);
-            cx.notify();
-        }
-    }
-
     pub(super) fn cancel_queued(&mut self, run: RunId, cx: &mut Context<Self>) {
         let Some(thread) = self.open.clone() else {
             return;
@@ -189,7 +159,7 @@ impl ThreadView {
 /// What the queue asks of the thread view.
 impl queue::Host for ThreadView {
     fn send_queued_now(&mut self, run: &RunId, cx: &mut Context<Self>) {
-        ThreadView::send_queued_now(self, run, cx);
+        self.ask(TalkAsk::SendQueued(run.clone()), cx);
     }
 
     fn begin_queued_edit(&mut self, run: RunId, window: &mut Window, cx: &mut Context<Self>) {

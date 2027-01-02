@@ -138,9 +138,7 @@ impl Desk<'_> {
                 receive(this, Event::Thread(id(thread), item), cx);
             }
             // As a batch of a server's events ends.
-            for view in this.stage.conversations.views() {
-                view.update(cx, |view, cx| view.flush_rows(cx));
-            }
+            this.flush_rows(cx);
             this.show(cx);
         });
         self.draw();
@@ -409,6 +407,13 @@ fn run_of(run: &str, ordinal: u64, status: &str) -> Value {
         "id": run, "ordinal": ordinal, "status": status,
         "userMessageId": format!("message-{run}"),
     })
+}
+
+/// The change number `sequence` of the thread `a`: its run `run` has this `status` now.
+fn run_updated(sequence: u64, run: &str, ordinal: u64, status: &str) -> Value {
+    json!({ "kind": "event", "sequence": sequence, "event": {
+        "threadId": "a", "type": "run.updated", "payload": run_of(run, ordinal, status),
+    }})
 }
 
 /// The run `run` under way, with `queued` waiting behind it.
