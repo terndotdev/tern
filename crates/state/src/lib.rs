@@ -16,6 +16,7 @@
 mod accounts;
 mod actions;
 mod answers;
+mod answers_left;
 mod archive;
 mod beside;
 mod browsers;
@@ -106,6 +107,7 @@ pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};
 pub use sidebar::{Click, FoundMessage, SidebarChange, SidebarPrefs};
 pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::SubagentChange;
+use talk::Keeps;
 pub use talk::{Compose, OpenTalk, Pane, ShownTalk, Starts, TalkAsk, TalkChange, TalkFailure};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
@@ -1082,6 +1084,7 @@ impl State {
             Input::MessageRefused(message) => {
                 self.on_screen.openings_mut().refuse(&message);
                 self.on_screen.talks_mut().message_refused(&message);
+                self.window.answers_left_mut().message_refused(&message);
                 self.window.subagents_mut().refuse(&message);
                 let mut out = Out::nothing();
                 let taken = self.take_back(&message);
@@ -1131,6 +1134,8 @@ impl State {
                 self.edit_answered(&command, taken.is_some());
                 if taken.is_some() {
                     self.message_taken(&command);
+                } else {
+                    self.window.answers_left_mut().refused(&command);
                 }
                 // All else that waits for an answer is of the server on screen.
                 if self.servers.active().map(Server::id) != Some(server) {
@@ -1169,6 +1174,9 @@ impl State {
                 let mut out = Out::nothing();
                 self.rebind_saves(&key, id);
                 self.end_forms_of(&key, &mut out);
+                if let Some(before) = self.servers.get(&key).map(Server::id) {
+                    self.window.answers_left_mut().lose(before);
+                }
                 self.servers.insert(key, Server::new(id, token));
                 return out;
             }
@@ -1176,6 +1184,7 @@ impl State {
                 let mut out = Out::nothing();
                 if let Some(server) = self.servers.get(&key).map(Server::id) {
                     self.finish_writes(server, now, &mut out);
+                    self.window.answers_left_mut().lose(server);
                 }
                 self.end_forms_of(&key, &mut out);
                 let was_on_screen = self.servers.is_active(&key);
@@ -1209,6 +1218,9 @@ impl State {
                 // No thread showed yet.
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
+                let server = self.servers.active().map(Server::id);
+                let left = self.window.answers_left_mut();
+                self.on_screen.go(Place::Nothing, Keeps { left, server });
                 self.on_screen = OnScreen::new();
                 self.devices_moved();
                 if opens {
@@ -1219,6 +1231,9 @@ impl State {
             Input::Linked { server, link } => {
                 let on_screen = self.servers.active().map(Server::id) == Some(server);
                 let starts_over = on_screen && link == Link::Connecting;
+                if link == Link::Connecting {
+                    self.window.answers_left_mut().lose(server);
+                }
                 let followed = self.server_mut(server);
                 let mut out = Out::of(followed.is_some_and(|server| server.set_link(link)));
                 if starts_over {

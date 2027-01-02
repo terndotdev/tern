@@ -7,6 +7,7 @@ use tern_protocol::shell::ShellThreadStatus;
 
 use super::composing::{compose, composes};
 use super::*;
+use crate::state::SubagentChange;
 
 #[test]
 fn questions_are_answered_one_after_the_other_with_their_files() {
@@ -408,10 +409,18 @@ fn pictures_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     assert_eq!(held(&mut desk), 1);
 
-    // As the thread is gone, in an update after which nothing is drawn: a window that is
+    // It waits for the user to come back to the question.
+    desk.update(|this, cx| this.select(Some(id("b")), cx));
+    assert_eq!(held(&mut desk), 1);
+    desk.update(|this, cx| this.select(Some(id("a")), cx));
+
+    // As the question is over, in an update after which nothing is drawn: a window that is
     // covered or minimized draws nothing either.
+    let over = serde_json::from_value(snapshot("a", &Told::default())).unwrap();
     desk.workspace.update(desk.cx, |this, cx| {
-        this.select(Some(id("b")), cx);
+        receive(this, Event::Thread(id("a"), over), cx);
+        this.flush_rows(cx);
+        this.show(cx);
     });
     assert_eq!(held(&mut desk), 0);
 }
@@ -464,6 +473,91 @@ fn reconnect_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(desk.shows(&view), (String::new(), files(&[])));
     desk.press(&view, false);
     assert_eq!(answers(&mut desk), []);
+}
+
+#[test]
+fn an_answer_stays_one_while_the_user_is_in_another_thread() {
+    run("answers::elsewhere_in_scratch");
+}
+
+/// Has the conversation of `view` show another thread and then its own again, which the server
+/// sends as `told` says.
+fn leaves_and_comes_back(desk: &mut Desk<'_>, view: &Entity<PaneView>, told: &Told) {
+    if *view == desk.main() {
+        desk.update(|this, cx| this.select(Some(id("b")), cx));
+        desk.draw();
+        desk.update(|this, cx| this.select(Some(id("a")), cx));
+        desk.hears("a", [snapshot("a", told)]);
+    } else {
+        desk.update(|this, cx| this.take(Input::Subagents(SubagentChange::OpenNew), cx));
+        desk.draw();
+        desk.update(|this, cx| this.open_subagent_tab(id("b"), cx));
+        desk.hears("b", [snapshot("b", told)]);
+    }
+    desk.draw();
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn elsewhere_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let both = asks(&["first", "second"]);
+    desk.hears("a", [snapshot("a", &both)]);
+    desk.update(|this, cx| this.open_subagent_tab(id("b"), cx));
+    desk.hears("b", [snapshot("b", &both)]);
+    for view in [desk.beside(), desk.main()] {
+        // What was typed for the one that shows goes on by itself, and the one before it keeps
+        // its text and its files.
+        desk.type_in(&view, "Because");
+        desk.attach(&view, "notes.md");
+        desk.press(&view, false);
+        desk.type_in(&view, "And so");
+        leaves_and_comes_back(&mut desk, &view, &both);
+        assert_eq!(desk.shows(&view), ("And so".into(), files(&[])));
+        go_back(&mut desk, &view);
+        assert_eq!(desk.shows(&view), ("Because".into(), files(&["notes.md"])));
+
+        // The same with an option picked there instead, and the last one typed.
+        pick(&mut desk, &view, "yes");
+        desk.press(&view, false);
+        assert_eq!(desk.shows(&view).0, "And so");
+        leaves_and_comes_back(&mut desk, &view, &both);
+        desk.press(&view, false);
+        let given = json!({ "first": "yes", "second": "And so" });
+        let attached = ("first".to_owned(), vec!["notes.md".to_owned()]);
+        assert_eq!(answers(&mut desk), [(given, vec![attached])]);
+    }
+}
+
+#[test]
+fn what_is_left_of_an_answer_answers_no_other_question() {
+    run("answers::other_question_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_question_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let first = asks(&["first"]);
+    desk.hears("a", [snapshot("a", &first)]);
+    desk.update(|this, cx| this.open_subagent_tab(id("b"), cx));
+    desk.hears("b", [snapshot("b", &first)]);
+    let other = Told {
+        questions: vec![("other", vec![question("first")])],
+        ..Told::default()
+    };
+    for view in [desk.beside(), desk.main()] {
+        desk.type_in(&view, "Because");
+        leaves_and_comes_back(&mut desk, &view, &other);
+        // The text is there still, and is an answer once the user goes on with it.
+        assert_eq!(desk.shows(&view).0, "Because");
+        desk.press(&view, false);
+        assert_eq!(answers(&mut desk), []);
+        desk.type_in(&view, "Because of it");
+        desk.press(&view, false);
+        let given = json!({ "first": "Because of it" });
+        assert_eq!(answers(&mut desk), [(given, vec![])]);
+    }
 }
 
 #[test]

@@ -62,7 +62,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                 );
 
                 // Pressed again, the tab's own failure is out of date.
-                begin(this, Pane::Beside, cx);
+                let beside = begin(this, Pane::Beside, cx);
                 refuse(this, Some("a"), Attempt::Change, cx);
                 let expected = Said::in_conversation(Attempt::Change, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
@@ -79,7 +79,7 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
 
                 // A thread that neither shows has the footer, and ends nothing
                 // of theirs.
-                begin(this, Pane::Main, cx);
+                let main = begin(this, Pane::Main, cx);
                 refuse(this, Some("b"), Attempt::Action, cx);
                 let expected = Said::in_footer(Attempt::Action, cx);
                 assert_eq!(said(this, cx), expected, "{tab:?}");
@@ -99,6 +99,11 @@ fn own_thread_in_scratch(cx: &mut TestAppContext) {
                     "{tab:?}"
                 );
 
+                // For the next, as what is on its way stays so in a thread that is left.
+                for begun in [main, beside] {
+                    refuse_begun(this, begun, cx);
+                }
+                this.dismiss_error(cx);
                 this.close_panel_tab(&tab, cx);
                 this.select(None, cx);
             }

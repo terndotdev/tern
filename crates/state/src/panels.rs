@@ -12,6 +12,7 @@ use tern_protocol::ids::{ProjectId, ThreadId};
 use super::browsers::{BrowserChange, Browsers};
 use super::open_files::{FileId, FilesTab, OpenFile, OpenFileChange, OpenFiles};
 use super::place::{Place, Where};
+use super::talk::Keeps;
 use super::{Effect, Out, Server, State};
 
 /// One panel, from when its thread or new thread first has it until that is gone. A new
@@ -262,7 +263,9 @@ impl State {
     }
 
     fn go_with_panel(&mut self, place: Place, now: Instant, out: &mut Out) {
-        self.on_screen.go(place);
+        let server = self.servers.active().map(Server::id);
+        let left = self.window.answers_left_mut();
+        self.on_screen.go(place, Keeps { left, server });
         self.note_stashes_may_show();
         let owner = match self.on_screen.place().name() {
             Where::Nothing => Owner::Nothing,
